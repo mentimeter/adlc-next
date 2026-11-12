@@ -61,8 +61,19 @@ fn windows_fold_preserves_the_written_name_and_pattern_stars() {
     }
 }
 
+fn resolved(root: &str, raw: &str) -> resolve::Paths {
+    match resolve::resolve(root, None, raw) {
+        Ok(paths) => paths,
+        Err(resolve::ResolveError::Path(error)) => panic!("{error}"),
+        #[cfg(unix)]
+        Err(resolve::ResolveError::Disk(reason) | resolve::ResolveError::NotDirectory(reason)) => {
+            panic!("{reason}")
+        }
+    }
+}
+
 fn check_spellings(root: &str) {
-    let paths = resolve::resolve(root, None, "src/x./a ").unwrap_or_else(|_| panic!("resolve"));
+    let paths = resolved(root, "src/x./a ");
     assert_eq!(paths.text.as_deref(), Some("src/x./a "));
     for spelling in ["src/x./a ", "src/x/a"] {
         assert!(paths.written.iter().any(|path| path == spelling));
@@ -71,7 +82,7 @@ fn check_spellings(root: &str) {
     assert!(paths.visited.iter().any(|path| path == "src/x"));
 
     // The folded prefix still matters after a later parent segment removes it.
-    let paths = resolve::resolve(root, None, "src/x./../a").unwrap_or_else(|_| panic!("resolve"));
+    let paths = resolved(root, "src/x./../a");
     assert!(paths.visited.iter().any(|path| path == "src/x"));
 }
 
@@ -96,8 +107,7 @@ fn physical_resolution_keeps_a_real_trailing_dot_file() {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src").join("a."), "").unwrap();
     check_spellings(root.to_str().unwrap());
-    let paths = resolve::resolve(root.to_str().unwrap(), None, "src/a.")
-        .unwrap_or_else(|_| panic!("resolve"));
+    let paths = resolved(root.to_str().unwrap(), "src/a.");
     for spelling in ["src/a.", "src/a"] {
         assert!(paths.written.iter().any(|path| path == spelling));
     }

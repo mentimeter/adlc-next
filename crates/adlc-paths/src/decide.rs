@@ -11,7 +11,7 @@
 //! One denied path denies the whole call. A denial always says why and what
 //! to do next (contract 7.2).
 
-use crate::normalise::PathError;
+use crate::normalise::{PathError, fold_windows_names};
 use crate::resolve::{ResolveError, resolve};
 use crate::tools::{Access, Target, classify};
 use crate::{glob, shell};
@@ -474,13 +474,27 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
     check_target_kind(ctx, target, false)
 }
 
+fn frozen_spellings(ctx: &StepContext) -> Result<Vec<String>, PathError> {
+    let mut patterns = ctx.frozen.clone();
+    for pattern in &ctx.frozen {
+        if let Some(folded) = fold_windows_names(pattern)? {
+            patterns.push(folded);
+        }
+    }
+    Ok(patterns)
+}
+
 fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
+    let frozen = match frozen_spellings(ctx) {
+        Ok(patterns) => patterns,
+        Err(error) => return Some(resolution_denial(ctx, error.into())),
+    };
     for path in paths.text.iter().chain(&paths.written) {
-        if !glob::any_match(&ctx.frozen, path) {
+        if !glob::any_match(&frozen, path) {
             continue;
         }
         let allowed = if ctx.may_write.is_empty() {
@@ -528,6 +542,10 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
             ),
             format!("Use a path inside {}.", ctx.root),
         ),
+        ResolveError::Path(error @ PathError::DotsOnly { .. }) => deny(
+            format!("{error}."),
+            "Name the path without a part made only of dots and spaces.".into(),
+        ),
         #[cfg(unix)]
         ResolveError::Disk(reason) | ResolveError::NotDirectory(reason) => deny(
             reason,
@@ -548,9 +566,12 @@ fn check_subtree(ctx: &StepContext, target: &Target) -> Option<Decision> {
         Err(ResolveError::NotDirectory(_)) => return None,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
+    let frozen = match frozen_spellings(ctx) {
+        Ok(patterns) => patterns,
+        Err(error) => return Some(resolution_denial(ctx, error.into())),
+    };
     for path in paths.text.iter().chain(&paths.written) {
-        if let Some(pattern) = ctx
-            .frozen
+        if let Some(pattern) = frozen
             .iter()
             .find(|pattern| glob::may_match_below(pattern, path))
         {

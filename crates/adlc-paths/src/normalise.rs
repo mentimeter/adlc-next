@@ -13,6 +13,8 @@ pub enum PathError {
     OutsideRoot { raw: String },
     /// The path starts with `~`, which the core does not expand.
     Home { raw: String },
+    /// A part consists only of dots and spaces, but is not `.` or `..`.
+    DotsOnly { raw: String },
 }
 
 impl fmt::Display for PathError {
@@ -24,11 +26,34 @@ impl fmt::Display for PathError {
             PathError::Home { raw } => {
                 write!(f, "`{raw}` starts with `~`, which is not expanded")
             }
+            PathError::DotsOnly { raw } => {
+                write!(f, "`{raw}` has a part made only of dots and spaces")
+            }
         }
     }
 }
 
 impl std::error::Error for PathError {}
+
+/// An extra Windows spelling, not a replacement for the name as written.
+/// Patterns use this too: stars survive trimming, including the dot in `a.*`.
+pub(crate) fn fold_windows_names(path: &str) -> Result<Option<String>, PathError> {
+    let mut changed = false;
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        if matches!(part, "" | "." | "..") {
+            parts.push(part);
+            continue;
+        }
+        let folded = part.trim_end_matches(['.', ' ']);
+        if folded.is_empty() {
+            return Err(PathError::DotsOnly { raw: path.into() });
+        }
+        changed |= folded != part;
+        parts.push(folded);
+    }
+    Ok(changed.then(|| parts.join("/")))
+}
 
 /// The path `raw`, as seen from the working directory `cwd` (the root when
 /// `None`), as a path relative to `root` with `/` separators and no `.` or
