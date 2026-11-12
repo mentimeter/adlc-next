@@ -28,3 +28,21 @@ fn format_utc(seconds: u64) -> String {
         time % 60
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn utc_epoch_leap_days_and_year_boundaries() {
+        for (seconds, expected) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (951782400, "2000-02-29T00:00:00Z"),
+            (1709164800, "2024-02-29T00:00:00Z"),
+            (1735689599, "2024-12-31T23:59:59Z"),
+            (4102444799, "2099-12-31T23:59:59Z"),
+            (1794476707, "2026-11-12T09:45:07Z"),
+        ] {
+            assert_eq!(format_utc(seconds), expected, "timestamp {seconds}");
+        }
+    }
+}
