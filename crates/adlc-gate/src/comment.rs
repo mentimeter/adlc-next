@@ -24,19 +24,28 @@ pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error>
         };
         matches_author && c.body.lines().any(|line| line == MARKER)
     });
-    let preferred = if author.is_none() {
-        eligible.clone().find(|c| c.author == "github-actions[bot]")
-    } else {
-        None
-    };
-    if let Some(comment) = preferred.or_else(|| eligible.next()) {
-        match comments.edit(comment.id, body) {
-            Err(_) if author.is_none() => comments.create(pr, body),
-            result => result,
-        }
-    } else {
-        comments.create(pr, body)
+    if author.is_some() {
+        return match eligible.next() {
+            Some(comment) => comments.edit(comment.id, body),
+            None => comments.create(pr, body),
+        };
     }
+    let ordered = eligible
+        .clone()
+        .filter(|c| c.author == "github-actions[bot]")
+        .chain(eligible.filter(|c| c.author != "github-actions[bot]"));
+    for comment in ordered {
+        match comments.edit(comment.id, body) {
+            Err(e)
+                if matches!(
+                    e.message.as_str(),
+                    "GitHub returned HTTP 403; check access and retry."
+                        | "GitHub returned HTTP 404; check access and retry."
+                ) => {}
+            result => return result,
+        }
+    }
+    comments.create(pr, body)
 }
 pub struct GitHubComments(pub GitHub);
 impl Comments for GitHubComments {
