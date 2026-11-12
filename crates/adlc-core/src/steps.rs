@@ -357,7 +357,7 @@ mod tests {
             .iter()
             .filter_map(|s| s.dispatch.as_ref())
             .collect();
-        assert_eq!(briefs.len(), 2);
+        assert_eq!(briefs.len(), 3);
         for dispatch in briefs {
             assert!(word_count(dispatch.brief) <= 300);
         }
