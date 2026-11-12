@@ -3,6 +3,10 @@ use adlc_packs::steps::{Ctx, Verdict, static_checks};
 
 #[test]
 fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
+    if !support::isolate_cargo("static_checks_refuse_unformatted_rust_and_accept_formatted_fixture")
+    {
+        return;
+    }
     let top = support::scratch("format");
     support::fixture(&top);
     let run_dir = top.join(".git/run");

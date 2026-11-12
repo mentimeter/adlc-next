@@ -63,3 +63,25 @@ pub fn fixture(top: &Path) {
     std::fs::write(top.join(".gitignore"), "/target\n").unwrap();
     commit(top);
 }
+
+/// Re-run one scenario with a child-only environment. Every command it starts,
+/// including built-in static checks, inherits its private Cargo target folder.
+pub fn isolate_cargo(name: &str) -> bool {
+    if std::env::var("ADLC_PACK_SCENARIO").as_deref() == Ok(name) {
+        return true;
+    }
+    let target = scratch("isolated-cargo").join("isolated-cargo-target");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("ADLC_PACK_SCENARIO", name)
+        .env("CARGO_TARGET_DIR", target)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "isolated scenario {name} failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}

@@ -82,6 +82,9 @@ fn refusal(verdict: Verdict, text: &str) -> String {
 
 #[test]
 fn missing_freeze_cannot_disable_build_or_static_checks() {
+    if !support::isolate_cargo("missing_freeze_cannot_disable_build_or_static_checks") {
+        return;
+    }
     let s = Scenario::new("missing-freeze", true, "cargo test --offline");
     s.red();
     std::fs::remove_file(s.state.join("frozen.json")).unwrap();
@@ -92,6 +95,9 @@ fn missing_freeze_cannot_disable_build_or_static_checks() {
 
 #[test]
 fn skip_records_the_config_freeze_and_build_refuses_command_changes() {
+    if !support::isolate_cargo("skip_records_the_config_freeze_and_build_refuses_command_changes") {
+        return;
+    }
     let s = Scenario::new("skip-freeze", false, "cargo test --offline");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     let frozen = adlc_packs::freeze::Frozen::load(&s.state)
@@ -113,6 +119,9 @@ fn skip_records_the_config_freeze_and_build_refuses_command_changes() {
 
 #[test]
 fn skip_without_config_saves_an_explicit_empty_freeze() {
+    if !support::isolate_cargo("skip_without_config_saves_an_explicit_empty_freeze") {
+        return;
+    }
     let s = Scenario::new("skip-empty", false, "cargo test --offline");
     std::fs::remove_file(s.top.join(".adlc/config.json")).unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
@@ -127,6 +136,9 @@ fn skip_without_config_saves_an_explicit_empty_freeze() {
 
 #[test]
 fn test_first_refuses_a_test_that_rewrites_itself_before_panicking() {
+    if !support::isolate_cargo("test_first_refuses_a_test_that_rewrites_itself_before_panicking") {
+        return;
+    }
     let s = Scenario::new("self-rewrite", true, "cargo test --offline");
     std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn rewrites_itself() {\n    std::fs::write(\"tests/new.rs\", \"#[test] fn empty() {}\\n\").unwrap();\n    panic!(\"synthetic failure\");\n}\n").unwrap();
     refusal(
@@ -141,6 +153,9 @@ fn test_first_refuses_a_test_that_rewrites_itself_before_panicking() {
 
 #[test]
 fn static_checks_retest_code_changed_after_build() {
+    if !support::isolate_cargo("static_checks_retest_code_changed_after_build") {
+        return;
+    }
     let s = Scenario::new("retest", false, "cargo test --offline");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
@@ -155,6 +170,9 @@ fn static_checks_retest_code_changed_after_build() {
 
 #[test]
 fn static_checks_require_a_saved_build_snapshot() {
+    if !support::isolate_cargo("static_checks_require_a_saved_build_snapshot") {
+        return;
+    }
     let s = Scenario::new("missing-built", false, "cargo test --offline");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     refusal(steps::static_checks(&s.ctx()), "built.json");
@@ -162,6 +180,9 @@ fn static_checks_require_a_saved_build_snapshot() {
 
 #[test]
 fn static_checks_retest_code_changed_by_a_static_command() {
+    if !support::isolate_cargo("static_checks_retest_code_changed_by_a_static_command") {
+        return;
+    }
     let s = Scenario::new("static-rewrite", false, "cargo test --offline");
     std::fs::write(
         s.top.join("build.rs"),
@@ -194,6 +215,9 @@ fn static_checks_retest_code_changed_by_a_static_command() {
 
 #[test]
 fn built_snapshot_includes_deleted_paths() {
+    if !support::isolate_cargo("built_snapshot_includes_deleted_paths") {
+        return;
+    }
     let s = Scenario::new("built-deletion", false, "cargo test --offline");
     std::fs::write(s.top.join("old.txt"), "old synthetic file").unwrap();
     support::commit(&s.top);
@@ -215,6 +239,9 @@ fn built_snapshot_includes_deleted_paths() {
 #[cfg(unix)]
 #[test]
 fn build_rechecks_frozen_files_and_freeze_bytes_after_commands() {
+    if !support::isolate_cargo("build_rechecks_frozen_files_and_freeze_bytes_after_commands") {
+        return;
+    }
     for target in ["test", "record"] {
         let s = Scenario::new(target, false, "./check");
         s.script("exit 0");
@@ -249,6 +276,9 @@ fn build_rechecks_frozen_files_and_freeze_bytes_after_commands() {
 
 #[test]
 fn a_step_budget_covers_all_commands_and_names_checks_not_run() {
+    if !support::isolate_cargo("a_step_budget_covers_all_commands_and_names_checks_not_run") {
+        return;
+    }
     let s = Scenario::new("budget", false, "test -f Cargo.toml");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     s.spec("sleep 2", "sleep 2");
@@ -270,6 +300,9 @@ fn a_step_budget_covers_all_commands_and_names_checks_not_run() {
 
 #[test]
 fn test_first_refuses_a_step_level_timeout() {
+    if !support::isolate_cargo("test_first_refuses_a_step_level_timeout") {
+        return;
+    }
     let s = Scenario::new("step-timeout", true, "sleep 2");
     std::fs::write(s.top.join("tests/new.rs"), "synthetic changed test").unwrap();
     refusal(
@@ -280,6 +313,9 @@ fn test_first_refuses_a_step_level_timeout() {
 
 #[test]
 fn test_first_requires_a_changed_test_file() {
+    if !support::isolate_cargo("test_first_requires_a_changed_test_file") {
+        return;
+    }
     let s = Scenario::new("no-test-change", true, "cargo test --offline");
     refusal(
         steps::test_first(&s.ctx()),
@@ -291,6 +327,9 @@ fn test_first_requires_a_changed_test_file() {
 #[cfg(unix)]
 #[test]
 fn build_refuses_code_changed_by_a_later_check() {
+    if !support::isolate_cargo("build_refuses_code_changed_by_a_later_check") {
+        return;
+    }
     let s = Scenario::new("check-edits-code", false, "cargo test --offline");
     s.script("sed -i.bak 's/else { 500 }/else { 7 }/' src/lib.rs\nrm -f src/lib.rs.bak");
     s.spec("test -f Cargo.toml", "./check");
@@ -301,6 +340,9 @@ fn build_refuses_code_changed_by_a_later_check() {
 
 #[test]
 fn static_checks_refuse_code_unformatted_by_a_static_command() {
+    if !support::isolate_cargo("static_checks_refuse_code_unformatted_by_a_static_command") {
+        return;
+    }
     let s = Scenario::new("static-unformats", false, "cargo test --offline");
     std::fs::write(
         s.top.join("build.rs"),
@@ -330,6 +372,9 @@ fn static_checks_refuse_code_unformatted_by_a_static_command() {
 #[cfg(unix)]
 #[test]
 fn build_accepts_a_changed_symlink_to_a_directory() {
+    if !support::isolate_cargo("build_accepts_a_changed_symlink_to_a_directory") {
+        return;
+    }
     let s = Scenario::new("dir-symlink", false, "cargo test --offline");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     std::os::unix::fs::symlink("src", s.top.join("linkdir")).unwrap();
@@ -343,6 +388,9 @@ fn build_accepts_a_changed_symlink_to_a_directory() {
 
 #[test]
 fn build_snapshots_a_nested_repository_by_its_commit() {
+    if !support::isolate_cargo("build_snapshots_a_nested_repository_by_its_commit") {
+        return;
+    }
     let s = Scenario::new("nested-repo", false, "cargo test --offline");
     let nested = s.top.join("nested");
     std::fs::create_dir(&nested).unwrap();
@@ -360,6 +408,10 @@ fn build_snapshots_a_nested_repository_by_its_commit() {
 
 #[test]
 fn cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks() {
+    if !support::isolate_cargo("cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks")
+    {
+        return;
+    }
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .expect("scenario must override CARGO_TARGET_DIR");
@@ -395,6 +447,9 @@ fn cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks() {
 
 #[test]
 fn saved_state_errors_ask_the_owner_to_restart_the_run() {
+    if !support::isolate_cargo("saved_state_errors_ask_the_owner_to_restart_the_run") {
+        return;
+    }
     let s = Scenario::new("restart-state", false, "cargo test --offline");
     let expected = "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.";
     for verdict in [steps::build(&s.ctx()), steps::static_checks(&s.ctx())] {
@@ -423,6 +478,9 @@ fn saved_state_errors_ask_the_owner_to_restart_the_run() {
 #[cfg(unix)]
 #[test]
 fn changed_freeze_records_ask_the_owner_to_restart_the_run() {
+    if !support::isolate_cargo("changed_freeze_records_ask_the_owner_to_restart_the_run") {
+        return;
+    }
     let s = Scenario::new("changed-state", false, "./check");
     s.script("exit 0");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
@@ -445,6 +503,10 @@ fn changed_freeze_records_ask_the_owner_to_restart_the_run() {
 #[cfg(unix)]
 #[test]
 fn cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair() {
+    if !support::isolate_cargo("cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair")
+    {
+        return;
+    }
     use std::os::unix::fs::PermissionsExt;
     let s = Scenario::new("unreadable", false, "cargo test --offline");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
