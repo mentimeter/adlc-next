@@ -265,7 +265,21 @@ fn deletions_do_not_turn_missing_modes_into_mode_changes() {
         };
         let outcome = diff_rules(&diff, &rules);
         assert!(outcome.undecided.is_empty());
-        assert_eq!(outcome.raised.iter().any(|s| s.id == SignalId::BehaviorChange), behavior, "{path}");
-        assert_eq!(outcome.raised.iter().any(|s| s.id == SignalId::SensitiveCode), sensitive, "{path}");
+        assert_eq!(
+            outcome
+                .raised
+                .iter()
+                .any(|s| s.id == SignalId::BehaviorChange),
+            behavior,
+            "{path}"
+        );
+        assert_eq!(
+            outcome
+                .raised
+                .iter()
+                .any(|s| s.id == SignalId::SensitiveCode),
+            sensitive,
+            "{path}"
+        );
     }
 }
