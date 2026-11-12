@@ -63,11 +63,16 @@ pub fn materialise_paths(
         .into_iter()
         .flatten()
         .collect();
+    #[cfg(not(unix))]
+    if !links.is_empty() {
+        return Err("symlink fixtures need a Unix host; run these vectors on Unix".into());
+    }
     for link in &links {
         let path = root.join(link["path"].as_str().expect("checked link path"));
         fs::create_dir_all(path.parent().expect("relative link has parent"))
             .map_err(|e| e.to_string())?;
     }
+    #[cfg(unix)]
     for link in &links {
         let path = root.join(link["path"].as_str().expect("checked link path"));
         let target = link["target"].as_str().expect("checked link target");
@@ -76,13 +81,7 @@ pub fn materialise_paths(
         } else {
             PathBuf::from(target)
         };
-        #[cfg(unix)]
         std::os::unix::fs::symlink(target, path).map_err(|e| e.to_string())?;
-        #[cfg(not(unix))]
-        {
-            let _ = (target, path);
-            return Err("symlink fixtures need a Unix host; run these vectors on Unix".into());
-        }
     }
     #[cfg(unix)]
     for link in &links {
