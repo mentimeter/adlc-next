@@ -44,9 +44,7 @@ fn verify_chain_never_prints_token() {
         },
     };
     append(&repo.0, ticket, st, &Signer::Git).unwrap();
-    let run_dir = repo.0.join(format!(".git/adlc-next/runs/{ticket}"));
-    std::fs::create_dir_all(&run_dir).unwrap();
-    std::fs::write(run_dir.join("log.jsonl"), "{\"event\":\"synthetic\"}\n").unwrap();
+    // verify --chain writes no run log. Its observable output is stdout/stderr.
     // A sibling scratch repository is outside the checkout under verification.
     let transport = Repo::empty();
     assert!(!transport.0.starts_with(&repo.0));
@@ -83,11 +81,7 @@ fn verify_chain_never_prints_token() {
             marker.is_file(),
             "fake curl must be called for HTTP {status}"
         );
-        for bytes in [
-            &output.stdout,
-            &output.stderr,
-            &std::fs::read(run_dir.join("log.jsonl")).unwrap(),
-        ] {
+        for bytes in [&output.stdout, &output.stderr] {
             assert!(
                 !String::from_utf8_lossy(bytes).contains(&token),
                 "token leaked for HTTP {status}"

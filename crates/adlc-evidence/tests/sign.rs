@@ -3,6 +3,70 @@ use adlc_evidence::*;
 use std::process::Command;
 use support::*;
 
+#[cfg(unix)]
+#[test]
+fn person_approval_rejects_x509_before_updating_or_pushing_ref() {
+    use std::os::unix::fs::PermissionsExt;
+    if isolated("person_approval_rejects_x509_before_updating_or_pushing_ref") {
+        return;
+    }
+    for existing in [false, true] {
+        let repo = Repo::new();
+        let remote = repo.bare();
+        if existing {
+            append(
+                &repo.0,
+                TICKET,
+                statement(&repo.0, "build"),
+                &Signer::Unsigned,
+            )
+            .unwrap();
+        }
+        let before = read_chain(&repo.0, TICKET).unwrap();
+        let published = read_chain(&remote, TICKET).unwrap();
+        let program = repo.0.join("fake-signer");
+        let marker = repo.0.join("signer-called");
+        let armor = format!("-----{} SIGNED {}-----", "BEGIN", "MESSAGE");
+        std::fs::write(&program, format!("#!/bin/sh\ncat > /dev/null\nprintf called > '{}'\nprintf '%s\\n' '{armor}'\nprintf '[GNUPG:] SIG_CREATED D 1 8 00 0 synthetic\\n' >&2\n", marker.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        git(&repo.0, &["config", "gpg.format", "x509"]);
+        git(
+            &repo.0,
+            &["config", "gpg.x509.program", program.to_str().unwrap()],
+        );
+        git(&repo.0, &["config", "user.signingkey", "synthetic"]);
+        let result = append_person(
+            &repo.0,
+            TICKET,
+            statement(&repo.0, "plan-approval"),
+            &Signer::Git,
+        );
+        assert!(marker.is_file(), "the fake signer must run");
+        assert_eq!(
+            read_chain(&repo.0, TICKET).unwrap(),
+            before,
+            "no local ref update"
+        );
+        assert_eq!(read_chain(&remote, TICKET).unwrap(), published, "no push");
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.next,
+            "Use an OpenPGP or SSH signing key (gpg.format openpgp or ssh), then run approve again."
+        );
+    }
+}
+
+#[test]
+fn person_signature_shape_rejects_duplicate_headers() {
+    // Git indents every line returned by a signer, so a fake signer cannot
+    // produce a second top-level header. Check the shared pre-publication parser.
+    let armor = format!("-----{} PGP {}-----", "BEGIN", "SIGNATURE");
+    for second in ["gpgsig", "gpgsig-sha256"] {
+        let raw = format!("gpgsig {armor}\n{second} {armor}\n\nmessage\n");
+        assert!(!signature_header(raw.as_bytes(), b"gpgsig"));
+    }
+}
+
 #[test]
 fn git_ssh_signs_verifies_and_marks_actor() {
     if isolated("git_ssh_signs_verifies_and_marks_actor") {

@@ -5,3 +5,11 @@
 {"id":"signing.local.wrong-format","section":"9.3","issue":49,"format":"sha256","headers":"gpgsig -----BEGIN SSH SIGNATURE-----\n","expect":"no-signature"}
 {"id":"signing.local.in-message","section":"9.3","issue":49,"format":"sha1","headers":"\ngpgsig -----BEGIN SSH SIGNATURE-----\n","expect":"no-signature"}
 {"id":"signing.local.empty","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig \n","expect":"no-signature"}
+{"id":"signing.local.sha1-ssh","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig -----BEGIN SSH SIGNATURE-----\n","expect":"signature-shaped"}
+{"id":"signing.local.sha1-wrong-format","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig-sha256 -----BEGIN SSH SIGNATURE-----\n","expect":"no-signature"}
+{"id":"signing.local.mergetag","section":"9.3","issue":49,"format":"sha1","headers":"mergetag synthetic\n -----BEGIN PGP SIGNATURE-----\n","expect":"no-signature"}
+{"id":"signing.local.mergetag-and-signature","section":"9.3","issue":49,"format":"sha1","headers":"mergetag synthetic\n -----BEGIN PGP SIGNATURE-----\ngpgsig -----BEGIN SSH SIGNATURE-----\n","expect":"signature-shaped"}
+{"id":"signing.local.multiline","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig -----BEGIN PGP SIGNATURE-----\n \n","expect":"signature-shaped"}
+{"id":"signing.local.trailing-text","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig -----BEGIN PGP SIGNATURE----- extra\n","expect":"no-signature"}
+{"id":"signing.local.x509","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig -----BEGIN SIGNED MESSAGE-----\n","expect":"no-signature"}
+{"id":"signing.local.gpgsigx","section":"9.3","issue":49,"format":"sha1","headers":"gpgsigx -----BEGIN PGP SIGNATURE-----\n","expect":"no-signature"}
