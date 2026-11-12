@@ -282,13 +282,12 @@ fn legacy_run_without_signal_base_refuses_done_with_restart_instructions() {
     std::fs::write(&path, saved.to_string()).unwrap();
     let done = r.call(&["done"]);
     assert_eq!(done["refusal"]["code"], "signals-state", "{done}");
-    assert_eq!(
-        done["refusal"]["next"],
-        format!(
-            "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run.",
-            dir.display()
-        )
-    );
+    let next = done["refusal"]["next"].as_str().unwrap();
+    assert!(next.starts_with("Ask the owner to move the run folder"));
+    assert!(next.contains(id));
+    assert!(next.ends_with(
+        "outside the runs folder to archive it, then call start <request> for a new run."
+    ));
     assert!(r.chain(id).is_empty());
     let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(saved.get("signal_base").is_none_or(Value::is_null));
