@@ -393,7 +393,15 @@ The gate accepts statements written by any tool version that the release channel
 
 ### 11.1 Language pack
 
-A folder (**proposed** file names; the rule format is **decided**, spike 2):
+A folder (**decided**; the rule format comes from spike 2):
+
+- `pack.json`: the manifest below.
+- `grammar.wasm`: the tree-sitter grammar.
+- `rules.json`: the mutation rules.
+- `LICENSE`: the grammar's licence.
+- `test-repo/`: the test repository that the pack must pass.
+
+The manifest:
 
 ```json
 {
@@ -429,9 +437,14 @@ Three levels (**decided**). A lower level cannot change what a higher level lock
 
 | Level | File | Examples |
 |---|---|---|
-| Organisation | A policy file, read from the place named in the user's or the repository's settings (**proposed**) | Release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate mode |
+| Organisation | A policy file, named by `policy` in the repository's `.adlc/config.json` (**decided**) | Release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate mode |
 | Repository | `.adlc/config.json` | Language packs and test commands, signals added or relaxed per directory, review rounds, rule packs, gate mode |
 | Personal | `~/.config/adlc/settings.json` | Session title, how many decisions to ask, team review of a plan, visual check, keep the pull request a draft, notifications, worktree per run |
+
+Finding the policy (**decided**): the repository's `.adlc/config.json` names the policy file with `policy`. The gate
+reads that setting from the protected base branch, never from the change under review, so a change cannot point its own
+gate at a weaker policy. A repository that drops the setting has no organisation lock; code-owner review of
+`.adlc/config.json` guards against that. Personal settings cannot name a policy.
 
 Defaults (**decided**): gate mode `warn`; consent guard off; no allowed-models list; no spend limit; a worktree per run;
 the tool does not merge.
