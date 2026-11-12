@@ -23,7 +23,7 @@ fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
 fn built_error(message: String) -> PackError {
     PackError::new(
         message,
-        "Restore built.json from the saved run state and make the changed files readable, then call done. If the build record cannot be restored, ask the owner to restart the run.",
+        "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.",
     )
 }
 
@@ -53,9 +53,10 @@ pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
             Ok(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
-                return Err(built_error(format!(
-                    "Cannot hash changed file `{path}`: {e}."
-                )));
+                return Err(PackError::new(
+                    format!("Cannot hash changed file `{path}`: {e}."),
+                    "Make the changed file readable or remove it from the change, then call done again.",
+                ));
             }
         };
         files.push(json!({"path":path, "sha256":sha256}));

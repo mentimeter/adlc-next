@@ -16,7 +16,7 @@ pub struct Frozen {
 fn error(message: impl Into<String>) -> PackError {
     PackError::new(
         message,
-        "Restore frozen.json and the frozen files from the run's saved state, then call done. Do not remove the freeze to bypass a check.",
+        "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.",
     )
 }
 fn hash(top: &Path, path: &str) -> Result<String, PackError> {
