@@ -22,6 +22,7 @@ struct FakeComments {
     edited: RefCell<Vec<u64>>,
     hidden_author: bool,
     fail_edit: bool,
+    edit_failures: Vec<(u64, u16)>,
     failure: Option<String>,
     reads: RefCell<usize>,
 }
@@ -63,9 +64,16 @@ impl Comments for FakeComments {
     fn edit(&self, id: u64, body: &str) -> Result<(), Error> {
         self.calls.borrow_mut().push("PATCH".into());
         self.edited.borrow_mut().push(id);
-        if self.fail_edit {
+        let status = if self.fail_edit {
+            Some(403)
+        } else {
+            self.edit_failures
+                .iter()
+                .find_map(|(comment, status)| (*comment == id).then_some(*status))
+        };
+        if let Some(status) = status {
             return Err(Error {
-                message: "Synthetic edit failure".into(),
+                message: format!("GitHub returned HTTP {status}; check access and retry."),
                 next: "Create a new comment.".into(),
             });
         }
@@ -1505,6 +1513,94 @@ fn hidden_author_creates_comment_after_edit_failure() {
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].body, adlc_gate::comment::MARKER);
     assert_eq!(entries[1].body, "new status");
+}
+
+#[test]
+fn hidden_author_tries_other_bot_after_denied_github_actions_edit() {
+    let comments = FakeComments {
+        hidden_author: true,
+        edit_failures: vec![(9, 403)],
+        ..Default::default()
+    };
+    for (id, author) in [(9, "github-actions[bot]"), (10, "synthetic-ci[bot]")] {
+        comments.entries.borrow_mut().push(Comment {
+            id,
+            author: author.into(),
+            bot: true,
+            body: adlc_gate::comment::MARKER.into(),
+        });
+    }
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(*comments.calls.borrow(), ["PATCH", "PATCH"]);
+    assert_eq!(*comments.edited.borrow(), [9, 10]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].body, adlc_gate::comment::MARKER);
+    assert_eq!(entries[1].body, "new status");
+}
+
+#[test]
+fn hidden_author_creates_once_after_all_eligible_edits_are_denied() {
+    let comments = FakeComments {
+        hidden_author: true,
+        edit_failures: vec![(8, 403), (9, 404), (10, 403), (11, 404)],
+        ..Default::default()
+    };
+    for (id, author) in [
+        (8, "github-actions[bot]"),
+        (9, "github-actions[bot]"),
+        (10, "synthetic-ci[bot]"),
+        (11, "synthetic-ci[bot]"),
+    ] {
+        comments.entries.borrow_mut().push(Comment {
+            id,
+            author: author.into(),
+            bot: true,
+            body: adlc_gate::comment::MARKER.into(),
+        });
+    }
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(
+        *comments.calls.borrow(),
+        ["PATCH", "PATCH", "PATCH", "PATCH", "POST"]
+    );
+    assert_eq!(*comments.edited.borrow(), [9, 8, 11, 10]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries.len(), 5);
+    for entry in &entries[..4] {
+        assert_eq!(entry.body, adlc_gate::comment::MARKER);
+    }
+    assert_eq!(entries[4].body, "new status");
+}
+
+#[test]
+fn hidden_author_returns_server_edit_error_without_creating() {
+    let comments = FakeComments {
+        hidden_author: true,
+        edit_failures: vec![(9, 500)],
+        ..Default::default()
+    };
+    for (id, author) in [(9, "github-actions[bot]"), (10, "synthetic-ci[bot]")] {
+        comments.entries.borrow_mut().push(Comment {
+            id,
+            author: author.into(),
+            bot: true,
+            body: adlc_gate::comment::MARKER.into(),
+        });
+    }
+    let error = adlc_gate::comment::upsert(&comments, 7, "new status").unwrap_err();
+    assert_eq!(
+        error.message,
+        "GitHub returned HTTP 500; check access and retry."
+    );
+    assert_eq!(error.next, "Create a new comment.");
+    assert_eq!(*comments.calls.borrow(), ["PATCH"]);
+    assert_eq!(*comments.edited.borrow(), [9]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries.len(), 2);
+    for entry in entries.iter() {
+        assert_eq!(entry.body, adlc_gate::comment::MARKER);
+    }
 }
 
 #[test]
