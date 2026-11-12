@@ -110,6 +110,7 @@ pub struct ChainReport {
 pub struct CloseRun<'a> {
     pub repo: &'a Path,
     pub ticket: &'a str,
+    pub branch: Option<&'a str>,
     pub signals: &'a [String],
     pub signer: &'a Signer,
 }

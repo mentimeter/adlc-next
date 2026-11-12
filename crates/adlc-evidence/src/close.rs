@@ -6,14 +6,18 @@ use crate::{
 
 /// Closes a run and reports a log event. Publication failures leave local refs intact.
 pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
-    let head = match git::resolve(req.repo, "HEAD^{commit}") {
+    let reference = req.branch.map_or_else(
+        || "HEAD^{commit}".into(),
+        |branch| format!("refs/heads/{branch}^{{commit}}"),
+    );
+    let head = match git::resolve(req.repo, &reference) {
         Ok(Some(head)) => head,
         Ok(None) => {
             return report(
                 "certificate-skipped",
                 None,
                 false,
-                "HEAD has no commit; no certificate was written.",
+                "The run's branch has no commit; no certificate was written.",
                 "Make the first commit, then start a new run to certify it.",
             );
         }
@@ -78,11 +82,13 @@ fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
             return Ok(commit.clone());
         }
     }
+    let base = git::resolve(req.repo, "refs/remotes/origin/HEAD")?
+        .filter(|base| git::run(req.repo, &["merge-base", base, head], &[]).is_ok());
     let st = Statement {
         _type: STATEMENT_TYPE.into(),
         subject: vec![Subject {
             name: "change".into(),
-            digest: subject(req.repo, head, None)?,
+            digest: subject(req.repo, head, base.as_deref())?,
         }],
         predicate_type: PREDICATE_TYPE.into(),
         predicate: Predicate {

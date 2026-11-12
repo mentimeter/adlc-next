@@ -70,8 +70,30 @@ fn changed_byte_in_last_fails_in_key_mode() {
 #[test]
 fn unsigned_tip_reports_unsigned() {
     let repo = Repo::new();
+    let Some((Signer::LocalKey { key: signing_key }, _)) = key(&repo.0) else {
+        return;
+    };
+    git(&repo.0, &["config", "gpg.format", "ssh"]);
+    git(
+        &repo.0,
+        &[
+            "config",
+            "user.signingkey",
+            &signing_key.to_str().unwrap().replace('\\', "/"),
+        ],
+    );
     git(&repo.0, &["config", "commit.gpgsign", "true"]);
     let entries = chain(&repo.0, &Signer::Unsigned);
+    for (commit, _) in &entries {
+        let raw = git(&repo.0, &["cat-file", "commit", commit]);
+        assert!(
+            !raw.split("\n\n")
+                .next()
+                .unwrap()
+                .lines()
+                .any(|line| line.starts_with("gpgsig "))
+        );
+    }
     assert!(
         !check_chain(&repo.0, TICKET, &Verify::Unsigned)
             .unwrap()
@@ -92,6 +114,310 @@ fn unsigned_tip_reports_unsigned() {
         "{error}; prior tip {}",
         changed[0]
     );
+}
+
+fn resign_tip(repo: &std::path::Path, args: &[&str]) -> String {
+    let entries = read_chain(repo, TICKET).unwrap();
+    let tampered = rewrite(repo, &entries, 2, false);
+    let tree = git(repo, &["rev-parse", &format!("{}^{{tree}}", tampered[0])]);
+    let mut command = args.to_vec();
+    command.extend([
+        "commit-tree",
+        "-S",
+        &tree,
+        "-p",
+        &entries[1].0,
+        "-m",
+        "Re-signed altered statement",
+    ]);
+    let commit = git(repo, &command);
+    git(
+        repo,
+        &[
+            "update-ref",
+            &format!("refs/adlc/cert/{TICKET}"),
+            &commit,
+            &tampered[0],
+        ],
+    );
+    commit
+}
+
+fn plumbing_statement(
+    repo: &std::path::Path,
+    st: &Statement,
+    parents: &[&str],
+    mode: &str,
+    extra: bool,
+) -> String {
+    let blob = String::from_utf8(git_bytes(
+        repo,
+        &["hash-object", "-w", "--stdin"],
+        &bytes(st),
+    ))
+    .unwrap();
+    let mut listing = format!("{mode} blob {}\tstatement.json\n", blob.trim());
+    if extra {
+        listing.push_str(&format!("100644 blob {}\textra.txt\n", blob.trim()));
+    }
+    let tree = String::from_utf8(git_bytes(repo, &["mktree"], listing.as_bytes())).unwrap();
+    let mut args = vec![
+        "commit-tree",
+        "--no-gpg-sign",
+        tree.trim(),
+        "-m",
+        "Synthetic statement",
+    ];
+    for parent in parents {
+        args.extend(["-p", parent]);
+    }
+    git(repo, &args)
+}
+
+fn point_and_check_fails(repo: &std::path::Path, commit: &str) {
+    git(
+        repo,
+        &["update-ref", &format!("refs/adlc/cert/{TICKET}"), commit],
+    );
+    let error = check_chain(repo, TICKET, &Verify::Unsigned).unwrap_err();
+    assert!(!error.next.is_empty());
+}
+
+#[test]
+fn closing_statement_must_be_last() {
+    let repo = Repo::new();
+    let root = append(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "minimal"),
+        &Signer::Unsigned,
+    )
+    .unwrap();
+    let entries = read_chain(&repo.0, TICKET).unwrap();
+    let mut st = statement(&repo.0, "build");
+    st.predicate.previous = Some(format!("sha256:{:x}", Sha256::digest(&entries[0].1)));
+    let commit = plumbing_statement(&repo.0, &st, &[&root], "100644", false);
+    point_and_check_fails(&repo.0, &commit);
+}
+
+#[test]
+fn append_refuses_a_closed_run() {
+    let repo = Repo::new();
+    let closed = close_run(&CloseRun {
+        repo: &repo.0,
+        ticket: TICKET,
+        branch: None,
+        signals: &[],
+        signer: &Signer::Unsigned,
+    });
+    assert!(closed.commit.is_some(), "{closed:?}");
+    assert!(
+        append(
+            &repo.0,
+            TICKET,
+            statement(&repo.0, "build"),
+            &Signer::Unsigned
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn statement_tree_refuses_extra_file() {
+    let repo = Repo::new();
+    let commit = plumbing_statement(&repo.0, &statement(&repo.0, "build"), &[], "100644", true);
+    point_and_check_fails(&repo.0, &commit);
+}
+
+#[test]
+fn statement_tree_refuses_executable_mode() {
+    let repo = Repo::new();
+    let commit = plumbing_statement(&repo.0, &statement(&repo.0, "build"), &[], "100755", false);
+    point_and_check_fails(&repo.0, &commit);
+}
+
+#[test]
+fn statement_commit_refuses_two_parents() {
+    let repo = Repo::new();
+    let root = append(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "build"),
+        &Signer::Unsigned,
+    )
+    .unwrap();
+    let entries = read_chain(&repo.0, TICKET).unwrap();
+    let mut st = statement(&repo.0, "review");
+    st.predicate.previous = Some(format!("sha256:{:x}", Sha256::digest(&entries[0].1)));
+    let head = git(&repo.0, &["rev-parse", "HEAD"]);
+    let commit = plumbing_statement(&repo.0, &st, &[&root, &head], "100644", false);
+    point_and_check_fails(&repo.0, &commit);
+}
+
+fn wrong_identity(ticket: bool) {
+    let repo = Repo::new();
+    let root = append(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "build"),
+        &Signer::Unsigned,
+    )
+    .unwrap();
+    let entries = read_chain(&repo.0, TICKET).unwrap();
+    let mut st = statement(&repo.0, "review");
+    st.predicate.previous = Some(format!("sha256:{:x}", Sha256::digest(&entries[0].1)));
+    if ticket {
+        st.predicate.ticket = "T-00000000000000000000000002".into();
+    } else {
+        st._type = "https://example.invalid/other-statement".into();
+    }
+    let commit = plumbing_statement(&repo.0, &st, &[&root], "100644", false);
+    point_and_check_fails(&repo.0, &commit);
+}
+
+#[test]
+fn statement_refuses_another_ticket() {
+    wrong_identity(true);
+}
+
+#[test]
+fn statement_refuses_another_type() {
+    wrong_identity(false);
+}
+
+#[test]
+fn second_ssh_key_cannot_resign_a_tampered_tip() {
+    let repo = Repo::new();
+    let Some((signer, verify)) = key(&repo.0) else {
+        return;
+    };
+    chain(&repo.0, &signer);
+    assert!(check_chain(&repo.0, TICKET, &verify).unwrap().signed);
+    let other = Repo::new();
+    let Some((Signer::LocalKey { key: second_key }, second_verify)) = key(&other.0) else {
+        return;
+    };
+    let signing_key = format!(
+        "user.signingkey={}",
+        second_key.to_str().unwrap().replace('\\', "/")
+    );
+    let commit = resign_tip(&repo.0, &["-c", "gpg.format=ssh", "-c", &signing_key]);
+    let Verify::AllowedSigners(second_allowed) = second_verify else {
+        unreachable!()
+    };
+    let allowed = format!(
+        "gpg.ssh.allowedSignersFile={}",
+        second_allowed.to_str().unwrap().replace('\\', "/")
+    );
+    // The replacement signature is good, but not authorized by the original list.
+    git(&repo.0, &["-c", &allowed, "verify-commit", &commit]);
+    let error = check_chain(&repo.0, TICKET, &verify).unwrap_err();
+    assert!(error.message.contains(&commit), "{error}");
+}
+
+#[cfg(unix)]
+struct GpgHome(std::path::PathBuf);
+#[cfg(unix)]
+impl Drop for GpgHome {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("gpgconf")
+            .env("GNUPGHOME", &self.0)
+            .args(["--kill", "gpg-agent"])
+            .output();
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    let available = Command::new("gpg").arg("--version").output();
+    match available {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("Skipping GPG regression: gpg is not on PATH.");
+            return;
+        }
+        Err(e) => panic!("Cannot run gpg: {e}"),
+        Ok(out) => assert!(out.status.success(), "gpg --version failed"),
+    }
+    let repo = Repo::new();
+    let (signer, verify) = key(&repo.0).expect("ssh-keygen is required for this regression");
+    chain(&repo.0, &signer);
+    assert!(check_chain(&repo.0, TICKET, &verify).unwrap().signed);
+    // Unix-domain agent sockets have a short path limit, including on macOS.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    let home = std::env::temp_dir().join(format!("ag-{}-{}", std::process::id(), stamp % 100000));
+    std::fs::create_dir(&home).unwrap();
+    let _cleanup = GpgHome(home.clone());
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new("gpg")
+        .env("GNUPGHOME", &home)
+        .args([
+            "--batch",
+            "--pinentry-mode",
+            "loopback",
+            "--passphrase",
+            "",
+            "--quick-generate-key",
+            "Test <test@example.invalid>",
+            "ed25519",
+            "sign",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "gpg key generation: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Use the same isolated keyring for signing AND verify-commit.
+    let wrapper = repo.0.join("gpg-wrapper");
+    let quoted = home.to_str().unwrap().replace('\'', "'\\''");
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\nexport GNUPGHOME='{quoted}'\nexec gpg \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    git(
+        &repo.0,
+        &["config", "gpg.program", wrapper.to_str().unwrap()],
+    );
+    let commit = resign_tip(
+        &repo.0,
+        &[
+            "-c",
+            "gpg.format=openpgp",
+            "-c",
+            "user.signingkey=test@example.invalid",
+        ],
+    );
+    let Verify::AllowedSigners(file) = &verify else {
+        unreachable!()
+    };
+    let allowed = format!("gpg.ssh.allowedSignersFile={}", file.display());
+    // Demonstrate that Git itself accepts this GPG signature even in SSH mode.
+    git(
+        &repo.0,
+        &[
+            "-c",
+            "gpg.format=ssh",
+            "-c",
+            &allowed,
+            "verify-commit",
+            &commit,
+        ],
+    );
+    let checked = check_chain(&repo.0, TICKET, &verify);
+    let error = checked.unwrap_err();
+    assert!(error.message.contains(&commit), "{error}");
+    assert!(!error.next.is_empty());
 }
 
 #[test]

@@ -119,7 +119,7 @@ pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
             "Write the certificate first, then push it.",
         ));
     }
-    let mut args = vec!["push", "--no-follow-tags", "--", remote];
+    let mut args = vec!["push", "--no-follow-tags", "--no-verify", "--", remote];
     args.extend(specs.iter().map(String::as_str));
     git::run(repo, &args, &[])?;
     Ok(())

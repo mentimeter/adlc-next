@@ -72,6 +72,7 @@ fn close_is_idempotent_and_signal_selects_certificate() {
     let req = CloseRun {
         repo: &repo.0,
         ticket: TICKET,
+        branch: None,
         signals: &signals,
         signer: &Signer::Unsigned,
     };
@@ -88,4 +89,40 @@ fn close_is_idempotent_and_signal_selects_certificate() {
     assert_eq!(st.predicate.signals, signals);
     assert_eq!(st.predicate.time.len(), 20);
     assert!(st.predicate.time.ends_with('Z'));
+}
+
+#[test]
+fn close_pushes_without_running_pre_push_hook() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    let hooks = repo.0.join(".git/hooks");
+    git(
+        &repo.0,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    let hook = hooks.join("pre-push");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(
+        !output(&repo.0, &["push", "origin", "main"], &[])
+            .status
+            .success(),
+        "the hook must reject a normal push"
+    );
+    let report = close_run(&CloseRun {
+        repo: &repo.0,
+        ticket: TICKET,
+        branch: None,
+        signals: &[],
+        signer: &Signer::Unsigned,
+    });
+    assert!(report.pushed, "{report:?}");
+    assert_eq!(
+        git(&remote, &["rev-parse", &format!("refs/adlc/cert/{TICKET}")]),
+        report.commit.unwrap()
+    );
 }

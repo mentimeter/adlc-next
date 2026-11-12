@@ -130,3 +130,105 @@ fn unborn_head_is_logged_and_run_finishes() {
     assert!(!log[0]["next"].as_str().unwrap().is_empty());
     assert!(git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty());
 }
+
+#[test]
+fn certificate_event_has_numeric_timestamp() {
+    let repo = Repo::new();
+    let (_, run) = finish(&repo);
+    assert!(events(&repo, &run)[0]["ts"].is_number());
+}
+
+#[test]
+fn certificate_binds_patch_id_to_origin_default_branch() {
+    let source = Repo::new();
+    let remote = source.bare();
+    git(&source.0, &["push", "origin", "main"]);
+    let clone = source.0.join("clone");
+    git(
+        &source.0,
+        &[
+            "clone",
+            "--quiet",
+            "--no-local",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    for (key, value) in [
+        ("user.name", "Test Author"),
+        ("user.email", "author@example.test"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&clone, &["config", key, value]);
+    }
+    assert_eq!(
+        git(&clone, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main"
+    );
+    git(&clone, &["checkout", "-q", "-b", "change"]);
+    std::fs::write(clone.join("change.txt"), "synthetic change\n").unwrap();
+    git(&clone, &["add", "change.txt"]);
+    git(
+        &clone,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "change"],
+    );
+    let diff = fixtures::git_bytes(&clone, &["diff", "origin/HEAD...HEAD"], &[]);
+    let expected = String::from_utf8(fixtures::git_bytes(
+        &clone,
+        &["patch-id", "--stable"],
+        &diff,
+    ))
+    .unwrap();
+    let expected = expected.split_whitespace().next().unwrap();
+    // The outer fixture owns and cleans up the clone as well.
+    let engine = Engine::new(
+        clone.clone(),
+        StepTable::new(vec![Step {
+            id: "no-write",
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Check the certificate.",
+            check: |_| Outcome::Pass,
+        }])
+        .unwrap(),
+    );
+    let run = ask(&engine, "start")["run"].as_str().unwrap().to_string();
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    let st: Value = serde_json::from_str(&git(
+        &clone,
+        &["show", &format!("refs/adlc/cert/{run}:statement.json")],
+    ))
+    .unwrap();
+    assert_eq!(
+        st["subject"][0]["digest"]["patchId"].as_str(),
+        Some(expected)
+    );
+}
+
+#[test]
+fn certificate_uses_run_branch_after_checkout() {
+    let repo = Repo::new();
+    let main = git(&repo.0, &["rev-parse", "main"]);
+    let engine = engine(&repo);
+    let run = ask(&engine, "start")["run"].as_str().unwrap().to_string();
+    git(&repo.0, &["checkout", "-q", "-b", "other"]);
+    let other = repo.commit("other.txt", "another branch\n");
+    assert_ne!(main, other);
+    let reply = engine.handle(&json!({"session": "test", "op": "done", "run": run}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let st: Value = serde_json::from_str(&git(
+        &repo.0,
+        &["show", &format!("refs/adlc/cert/{run}:statement.json")],
+    ))
+    .unwrap();
+    assert_eq!(st["subject"][0]["digest"]["gitCommit"], main);
+    assert_eq!(
+        git(
+            &repo.0,
+            &["rev-parse", &format!("refs/adlc/reviewed/{run}")]
+        ),
+        main
+    );
+    assert_eq!(git(&repo.0, &["rev-parse", "HEAD"]), other);
+}
