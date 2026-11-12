@@ -69,6 +69,23 @@ export function fakeContext(directory, options = {}) {
       try { await admitted; return await call({ args: { action: "done" } }); }
       finally { release(); await slow; gates.delete("slow"); }
     }
+    if (action.kind === "slow-admitted-write") {
+      let started, release;
+      const admitted = new Promise(resolve => { started = resolve; });
+      const released = new Promise(resolve => { release = resolve; });
+      gates.set("slow", { started, released });
+      const order = [];
+      const slow = call({ tool: "write", args: { filePath: "note.md", content: "done" }, hold: "slow", delay: action.delay })
+        .then(result => { order.push("write"); return result; });
+      try {
+        await admitted;
+        const start = Date.now(); release();
+        const done = await call({ args: { action: "done" } });
+        order.push("done");
+        const elapsed = Date.now() - start;
+        return { done, elapsed, order, write: await slow };
+      } finally { release(); await slow; gates.delete("slow"); }
+    }
     if (action.kind === "nested") return call({ tool: "execute", nested: { args: { action: "done" } } });
     return call(action);
   } };

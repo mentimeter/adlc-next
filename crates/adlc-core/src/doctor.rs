@@ -131,6 +131,15 @@ fn write_plugin_file(target: &Path, content: &str) -> io::Result<()> {
     result
 }
 
+// Test-first seam: the next change routes the actual writer through this generator.
+#[cfg(test)]
+fn install_plugin_with_temp_names(
+    config_dir: &Path,
+    _temp_name: impl Fn(&Path) -> PathBuf,
+) -> io::Result<PluginState> {
+    install_plugin(config_dir)
+}
+
 pub fn run(out: &mut impl Write) -> i32 {
     match checks(out) {
         Ok(()) => 0,
@@ -293,6 +302,25 @@ mod tests {
             std::fs::read_to_string(tmp).unwrap(),
             "leave this file alone"
         );
+    }
+    #[test]
+    fn install_refuses_the_exact_planted_temp_name_without_truncating_it() {
+        let root = crate::testutil::temp_dir("doctor-planted-temp");
+        let dir = plugin_path(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("index.ts");
+        let temp_name = |target: &Path| target.with_extension("collision.tmp");
+        let tmp = temp_name(&target);
+        std::fs::write(&tmp, "leave this file alone").unwrap();
+        std::fs::write(&target, "old plugin").unwrap();
+        let result = install_plugin_with_temp_names(&root, temp_name);
+        assert_eq!(
+            std::fs::read_to_string(&tmp).unwrap(),
+            "leave this file alone"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old plugin");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(!dir.join("package.json").exists());
     }
     #[test]
     fn install_removes_temp_files_after_a_failed_rename() {

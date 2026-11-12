@@ -14,5 +14,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "unknown-decision") reply.decision = "maybe";
   if (mode === "truthy-ok") reply.ok = "yes";
   if (mode === "missing-ok") delete reply.ok;
+  if (mode === "deny-write" && r.op === "tool-before" && r.tool === "write") {
+    reply.decision = "deny"; reply.reason = "This write is outside the step."; reply.next = "Call next to see the allowed paths.";
+  }
   console.log(JSON.stringify(reply));
 }

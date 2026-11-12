@@ -24,6 +24,13 @@ fn opencode_shim_is_under_100_lines() {
     .unwrap();
     assert_eq!(text, adlc_core::doctor::OPENCODE_PLUGIN);
     assert!(text.lines().count() < 100);
+    for (index, line) in text.lines().enumerate() {
+        assert!(
+            line.chars().count() <= 160,
+            "shim line {} exceeds 160 columns",
+            index + 1
+        );
+    }
     assert!(text.contains("execute.before"), "a stub is not a shim");
 }
 #[test]
@@ -166,30 +173,60 @@ fn opencode_core_that_exits_blocks_writes() {
 }
 
 fn fake(mode: &str, actions: &[Value]) -> Option<Vec<Value>> {
+    fake_scaled(mode, 1.0, actions)
+}
+
+fn fake_scaled(mode: &str, scale: f64, actions: &[Value]) -> Option<Vec<Value>> {
     let repo = scratch_repo("fake-core");
     let mut actions = actions.to_vec();
-    actions[0]["harness"] = json!({"core":mode,"clockScale":0.01});
+    actions[0]["harness"] = json!({"core":mode,"clockScale":scale});
     drive(mode, Path::new(BIN), &repo, &actions)
 }
 fn broken_core(mode: &str) {
-    let Some(r) = fake(
+    // Small scales only for tests measuring the timeout or immediate bad-id rejection.
+    let scale = match mode {
+        "silent" => 0.01,
+        "unknown-id" | "null-id" => 0.1,
+        _ => 1.0,
+    };
+    let Some(r) = fake_scaled(
         mode,
+        scale,
         &[
+            json!({"kind":"clock"}),
             json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
+            json!({"kind":"clock"}),
             json!({"tool":"read","args":{}}),
             json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
         ],
     ) else {
         return;
     };
-    for i in [0, 2] {
+    for i in [1, 4] {
         assert_eq!(r[i]["decision"], "deny", "{r:?}");
+        assert_recovery_message(&r[i]);
+    }
+    assert_eq!(r[3]["decision"], "allow", "{r:?}");
+    if matches!(mode, "unknown-id" | "null-id") {
         assert!(
-            r[i]["message"].as_str().unwrap().contains("install"),
-            "{mode}: {r:?}"
+            r[2].as_u64().unwrap() - r[0].as_u64().unwrap() < 10000,
+            "bad reply id was handled by the request timeout, not the id check: {r:?}"
         );
     }
-    assert_eq!(r[1]["decision"], "allow", "{r:?}");
+}
+
+fn assert_recovery_message(reply: &Value) {
+    let message = reply["message"].as_str().unwrap();
+    assert!(
+        message.contains("adlc-next doctor")
+            && message.contains("restart")
+            && message.contains("OpenCode"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("install") && !message.contains("PATH"),
+        "a running core needs recovery, not installation: {message}"
+    );
 }
 #[test]
 fn opencode_core_that_prints_junk_blocks_writes() {
@@ -227,34 +264,31 @@ fn opencode_requires_an_explicit_allow() {
 }
 #[test]
 fn opencode_command_and_turn_requests_time_out() {
-    let Some(r) = fake(
+    let Some(r) = fake_scaled(
         "silent-command",
+        0.01,
         &[json!({"kind":"command"}), json!({"tool":"write","args":{}})],
     ) else {
         return;
     };
     for reply in r {
-        assert!(
-            reply["message"].as_str().unwrap().contains("install"),
-            "{reply}"
-        );
+        assert_recovery_message(&reply);
     }
-    let Some(r) = fake(
+    let Some(r) = fake_scaled(
         "silent-turn-ended",
+        0.01,
         &[json!({"kind":"turn"}), json!({"tool":"write","args":{}})],
     ) else {
         return;
     };
     assert_eq!(r[0], json!([]));
-    assert!(
-        r[1]["message"].as_str().unwrap().contains("install"),
-        "{r:?}"
-    );
+    assert_recovery_message(&r[1]);
 }
 #[test]
 fn opencode_done_has_a_longer_but_finite_request_deadline() {
-    let Some(r) = fake(
+    let Some(r) = fake_scaled(
         "silent-done",
+        0.01,
         &[
             json!({"args":{"action":"done"},"deadline":12000}),
             json!({"kind":"timers"}),
@@ -262,35 +296,83 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
     ) else {
         return;
     };
-    assert!(
-        r[0]["message"].as_str().unwrap().contains("install"),
-        "{r:?}"
-    );
+    assert_recovery_message(&r[0]);
     let timers = r[1].as_array().unwrap();
     assert!(timers.contains(&json!(600000)), "{r:?}");
     assert!(timers.contains(&json!(10000)), "{r:?}");
 }
 #[test]
 fn opencode_later_hook_rejections_do_not_stall_done() {
-    let Some(r) = fake(
+    let Some(r) = fake_scaled(
         "valid",
+        0.01,
         &[
             json!({"kind":"clock"}),
             json!({"tool":"read","args":{"rejectAfterCheck":true}}),
             json!({"args":{"action":"done"}}),
-            json!({"args":{"action":"done"}}),
             json!({"kind":"clock"}),
+            json!({"kind":"timers"}),
+            json!({"args":{"action":"done"}}),
+            json!({"kind":"timers"}),
         ],
     ) else {
         return;
     };
     assert!(r[1]["message"].as_str().unwrap().contains("later hook"));
-    for reply in &r[2..4] {
+    for reply in [&r[2], &r[5]] {
         assert_eq!(reply["result"]["step"], "stub-two", "{r:?}");
     }
     assert!(
-        r[4].as_u64().unwrap() - r[0].as_u64().unwrap() < 40000,
-        "stale call outlived the short bound: {r:?}"
+        r[3].as_u64().unwrap() - r[0].as_u64().unwrap() < 150000,
+        "orphaned admission outlived the 120 s done cap: {r:?}"
+    );
+    assert!(
+        !r[6].as_array().unwrap().contains(&json!(10)),
+        "a stale entry stalled a second done: {r:?}"
+    );
+}
+
+#[test]
+fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
+    // The write takes 40 seconds on the scaled clock. Requests still get 1 real second.
+    let Some(r) = fake_scaled(
+        "valid",
+        0.1,
+        &[json!({"kind":"slow-admitted-write","delay":4000,"deadline":7000})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["order"], json!(["write", "done"]), "{r:?}");
+    assert!(
+        r[0]["elapsed"].as_u64().unwrap() >= 30000,
+        "done stopped waiting at the 10 s prune: {r:?}"
+    );
+    assert_eq!(r[0]["done"]["result"]["step"], "stub-two", "{r:?}");
+}
+
+#[test]
+fn opencode_refused_writes_do_not_make_done_poll() {
+    let Some(r) = fake(
+        "deny-write",
+        &[
+            json!({"tool":"write","args":{"filePath":"note.md","content":"done"}}),
+            json!({"args":{"action":"done"}}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "{r:?}");
+    assert!(
+        r[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("outside the step")
+    );
+    assert_eq!(r[1]["result"]["step"], "stub-two", "{r:?}");
+    assert!(
+        !r[2].as_array().unwrap().contains(&json!(10)),
+        "a refused write leaked its before-hook entry: {r:?}"
     );
 }
 #[test]
