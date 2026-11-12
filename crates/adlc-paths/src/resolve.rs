@@ -1,6 +1,6 @@
 //! Resolve paths on disk before applying repository-relative rules.
 
-use crate::normalise::{PathError, normalise};
+use crate::normalise::{PathError, fold_windows_names, normalise};
 
 /// Keep the text spelling for frozen rules and every possible written path.
 pub(crate) struct Paths {
@@ -33,11 +33,31 @@ pub(crate) fn resolve(root: &str, cwd: Option<&str>, raw: &str) -> Result<Paths,
         return physical(root, &canonical_root, cwd, raw);
     }
     let path = normalise(root, cwd, raw)?;
-    Ok(Paths {
+    windows_spellings(Paths {
         text: Some(path.clone()),
         written: vec![path],
         visited: text_visits(root, cwd, raw),
     })
+}
+
+fn windows_spellings(mut paths: Paths) -> Result<Paths, ResolveError> {
+    // Check the text too: a physical alias must not erase its frozen spelling.
+    if let Some(text) = &paths.text
+        && let Some(folded) = fold_windows_names(text)?
+    {
+        paths.written.push(folded);
+    }
+    for at in 0..paths.written.len() {
+        if let Some(folded) = fold_windows_names(&paths.written[at])? {
+            paths.written.push(folded);
+        }
+    }
+    for at in 0..paths.visited.len() {
+        if let Some(folded) = fold_windows_names(&paths.visited[at])? {
+            paths.visited.push(folded);
+        }
+    }
+    Ok(paths)
 }
 
 /// Keep prefixes seen before a later `..` removes them.
@@ -154,7 +174,7 @@ fn physical(
         .ok();
     let mut visited = text_visits(root, cwd, raw);
     visited.extend(disk_visits.iter().filter_map(|path| relative(path).ok()));
-    Ok(Paths {
+    windows_spellings(Paths {
         text,
         written,
         visited,
