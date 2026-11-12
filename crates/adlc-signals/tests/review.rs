@@ -29,3 +29,18 @@ fn executable_doc_names_dependency_lists_and_fixture_text_are_code() {
         assert_eq!(reply["signals"], serde_json::json!([]), "{path}");
     }
 }
+#[test]
+fn significant_indentation_and_trailing_whitespace_are_changes() {
+    for path in ["makefile", "GNUmakefile"] {
+        deterministic_behavior(path, "all:\n\trun", "all:\n    run");
+    }
+    for path in ["BUILD", "BUILD.bazel", "workspace", "x.bzl", "x.star", "a.coffee", "a.pyw"] {
+        deterministic_behavior(path, "x:\n    run", "x:\n  run");
+    }
+    for path in ["Makefile", "GNUmakefile", "rules.mk"] {
+        deterministic_behavior(path, "X = a", "X = a ");
+    }
+    deterministic_behavior("deploy.sh", "deploy \\\nnext", "deploy \\ \nnext");
+    deterministic_behavior("x.rs", "deploy \\\nnext", "deploy \\ \nnext");
+    deterministic_behavior("deploy.sh", "cat <<EOF\nhello\nEOF", "cat <<EOF\nhello\n EOF");
+}
