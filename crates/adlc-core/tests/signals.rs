@@ -8,7 +8,7 @@ struct Run { repo: PathBuf, stub: Stub, key: String }
 impl Run {
     fn new(label: &str) -> Self {
         let answer = json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"docs"},{"signal":"unclear-request","verdict":"none","reason":"clear"}]});
-        let stub = Stub::start(vec![Response::json(200, json!({"choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}))]);
+        let stub = Stub::start(vec![Response::json(200, json!({"model":"synthetic/judge","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}))]);
         Self {repo: support::scratch_repo(label), stub, key: ["test", "key"].join("-")}
     }
     fn call(&self, args: &[&str]) -> Value {
