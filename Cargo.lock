@@ -75,6 +75,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "adlc-review"
+version = "0.0.0"
+dependencies = [
+ "adlc-evidence",
+ "adlc-models",
+ "adlc-packs",
+ "adlc-paths",
+ "adlc-signals",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "adlc-signals"
 version = "0.0.0"
 dependencies = [
