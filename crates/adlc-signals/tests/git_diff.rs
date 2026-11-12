@@ -880,7 +880,7 @@ fn tracked_newline_paths_have_an_actionable_error() {
 #[test]
 fn batch_hash_paths_are_literal_and_staged_additions_keep_raw_bytes() {
     let top = repo("signals-batch-paths");
-    for path in [
+    let paths: &[&str] = &[
         "space name.rs",
         // Quotes and control characters are invalid in Windows filenames;
         // a backslash is a path separator rather than a literal character.
@@ -890,7 +890,8 @@ fn batch_hash_paths_are_literal_and_staged_additions_keep_raw_bytes() {
         "back\\slash.rs",
         #[cfg(unix)]
         "tab\tname.rs",
-    ] {
+    ];
+    for path in paths {
         std::fs::write(top.join(path), "a\n").unwrap();
     }
     commit(&top);
