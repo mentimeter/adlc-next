@@ -1956,6 +1956,34 @@ pub(crate) const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"
 mod carry_tests {
     use super::*;
 
+    #[test]
+    fn recursive_removal_places_keep_options_and_git_pathspecs() {
+        for command in [
+            "rm -r tests",
+            "rm -rf tests",
+            "rm -fR tests",
+            "rm --rec tests",
+            "rm tests -r",
+            "git rm -r tests",
+            "git rm 'tests/*'",
+        ] {
+            let line = read(command, Some("src")).unwrap();
+            assert_eq!(
+                line.commands[0].removed,
+                vec![target("tests", &Some("src".into()))],
+                "{command}"
+            );
+        }
+        let line = read("cd src && git rm -r ':/'", None).unwrap();
+        assert_eq!(line.commands[1].removed, vec![target(".", &None)]);
+        for command in ["rm -d tests", "rm -f tests", "rm -- -r", "git rm tests"] {
+            assert!(
+                read(command, None).unwrap().commands[0].removed.is_empty(),
+                "{command}"
+            );
+        }
+    }
+
     fn transfer(command: &str) -> TransferOperands {
         let commands = split_commands(tokenise(command).unwrap()).unwrap();
         let words = &commands[0].words;

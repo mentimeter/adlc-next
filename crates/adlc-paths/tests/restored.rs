@@ -292,3 +292,98 @@ fn other_worktree_changing_git_commands_stay_unknown() {
         ));
     }
 }
+
+fn frozen_restore_denied(ctx: &StepContext, command: &str, whole: bool) {
+    let decision = decide(ctx, "bash", &json!({"command": command}));
+    let Decision::Deny { reason, next } = decision else {
+        panic!("{command}: {decision:?}");
+    };
+    assert!(
+        reason.contains("checkout or restore"),
+        "{command}: {reason}"
+    );
+    if whole {
+        assert!(reason.contains("the whole worktree"), "{command}: {reason}");
+        assert!(!reason.contains("``"), "{command}: {reason}");
+    }
+    assert_eq!(
+        next,
+        "Check out or restore single paths outside the frozen files, such as `git checkout main -- src/a.rs`; switch branches in a step without frozen files."
+    );
+}
+
+#[test]
+fn whole_worktree_forms_alone_check_frozen_files_even_after_cd() {
+    let (_scratch, mut ctx) = context();
+    ctx.may_write = vec!["**".into()];
+    for command in [
+        "git checkout main",
+        "git checkout -b feature main",
+        "git checkout -B feature main",
+        "git checkout --orphan feature main",
+        "git checkout --detach main",
+        "git checkout -f",
+        "git checkout --force",
+        "git checkout -fb feature",
+        "git checkout main --",
+        "git checkout",
+        "git restore -p",
+        "git restore --patch",
+        "git restore ':/'",
+    ] {
+        frozen_restore_denied(&ctx, command, true);
+        frozen_restore_denied(&ctx, &format!("cd src && {command}"), true);
+    }
+}
+
+#[test]
+fn whole_worktree_forms_alone_require_broad_maywrite() {
+    let (_scratch, mut ctx) = context();
+    ctx.frozen.clear();
+    for command in ["git checkout -f", "git restore -p", "git checkout main"] {
+        frozen_restore_denied(&ctx, command, true);
+    }
+}
+
+#[test]
+fn restore_places_at_or_above_frozen_paths_are_denied() {
+    let (_scratch, mut ctx) = context();
+    ctx.may_write = vec!["**".into()];
+    ctx.frozen = vec!["tests/unit/fee_test.rs".into()];
+    for command in [
+        "git checkout main -- tests",
+        "git checkout main -- .",
+        "git restore --source main .",
+        "cd src && git restore -s main ..",
+        "git restore 'tests/u*'",
+        "git restore --staged tests",
+    ] {
+        frozen_restore_denied(&ctx, command, false);
+    }
+}
+
+#[test]
+fn branch_creation_alone_and_exact_restore_paths_stay_allowed() {
+    let (_scratch, mut ctx) = context();
+    ctx.may_write = vec!["**".into()];
+    for command in [
+        "git checkout -b feature",
+        "git checkout -B feature",
+        "git checkout --orphan feature",
+        "git checkout --detach",
+    ] {
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command": command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+    ctx.may_write = vec!["src/a.rs".into()];
+    for command in ["git restore src/a.rs", "git checkout main -- src/a.rs"] {
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command": command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
