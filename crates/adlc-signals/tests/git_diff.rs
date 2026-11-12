@@ -651,6 +651,30 @@ fn submodule_dirty_and_untracked_changes_raise_signals_without_running_filters()
 
 #[test]
 fn builtin_attributes_cannot_hide_raw_worktree_bytes() {
+    if std::env::var_os("SIGNALS_ATTRIBUTES_CHILD").is_none() {
+        // This fixture tests clone-local normalization, not autocrlf checkouts.
+        // The reader intentionally honors system/global autocrlf, so isolate
+        // both it and fixture setup without changing this process's environment.
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "builtin_attributes_cannot_hide_raw_worktree_bytes",
+                "--nocapture",
+            ])
+            .env("SIGNALS_ATTRIBUTES_CHILD", "1")
+            .env("GIT_CONFIG_SYSTEM", null)
+            .env("GIT_CONFIG_GLOBAL", null)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     for attributes in [".git/info/attributes", ".gitattributes"] {
         for (attribute, before, after) in [
             (
@@ -800,6 +824,7 @@ fn sparse_checkout_preserves_committed_changes_in_omitted_paths() {
     assert_eq!(diff.files[0].new.as_deref(), Some("b\n"));
 }
 
+#[cfg(unix)] // Windows filenames cannot contain newlines.
 #[test]
 fn tracked_newline_paths_have_an_actionable_error() {
     let top = repo("signals-newline-path");
@@ -817,8 +842,13 @@ fn batch_hash_paths_are_literal_and_staged_additions_keep_raw_bytes() {
     let top = repo("signals-batch-paths");
     for path in [
         "space name.rs",
+        // Quotes and control characters are invalid in Windows filenames;
+        // a backslash is a path separator rather than a literal character.
+        #[cfg(unix)]
         "\"quoted.rs",
+        #[cfg(unix)]
         "back\\slash.rs",
+        #[cfg(unix)]
         "tab\tname.rs",
     ] {
         std::fs::write(top.join(path), "a\n").unwrap();
@@ -1024,6 +1054,7 @@ fn plain_folders_at_gitlinks_expose_their_content() {
     }
 }
 
+#[cfg(unix)] // Windows filenames cannot contain newlines.
 #[test]
 fn already_listed_newline_paths_do_not_need_batch_hashing() {
     let top = repo("signals-listed-newline");
