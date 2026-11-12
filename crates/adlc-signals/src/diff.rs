@@ -1,5 +1,5 @@
 use crate::{Diff, FileChange, Status};
-use std::{io, path::Path, process::Command};
+use std::{collections::HashSet, io, path::Path};
 
 /// Reads two committed trees only. No index, worktree, filters or submodule programs.
 pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
@@ -120,9 +120,53 @@ fn git(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
             top.display()
         ))
     };
-    let out = Command::new("git")
+    let mut command = adlc_evidence::git_read_command(top).map_err(|e| context(&e))?;
+    command.env_remove("GIT_TRACE2_EVENT");
+    // Config inspection itself cannot run filters. Read names, not values: a
+    // filter command may contain newlines or other arbitrary bytes.
+    let filters = adlc_evidence::git_read_command(top)
+        .map_err(|e| context(&e))?
+        .env_remove("GIT_TRACE2_EVENT")
+        .args([
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            "^filter\\..*\\.(clean|smudge|process)$",
+        ])
+        .output()
+        .map_err(|e| context(&e))?;
+    if !filters.status.success() && filters.status.code() != Some(1) {
+        return Err(context(&String::from_utf8_lossy(&filters.stderr)));
+    }
+    for name in filters.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+        let name = std::str::from_utf8(name).map_err(|e| context(&e))?;
+        // Empty commands disable execution, but a required driver would still
+        // reject the unfiltered bytes unless its required flag is cleared.
+        let driver = name.rsplit_once('.').expect("filter key has a suffix").0;
+        command.args([
+            "-c",
+            &format!("{name}="),
+            "-c",
+            &format!("{driver}.required=false"),
+        ]);
+    }
+    let out = command
+        .args([
+            "-c",
+            "core.fileMode=true",
+            "-c",
+            "core.symlinks=true",
+            "-c",
+            "core.ignoreStat=false",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "diff.ignoreSubmodules=none",
+            "-c",
+            "diff.external=",
+        ])
         .args(args)
-        .current_dir(top)
         .output()
         .map_err(|e| context(&e))?;
     if !out.status.success() {
@@ -131,6 +175,44 @@ fn git(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     Ok(out.stdout)
 }
 pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
+    let sparse = git(top, &["config", "--bool", "--get", "core.sparseCheckout"])
+        .is_ok_and(|value| value == b"true\n");
+    let mut sparse_absent = HashSet::new();
+    let mut flagged = vec![];
+    let entries = git(top, &["ls-files", "-v", "-z"])?;
+    for entry in entries.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+        if entry.len() < 3 {
+            return Err(io::Error::other(
+                "Invalid index entry; repair the clone and retry.",
+            ));
+        }
+        let path = std::str::from_utf8(&entry[2..]).map_err(io::Error::other)?;
+        let absent = if entry[0] == b'S' && sparse {
+            match std::fs::symlink_metadata(top.join(path)) {
+                Ok(_) => false,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(e) => return Err(e),
+            }
+        } else {
+            false
+        };
+        if entry[0] == b'S' && sparse && absent {
+            sparse_absent.insert(path.to_string());
+        } else if entry[0].is_ascii_lowercase() || entry[0] == b'S' {
+            flagged.push(path);
+        }
+    }
+    if !flagged.is_empty() {
+        return Err(io::Error::other(format!(
+            "Cannot read paths with assume-unchanged or skip-worktree flags: {}. Run git update-index --no-assume-unchanged --no-skip-worktree -- {} and retry the diff.",
+            flagged.join(", "),
+            flagged
+                .iter()
+                .map(|p| format!("'{}'", p.replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )));
+    }
     let empty;
     let base = match base {
         Some(base) => base,
@@ -139,13 +221,14 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
             empty.trim()
         }
     };
-    let raw = git(
+    let mut raw = git(
         top,
         &[
-            "-c",
-            "core.fileMode=true",
             "diff",
             "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-relative",
             "--ignore-submodules=none",
             "--raw",
             "--no-abbrev",
@@ -155,6 +238,57 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
             "--",
         ],
     )?;
+    // The index is only a cache. Also inspect committed paths, without
+    // rebuilding the index (which would hash every file and run filters).
+    let mut fallback = HashSet::new();
+    if git(top, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+        let committed = git(
+            top,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-relative",
+                "--ignore-submodules=none",
+                "--no-renames",
+                "--raw",
+                "--no-abbrev",
+                "-z",
+                base,
+                "HEAD",
+                "--",
+            ],
+        )?;
+        let mut present = HashSet::new();
+        let mut fields = raw.split(|b| *b == 0).filter(|b| !b.is_empty());
+        while let Some(header) = fields.next() {
+            if let Some(path) = fields.next() {
+                present.insert(path.to_vec());
+            }
+            if header
+                .split(|b| *b == b' ')
+                .next_back()
+                .is_some_and(|s| s.starts_with(b"R"))
+                && let Some(path) = fields.next()
+            {
+                present.insert(path.to_vec());
+            }
+        }
+        let mut fields = committed.split(|b| *b == 0).filter(|b| !b.is_empty());
+        while let Some(header) = fields.next() {
+            let path = fields.next().ok_or_else(|| {
+                io::Error::other("Missing committed diff path; repair the clone and retry.")
+            })?;
+            if !present.contains(path) {
+                fallback.insert(String::from_utf8(path.to_vec()).map_err(io::Error::other)?);
+                raw.extend_from_slice(header);
+                raw.push(0);
+                raw.extend_from_slice(path);
+                raw.push(0);
+            }
+        }
+    }
     let mut fields = raw.split(|b| *b == 0).filter(|b| !b.is_empty());
     let mut files = vec![];
     while let Some(header) = fields.next() {
@@ -197,12 +331,26 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
             ),
         };
         let old_mode = parts[0].trim_start_matches(':');
-        let mode_changed = match status {
-            Status::Added => parts[1] == "100755",
-            Status::Deleted => matches!(old_mode, "100755" | "120000"),
-            _ => old_mode != "000000" && parts[1] != "000000" && old_mode != parts[1],
+        let new_mode = if fallback.contains(&path) && !sparse_absent.contains(&path) {
+            let disk_mode = working_mode(top, &path)?;
+            status = match (old_mode, disk_mode) {
+                ("000000", _) => Status::Added,
+                (_, "000000") => Status::Deleted,
+                _ => Status::Modified,
+            };
+            disk_mode
+        } else {
+            parts[1]
         };
-        if parts[0].trim_start_matches(':') == "160000" || parts[1] == "160000" {
+        if old_mode == "000000" && new_mode == "000000" {
+            continue;
+        }
+        let mode_changed = match status {
+            Status::Added => new_mode == "100755",
+            Status::Deleted => matches!(old_mode, "100755" | "120000"),
+            _ => old_mode != "000000" && new_mode != "000000" && old_mode != new_mode,
+        };
+        if old_mode == "160000" || new_mode == "160000" {
             let new = if status == Status::Deleted {
                 None
             } else {
@@ -214,6 +362,9 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
                         .unwrap_or_else(|| parts[3].into()),
                 )
             };
+            if fallback.contains(&path) && new.as_deref() == Some(parts[2]) && !mode_changed {
+                continue;
+            }
             files.push(FileChange {
                 path,
                 status: status.clone(),
@@ -227,17 +378,21 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
         let old_bytes = if status == Status::Added {
             None
         } else {
-            Some(git(top, &["show", &format!("{base}:{first}")])?)
+            Some(git(top, &["cat-file", "blob", parts[2]])?)
         };
         let new_bytes = if status == Status::Deleted {
             None
         } else {
-            Some(read_working(top, &path)?)
+            Some(if sparse_absent.contains(&path) {
+                git(top, &["cat-file", "blob", parts[3]])?
+            } else {
+                read_working(top, &path)?
+            })
         };
-        if status == Status::Modified
-            && parts[0].trim_start_matches(':') != parts[1]
-            && old_bytes == new_bytes
-        {
+        if fallback.contains(&path) && old_bytes == new_bytes && !mode_changed {
+            continue;
+        }
+        if status == Status::Modified && old_mode != new_mode && old_bytes == new_bytes {
             status = Status::ModeOnly;
         }
         let binary = old_bytes
@@ -285,6 +440,17 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
         });
     }
     Ok(Diff { files })
+}
+fn working_mode(top: &Path, path: &str) -> io::Result<&'static str> {
+    let path = top.join(path);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok("000000"),
+        Err(e) => Err(e),
+        Ok(meta) if meta.file_type().is_symlink() => Ok("120000"),
+        Ok(meta) if meta.is_dir() => Ok("160000"),
+        Ok(_) if executable(&path)? => Ok("100755"),
+        Ok(_) => Ok("100644"),
+    }
 }
 fn read_working(top: &Path, path: &str) -> io::Result<Vec<u8>> {
     read_path(top, path).map_err(|error| {
