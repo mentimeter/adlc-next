@@ -189,6 +189,13 @@ fn append_actor(
         signer,
         actor,
     )?;
+    if actor == "person" && matches!(signer, Signer::Git) && !sign::signature_shaped(repo, &commit)?
+    {
+        return Err(Error::new(
+            "The person approval does not carry one OpenPGP or SSH signature header.",
+            "Use an OpenPGP or SSH signing key (gpg.format openpgp or ssh), then run approve again.",
+        ));
+    }
     git::update(repo, &reference, &commit, parent)?;
     // Local-only repositories retain their refs. Publication retry policy belongs
     // to the run lifecycle; never roll back a statement after a failed push.
