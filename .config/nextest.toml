@@ -1,0 +1,16 @@
+# Test runner settings for CI. Run with `cargo nextest run --profile ci`.
+# nextest runs each test in its own process, so one test cannot slow or break
+# another through shared process state, and a hung test is killed by name.
+
+[profile.ci]
+# A flaky test must be fixed, not retried into a pass.
+retries = 0
+# Report every failure in one run.
+fail-fast = false
+# Mark a test slow after a minute and kill it after ten. A hang then fails with
+# the test's name instead of reaching the job's time limit. The slowest tests
+# take about four minutes on Windows runners.
+slow-timeout = { period = "60s", terminate-after = 10 }
+failure-output = "immediate-final"
+# List the slow tests again at the end, so the log shows where the time goes.
+final-status-level = "slow"

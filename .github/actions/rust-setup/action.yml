@@ -1,0 +1,67 @@
+name: Rust setup
+description: >-
+  Install the pinned toolchain, restore the cargo cache, and install cargo-nextest
+  and the TypeScript fixture tools that the tests need.
+
+runs:
+  using: composite
+  steps:
+    # rustup is on every hosted runner. It installs the toolchain and the
+    # components that rust-toolchain.toml names, so no third-party action is needed.
+    - name: Install the pinned toolchain
+      shell: bash
+      run: |
+        rustup toolchain install
+        rustc --version
+        cargo --version
+        cargo clippy --version
+        cargo fmt --version
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        # Every job on one system builds the same targets, so they share one cache.
+        shared-key: rust
+        # Only main writes the cache, so pull requests cannot fill it with entries
+        # that main would not use.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+
+    # The release archive is checked against its sha256, as for gitleaks below.
+    - name: Install cargo-nextest
+      shell: bash
+      env:
+        NEXTEST_VERSION: 0.9.151
+      run: |
+        case "$RUNNER_OS" in
+          Linux)
+            target=x86_64-unknown-linux-gnu
+            sha256=1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4 ;;
+          macOS)
+            target=universal-apple-darwin
+            sha256=d1d7d025d4bfc9fb154cd76aea3949bd78534829a0589abefa6e5dd4edb135dd ;;
+          Windows)
+            target=x86_64-pc-windows-msvc
+            sha256=e51bdb4b5883df48f335381b287378edb244318fac65ae0adaf6b9e69298246b ;;
+          *)
+            echo "No cargo-nextest build is pinned for $RUNNER_OS. Add one to this step." >&2
+            exit 1 ;;
+        esac
+        archive="cargo-nextest-${NEXTEST_VERSION}-${target}.tar.gz"
+        mkdir -p "$RUNNER_TEMP/nextest"
+        # Relative paths: GNU tar on Windows reads "D:\..." as a remote host.
+        cd "$RUNNER_TEMP/nextest"
+        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+          --output "$archive" \
+          "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/${archive}"
+        echo "${sha256}  ${archive}" | sha256sum --check --strict
+        tar -xzf "$archive"
+        rm "$archive"
+        echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
+
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: '24'
+
+    - name: Install TypeScript fixture tools
+      shell: bash
+      working-directory: conformance/packs/typescript/test-repo
+      run: npm ci --ignore-scripts --no-audit --no-fund
