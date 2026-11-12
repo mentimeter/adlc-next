@@ -405,9 +405,9 @@ The gate accepts statements written by any tool version that the release channel
 A folder (**decided**; the rule format comes from spike 2):
 
 - `pack.json`: the manifest below.
-- `grammar.wasm`: the tree-sitter grammar.
+- One or more `*.wasm` files: the tree-sitter grammars, named in the manifest.
 - `rules.json`: the mutation rules.
-- `LICENSE`: the grammar's licence.
+- `LICENSE`: the grammars' licences.
 - `test-repo/`: the test repository that the pack must pass.
 
 The manifest:
@@ -421,13 +421,21 @@ The manifest:
   "test": { "command": null, "results": "junit" },
   "staticChecks": [{ "id": "security-lint", "command": "…" }],
   "syntaxCheck": "…",
-  "grammar": "grammar.wasm",
+  "grammars": [
+    { "files": ["**/*.tsx"], "wasm": "tsx.wasm" },
+    { "files": ["**/*.ts"], "wasm": "typescript.wasm" }
+  ],
   "rules": "rules.json"
 }
 ```
 
 - `test.command` is `null` in the shipped pack; the repository sets it. Results are read as JUnit XML or TAP.
-- `grammar` is a WebAssembly file, sandboxed and the same on every platform (**decided**, spike 2).
+- Each grammar is a WebAssembly file, sandboxed and the same on every platform (**decided**, spike 2).
+- `grammars` maps file patterns to grammars, because one language can need more than one, such as TypeScript and
+  TSX (**decided**). A file uses the first entry whose pattern matches it. A file that matches `files` but no grammar
+  entry is not mutated, and the mutation statement names it. A pack with one grammar has one entry.
+- Every rule applies to every grammar of the pack. A rule may list `grammars` (the file names) to limit it. A rule whose
+  query does not compile on a grammar it applies to is a pack error, found when the pack is loaded.
 - A mutation **rule** is data: a name, a tree-sitter query that captures `@target`, and either `replacement` (fixed text)
   or `substitute` (`pattern`, `replacement`, `all`), where the replacement may add or subtract a fixed number from a
   captured number. A rule cannot run code.
