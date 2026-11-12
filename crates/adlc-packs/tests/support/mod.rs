@@ -58,10 +58,28 @@ pub fn fixture(top: &Path) {
     for path in ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/passing.rs"] {
         let target = top.join(path);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::copy(source.join(path), target).unwrap();
+        copy_fixture_text(&source.join(path), &target);
     }
     std::fs::write(top.join(".gitignore"), "/target\n").unwrap();
     commit(top);
+}
+
+/// Scratch Rust edits and rustfmt checks use LF, regardless of checkout autocrlf.
+pub fn copy_fixture_text(source: &Path, target: &Path) {
+    let text = std::fs::read_to_string(source)
+        .unwrap()
+        .replace("\r\n", "\n");
+    std::fs::write(target, text).unwrap();
+}
+
+/// Git is required on every host. Comparing a file with itself checks its
+/// existence without needing a POSIX `test` executable on Windows (exit 1 if absent).
+pub fn file_check(path: &str) -> String {
+    if cfg!(windows) {
+        format!("git diff --no-index --quiet -- {path} {path}")
+    } else {
+        format!("test -f {path}")
+    }
 }
 
 /// Re-run one scenario with a child-only environment. Every command it starts,

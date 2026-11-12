@@ -191,7 +191,12 @@ mod tests {
             .unwrap()
             .save(&run_dir)
             .unwrap();
-        let absolute = top.display();
+        #[cfg(unix)]
+        let absolute = top.display().to_string();
+        // Bash treats backslashes as escapes. Use the same canonical spelling
+        // as the rule root, not the temporary directory's possible 8.3 alias.
+        #[cfg(windows)]
+        let absolute = format!("\"{}\"", repo.top.to_string_lossy().replace('\\', "/"));
         for command in [
             format!("rm -rf {absolute}"),
             format!("rm -rf {absolute}/"),
@@ -216,5 +221,40 @@ mod tests {
             let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
             assert_eq!(reply["decision"], "allow", "{command}: {reply}");
         }
+    }
+
+    #[test]
+    fn canonical_windows_shell_spelling_matches_the_frozen_root() {
+        use adlc_paths::decide::{StepContext, decide};
+        let root = r"C:\Users\Fixture User\repo";
+        let ctx = StepContext {
+            harness: "opencode".into(),
+            root: root.into(),
+            step: "build".into(),
+            may_write: vec!["**".into()],
+            frozen: vec!["".into()],
+            harness_owned: vec![],
+        };
+        let absolute = format!("\"{}\"", root.replace('\\', "/"));
+        for command in [
+            format!("rm -rf {absolute}"),
+            format!("rm -rf {absolute}/"),
+            format!("rm -rf {absolute}/."),
+            format!("cd / && rm -rf {absolute}"),
+        ] {
+            let reply = decide(&ctx, "bash", &json!({"command":command})).to_json();
+            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+            assert!(
+                reply["reason"].as_str().unwrap().contains("frozen"),
+                "{reply}"
+            );
+        }
+        let reply = decide(
+            &ctx,
+            "bash",
+            &json!({"command":r#"echo x > "C:/Users/Fixture User/repo/new.rs""#}),
+        )
+        .to_json();
+        assert_eq!(reply["decision"], "allow", "{reply}");
     }
 }

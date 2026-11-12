@@ -19,7 +19,11 @@ impl Scenario {
         for file in ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/passing.rs"] {
             let target = top.join(file);
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-            std::fs::copy(source.join(file), target).unwrap();
+            // Checkout may use CRLF. Keep scratch edits and rustfmt on LF.
+            let text = std::fs::read_to_string(source.join(file))
+                .unwrap()
+                .replace("\r\n", "\n");
+            std::fs::write(target, text).unwrap();
         }
         std::fs::write(top.join(".gitignore"), "/target\n").unwrap();
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
@@ -85,7 +89,7 @@ impl Scenario {
         let dir = scenario.top.join(format!(".adlc/changes/{}", scenario.run));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-        scenario.spec("cargo test --offline", "test -f NOTES.md");
+        scenario.spec("cargo test --offline", &support::file_check("NOTES.md"));
         scenario
     }
     fn ask(&mut self, op: &str, extra: Value) -> Value {
@@ -147,7 +151,7 @@ fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen
     }
     let failing = "use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_free() {\n    assert_eq!(shipping_fee(0, false), 0);\n}\n";
     std::fs::write(s.top.join("tests/free.rs"), failing).unwrap();
-    s.spec("cargo test --offline", "test -f Cargo.toml");
+    s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
     let reply = s.done();
     assert_eq!(reply["step"], "build", "{reply}");
     assert!(
@@ -202,7 +206,11 @@ fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen
     std::fs::write(s.top.join("tests/free.rs"), failing).unwrap();
     let config = s.top.join(".adlc/config.json");
     let original = std::fs::read(&config).unwrap();
-    std::fs::write(&config, r#"{"test":{"command":"test -f Cargo.toml"}}"#).unwrap();
+    std::fs::write(
+        &config,
+        json!({"test":{"command":support::file_check("Cargo.toml")}}).to_string(),
+    )
+    .unwrap();
     let reply = s.done();
     assert_refusal(&reply, "not-ready");
     assert!(
@@ -256,7 +264,10 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
     assert_eq!(frozen.files[0].path, ".adlc/config.json");
     s.ask("next", json!({}));
     assert!(!s.state().join("output/build").exists());
-    s.spec("test -f FIRST.md", "test -f NOTES.md");
+    s.spec(
+        &support::file_check("FIRST.md"),
+        &support::file_check("NOTES.md"),
+    );
     let reply = s.done();
     assert_refusal(&reply, "not-ready");
     let message = reply["refusal"]["message"].as_str().unwrap();
@@ -264,7 +275,7 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
         message.contains("Check 1") && message.contains("Check 2"),
         "all checks must run after a failure: {message}"
     );
-    s.spec("cargo test --offline", "test -f NOTES.md");
+    s.spec("cargo test --offline", &support::file_check("NOTES.md"));
     let reply = s.done();
     assert_refusal(&reply, "not-ready");
     let message = reply["refusal"]["message"].as_str().unwrap();
@@ -288,7 +299,13 @@ fn build_attempts_other_checks_when_a_program_is_missing() {
         "Synthetic check-only change",
     );
     assert_eq!(s.done()["step"], "build");
-    s.spec("adlc-fixture-no-such-program", "touch checked");
+    // Both commands create `checked`; only the Unix case needs `touch`.
+    let marker = if cfg!(windows) {
+        "git config --file checked fixture.checked true"
+    } else {
+        "touch checked"
+    };
+    s.spec("adlc-fixture-no-such-program", marker);
     let reply = s.done();
     assert_refusal(&reply, "not-ready");
     assert!(
@@ -313,7 +330,7 @@ fn deleting_the_freeze_and_weakening_the_test_cannot_finish_build() {
     )
     .unwrap();
     assert_eq!(s.done()["step"], "build");
-    s.spec("cargo test --offline", "test -f Cargo.toml");
+    s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
     std::fs::remove_file(s.state().join("frozen.json")).unwrap();
     std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
     let reply = s.done();

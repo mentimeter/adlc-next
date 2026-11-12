@@ -31,3 +31,12 @@ pub fn scratch_repo(label: &str) -> PathBuf {
     assert!(status.success(), "git init failed in {}", dir.display());
     dir
 }
+
+/// The same file-existence check without requiring POSIX tools on Windows.
+pub fn file_check(path: &str) -> String {
+    if cfg!(windows) {
+        format!("git diff --no-index --quiet -- {path} {path}")
+    } else {
+        format!("test -f {path}")
+    }
+}

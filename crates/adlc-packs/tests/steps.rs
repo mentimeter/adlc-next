@@ -37,7 +37,10 @@ impl Scenario {
         ticket["tests"] = json!({"required":required,"skipReason":"Synthetic scenario"});
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
         let scenario = Self { top, state };
-        scenario.spec("test -f Cargo.toml", "test -f Cargo.lock");
+        scenario.spec(
+            &support::file_check("Cargo.toml"),
+            &support::file_check("Cargo.lock"),
+        );
         scenario
     }
     fn ctx(&self) -> Ctx<'_> {
@@ -111,7 +114,7 @@ fn skip_records_the_config_freeze_and_build_refuses_command_changes() {
     );
     std::fs::write(
         s.top.join(".adlc/config.json"),
-        r#"{"test":{"command":"test -f Cargo.toml"}}"#,
+        json!({"test":{"command":support::file_check("Cargo.toml")}}).to_string(),
     )
     .unwrap();
     refusal(steps::build(&s.ctx()), "Frozen test or config");
@@ -275,6 +278,8 @@ fn build_rechecks_frozen_files_and_freeze_bytes_after_commands() {
     }
 }
 
+// These commands exercise POSIX sleep and its timeout, not a Cargo fixture.
+#[cfg(unix)]
 #[test]
 fn a_step_budget_covers_all_commands_and_names_checks_not_run() {
     if !support::isolate_cargo("a_step_budget_covers_all_commands_and_names_checks_not_run") {
@@ -299,6 +304,7 @@ fn a_step_budget_covers_all_commands_and_names_checks_not_run() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn test_first_refuses_a_step_level_timeout() {
     if !support::isolate_cargo("test_first_refuses_a_step_level_timeout") {
@@ -541,7 +547,7 @@ fn build_names_a_generated_lock_file_and_accepts_it_on_retry() {
     support::git(&s.top, &["rm", "Cargo.lock"]);
     support::commit(&s.top);
     changes::record_base(&s.top, &s.state).unwrap();
-    s.spec("cargo test --offline", "test -f Cargo.lock");
+    s.spec("cargo test --offline", &support::file_check("Cargo.lock"));
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
         panic!("a generated lock file must be reported");
