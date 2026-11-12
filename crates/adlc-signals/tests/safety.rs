@@ -98,6 +98,7 @@ fn rule_signal_is_never_asked_or_dropped() {
                 old: None,
                 new: Some("fn x() {}".into()),
                 binary: false,
+                mode_changed: false,
             },
             FileChange {
                 path: "copy.rs".into(),
@@ -105,6 +106,7 @@ fn rule_signal_is_never_asked_or_dropped() {
                 old: Some("label(\"old\");".into()),
                 new: Some("label(\"new\");".into()),
                 binary: false,
+                mode_changed: false,
             },
         ],
     };

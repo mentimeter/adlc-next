@@ -84,6 +84,11 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
                 },
             ),
         };
+        let mode_changed = if status == Status::Added {
+            parts[1] == "100755"
+        } else {
+            parts[0].trim_start_matches(':') != parts[1]
+        };
         if parts[0].trim_start_matches(':') == "160000" || parts[1] == "160000" {
             let new = if status == Status::Deleted {
                 None
@@ -102,6 +107,7 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
                 old: (status != Status::Added).then(|| parts[2].into()),
                 new,
                 binary: true,
+                mode_changed,
             });
             continue;
         }
@@ -131,6 +137,7 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
             old: old_bytes.and_then(|b| String::from_utf8(b).ok()),
             new: new_bytes.and_then(|b| String::from_utf8(b).ok()),
             binary,
+            mode_changed,
         });
     }
     let untracked = git(top, &["ls-files", "--others", "--exclude-standard", "-z"])?;
@@ -148,10 +155,12 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
                 old: None,
                 new,
                 binary: true,
+                mode_changed: false,
             });
             continue;
         }
         let data = read_working(top, &path)?;
+        let mode_changed = executable(&top.join(&path))?;
         let binary = data.contains(&0) || std::str::from_utf8(&data).is_err();
         files.push(FileChange {
             path,
@@ -159,6 +168,7 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
             old: None,
             new: String::from_utf8(data).ok(),
             binary,
+            mode_changed,
         });
     }
     Ok(Diff { files })
@@ -173,6 +183,15 @@ fn read_working(top: &Path, path: &str) -> io::Result<Vec<u8>> {
         );
         io::Error::other(message)
     })
+}
+#[cfg(unix)]
+fn executable(path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(std::fs::symlink_metadata(path)?.permissions().mode() & 0o111 != 0)
+}
+#[cfg(not(unix))]
+fn executable(_: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 fn read_path(top: &Path, path: &str) -> io::Result<Vec<u8>> {
     let path = top.join(path);

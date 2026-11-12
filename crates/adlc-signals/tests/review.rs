@@ -9,6 +9,7 @@ fn deterministic_behavior(path: &str, old: &str, new: &str) {
                 old: Some(old.into()),
                 new: Some(new.into()),
                 binary: false,
+                mode_changed: false,
             }],
         },
         &RepoRules::default(),

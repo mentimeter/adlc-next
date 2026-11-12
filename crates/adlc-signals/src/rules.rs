@@ -329,7 +329,7 @@ fn carriage_returns(text: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 fn behavior(file: &FileChange) -> Behavior {
-    if file.binary || file.status == Status::ModeOnly {
+    if file.binary || file.mode_changed || file.status == Status::ModeOnly {
         return Behavior::Add;
     }
     if shebang(&file.old) || shebang(&file.new) {

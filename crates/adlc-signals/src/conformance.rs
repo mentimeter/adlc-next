@@ -39,6 +39,7 @@ pub fn rules_reply(v: &Value) -> Value {
                 old: f["old"].as_str().map(String::from),
                 new: f["new"].as_str().map(String::from),
                 binary: f["binary"] == true,
+                mode_changed: f["mode"] == true,
             })
             .collect(),
     };
