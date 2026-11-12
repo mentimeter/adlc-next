@@ -46,6 +46,40 @@ fn push_word<'a>(pieces: &mut Vec<Piece<'a>>, word: &'a str) {
     });
 }
 
+/// The full shell reader rejects substitutions. Still recognize an unreadable
+/// printf variable name before that parse error can fall through to broad rules.
+pub(crate) fn dynamic_printf_variable(command: &str) -> bool {
+    let pieces = pieces(command);
+    for (at, piece) in pieces.iter().enumerate() {
+        if !matches!(piece, Piece::Word(word) if word.rsplit('/').next() == Some("printf")) {
+            continue;
+        }
+        let mut args = pieces[at + 1..].iter();
+        while let Some(piece) = args.next() {
+            match piece {
+                Piece::Boundary => break,
+                Piece::Quote => {}
+                Piece::Word(word) => {
+                    let name = if *word == "-v" {
+                        match args.find(|piece| !matches!(piece, Piece::Quote)) {
+                            Some(Piece::Word(name)) => *name,
+                            _ => return true,
+                        }
+                    } else if let Some(name) = word.strip_prefix("-v") {
+                        name
+                    } else {
+                        continue;
+                    };
+                    if name.contains(['$', '*', '?', '[', '{', '~']) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Scan text, including quoted code, without running a shell.
 pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
     if let Some(workdir) = workdir.filter(|dir| !dir.is_empty())

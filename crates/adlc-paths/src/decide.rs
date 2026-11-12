@@ -205,7 +205,7 @@ fn restored_link_denial(path: &str, place: &str) -> Decision {
 fn uncertain_directory(why: &str) -> Decision {
     deny(
         format!("Cannot establish the cd folder: {why}."),
-        "Write the cd folder with an explicit ./ or ../ prefix, or run the commands separately so the core can check the folder.".into(),
+        "Write the cd target as ./folder, using the actual folder name, or run the commands separately so the core can check the folder.".into(),
     )
 }
 
