@@ -15,6 +15,7 @@ fn engine(repo: &Repo) -> Engine {
             may_write: &[],
             why: "Exercise a no-signal run.",
             check: |_| Outcome::Pass,
+            dispatch: None,
         }])
         .unwrap(),
     )
@@ -190,6 +191,7 @@ fn certificate_binds_patch_id_to_origin_default_branch() {
             may_write: &[],
             why: "Check the certificate.",
             check: |_| Outcome::Pass,
+            dispatch: None,
         }])
         .unwrap(),
     );
