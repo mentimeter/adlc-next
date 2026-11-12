@@ -91,6 +91,9 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
                 }
                 Piece::Word(word) => *word,
             };
+            if word == "CDPATH" || word.starts_with("CDPATH=") || word.starts_with("CDPATH+=") {
+                return Some("sets CDPATH, which can move cd".into());
+            }
             let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
             let call = name.rsplit(['.', ':']).next().unwrap_or(name);
             if matches!(name, "ln" | "mklink")

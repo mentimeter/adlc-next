@@ -652,7 +652,7 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
             }
             '=' => {
                 let w = word.get_or_insert_with(Word::new);
-                if w.plain && assignment_name(&w.text) {
+                if w.plain && assignment_name(w.text.strip_suffix('+').unwrap_or(&w.text)) {
                     w.assignment = true;
                 }
                 w.text.push('=');
@@ -729,6 +729,7 @@ pub(crate) fn read_checked(
     if commands.iter().any(sets_backup_environment) {
         return Err("backup naming depends on an environment assignment; use explicit simple backup options in a separate command".into());
     }
+    let cdpath = commands.iter().any(sets_cd_search_path);
     // An unknown program must not hide a malformed link elsewhere in the line.
     for cmd in &commands {
         let words = skip_assignments(&cmd.words);
@@ -747,6 +748,7 @@ pub(crate) fn read_checked(
             union(&mut now, &fallback);
             fallback.clear();
         }
+        let before = now.clone();
 
         let mut found = CommandWrites::default();
         let mut raws = Vec::new();
@@ -779,7 +781,8 @@ pub(crate) fn read_checked(
                 if beside_pipe {
                     return Err("cd next to a pipe or `&`".into());
                 }
-                let next = change_directory(&now, &words[1..])?;
+                let next =
+                    change_directory(&now, &words[1..], cdpath, root, !line.commands.is_empty())?;
                 if cmd.after == Some(Sep::And) {
                     union(&mut fallback, &now);
                     now = next;
@@ -830,7 +833,9 @@ pub(crate) fn read_checked(
             }
         }
 
-        for cwd in &now {
+        // Only cd changes `now` above. Its writes are redirects, opened by
+        // the shell before the directory change. Other commands keep their cwd.
+        for cwd in &before {
             found
                 .redirects
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
@@ -1210,6 +1215,16 @@ fn source_is_folder(
             "cannot inspect source `{source}`: {error}; use a readable source"
         ))),
     }
+}
+
+fn sets_cd_search_path(command: &Command) -> bool {
+    command.words.iter().any(|word| {
+        word.assignment
+            && word
+                .text
+                .split_once('=')
+                .is_some_and(|(name, _)| matches!(name, "CDPATH" | "CDPATH+"))
+    })
 }
 
 fn sets_backup_environment(command: &Command) -> bool {
@@ -2448,7 +2463,13 @@ fn program_name(word: &Word) -> Result<&str, String> {
 }
 
 /// The directories after `cd arg`, from each of the directories before it.
-fn change_directory(now: &Directories, args: &[Word]) -> Result<Directories, String> {
+fn change_directory(
+    now: &Directories,
+    args: &[Word],
+    cdpath: bool,
+    root: Option<&str>,
+    earlier_command: bool,
+) -> Result<Directories, String> {
     let [arg] = args else {
         return Err("cd without exactly one folder".into());
     };
@@ -2456,8 +2477,31 @@ fn change_directory(now: &Directories, args: &[Word]) -> Result<Directories, Str
     if folder.is_empty() || folder.starts_with('-') {
         return Err("cd with an option or no folder".into());
     }
+    let searches_cdpath = !folder.starts_with('/')
+        && !has_drive(folder)
+        && !matches!(folder, "." | "..")
+        && !folder.starts_with("./")
+        && !folder.starts_with("../");
+    if searches_cdpath && cdpath {
+        return Err(format!(
+            "cd to `{folder}` while the line sets CDPATH; write it as ./{folder}"
+        ));
+    }
+    let disk_root = root.map(std::path::Path::new).filter(|root| root.is_dir());
     let mut next = Vec::new();
     for dir in now {
+        if searches_cdpath
+            && !earlier_command
+            && let Some(root) = disk_root
+            && !root
+                .join(dir.as_deref().unwrap_or(""))
+                .join(folder)
+                .is_dir()
+        {
+            return Err(format!(
+                "cd to `{folder}` may use inherited CDPATH because the folder does not exist here; write it as ./{folder} or create the folder first"
+            ));
+        }
         let moved = match dir {
             Some(dir) if !folder.starts_with('/') && !has_drive(folder) => {
                 format!("{dir}/{folder}")

@@ -360,6 +360,13 @@ processes from earlier steps. This change does not handle those tools or forms.
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
   unknown non-shell tools keep their existing rules (**decided**, issue #54).
+- A redirect on `cd` is checked from the folder the shell was in before the change, because the shell opens the
+  redirect first (**decided**, issue #52).
+- `CDPATH` can move a relative `cd`. A line that assigns `CDPATH` makes a `cd` to a relative folder unknown, unless
+  the folder is `.`, `..`, or starts with `./` or `../`. In broad steps, any `CDPATH` word is denied. When the root is
+  on disk, a `cd` to a relative folder that does not exist there is unknown, unless an earlier command in the line
+  could create it. A `CDPATH` from the harness's environment that matches a folder name that also exists in the
+  worktree is a known gap (**decided**, issue #53).
 - Copy and move commands that keep links, including `cp -l` and `cp --link`, can put an existing link at a new place.
   Hard-link copies always get these carried-link checks, regardless of `-L`, `-H` or `--dereference`; this covers tools
   that keep the symlink and conservatively checks tools that hard-link its target instead.
