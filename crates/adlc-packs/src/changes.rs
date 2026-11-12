@@ -20,7 +20,7 @@ fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
         .map_err(|e| error(format!("Cannot run git: {e}.")))
 }
 
-fn built_error(message: String) -> PackError {
+fn state_error(message: String) -> PackError {
     PackError::new(
         message,
         "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.",
@@ -86,15 +86,15 @@ pub fn differ(before: &Value, after: &Value) -> Vec<String> {
 
 pub(crate) fn load_built(run_dir: &Path) -> Result<Value, PackError> {
     let bytes = std::fs::read(run_dir.join("built.json"))
-        .map_err(|e| built_error(format!("Cannot read required built.json: {e}.")))?;
-    serde_json::from_slice(&bytes).map_err(|e| built_error(format!("Invalid built.json: {e}.")))
+        .map_err(|e| state_error(format!("Cannot read required built.json: {e}.")))?;
+    serde_json::from_slice(&bytes).map_err(|e| state_error(format!("Invalid built.json: {e}.")))
 }
 
 pub(crate) fn save_built(run_dir: &Path, snapshot: &Value) -> Result<(), PackError> {
     let temp = run_dir.join("built.json.tmp");
     std::fs::write(&temp, format!("{snapshot}\n"))
         .and_then(|()| std::fs::rename(temp, run_dir.join("built.json")))
-        .map_err(|e| built_error(format!("Cannot save built.json: {e}.")))
+        .map_err(|e| state_error(format!("Cannot save built.json: {e}.")))
 }
 fn error(message: String) -> PackError {
     PackError::new(
@@ -121,14 +121,14 @@ pub fn record_base(top: &Path, run_dir: &Path) -> Result<(), PackError> {
         success(head)?
     };
     std::fs::write(run_dir.join("base"), bytes)
-        .map_err(|e| error(format!("Cannot record the run base: {e}.")))
+        .map_err(|e| state_error(format!("Cannot record the run base: {e}.")))
 }
 pub fn base(run_dir: &Path) -> Result<String, PackError> {
     let text = std::fs::read_to_string(run_dir.join("base"))
-        .map_err(|e| error(format!("Cannot read the run base: {e}.")))?;
+        .map_err(|e| state_error(format!("Cannot read the run base: {e}.")))?;
     let id = text.trim();
     if ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(error("The run base is not a git object id.".into()));
+        return Err(state_error("The run base is not a git object id.".into()));
     }
     Ok(id.into())
 }

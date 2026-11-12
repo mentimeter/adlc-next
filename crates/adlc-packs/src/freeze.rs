@@ -20,8 +20,12 @@ fn error(message: impl Into<String>) -> PackError {
     )
 }
 fn hash(top: &Path, path: &str) -> Result<String, PackError> {
-    let bytes = std::fs::read(top.join(path))
-        .map_err(|e| error(format!("Cannot read frozen file `{path}`: {e}.")))?;
+    let bytes = std::fs::read(top.join(path)).map_err(|e| {
+        PackError::new(
+            format!("Cannot read frozen file `{path}`: {e}."),
+            format!("Make `{path}` readable, then call done again."),
+        )
+    })?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 pub fn freeze(top: &Path, paths: &[String]) -> Result<Frozen, PackError> {
