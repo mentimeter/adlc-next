@@ -1,0 +1,69 @@
+import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const targets = {
+  'darwin-arm64': 'aarch64-apple-darwin',
+  'darwin-x64': 'x86_64-apple-darwin',
+  'linux-arm64': 'aarch64-unknown-linux-musl',
+  'linux-x64': 'x86_64-unknown-linux-musl',
+};
+
+function main(args) {
+  if (args[0] === 'check-tag') {
+    const [, tag, version] = args;
+    if (args.length !== 3 || tag !== `v${version}`) {
+      throw new Error(`Tag must be v${version}. Use the exact workspace version, including the v prefix.`);
+    }
+    return;
+  }
+  const [version, source, destination, ...selected] = args;
+  if (!version || !source || !destination || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error('Use: node release/npm/pack.mjs <version> <binaries-folder> <tarballs-folder> [platform ...].');
+  }
+  const platforms = selected.length ? selected : Object.keys(targets);
+  for (const platform of platforms) {
+    if (!Object.hasOwn(targets, platform)) throw new Error(`Unknown platform ${platform}. Use ${Object.keys(targets).join(', ')}.`);
+  }
+  const output = resolve(destination);
+  mkdirSync(output, { recursive: true });
+  const staging = mkdtempSync(join(tmpdir(), 'adlc-npm-'));
+  try {
+    const pack = (folder) => {
+      copyFileSync(join(here, '../../LICENSE'), join(folder, 'LICENSE'));
+      execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', output], { cwd: folder, stdio: 'inherit' });
+    };
+    const template = readFileSync(join(here, 'platform/package.json.tmpl'), 'utf8');
+    for (const platform of platforms) {
+      const [os, cpu] = platform.split('-');
+      const folder = join(staging, platform);
+      mkdirSync(join(folder, 'bin'), { recursive: true });
+      const manifest = template.replace(/\{\{(platform|version|os|cpu)\}\}/g, (_, field) => ({ platform, version, os, cpu })[field]);
+      writeFileSync(join(folder, 'package.json'), manifest);
+      const binary = join(folder, 'bin/adlc-next');
+      copyFileSync(join(resolve(source), `adlc-next-${version}-${targets[platform]}`), binary);
+      chmodSync(binary, 0o755);
+      pack(folder);
+    }
+    const folder = join(staging, 'main');
+    cpSync(join(here, 'adlc-next'), folder, { recursive: true });
+    const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+    manifest.version = version;
+    manifest.optionalDependencies = Object.fromEntries(Object.keys(targets).map((p) => [`@mentimeter/adlc-next-${p}`, version]));
+    writeFileSync(join(folder, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    chmodSync(join(folder, 'bin/adlc-next.js'), 0o755);
+    pack(folder);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+try {
+  main(process.argv.slice(2));
+} catch (error) {
+  console.error(`adlc-next pack: ${error.message}. Check the arguments and input binaries, then retry.`);
+  process.exitCode = 1;
+}

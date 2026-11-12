@@ -1,0 +1,21 @@
+{
+  "name": "@mentimeter/adlc-next",
+  "version": "0.0.0",
+  "description": "Take a code change from request to reviewed pull request.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mentimeter/adlc-next"
+  },
+  "bin": {
+    "adlc-next": "bin/adlc-next.js"
+  },
+  "files": ["bin", "README.md", "LICENSE"],
+  "engines": { "node": ">=24" },
+  "optionalDependencies": {
+    "@mentimeter/adlc-next-darwin-arm64": "0.0.0",
+    "@mentimeter/adlc-next-darwin-x64": "0.0.0",
+    "@mentimeter/adlc-next-linux-arm64": "0.0.0",
+    "@mentimeter/adlc-next-linux-x64": "0.0.0"
+  }
+}
