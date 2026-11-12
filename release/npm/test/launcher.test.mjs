@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import vm from 'node:vm';
 
@@ -16,16 +16,18 @@ for (const platform of ['darwin', 'linux']) {
     test(`maps ${platform}-${arch} to its platform package`, () => {
       let resolved;
       let spawned;
+      const child = new EventEmitter();
       const require = Object.assign((name) => {
         assert.equal(name, 'node:child_process');
-        return { spawnSync: (...args) => { spawned = args; return { status: 0, signal: null }; } };
+        return { spawn: (...args) => { spawned = args; return child; } };
       }, { resolve: (name) => { resolved = name; return '/fake/adlc-next'; } });
-      const process = { platform, arch, argv: ['node', launcher, '--version'], exit: (code) => { assert.equal(code, 0); }, kill: () => assert.fail('unexpected signal') };
+      const process = Object.assign(new EventEmitter(), { platform, arch, argv: ['node', launcher, '--version'], exit: (code) => { assert.equal(code, 0); }, kill: () => assert.fail('unexpected signal') });
       vm.runInNewContext(readFileSync(launcher, 'utf8'), { require, process, console });
       assert.equal(resolved, `@mentimeter/adlc-next-${platform}-${arch}/bin/adlc-next`);
       assert.equal(spawned[0], '/fake/adlc-next');
       assert.deepEqual(Array.from(spawned[1]), ['--version']);
       assert.equal(spawned[2].stdio, 'inherit');
+      child.emit('exit', 0, null);
     });
   }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-const { spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const supported = {
   'darwin-arm64': '@mentimeter/adlc-next-darwin-arm64',
   'darwin-x64': '@mentimeter/adlc-next-darwin-x64',
@@ -19,16 +19,27 @@ let binary;
 try {
   binary = require.resolve(`${name}/bin/adlc-next`);
 } catch {
-  console.error(`adlc-next: missing platform package ${name}. Reinstall @mentimeter/adlc-next with optional dependencies enabled (npm install --include=optional @mentimeter/adlc-next).`);
+  console.error(`adlc-next: missing platform package ${name}. Reinstall with optional dependencies: npm install --include=optional @mentimeter/adlc-next, or add -g for a global install.`);
   process.exit(1);
 }
-const result = spawnSync(binary, process.argv.slice(2), { stdio: 'inherit' });
-if (result.error) {
-  console.error(`adlc-next: cannot start ${binary}: ${result.error.message}. Reinstall @mentimeter/adlc-next and check that the binary is executable.`);
+const child = spawn(binary, process.argv.slice(2), { stdio: 'inherit' });
+const handlers = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map((signal) => [signal, () => child.kill(signal)]));
+for (const [signal, handler] of handlers) process.on(signal, handler);
+
+function removeHandlers() {
+  for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+}
+
+child.on('error', (error) => {
+  removeHandlers();
+  console.error(`adlc-next: cannot start ${binary}: ${error.message}. Reinstall @mentimeter/adlc-next and check that the binary is executable.`);
   process.exit(1);
-}
-if (result.signal) {
-  process.kill(process.pid, result.signal);
-} else {
-  process.exit(result.status ?? 1);
-}
+});
+child.on('exit', (code, signal) => {
+  removeHandlers();
+  if (signal) {
+    process.kill(process.pid, signal);
+  } else {
+    process.exit(code ?? 1);
+  }
+});
