@@ -1944,6 +1944,42 @@ mod carry_tests {
     }
 
     #[test]
+    fn restored_places_keep_cd_and_pathspec_folders() {
+        let line = read("cd src && git restore t 'deep/*/a.rs'", None).unwrap();
+        assert_eq!(
+            line.commands[1].restored,
+            vec![
+                target("t", &Some("src".into())),
+                target("deep", &Some("src".into()))
+            ]
+        );
+        assert!(!line.commands[1].restores_worktree);
+    }
+
+    #[test]
+    fn checkout_branch_forms_record_the_whole_worktree_not_the_cwd() {
+        for command in [
+            "git checkout -b x",
+            "git checkout -B x",
+            "git checkout --orphan x",
+            "git checkout --detach R",
+            "git checkout main",
+            "git restore ':top:src/a.rs'",
+        ] {
+            let line = read(&format!("cd src && {command}"), None).unwrap();
+            assert!(line.commands[1].restores_worktree, "{command}");
+        }
+        let line = read("git checkout -b x", None).unwrap();
+        assert!(line.targets().is_empty());
+        assert!(line.commands[0].restored.is_empty());
+        let line = read("git checkout main", None).unwrap();
+        assert_eq!(line.commands[0].restored, vec![target("main", &None)]);
+        let line = read("git checkout R -- a", None).unwrap();
+        assert_eq!(line.commands[0].restored, vec![target("a", &None)]);
+        assert!(!line.commands[0].restores_worktree);
+    }
+
+    #[test]
     fn shell_records_carried_operands_without_disk_access_on_all_hosts() {
         let line = read("cp -P a b", Some("src")).unwrap();
         let carried = &line.commands[0].carried;
