@@ -180,15 +180,27 @@ pub(crate) fn head(repo: &Repo) -> Result<String, Refusal> {
     git(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])
 }
 
+#[derive(Default)]
+pub struct Recorded {
+    pub notice: Option<String>,
+    /// The reviewers passed, but that pass is not yet bound to a clean HEAD.
+    pub review_pending: bool,
+}
+
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
-pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Result<Option<String>, Refusal> {
+pub fn record(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    table: &StepTable,
+) -> Result<Recorded, Refusal> {
     if !checked(step) {
-        return Ok(None);
+        return Ok(Recorded::default());
     }
     require_clean(repo, step)?;
     if closed(repo, st)? {
-        return Ok(None);
+        return Ok(Recorded::default());
     }
     let reference = st.branch.as_ref().map_or_else(
         || "HEAD^{commit}".into(),
@@ -248,6 +260,7 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
     let mut result = review
         .as_ref()
         .map_or(StepResult::Pass, |review| review.result.clone());
+    let reviewed_pass = review.is_some() && result == StepResult::Pass;
     let mut notices = Vec::new();
     if let Some(review) = &review {
         let worktree = adlc_review::snapshot::tree(&repo.top).map_err(|message| {
@@ -261,12 +274,24 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
             if result == StepResult::Pass {
                 result = StepResult::NeedsAttention;
             }
-            notices.push("HEAD or the worktree differs from the reviewed snapshot tree. No passing review was recorded. Restore the reviewed tree or ask the owner to stop this run and start a new one.".into());
+            notices.push("HEAD or the worktree differs from the reviewed snapshot tree. No passing review was recorded.".into());
+        }
+        if reviewed_pass && result != StepResult::Pass {
+            if review.reviewed_tree != worktree {
+                notices.push("Restore the reviewed tree, commit the restored changes, then call done; otherwise ask the owner to stop this run and start a new one.".into());
+            } else {
+                notices.push("Commit the reviewed changes (including review-verdicts.json and the fix), then call done.".into());
+            }
+        } else if review.result != StepResult::Pass
+            && (review.reviewed_tree != digest.git_tree || review.reviewed_tree != worktree)
+        {
+            notices.push("Call next to see the run's current review questions and status.".into());
         }
         if let Some(reason) = &review.notice {
             notices.push(reason.clone());
         }
     }
+    let review_pending = reviewed_pass && result != StepResult::Pass;
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let (reviewers, evidence, missing_capabilities) = review.map_or_else(
         || (vec![], vec![], vec![]),
@@ -299,7 +324,10 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
         {
             adlc_evidence::check_chain(&repo.top, &st.run, &adlc_evidence::Verify::Unsigned)
                 .map_err(failure)?;
-            return Ok(notice);
+            return Ok(Recorded {
+                notice,
+                review_pending,
+            });
         }
     }
     let statement = Statement {
@@ -332,7 +360,10 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
         &crate::signing::load_for_approval(&repo.top)?.signer,
     )
     .map_err(failure)?;
-    Ok(notice)
+    Ok(Recorded {
+        notice,
+        review_pending,
+    })
 }
 
 /// A local certificate lets a retry skip recording the step again and reach

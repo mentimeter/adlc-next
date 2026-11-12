@@ -27,6 +27,24 @@ fn finding(ctx: &CheckCtx) -> Outcome {
 fn unavailable(ctx: &CheckCtx) -> Outcome {
     adlc_core::review_step::check_with_provider(ctx, None)
 }
+fn medium_finding(ctx: &CheckCtx) -> Outcome {
+    adlc_core::review_step::check_with_provider(
+        ctx,
+        Some(&review_fixture::FixedReply(
+            json!({"findings":[{"severity":"medium","path":"guide.md","line":1,"text":"Synthetic claim to verify"}]}),
+        )),
+    )
+}
+fn medium_finding_then_clean(ctx: &CheckCtx) -> Outcome {
+    if adlc_review::state::load(ctx.state_dir)
+        .unwrap()
+        .is_some_and(|state| state.phase == adlc_review::state::Phase::Fixing || state.round > 1)
+    {
+        clean(ctx)
+    } else {
+        medium_finding(ctx)
+    }
+}
 
 struct Run {
     repo: Repo,
@@ -146,6 +164,10 @@ impl Run {
             "exactly one authoritative review statement"
         );
         let statement = reviews[0].1.clone();
+        self.assert_statement_rich(&statement, result);
+        statement
+    }
+    fn assert_statement_rich(&self, statement: &Statement, result: StepResult) {
         assert_eq!(statement.predicate.result, result);
         assert_eq!(statement.predicate.reviewers.len(), 3);
         assert!(!statement.predicate.evidence.is_empty());
@@ -159,10 +181,8 @@ impl Run {
         );
         adlc_evidence::check_chain(&self.repo.top, &self.id, &adlc_evidence::Verify::Unsigned)
             .unwrap();
-        statement
     }
-    fn stage_builtin_review(&mut self) {
-        let dir = self.dir();
+    fn prepare_builtin_ticket(&self) {
         let steps = vec![
             "review".to_string(),
             "minimal".to_string(),
@@ -180,9 +200,18 @@ impl Run {
         )
         .unwrap();
         self.commit();
+    }
+    fn use_builtin(&mut self) {
+        let dir = self.dir();
+        let steps = vec!["review", "minimal", "static-checks"];
         let table = adlc_core::steps::builtin();
         table.bind(&dir).unwrap();
         self.engine = Engine::new(self.repo.top.clone(), table);
+        std::fs::write(dir.join("signals.json"), json!({"base":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"small"}).to_string()).unwrap();
+    }
+    fn stage_builtin_review(&mut self) {
+        self.prepare_builtin_ticket();
+        let dir = self.dir();
         let ctx = CheckCtx {
             top: &self.repo.top,
             run: &self.id,
@@ -193,7 +222,15 @@ impl Run {
         // Prepare review through the stand-in, then resume the real builtin
         // engine's terminal-state path without any provider environment.
         assert_eq!(clean(&ctx), Outcome::Pass);
-        std::fs::write(dir.join("signals.json"), json!({"base":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"small"}).to_string()).unwrap();
+        self.use_builtin();
+    }
+    fn write_verdicts(&self, verdict: &str) {
+        let state = adlc_review::state::load(&self.dir()).unwrap().unwrap();
+        let verdicts = state.results.iter().flat_map(|r| &r.findings).map(|f| json!({"id":f.id,"verdict":verdict,"reason":"Read the code and ran the synthetic check"})).collect::<Vec<_>>();
+        self.repo.write(
+            &format!(".adlc/changes/{}/review-verdicts.json", self.id),
+            &json!({"verdicts":verdicts}).to_string(),
+        );
     }
 }
 
@@ -226,6 +263,7 @@ fn dirty_pass_writes_exactly_one_rich_needs_attention_statement() {
     run.repo.write("guide.md", "# Uncommitted guide\n");
     let reply = run.call("done");
     assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "review", "{reply}");
     assert!(
         reply["notice"]
             .as_str()
@@ -241,6 +279,13 @@ fn dirty_pass_writes_exactly_one_rich_needs_attention_statement() {
         "{reply}"
     );
     run.assert_rich(StepResult::NeedsAttention);
+    let before = run.reviews();
+    for _ in 0..4 {
+        let retry = run.call("done");
+        assert_eq!(retry["step"], "review", "{retry}");
+        assert_eq!(run.call("next")["waitingFor"], "agent");
+        assert_eq!(run.reviews(), before);
+    }
 }
 
 #[test]
@@ -325,6 +370,7 @@ fn changed_head_after_review_records_tree_mismatch_instead_of_pass() {
     run.commit();
     let reply = run.call("done");
     assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(run.call("next")["step"], "review");
     assert!(
         reply["refusal"]["message"]
             .as_str()
@@ -355,6 +401,7 @@ fn changed_worktree_after_review_records_tree_mismatch_instead_of_pass() {
         .write("guide.md", "# Changed after review without a commit\n");
     let reply = run.call("done");
     assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(run.call("next")["step"], "review");
     assert!(
         reply["refusal"]["message"]
             .as_str()
@@ -473,7 +520,11 @@ fn clean_rich_review_statement_passes_gate_in_enforce_mode() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
     run.assert_rich(StepResult::Pass);
-    let review_sha = run.reviews()[0].0.clone();
+    assert_gate_passes(&run);
+}
+
+fn assert_gate_passes(run: &Run) {
+    let review_sha = run.reviews().last().unwrap().0.clone();
     git(&run.repo.top, &["verify-commit", &review_sha]);
     struct Host(std::cell::RefCell<Vec<String>>);
     impl adlc_evidence::HostVerifier for Host {
@@ -525,4 +576,136 @@ fn clean_rich_review_statement_passes_gate_in_enforce_mode() {
         host.0.borrow().contains(&review_sha),
         "gate must authenticate the rich review statement"
     );
+    assert!(
+        run.reviews()
+            .iter()
+            .all(|(sha, _)| host.0.borrow().contains(sha)),
+        "gate must authenticate earlier needs-attention statements too"
+    );
+}
+
+fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirmed: u32) {
+    run.use_builtin();
+    let before = run.reviews();
+    assert_eq!(before.len(), 1);
+    run.assert_rich(StepResult::NeedsAttention);
+    let calls = adlc_models::summary(&run.dir().join("spend.jsonl"))
+        .unwrap()
+        .run
+        .calls;
+    for _ in 0..4 {
+        let retry = run.call("done");
+        assert_eq!(retry["ok"], true, "{retry}");
+        assert_eq!(retry["step"], "review", "{retry}");
+        assert!(retry["notice"].as_str().unwrap().contains("Commit the reviewed changes (including review-verdicts.json and the fix), then call done."), "{retry}");
+        assert_eq!(run.call("next")["waitingFor"], "agent");
+        assert_eq!(run.reviews(), before);
+    }
+    run.commit();
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "minimal", "{reply}");
+    let reviews = run.reviews();
+    assert_eq!(
+        reviews.len(),
+        2,
+        "one needs-attention attempt, then one pass"
+    );
+    assert_eq!(reviews[0], before[0]);
+    run.assert_statement_rich(&reviews[1].1, StepResult::Pass);
+    assert_eq!(
+        reviews[1]
+            .1
+            .predicate
+            .reviewers
+            .iter()
+            .map(|r| r.confirmed)
+            .sum::<u32>(),
+        expected_confirmed
+    );
+    assert_eq!(
+        reviews[1].1.predicate.evidence,
+        before[0].1.predicate.evidence
+    );
+    assert_eq!(
+        adlc_models::summary(&run.dir().join("spend.jsonl"))
+            .unwrap()
+            .run
+            .calls,
+        calls,
+        "commit retries must not repeat paid reviews"
+    );
+    assert_eq!(run.call("done")["step"], "static-checks");
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    assert_eq!(run.reviews(), reviews);
+    assert_gate_passes(run);
+}
+
+#[test]
+fn verified_pass_waits_for_verdict_commit_then_records_pass_and_passes_gate() {
+    if signing_fixture::isolated(
+        "verified_pass_waits_for_verdict_commit_then_records_pass_and_passes_gate",
+    ) {
+        return;
+    }
+    let mut run = Run::new(medium_finding, true);
+    run.prepare_builtin_ticket();
+    let verifying = run.call("done");
+    assert_eq!(verifying["dispatch"]["role"], "verifier", "{verifying}");
+    assert!(
+        verifying["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("Commit"),
+        "{verifying}"
+    );
+    run.write_verdicts("dismissed");
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "review", "{reply}");
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap()
+            .contains("Commit the reviewed changes"),
+        "{reply}"
+    );
+    assert_pending_review_can_finish_after_commit(&mut run, 0);
+}
+
+#[test]
+fn rereviewed_fix_waits_for_commit_then_records_pass_and_passes_gate() {
+    if signing_fixture::isolated(
+        "rereviewed_fix_waits_for_commit_then_records_pass_and_passes_gate",
+    ) {
+        return;
+    }
+    let mut run = Run::new(medium_finding_then_clean, true);
+    run.prepare_builtin_ticket();
+    assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
+    run.write_verdicts("confirmed");
+    let fixing = run.call("done");
+    assert_eq!(fixing["dispatch"]["role"], "fixer", "{fixing}");
+    assert!(
+        fixing["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("Commit"),
+        "{fixing}"
+    );
+    run.repo.write("guide.md", "# Fixed synthetic guide\n");
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "review", "{reply}");
+    assert!(
+        reply["instruction"].as_str().unwrap().contains("Commit"),
+        "{reply}"
+    );
+    assert_eq!(
+        adlc_review::state::load(&run.dir()).unwrap().unwrap().round,
+        2
+    );
+    assert_pending_review_can_finish_after_commit(&mut run, 3);
 }

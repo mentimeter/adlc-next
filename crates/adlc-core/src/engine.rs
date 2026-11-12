@@ -410,11 +410,12 @@ impl Engine {
         // not just Pass. Record its terminal facts before returning any of them.
         let terminal_review = open.id == "review"
             && adlc_review::step::terminal(&dir).is_ok_and(|result| result.is_some());
-        let review_notice = if terminal_review {
+        let review_record = if terminal_review {
             crate::statements::record(repo, st, open.id, &self.table)?
         } else {
-            None
+            crate::statements::Recorded::default()
         };
+        let review_notice = review_record.notice;
         match outcome {
             Outcome::Continue => {
                 st.flail.remove(open.id);
@@ -436,12 +437,21 @@ impl Engine {
             Outcome::Pass => {
                 let refs_before = adlc_evidence::local_refs(&repo.top, &st.run)
                     .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+                if review_record.review_pending {
+                    // Keep the cached review available for commit + done. This
+                    // is pending publication of reviewed work, not a new round
+                    // or a flail that should hand the run over to the owner.
+                    st.flail.remove(open.id);
+                    let mut packet = self.packet(st, repo)?;
+                    packet["notice"] = json!(review_notice);
+                    return Ok(packet);
+                }
                 let notice = if terminal_review {
                     review_notice
                 } else if self.table.signal_driven() || open.id == "review" {
                     // Even fixed review-only tables must use the same writer.
                     // record() refuses a Pass without a terminal review payload.
-                    crate::statements::record(repo, st, open.id, &self.table)?
+                    crate::statements::record(repo, st, open.id, &self.table)?.notice
                 } else {
                     None
                 };

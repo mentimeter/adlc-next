@@ -7,7 +7,7 @@ use adlc_review::step::{self, Action, Context};
 pub fn step() -> Step {
     Step {
         id: "review",
-        instruction: "Call done to run the parallel reviewers. Dispatch the verifier or fresh-context fixer exactly as given, then call done. Relay any owner question without deciding it yourself.",
+        instruction: "Call done to run the parallel reviewers. Dispatch the verifier or fresh-context fixer exactly as given. Commit the reviewed changes, including review-verdicts.json and any fix, before calling done. If review is waiting for a commit, commit those changes and call done again. Relay any owner question without deciding it yourself.",
         may_write: &[],
         why: "Independent reviewers check the change; confirmed findings are fixed and only the fix is re-reviewed.",
         check,
