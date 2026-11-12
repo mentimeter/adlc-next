@@ -218,7 +218,9 @@ impl StepTable {
 
 /// The table the binary uses. Planning precedes later build steps.
 pub fn builtin() -> StepTable {
-    crate::planning::table().named("builtin")
+    let mut table = crate::planning::table();
+    table.steps.extend(crate::build_steps::table().steps);
+    table.named("builtin")
 }
 
 /// Isolate build scenarios from planning, without bypassing the workflow engine.
@@ -382,7 +384,7 @@ mod tests {
             .iter()
             .filter_map(|s| s.dispatch.as_ref())
             .collect();
-        assert_eq!(briefs.len(), 3);
+        assert_eq!(briefs.len(), 5);
         let top = temp_dir("dispatch-briefs");
         let ctx = CheckCtx {
             top: &top,

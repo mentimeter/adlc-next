@@ -360,7 +360,7 @@ fn approve(model: &mut Model, reply: &Value) {
 fn start_dispatches_the_planner() {
     let (mut model, run) = start("planning-dispatch");
     let reply = model.one(Call::send("next"));
-    assert_packet(&reply, "plan", [1, 3]);
+    assert_packet(&reply, "plan", [1, 6]);
     assert_eq!(reply["dispatch"]["role"], "planner");
     assert!(reply["dispatch"]["model"].is_null());
     assert!(reply["dispatch"]["effort"].is_null());
@@ -701,9 +701,9 @@ fn behavior_edit_keeps_the_approval() {
     );
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["ok"], true, "{reply}");
-    assert!(reply["step"].is_null(), "{reply}");
+    assert_eq!(reply["step"], "test-first", "{reply}");
     assert!(reply["questions"].is_null());
-    assert_eq!(model.one(Call::send("status"))["finished"], true);
+    assert_eq!(model.one(Call::send("status"))["finished"], false);
 }
 #[test]
 fn done_when_edit_voids_approval_and_shows_only_its_diff() {
@@ -737,8 +737,8 @@ fn done_when_edit_voids_approval_and_shows_only_its_diff() {
         assert!(!text.contains(excluded), "{text}");
     }
     approve(&mut model, &reply);
-    assert!(model.one(Call::send("done"))["step"].is_null());
-    assert_eq!(model.one(Call::send("status"))["finished"], true);
+    assert_eq!(model.one(Call::send("done"))["step"], "test-first");
+    assert_eq!(model.one(Call::send("status"))["finished"], false);
 }
 #[test]
 fn change_answer_keeps_approval_open() {
