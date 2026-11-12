@@ -5,22 +5,14 @@ use std::{
     process::Command,
 };
 
-fn repository_top(path: &Path) -> Result<PathBuf, Error> {
-    let path = path.canonicalize().map_err(|_| {
-        Error::new(
-            "Cannot locate the repository directory.",
-            "Run verify from an existing clone directory, then retry.",
-        )
-    })?;
+fn repository_top(path: &Path, directory: &str, next: &str) -> Result<PathBuf, Error> {
+    let path = path
+        .canonicalize()
+        .map_err(|_| Error::new(format!("Cannot locate the {directory}."), next))?;
     path.ancestors()
         .find(|p| p.join(".git").exists() || p.join("HEAD").is_file() && p.join("objects").is_dir())
         .map(Path::to_path_buf)
-        .ok_or_else(|| {
-            Error::new(
-                "The working directory is not inside a git clone.",
-                "Run from the clone, or from a directory inside it, then retry.",
-            )
-        })
+        .ok_or_else(|| Error::new(format!("The {directory} is not inside a git clone."), next))
 }
 
 fn trusted_permissions(path: &Path) -> bool {
@@ -58,16 +50,21 @@ fn executable(path: &Path) -> bool {
 /// are disabled. Clone config is still read, but readers do not run hooks,
 /// fsmonitor, filters, external diff or signature programs. The safe.directory
 /// setting names only the canonical clone.
+/// On Unix, write-bit checks cover PATH folders, resolved git files and their
+/// real parent folders, but not ownership. On non-Unix, permission checks only
+/// test existence.
 pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
-    let top = repository_top(repo)?;
-    let cwd = std::env::current_dir().map_err(|_| {
-        Error::new(
-            "Cannot locate the working directory.",
-            "Run from the clone, or from a directory inside it, then retry.",
-        )
-    })?;
-    let cwd_top = repository_top(&cwd)?;
+    let top = repository_top(
+        repo,
+        "repository directory",
+        "Use the clone, or a directory inside it, as the repository, then retry.",
+    )?;
+    let cwd_next = "Run from the clone, or from a directory inside it, then retry.";
+    let cwd = std::env::current_dir()
+        .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?;
+    let cwd_top = repository_top(&cwd, "working directory", cwd_next)?;
     let outside = |p: &Path| !p.starts_with(&top) && !p.starts_with(&cwd_top);
+    let git_name = if cfg!(windows) { "git.exe" } else { "git" };
     let mut skipped = None;
     let paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute() && outside(p))
@@ -77,7 +74,9 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
             if trusted_permissions(p) {
                 true
             } else {
-                skipped = Some(p.clone());
+                if p.join(git_name).symlink_metadata().is_ok() {
+                    skipped = Some(p.clone());
+                }
                 false
             }
         })
@@ -85,14 +84,12 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
     let git = paths
         .iter()
         .filter_map(|folder| {
-            let git = folder
-                .join(if cfg!(windows) { "git.exe" } else { "git" })
-                .canonicalize()
-                .ok()?;
-            if trusted_permissions(&git) {
+            let git = folder.join(git_name).canonicalize().ok()?;
+            let real_folder = git.parent()?;
+            if trusted_permissions(real_folder) && trusted_permissions(&git) {
                 Some(git)
             } else {
-                skipped = Some(folder.clone());
+                skipped = Some(real_folder.to_path_buf());
                 None
             }
         })
@@ -101,7 +98,7 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
             Error::new(
                 match skipped {
                     Some(folder) => format!(
-                        "Cannot find a trusted git executable. Skipped untrusted PATH directory: {}.",
+                        "Cannot find a trusted git executable. Skipped untrusted git directory: {}.",
                         folder.display()
                     ),
                     None => "Cannot find a trusted git executable.".into(),
