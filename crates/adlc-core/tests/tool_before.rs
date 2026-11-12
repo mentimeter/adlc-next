@@ -18,6 +18,17 @@ fn tool_before(model: &mut Model, session: &str, parent: Option<&str>, path: &st
     model.one(Call::send_with("tool-before", request))
 }
 
+/// The root as git prints it, which is the form the core compares against.
+fn repository_root(model: &Model) -> String {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(&model.repo)
+        .output()
+        .expect("git is needed for these tests");
+    assert!(out.status.success(), "git rev-parse failed");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
 #[test]
 fn a_step_decides_what_the_session_and_its_subagents_may_write() {
     let mut model = Model::new("tool-before-step");
@@ -50,17 +61,13 @@ fn a_step_decides_what_the_session_and_its_subagents_may_write() {
     assert_eq!(reply["decision"], "deny", "{reply}");
 
     // An absolute path is read against the root of the repository.
-    let root = std::fs::canonicalize(&model.repo).expect("the repository exists");
-    let absolute = |path: &str| root.join(path).to_string_lossy().into_owned();
+    let root = repository_root(&model);
+    let absolute = |path: &str| format!("{root}/{path}");
     let reply = tool_before(&mut model, "s-1", None, &absolute(&inside));
     assert_eq!(reply["decision"], "allow", "{reply}");
     let reply = tool_before(&mut model, "s-1", None, &absolute("src/lib.rs"));
     assert_eq!(reply["decision"], "deny", "{reply}");
-    let other = root
-        .parent()
-        .expect("a parent folder")
-        .join("elsewhere.txt");
-    let reply = tool_before(&mut model, "s-1", None, &other.to_string_lossy());
+    let reply = tool_before(&mut model, "s-1", None, &format!("{root}/../elsewhere.txt"));
     assert_eq!(reply["decision"], "deny", "{reply}");
     assert!(
         reply["reason"]
