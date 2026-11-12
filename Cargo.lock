@@ -34,6 +34,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "adlc-gate"
+version = "0.0.0"
+dependencies = [
+ "adlc-evidence",
+ "adlc-packs",
+ "adlc-paths",
+ "adlc-signals",
+ "adlc-ticket",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "adlc-models"
 version = "0.0.0"
 dependencies = [
