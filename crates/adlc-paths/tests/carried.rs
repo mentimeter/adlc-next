@@ -32,6 +32,20 @@ fn denied(ctx: &StepContext, command: &str) -> (String, String) {
 }
 
 #[test]
+fn carried_sources_are_read_through_the_logical_cd_folder() {
+    let (scratch, ctx) = repo();
+    symlink("a/b", scratch.path.join("repo/src/ab")).unwrap();
+    for command in [
+        "cd src/ab/.. && cp -P a/b/up up && echo hi > up",
+        "cd src/ab/.. && cp -P a/b/up up",
+        "cd src/ab/.. && ln a/b/up up && echo hi > up",
+    ] {
+        let (reason, _) = denied(&ctx, command);
+        assert!(reason.contains("outside"), "{command}: {reason}");
+    }
+}
+
+#[test]
 fn carried_trailing_dot_place_blocks_its_folded_spelling() {
     let (scratch, mut ctx) = repo();
     ctx.may_write.push("link".into());

@@ -2111,6 +2111,58 @@ mod carry_tests {
     use super::*;
 
     #[test]
+    fn recursive_hard_link_sources_keep_their_working_folder() {
+        for command in ["cp -rl tests/unit src/u", "cp --link -R tests/unit src/u"] {
+            let line = read(command, Some("work")).unwrap();
+            assert_eq!(
+                line.commands[0].sources,
+                vec![target("tests/unit", &Some("work".into()))]
+            );
+        }
+    }
+
+    #[test]
+    fn mklink_backslashes_put_symbolic_targets_beside_the_link() {
+        let line = read(r#"mklink /D "src\l" "..\docs""#, None).unwrap();
+        let place = &line.commands[0].links[0].places[0];
+        assert_eq!(place.path, target("src/l", &None));
+        assert_eq!(place.target, target("src/../docs", &None));
+        let line = read(r#"mklink /J "src\l" "..\docs""#, None).unwrap();
+        assert_eq!(
+            line.commands[0].links[0].places[0].target,
+            target("../docs", &None)
+        );
+    }
+
+    #[test]
+    fn restore_glob_places_require_full_subtree_coverage() {
+        for command in ["git restore 'src/*.rs'", "git checkout main -- 'src/*.rs'"] {
+            let line = read(command, Some("work")).unwrap();
+            assert_eq!(
+                line.commands[0].restored,
+                vec![target("src", &Some("work".into()))]
+            );
+            let ctx = crate::decide::StepContext {
+                harness: "opencode".into(),
+                root: "/work/repo".into(),
+                step: "build".into(),
+                may_write: vec!["src/*.rs".into()],
+                frozen: vec![],
+                harness_owned: vec![],
+            };
+            let result =
+                crate::decide::decide(&ctx, "bash", &serde_json::json!({"command": command}));
+            match result {
+                crate::decide::Decision::Deny { reason, next } => {
+                    assert!(reason.contains("outside step"), "{reason}");
+                    assert!(next.contains("restore single paths"), "{next}");
+                }
+                _ => panic!("must deny {command}: {result:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn recursive_removal_places_keep_options_and_git_pathspecs() {
         for command in [
             "rm -r tests",

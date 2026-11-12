@@ -12,6 +12,107 @@ fn materialise_repo(input: &mut Value) -> Scratch {
     fixture
 }
 
+#[test]
+fn hard_link_folder_sources_get_transfer_checks() {
+    for command in ["cp -rl tests/unit src/u", "cp --link -R tests/unit src/u"] {
+        let result = reply(
+            command,
+            &["src/**", "tests/**"],
+            &["tests/unit/fee_test.rs"],
+            &[],
+        );
+        assert_eq!(result["decision"], "deny", "{command}: {result}");
+        assert!(
+            result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("may hold frozen"),
+            "{result}"
+        );
+        assert!(
+            result["next"]
+                .as_str()
+                .unwrap()
+                .contains("copy single files"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn install_files_check_the_entry_inside_a_destination_folder() {
+    for (command, expected) in [
+        ("install src/a/fee_test.rs tests/unit", "deny"),
+        ("install src/a/other.rs tests/unit", "allow"),
+        ("install -d tests/unit", "allow"),
+    ] {
+        let result = reply(
+            command,
+            &["src/**", "tests/**"],
+            &["tests/unit/fee_test.rs"],
+            &[],
+        );
+        assert_eq!(result["decision"], expected, "{command}: {result}");
+        if expected == "deny" {
+            assert!(
+                result["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("tests/unit/fee_test.rs` is frozen"),
+                "{result}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn file_copy_reads_the_destination_through_the_logical_cd_folder() {
+    let mut input = json!({
+        "id": "logical-copy-destination",
+        "fixture": {
+            "dirs": ["repo/src/a", "repo/tests/unit/sub"],
+            "files": ["repo/src/a/fee_test.rs", "repo/tests/unit/fee_test.rs", "repo/tests/tests/unit"],
+            "symlinks": [{"path": "repo/src/l", "target": "../tests/unit/sub"}]
+        },
+        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["src/**", "tests/**"], "frozen": ["tests/unit/fee_test.rs"], "harnessOwned": []},
+        "request": {"tool": "bash", "args": {"command": "cd src/l/.. && cp a/fee_test.rs ../tests/unit"}}
+    });
+    let _fixture = materialise_repo(&mut input);
+    let result = tool_before_reply(&input);
+    assert_eq!(result["decision"], "deny", "{result}");
+    assert!(
+        result["reason"]
+            .as_str()
+            .unwrap()
+            .contains("tests/unit/fee_test.rs` is frozen"),
+        "{result}"
+    );
+}
+
+#[test]
+fn an_earlier_command_can_replace_a_file_destination_with_a_folder() {
+    let mut input = json!({
+        "id": "changed-file-destination",
+        "fixture": {"files": ["repo/a", "repo/tests/plain"]},
+        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["**"], "frozen": ["tests/plain/a"], "harnessOwned": []},
+        "request": {"tool": "bash", "args": {"command": "cp a tests/plain"}}
+    });
+    let _fixture = materialise_repo(&mut input);
+    assert_eq!(tool_before_reply(&input)["decision"], "allow");
+    input["request"]["args"]["command"] =
+        json!("rm tests/plain && mkdir tests/plain && cp a tests/plain");
+    let result = tool_before_reply(&input);
+    assert_eq!(result["decision"], "deny", "{result}");
+    assert!(
+        result["reason"]
+            .as_str()
+            .unwrap()
+            .contains("tests/plain/a` is frozen"),
+        "{result}"
+    );
+}
+
 fn reply(command: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> Value {
     let mut input = json!({
         "id": "copy-contents",
