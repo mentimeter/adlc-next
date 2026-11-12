@@ -290,15 +290,20 @@ supported wrappers and refuses inline git aliases. This is not a shell sandbox o
 code. A harness without `toolHook`, or a parser bypass, can still use the person's signing key.
 
 In the planning steps `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
-list, or git with a read-only subcommand. Test runners, package runners and scripts are denied, even when their files
-are inside `mayWrite`. The normal path rules still apply to writes and redirects. `approve` works only while
-`plan-approval` is open.
+list, with no git and no leading `NAME=value` assignments. Their working directory must resolve to the repository
+root. Git can run configured helpers even for inspection, so read tools replace git inspection in these steps.
+Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`. The normal path
+rules still apply to writes and redirects. `approve` works only while `plan-approval` is open.
 
 **The terminal check is not a security boundary.** A process the agent started earlier, in a build step, in the
 background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens. Only a signing key
 that requires a person's touch or passphrase for each signature stops that attack. The host cannot report whether
 that happened. Command indirection and processes started earlier need further protection; the direct-form rules
 do not claim to cover them.
+
+Known gaps to file as follow-ups: tools outside the known shell/read/write mappings; `eval`, piping into `sh`,
+`python -c`, `$VAR` indirection, `git notes --ref`, `hash-object -w`, direct writes to `.git/refs`, and background
+processes from earlier steps. This change does not handle those tools or forms.
 
 | Duty | Request to the core | The core answers |
 |---|---|---|

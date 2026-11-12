@@ -62,12 +62,15 @@ pub fn is_narrow(may_write: &[String]) -> bool {
 /// Decides one tool call against the open step.
 pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && args
+        && let Some(denial) = args
             .get("command")
             .and_then(Value::as_str)
-            .is_some_and(crate::shell::reserved_signing)
+            .and_then(crate::shell::signing_denial)
     {
-        return deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "Ask the owner to run `adlc-next approve` in their terminal; do not write refs/adlc/ from the agent.".into());
+        return match denial {
+            crate::shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "Ask the owner to run `adlc-next approve` in their terminal; do not write refs/adlc/ from the agent.".into()),
+            crate::shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),
+        };
     }
     if ctx.harness != "opencode" {
         return deny(
@@ -80,9 +83,11 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
         && args
             .get("command")
             .and_then(Value::as_str)
-            .is_some_and(|command| !crate::shell::read_only_programs(command))
+            .is_some_and(|command| {
+                !crate::shell::read_only_programs(command) || !root_workdir(&ctx.root, args)
+            })
     {
-        return deny(format!("Step `{}` allows only read-only shell programs, not runners or scripts.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a read-only command such as cat or git diff. Ask the owner to run `adlc-next approve` in their terminal.".into());
+        return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without git or environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
     match classify(&ctx.harness, tool, args) {
         Access::Read => Decision::Allow,
@@ -287,6 +292,21 @@ fn unresolved_link_path(path: &str) -> Decision {
         format!("Cannot resolve `{path}` while checking links made by this command."),
         SEPARATE_LINK_COMMANDS.into(),
     )
+}
+
+fn root_workdir(root: &str, args: &Value) -> bool {
+    let cwd = match args.get("workdir") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(cwd)) => cwd,
+        _ => return false,
+    };
+    if let Ok(canonical_root) = std::fs::canonicalize(root) {
+        return std::fs::canonicalize(std::path::Path::new(root).join(cwd))
+            .is_ok_and(|path| path == canonical_root);
+    }
+    // Conformance also uses synthetic and Windows roots that do not exist on
+    // this machine. Keep the same text-only fallback as the path resolver.
+    crate::normalise::normalise(root, Some(cwd), ".").is_ok_and(|path| path.is_empty())
 }
 
 /// A call with unknown writes: broad steps still check visible shell risks.

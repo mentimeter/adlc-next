@@ -51,7 +51,7 @@ fn planning_shell_workdir_resolves_to_the_physical_root_only() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
     symlink(&root, root.join("back")).unwrap();
-    symlink(&scratch.path.join("outside/dir"), root.join("escape")).unwrap();
+    symlink(scratch.path.join("outside/dir"), root.join("escape")).unwrap();
     for step in ["questions", "plan-approval"] {
         let mut ctx = context(&root);
         ctx.step = step.into();
