@@ -31,7 +31,25 @@ fn built_error(message: String) -> PackError {
 pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
     let mut files = Vec::new();
     for path in changed_files(top, &base(run_dir)?)? {
-        let sha256 = match std::fs::read(top.join(&path)) {
+        let full = top.join(&path);
+        let content = match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(&full).map(|target| {
+                [
+                    b"symlink\0".as_slice(),
+                    target.as_os_str().as_encoded_bytes(),
+                ]
+                .concat()
+            }),
+            // Gitlinks and nested repositories are identified by their commit.
+            // An uninitialised repository gets a stable directory marker.
+            Ok(meta) if meta.is_dir() => Ok(match git(&full, &["rev-parse", "--verify", "HEAD"]) {
+                Ok(out) if out.status.success() => out.stdout,
+                _ => b"directory\0".to_vec(),
+            }),
+            Err(e) => Err(e),
+            _ => std::fs::read(&full),
+        };
+        let sha256 = match content {
             Ok(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
