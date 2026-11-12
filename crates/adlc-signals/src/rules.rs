@@ -124,9 +124,13 @@ fn docs_type(path: &str) -> bool {
         || ["AUTHORS", "NOTICE"].contains(&name)
 }
 fn whitespace_sensitive(path: &str) -> bool {
-    path.rsplit('/').next() == Some("Makefile")
-        || ["py", "yaml", "yml", "mk", "hs", "pug", "sass"]
-            .contains(&path.rsplit('.').next().unwrap_or(""))
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    ["makefile", "gnumakefile", "build", "build.bazel", "workspace"].contains(&name.as_str())
+        || ["py", "yaml", "yml", "mk", "hs", "pug", "sass", "bzl", "star", "coffee", "pyw", "sh", "bash", "zsh"].contains(&name.rsplit('.').next().unwrap_or(""))
+}
+fn makefile(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    ["makefile", "gnumakefile"].contains(&name.as_str()) || name.ends_with(".mk")
 }
 fn lines(text: &str, sensitive: bool) -> Vec<&str> {
     text.lines()
@@ -212,6 +216,10 @@ fn behavior(file: &FileChange) -> Behavior {
         return Behavior::Add;
     }
     let sensitive = whitespace_sensitive(&file.path);
+    if old.lines().zip(new.lines()).any(|(a, b)| a != b && a.trim_end() == b.trim_end()
+        && (makefile(&file.path) || a.trim_end().ends_with('\\'))) {
+        return Behavior::Add;
+    }
     if lines(old, sensitive) == lines(new, sensitive) {
         return Behavior::None;
     }
