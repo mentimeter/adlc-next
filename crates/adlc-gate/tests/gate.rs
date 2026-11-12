@@ -8,7 +8,6 @@ use std::cell::RefCell;
 
 const ID: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 const STEPS: &[&str] = &[
-    "plan",
     "test-first",
     "build",
     "static-checks",
@@ -99,8 +98,30 @@ impl Fixture {
         Self::new(r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#)
     }
     fn chain(&self, omit: Option<&str>, wrong: Option<&str>, signed: bool) {
-        for step in STEPS.iter().filter(|s| Some(**s) != omit) {
-            let mut digest = subject(
+        let steps: Vec<_> = STEPS.iter().copied().filter(|s| Some(*s) != omit).collect();
+        self.chain_steps(&steps, signed, |_, st| {
+            if st.predicate.step == "review" && wrong == Some("subject") {
+                let tree = git(
+                    &self.repo.0,
+                    &["rev-parse", &format!("{}^{{tree}}", self.base)],
+                );
+                let unrelated = git(
+                    &self.repo.0,
+                    &["commit-tree", &tree, "-m", "Synthetic unrelated root"],
+                );
+                st.subject[0].digest = subject(&self.repo.0, &unrelated, None).unwrap();
+            }
+            if st.predicate.step == "certificate" && wrong == Some("patch") {
+                st.subject[0].digest.patch_id =
+                    subject(&self.repo.0, &self.first, Some(&self.base))
+                        .unwrap()
+                        .patch_id;
+            }
+        });
+    }
+    fn chain_steps(&self, steps: &[&str], signed: bool, edit: impl Fn(usize, &mut Statement)) {
+        for (index, step) in steps.iter().enumerate() {
+            let digest = subject(
                 &self.repo.0,
                 if *step == "test-first" {
                     &self.first
@@ -110,14 +131,7 @@ impl Fixture {
                 Some(&self.base),
             )
             .unwrap();
-            if *step == "review" && wrong == Some("subject") {
-                digest = subject(&self.repo.0, &self.base, Some(&self.base)).unwrap();
-                digest.git_commit = "a".repeat(40);
-            }
-            if *step == "certificate" && wrong == Some("patch") {
-                digest.patch_id = Some("b".repeat(40));
-            }
-            let st = Statement {
+            let mut st = Statement {
                 _type: STATEMENT_TYPE.into(),
                 subject: vec![Subject {
                     name: "change".into(),
@@ -140,7 +154,13 @@ impl Fixture {
                     time: "2026-11-12T00:00:00Z".into(),
                 },
             };
-            let commit = append(&self.repo.0, ID, st, &Signer::Unsigned).unwrap();
+            edit(index, &mut st);
+            let commit = if *step == "plan-approval" {
+                append_person(&self.repo.0, ID, st, &Signer::Unsigned)
+            } else {
+                append(&self.repo.0, ID, st, &Signer::Unsigned)
+            }
+            .unwrap();
             if signed {
                 // Synthetic signature: the fake host, not a local signing tool, checks it.
                 let raw = git_bytes(&self.repo.0, &["cat-file", "commit", &commit], &[]);
@@ -438,4 +458,243 @@ fn foreign_marker_comment_is_not_edited() {
     assert_eq!(f.report(Mode::Enforce).exit_code(), 0);
     assert_eq!(*f.comments.calls.borrow(), ["POST"]);
     assert_eq!(f.comments.entries.borrow().len(), 2);
+}
+
+#[test]
+fn review_on_base_fails() {
+    let f = Fixture::standard();
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "review" {
+            st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    assert!(
+        r.text.contains("review") && r.text.contains("patch"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn review_before_unreviewed_commit_fails() {
+    let mut f = Fixture::standard();
+    let reviewed = f.head.clone();
+    f.head = f.repo.commit("src.rs", "fn answer() -> u8 { 43 }\n");
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "review" {
+            st.subject[0].digest = subject(&f.repo.0, &reviewed, Some(&f.base)).unwrap();
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    assert!(
+        r.text.contains("review") && r.text.contains("patch"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn post_build_steps_require_present_current_patch_ids() {
+    for step in [
+        "build",
+        "static-checks",
+        "mutation",
+        "review",
+        "second-opinion",
+        "certificate",
+    ] {
+        let f = Fixture::standard();
+        let mut steps = STEPS.to_vec();
+        if step == "second-opinion" {
+            steps.insert(steps.len() - 1, step);
+        }
+        f.chain_steps(&steps, true, |_, st| {
+            if st.predicate.step == step {
+                st.subject[0].digest.patch_id = None;
+            }
+        });
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.exit_code(), 1, "{step}");
+        assert!(
+            r.text.contains(step) && r.text.contains("patch"),
+            "{step}: {}",
+            r.text
+        );
+    }
+}
+
+#[test]
+fn subject_before_pr_merge_base_fails() {
+    let f = Fixture::standard();
+    let older = git(&f.repo.0, &["rev-parse", &format!("{}^", f.base)]);
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "review" {
+            st.subject[0].digest = subject(&f.repo.0, &older, None).unwrap();
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    assert!(r.text.contains("subject"), "{}", r.text);
+}
+
+#[test]
+fn plan_approval_on_base_passes() {
+    let mut f = Fixture::standard();
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n## Appendix\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "plan-approval" {
+            st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+            st.predicate.evidence = vec![EvidenceRef {
+                name: "approved-plan".into(),
+                digest: covered.hash(),
+            }];
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn last_failed_review_overrides_earlier_pass() {
+    let f = Fixture::standard();
+    let mut steps = STEPS.to_vec();
+    steps.insert(steps.len() - 1, "review");
+    let last_review = steps.len() - 2;
+    f.chain_steps(&steps, true, |i, st| {
+        if i == last_review {
+            st.predicate.result = StepResult::Fail;
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    assert!(
+        r.text.contains("review") && r.text.contains("passing"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn last_passed_review_supersedes_earlier_failure() {
+    let f = Fixture::standard();
+    let mut steps = STEPS.to_vec();
+    steps.insert(steps.len() - 1, "review");
+    let first_review = steps.len() - 3;
+    f.chain_steps(&steps, true, |i, st| {
+        if i == first_review {
+            st.predicate.result = StepResult::Fail;
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn binary_frozen_test_edit_fails() {
+    let mut f = Fixture::standard();
+    std::fs::create_dir_all(f.repo.0.join("tests/__tests__")).unwrap();
+    let path = "tests/__tests__/snap.bin";
+    for bytes in [[0xff, 0x80, 1], [0xff, 0x80, 2]] {
+        std::fs::write(f.repo.0.join(path), bytes).unwrap();
+        git(&f.repo.0, &["add", "--", path]);
+        git(
+            &f.repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic binary test",
+            ],
+        );
+        if bytes[2] == 1 {
+            f.first = git(&f.repo.0, &["rev-parse", "HEAD"]);
+        } else {
+            f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+        }
+    }
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    assert!(
+        r.text.contains("frozen") && r.text.contains(path),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn only_contract_statement_kinds_are_required() {
+    let mut f = Fixture::standard();
+    let path = format!(".adlc/changes/{ID}/ticket.json");
+    let mut ticket: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.repo.0.join(&path)).unwrap()).unwrap();
+    for step in ["plan", "questions", "premortem"] {
+        ticket["steps"].as_array_mut().unwrap().push(json!(step));
+    }
+    f.head = f.repo.commit(&path, &ticket.to_string());
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    let statements: Vec<Statement> = read_chain(&f.repo.0, ID)
+        .unwrap()
+        .iter()
+        .map(|(_, b)| serde_json::from_slice(b).unwrap())
+        .collect();
+    assert_eq!(
+        statements
+            .iter()
+            .map(|s| s.predicate.step.as_str())
+            .collect::<Vec<_>>(),
+        STEPS
+    );
+}
+
+#[test]
+fn untrusted_names_cannot_add_lines_or_ping_in_comment() {
+    let mut f = Fixture::standard();
+    let path = format!(".adlc/changes/{ID}/ticket.json");
+    let mut ticket: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.repo.0.join(&path)).unwrap()).unwrap();
+    ticket["signals"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"unsafe\n@team `name`","from":"request","reason":"Synthetic name"}));
+    f.head = f.repo.commit(&path, &ticket.to_string());
+    f.chain_steps(STEPS, true, |_, st| {
+        st.predicate.signals.push("certificate\n@team".into())
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    let comments = f.comments.entries.borrow();
+    assert_eq!(comments.len(), 1);
+    let body = &comments[0].body;
+    assert!(
+        !body.lines().any(|line| line.starts_with("@team")),
+        "{body}"
+    );
+    assert!(
+        !body.contains("@team"),
+        "untrusted mentions must be neutralized: {body}"
+    );
+    assert!(body.contains("`unsafe"), "names must be code spans: {body}");
+}
+
+#[test]
+fn unknown_statement_kind_is_rejected_without_echoing_it() {
+    let f = Fixture::standard();
+    let mut steps = STEPS.to_vec();
+    steps.insert(steps.len() - 1, "unsafe\n@team");
+    f.chain_steps(&steps, true, |_, _| {});
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    assert!(r.text.contains("Unknown statement step"), "{}", r.text);
+    assert!(!r.text.contains("@team"));
 }

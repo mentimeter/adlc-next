@@ -348,3 +348,18 @@ fn cli_gate_usage_exits_two() {
         assert_eq!(out.status.code(), Some(2));
     }
 }
+
+#[test]
+fn unknown_verify_option_names_next_action() {
+    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        .args(["verify", "--unknown", "value"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Unknown verify option. Run")
+            || stderr.contains("Unknown verify option. Use"),
+        "{stderr}"
+    );
+}
