@@ -107,6 +107,43 @@ fn provider_call_log_matches_engine_shape() {
 }
 
 #[test]
+fn debug_reviewer_applies_family_rule() {
+    let repo = scratch_repo("provider-reviewer-family");
+    let stub = Stub::start(vec![Response::json(
+        200,
+        completion(json!({"answer":"reviewed"})),
+    )]);
+    let out = run(
+        &repo,
+        &["debug", "provider", "--role", "reviewer.tests", "ping"],
+        Some(&secret()),
+        Some(&stub.url()),
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    // This test intentionally pins the built-in gateway id used by the CLI.
+    assert_eq!(body["model"], "openai/gpt-4.1");
+    let builder = adlc_models::resolve(
+        &adlc_models::ModelsConfig::builtin(),
+        &adlc_models::Role::Builder,
+    );
+    assert_ne!(
+        body["model"].as_str().unwrap().split('/').next().unwrap(),
+        builder.family
+    );
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let note = reply["note"].as_str().unwrap();
+    assert!(note.contains("openai/gpt-4.1"), "{note}");
+    assert!(note.contains(builder.model.as_str()), "{note}");
+}
+
+#[test]
 fn debug_provider_without_key_names_the_fix() {
     let repo = scratch_repo("provider-no-key");
     let stub = Stub::start(vec![]);

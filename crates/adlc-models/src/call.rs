@@ -35,7 +35,12 @@ impl DebugCall {
         provider: &crate::GatewayProvider,
         spend: Option<&Path>,
     ) -> (Value, Value) {
-        let resolution = crate::resolve(config, &self.role);
+        let resolution = if matches!(self.role, crate::Role::Reviewer(_)) {
+            let builder = crate::resolve(config, &crate::Role::Builder);
+            crate::resolve_reviewer(config, &self.role, &builder)
+        } else {
+            crate::resolve(config, &self.role)
+        };
         let schema = serde_json::json!({"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false});
         let request = role_request(&resolution, &self.packet, schema.clone());
         let result = call_role(
@@ -60,7 +65,7 @@ impl DebugCall {
                 })
             }
         });
-        let output = match result {
+        let mut output = match result {
             Ok(reply) => {
                 let usage = serde_json::json!({"tokens_in":reply.usage.tokens_in,"tokens_out":reply.usage.tokens_out,"cost_usd":reply.usage.cost_usd});
                 serde_json::json!({"ok":true,"answer":reply.answer,"usage":usage,"model":reply.model,"id":reply.id})
@@ -69,6 +74,7 @@ impl DebugCall {
                 serde_json::json!({"ok":false,"refusal":{"code":"provider","message":error.to_string(),"next":error.next_action()}})
             }
         };
+        output["note"] = serde_json::json!(resolution.note);
         let event = serde_json::json!({"event":"provider-call","request":{"role":self.role.as_str(),"model":request.model.as_str(),"effort":request.effort,"system":request.system,"packet":request.packet,"schema":request.schema},"reply":output});
         (provider.scrub_value(&output), provider.scrub_value(&event))
     }
