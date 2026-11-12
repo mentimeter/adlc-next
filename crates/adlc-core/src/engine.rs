@@ -377,7 +377,7 @@ impl Engine {
                             ticket: &st.run,
                             branch: st.branch.as_deref(),
                             signals: &[],
-                            signer: &crate::signing::load(&repo.top)?.signer,
+                            signer: &crate::signing::load_for_approval(&repo.top)?.signer,
                         }));
                     certificate["ts"] = json!(now_millis());
                     let dir = state::run_dir(&repo.common_dir, &st.run);

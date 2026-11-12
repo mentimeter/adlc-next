@@ -69,7 +69,7 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
             "Call next and approve the updated plan.",
         ));
     }
-    let signer = signing::load(&repo.top)?.signer;
+    let signer = signing::load_for_approval(&repo.top)?.signer;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let commit = adlc_evidence::append_person(&repo.top, run, statement, &signer)
         .map_err(signing::evidence_error)?;

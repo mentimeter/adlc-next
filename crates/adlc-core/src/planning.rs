@@ -196,7 +196,7 @@ pub fn approval_statement(
 pub fn has_approval(top: &std::path::Path, run: &str) -> Result<bool, crate::refusal::Refusal> {
     use adlc_evidence::*;
     let digest = covered_plan(top, run)?.hash();
-    let signer = crate::signing::load(top)?.signer;
+    let signer = crate::signing::load_for_approval(top)?.signer;
     check_chain(top, run, &Verify::Unsigned).map_err(crate::signing::evidence_error)?;
     for (commit, bytes) in read_chain(top, run).map_err(crate::signing::evidence_error)? {
         let st: Statement =

@@ -9,6 +9,16 @@ pub struct Settings {
     pub domain: Option<Domain>,
 }
 pub fn load(top: &Path) -> Result<Settings, Refusal> {
+    load_config(top, false)
+}
+
+/// Local approval and its closing statement must still sign when the config
+/// is unparsable. Verification deliberately uses the strict loader above.
+pub(crate) fn load_for_approval(top: &Path) -> Result<Settings, Refusal> {
+    load_config(top, true)
+}
+
+fn load_config(top: &Path, allow_unparsable: bool) -> Result<Settings, Refusal> {
     let fail = || {
         Refusal::new(
             "signing-config",
@@ -17,7 +27,19 @@ pub fn load(top: &Path) -> Result<Settings, Refusal> {
         )
     };
     let value: Value = match std::fs::read_to_string(top.join(".adlc/config.json")) {
-        Ok(text) => serde_json::from_str(&text).map_err(|_| fail())?,
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(value) => value,
+            Err(error) if allow_unparsable => {
+                eprintln!(
+                    "adlc-next: warning: cannot parse .adlc/config.json: {error}; using git signing for local approval statements. Fix .adlc/config.json before verification."
+                );
+                return Ok(Settings {
+                    signer: Signer::Git,
+                    domain: None,
+                });
+            }
+            Err(_) => return Err(fail()),
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(_) => return Err(fail()),
     };
@@ -42,7 +64,7 @@ pub fn load(top: &Path) -> Result<Settings, Refusal> {
         .get("emailDomain")
         .map(|v| {
             let text = v.as_str().ok_or_else(fail)?;
-            Domain::parse(text).map_err(evidence_error)
+            Domain::parse(text).map_err(|e| Refusal::new("signing-config", e.message, e.next))
         })
         .transpose()?;
     Ok(Settings { signer, domain })

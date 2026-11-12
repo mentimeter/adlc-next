@@ -539,6 +539,8 @@ Defaults (**decided**): gate mode `warn`; consent guard off; no allowed-models l
 the tool does not merge.
 
 Signing defaults to `git`, using the person's normal GPG or SSH git signing configuration without overriding it.
+When `.adlc/config.json` cannot be parsed, `adlc-next approve` signs in `git` mode and warns on stderr, naming the
+file and parse error; the full gate reads the protected base branch's config.
 
 Models (**decided**): the core names roles (`planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`,
 `second-opinion`, `judge`). A role points to a strength (`cheap`, `mid`, `frontier`) or to a model. The policy maps each
