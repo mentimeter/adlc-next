@@ -88,6 +88,11 @@ fn head(top: &Path) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().into())
 }
+fn run_base(top: &Path) -> Option<String> {
+    let head=head(top)?;
+    let base=Command::new("git").args(["merge-base","refs/remotes/origin/HEAD",&head]).current_dir(top).output().ok();
+    Some(base.filter(|out|out.status.success()).and_then(|out|String::from_utf8(out.stdout).ok()).map(|text|text.trim().to_string()).filter(|text|!text.is_empty()).unwrap_or(head))
+}
 fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let Some(base) = base else {
         return Ok(RepoRules::default());
@@ -141,7 +146,7 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let text = config(&repo.top).map_err(config_error)?;
-    let base = head(&repo.top);
+    let base = run_base(&repo.top);
     let rules = base_rules(&repo.top, base.as_deref())?
         .union(RepoRules::from_config_json(text.as_deref()).map_err(config_error)?);
     ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
