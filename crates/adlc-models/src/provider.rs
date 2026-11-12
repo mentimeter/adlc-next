@@ -33,6 +33,11 @@ pub struct ModelReply {
 #[derive(Debug, Clone)]
 pub enum ProviderError {
     NoKey,
+    HarnessRole,
+    /// Retain the paid result so evidence can be recovered without another call.
+    Spend {
+        result: Box<Result<ModelReply, ProviderError>>,
+    },
     Http {
         status: u16,
         body: String,
@@ -47,6 +52,8 @@ pub enum ProviderError {
 impl fmt::Display for ProviderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::HarnessRole => f.write_str("Dispatch this role through the harness, not a provider."),
+            Self::Spend { .. } => f.write_str("Cannot append spend.jsonl. Make the run folder writable and recover the saved result. Do not retry the call; it was already paid."),
             Self::NoKey => f.write_str(
                 "Set AI_GATEWAY_API_KEY to call the AI Gateway, or use the harness route.",
             ),
@@ -66,6 +73,21 @@ impl fmt::Display for ProviderError {
     }
 }
 impl std::error::Error for ProviderError {}
+
+impl ProviderError {
+    pub fn next_action(&self) -> &'static str {
+        match self {
+            Self::HarnessRole => "Dispatch this role through the harness.",
+            Self::Spend { .. } => {
+                "Make the run folder writable and recover the saved result. Do not retry the call; it was already paid."
+            }
+            Self::NoKey => "Set AI_GATEWAY_API_KEY or use the harness route.",
+            Self::Http { .. } => "Check AI_GATEWAY_API_KEY and the model id, then retry.",
+            Self::Transport(_) => "Check the AI Gateway URL and connection, then retry.",
+            Self::BadReply { .. } => "Retry with a model that supports the requested JSON schema.",
+        }
+    }
+}
 
 pub trait Provider {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError>;

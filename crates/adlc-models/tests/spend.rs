@@ -3,6 +3,57 @@ use adlc_models::*;
 use serde_json::json;
 
 #[test]
+fn error_next_actions() {
+    let provider = ScriptedProvider::new(vec![Ok(support::reply(Some(0.1)))]);
+    let error = call_role(
+        &provider,
+        &resolve(&support::config(), &Role::Builder),
+        "build",
+        "packet",
+        json!({}),
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(error, ProviderError::HarnessRole));
+    let message = error.to_string();
+    assert!(message.contains("harness"), "{message}");
+    assert!(
+        !message.contains("Retry") && !message.contains("Gateway"),
+        "{message}"
+    );
+    assert!(provider.requests().is_empty());
+
+    // A directory is an unwritable file target on every platform, even as root.
+    let path = support::spend_path();
+    std::fs::create_dir(&path).unwrap();
+    let error = call_role(
+        &provider,
+        &resolve(&support::config(), &Role::Judge),
+        "review",
+        "packet",
+        json!({}),
+        Some(&path),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("writable") && message.contains("Do not retry"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("model") && !message.contains("Gateway"),
+        "{message}"
+    );
+    let ProviderError::Spend { result } = error else {
+        panic!("expected spend error");
+    };
+    let reply = result.unwrap();
+    assert_eq!(reply.answer, json!({"answer":"pong"}));
+    assert_eq!(reply.usage.cost_usd, Some(0.1));
+    assert_eq!(provider.requests().len(), 1);
+}
+
+#[test]
 fn billed_reply_with_unusable_content_still_counts() {
     let mut completion = support::completion();
     completion["choices"][0]["message"]["content"] = serde_json::Value::Null;

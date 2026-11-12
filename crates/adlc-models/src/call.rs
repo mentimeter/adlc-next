@@ -71,7 +71,7 @@ impl DebugCall {
             }
             Err(error) => {
                 event["error"] = serde_json::json!(error.to_string());
-                serde_json::json!({"ok":false,"refusal":{"code":"provider","message":error.to_string(),"next":"Check AI_GATEWAY_API_KEY, ADLC_AI_GATEWAY_URL and the model configuration, then retry."}})
+                serde_json::json!({"ok":false,"refusal":{"code":"provider","message":error.to_string(),"next":error.next_action()}})
             }
         };
         (provider.scrub_value(&output), provider.scrub_value(&event))
@@ -100,11 +100,7 @@ pub fn call_role(
     spend: Option<&Path>,
 ) -> Result<ModelReply, ProviderError> {
     if resolution.role.reads_repo() {
-        return Err(ProviderError::BadReply {
-            message: "Dispatch repository-reading roles through the harness, not a provider."
-                .into(),
-            usage: None,
-        });
+        return Err(ProviderError::HarnessRole);
     }
     let request = role_request(resolution, packet, schema);
     let result = provider.send(&request);
@@ -118,8 +114,12 @@ pub fn call_role(
         Err(ProviderError::BadReply { usage, .. }) => Some(usage.as_ref().unwrap_or(&unknown)),
         Err(_) => None,
     };
-    if let (Some(path), Some(usage)) = (spend, usage) {
-        record(path, step, resolution, usage).map_err(|_| ProviderError::Transport("Cannot append spend.jsonl. Check that the run folder is writable before retrying; the provider call already completed.".into()))?;
+    if let (Some(path), Some(usage)) = (spend, usage)
+        && record(path, step, resolution, usage).is_err()
+    {
+        return Err(ProviderError::Spend {
+            result: Box::new(result),
+        });
     }
     result
 }
