@@ -10,7 +10,7 @@ use adlc_evidence::{
 };
 use std::path::Path;
 
-fn checked(step: &str) -> bool {
+pub(crate) fn checked(step: &str) -> bool {
     matches!(
         step,
         "test-first" | "build" | "static-checks" | "mutation" | "review" | "second-opinion"
@@ -46,23 +46,60 @@ fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
 
 /// Checked and closing statements must describe the committed working tree.
 pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
+    let index = git(&repo.top, &["ls-files", "-v", "-z"])?;
+    let hidden: Vec<_> = index
+        .split('\0')
+        .filter(|entry| {
+            entry
+                .as_bytes()
+                .first()
+                .is_some_and(|tag| *tag == b'S' || tag.is_ascii_lowercase())
+        })
+        .map(|entry| &entry[2..])
+        .collect();
+    if !hidden.is_empty() {
+        return Err(Refusal::new(
+            "uncommitted-changes",
+            format!(
+                "Cannot record {step} while index flags hide tracked paths: {}.",
+                list_paths(&hidden)
+            ),
+            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then retry done.",
+        ));
+    }
     let status = git(
         &repo.top,
-        &["status", "--porcelain", "--untracked-files=all"],
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
     )?;
     let paths: Vec<_> = status.lines().map(|line| &line[3..]).collect();
     if paths.is_empty() {
         return Ok(());
     }
+    Err(Refusal::new(
+        "uncommitted-changes",
+        format!(
+            "Cannot record {step} with uncommitted changes: {}.",
+            list_paths(&paths)
+        ),
+        "Commit or remove these changes, then retry done.",
+    ))
+}
+
+fn list_paths(paths: &[&str]) -> String {
     let mut listed = paths.iter().take(5).copied().collect::<Vec<_>>().join(", ");
     if paths.len() > 5 {
         listed.push_str(&format!(" +{} more", paths.len() - 5));
     }
-    Err(Refusal::new(
-        "uncommitted-changes",
-        format!("Cannot record {step} with uncommitted changes: {listed}."),
-        "Commit or remove these changes, then retry done.",
-    ))
+    listed
+}
+
+pub(crate) fn head(repo: &Repo) -> Result<String, Refusal> {
+    git(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])
 }
 
 /// Record the checked commit before advancing. A retry reuses the local statement

@@ -379,6 +379,14 @@ impl Engine {
                 Some(_) => {}
             }
         }
+        let checked_head = if self.table.signal_driven()
+            && (crate::statements::checked(open.id) || open.id == "minimal")
+        {
+            crate::statements::require_clean(repo, open.id)?;
+            Some(crate::statements::head(repo)?)
+        } else {
+            None
+        };
         let ctx = CheckCtx {
             top: &repo.top,
             run: &st.run,
@@ -386,7 +394,18 @@ impl Engine {
             answers: &st.answers,
             on_done: true,
         };
-        match (open.check)(&ctx) {
+        let outcome = (open.check)(&ctx);
+        if let Some(head) = checked_head {
+            crate::statements::require_clean(repo, open.id)?;
+            if crate::statements::head(repo)? != head {
+                return Err(Refusal::new(
+                    "uncommitted-changes",
+                    "The check changed HEAD, so its result does not certify the original commit.",
+                    "Review the check's commit, restore the intended HEAD, then retry done.",
+                ));
+            }
+        }
+        match outcome {
             Outcome::Ask { questions } => {
                 self.apply_questions(st, questions);
                 self.packet(st, repo)
