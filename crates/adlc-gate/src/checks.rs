@@ -201,7 +201,7 @@ pub(crate) fn check(
         if statement.predicate.step == "test-first"
             && statement.predicate.result == StepResult::Pass
         {
-            frozen(top, base, &subject, head, &mut findings)?;
+            frozen(top, base, &subject, head, &mut findings, secret)?;
         }
         if statement.predicate.step == "plan-approval"
             && statement.predicate.result == StepResult::Pass
@@ -236,6 +236,7 @@ fn frozen(
     first: &str,
     head: &str,
     findings: &mut Vec<String>,
+    secret: &Secret,
 ) -> Result<(), Error> {
     let merge = git::text(top, &["merge-base", base, first])?;
     let diff = adlc_signals::diff_between(top, &merge, first)
@@ -276,7 +277,7 @@ fn frozen(
     for path in changed {
         findings.push(format!(
             "Changed frozen file {}; restart the run with the updated failing tests.",
-            report_name(&path)
+            crate::report::name(&secret.scrub(&path))
         ));
     }
     Ok(())
