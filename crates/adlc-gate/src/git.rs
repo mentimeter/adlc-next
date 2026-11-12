@@ -131,7 +131,10 @@ impl View {
             error("Cannot create the isolated git view; check temporary-directory permissions.")
         })?;
         let view = Self { path, base, head };
-        run(&view.path, &["init", "--bare", "--quiet"], &[])?;
+        let target = view.path.to_str().ok_or_else(|| {
+            error("Unsupported temporary-directory path; set TMPDIR to a UTF-8 path, then retry verify.")
+        })?;
+        run(top, &["init", "--bare", "--quiet", target], &[])?;
         // Only the object database is shared. No config, attributes, hooks,
         // index, grafts, replace refs or files from the change are shared.
         let objects = PathBuf::from(common).join("objects");
