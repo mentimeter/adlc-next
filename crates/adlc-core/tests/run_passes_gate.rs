@@ -619,10 +619,12 @@ fn certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs() {
     let hook = run.remote.join("hooks/pre-receive");
     std::fs::write(&hook, "#!/bin/sh\nwhile read old new ref; do\n  case \"$ref\" in\n    refs/adlc/cert/*)\n      if git show \"$new:statement.json\" | grep -q '\"step\":\"certificate\"'; then\n        echo 'Synthetic certificate push rejection' >&2\n        exit 1\n      fi\n      ;;\n  esac\ndone\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-    assert_eq!(run.call(&["status"])["finished"], false);
-    assert_eq!(run.call(&["next"])["step"], "static-checks");
+    for _ in 0..2 {
+        let reply = run.call(&["done"]);
+        assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+        assert_eq!(run.call(&["status"])["finished"], false);
+        assert_eq!(run.call(&["next"])["step"], "static-checks");
+    }
     let chain = run.chain();
     let tip = &chain.last().unwrap().0;
     assert_eq!(chain.last().unwrap().1.predicate.step, "certificate");
