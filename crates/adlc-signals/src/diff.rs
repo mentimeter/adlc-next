@@ -1177,3 +1177,65 @@ fn read_path(top: &Path, path: &str) -> io::Result<Vec<u8>> {
         std::fs::read(path)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_join_accepts_normal_nested_paths() {
+        let top = Path::new("clone");
+        for path in ["file.rs", "src/nested/file.rs", ".github/workflows/check.yml"] {
+            assert_eq!(checked_join(top, path.as_bytes()).unwrap(), top.join(path));
+        }
+    }
+
+    #[test]
+    fn checked_join_rejects_escaping_and_reserved_paths() {
+        for path in [
+            "",
+            "../x",
+            "a/../../x",
+            "/x",
+            ".",
+            "./x",
+            "a/./x",
+            "a/.",
+            ".git/config",
+            "a/.git/config",
+            "a/.GiT/config",
+        ] {
+            let error = checked_join(Path::new("clone"), path.as_bytes()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{path}");
+            assert!(error.to_string().contains("repair the clone"), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn checked_join_rejects_windows_escapes() {
+        for path in [
+            r"..\x",
+            r"a\..\..\x",
+            r"a\.\x",
+            r"\x",
+            r"C:\x",
+            r"C:x",
+            r"\\server\share\x",
+            r"\\?\C:\x",
+            r"a\.git\config",
+        ] {
+            assert!(checked_join(Path::new(r"C:\clone"), path.as_bytes()).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_join_preserves_non_utf8_names() {
+        let path = b"src/\xff.rs";
+        assert_eq!(
+            checked_join(Path::new("clone"), path).unwrap(),
+            Path::new("clone").join(os_string(path).unwrap())
+        );
+    }
+}

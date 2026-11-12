@@ -30,6 +30,46 @@ fn git_command(top: &Path) -> Command {
         );
     command
 }
+
+#[test]
+fn malformed_tree_paths_are_refused_before_reading_the_worktree() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let top = repo("signals-malformed-tree");
+    std::fs::write(top.join("fixture.rs"), "fixture\n").unwrap();
+    commit(&top);
+    let blob = git_command(&top)
+        .args(["rev-parse", "HEAD:fixture.rs"])
+        .output()
+        .unwrap();
+    assert!(blob.status.success());
+    let blob = String::from_utf8(blob.stdout).unwrap();
+    let blob: Vec<_> = blob
+        .trim()
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    for path in ["../escape", ".git/config", "a/./x"] {
+        let mut tree = format!("100644 {path}\0").into_bytes();
+        tree.extend_from_slice(&blob);
+        let mut child = git_command(&top)
+            .args(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&tree).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let tree = String::from_utf8(output.stdout).unwrap();
+        let error = read_diff(&top, Some(tree.trim())).unwrap_err().to_string();
+        assert!(error.contains("read-tree"), "{path}: {error}");
+        assert!(error.contains("invalid path"), "{path}: {error}");
+    }
+}
+
 #[test]
 fn submodule_ignore_settings_do_not_hide_a_committed_bump() {
     for setting in ["local", "diff", "gitmodules"] {
