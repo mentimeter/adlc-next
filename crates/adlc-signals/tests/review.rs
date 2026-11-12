@@ -128,3 +128,10 @@ fn only_known_newline_insensitive_types_allow_token_rewraps() {
     }
     deterministic_behavior("x.c", "/* note\nexecute()", "/* note execute()");
 }
+#[test]
+fn significant_carriage_return_positions_are_not_formatting() {
+    for (path,old,new) in [("x.sh","echo a\n","echo a\r\n"),("Makefile","all:\n\trun\n","all:\r\n\trun\r\n"),("x.c","a \\\n","a \\\r\n")] {
+        deterministic_behavior(path,old,new);
+        deterministic_behavior(path,new,old);
+    }
+}
