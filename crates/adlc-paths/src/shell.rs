@@ -750,7 +750,7 @@ pub(crate) fn read_checked(
         let mut flat_raws = None;
         let mut backup_transfer = None;
         let mut carried_transfer = None;
-        let mut subtrees = Vec::new();
+        let mut recursive_transfer = None;
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -787,9 +787,13 @@ pub(crate) fn read_checked(
             } else if !is_link_command(words)? {
                 let paths = program_targets(words)?;
                 if let Some(transfer) = transfer_operands(words, &paths)? {
-                    subtrees.extend(transfer.subtrees());
                     sources.extend(transfer.sources.iter().cloned());
-                    if transfer.folder {
+                    if transfer.recursive && !transfer.destination.is_empty() {
+                        let mut flat = raws.clone();
+                        flat.extend(paths);
+                        flat_raws = Some(flat);
+                        recursive_transfer = Some(transfer.clone());
+                    } else if transfer.folder {
                         let mut flat = raws.clone();
                         flat.extend(paths);
                         flat_raws = Some(flat);
@@ -797,6 +801,9 @@ pub(crate) fn read_checked(
                         raws.extend(transfer.destinations());
                     } else {
                         raws.extend(paths);
+                    }
+                    if transfer.recursive && transfer.destination.is_empty() {
+                        recursive_transfer = Some(transfer.clone());
                     }
                     if transfer.backup_suffix.is_some() {
                         backup_transfer = Some(transfer.clone());
@@ -811,9 +818,6 @@ pub(crate) fn read_checked(
         }
 
         for cwd in &now {
-            found
-                .subtrees
-                .extend(subtrees.iter().map(|raw| target(raw, cwd)));
             found
                 .redirects
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
@@ -831,6 +835,26 @@ pub(crate) fn read_checked(
                     raw: raw.clone(),
                     cwd: cwd.clone(),
                 });
+            }
+            if let Some(transfer) = &recursive_transfer {
+                let folders = transfer.source_folders(root, cwd)?;
+                found.subtrees.extend(
+                    transfer
+                        .subtrees(&folders)
+                        .iter()
+                        .map(|raw| target(raw, cwd)),
+                );
+                if !transfer.destination.is_empty() {
+                    found
+                        .targets
+                        .extend(transfer.sources.iter().map(|raw| target(raw, cwd)));
+                    found.targets.extend(
+                        transfer
+                            .write_destinations(root, cwd, &folders)?
+                            .iter()
+                            .map(|raw| target(raw, cwd)),
+                    );
+                }
             }
             if let Some(transfer) = &backup_transfer
                 && let Some(suffix) = &transfer.backup_suffix
@@ -856,9 +880,13 @@ pub(crate) fn read_checked(
                             .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
                     if let Some(transfer) = transfer_operands(words, &program_targets(words)?)? {
-                        found
-                            .subtrees
-                            .extend(transfer.subtrees().iter().map(|raw| target(raw, cwd)));
+                        let folders = transfer.source_folders(root, cwd)?;
+                        found.subtrees.extend(
+                            transfer
+                                .subtrees(&folders)
+                                .iter()
+                                .map(|raw| target(raw, cwd)),
+                        );
                         if links.iter().any(|link| !link.symbolic) && transfer.keeps_links {
                             found.carried.extend(transfer.carried(cwd));
                         }
@@ -890,7 +918,23 @@ struct TransferOperands {
 }
 
 impl TransferOperands {
-    fn subtrees(&self) -> Vec<String> {
+    fn source_folders(
+        &self,
+        root: Option<&str>,
+        cwd: &Option<String>,
+    ) -> Result<Vec<bool>, ReadError> {
+        self.sources
+            .iter()
+            .map(|source| {
+                if !self.recursive || self.destination.is_empty() {
+                    return Ok(true);
+                }
+                source_is_folder(root, cwd, source)
+            })
+            .collect()
+    }
+
+    fn subtrees(&self, folders: &[bool]) -> Vec<String> {
         if !self.recursive {
             return Vec::new();
         }
@@ -898,16 +942,25 @@ impl TransferOperands {
         if self.destination.is_empty() {
             return self.sources.clone();
         }
+        let sources: Vec<_> = self
+            .sources
+            .iter()
+            .zip(folders)
+            .filter_map(|(source, folder)| folder.then_some(source))
+            .collect();
+        if sources.is_empty() {
+            return Vec::new();
+        }
         let mut paths = Vec::new();
         if self.no_directory {
             paths.push(self.destination.clone());
         } else if self.parents {
-            paths.extend(self.destinations());
+            paths.extend(sources.iter().flat_map(|source| self.places(source)));
         } else {
             if self.sources.len() == 1 && !self.target_directory {
                 paths.push(self.destination.clone());
             }
-            for source in &self.sources {
+            for source in &sources {
                 let name = source
                     .trim_end_matches('/')
                     .rsplit('/')
@@ -922,9 +975,70 @@ impl TransferOperands {
             }
         }
         if self.moving {
-            paths.extend(self.sources.iter().cloned());
+            paths.extend(sources.into_iter().cloned());
         }
         paths
+    }
+
+    fn write_destinations(
+        &self,
+        root: Option<&str>,
+        cwd: &Option<String>,
+        folders: &[bool],
+    ) -> Result<Vec<String>, ReadError> {
+        let mut paths = Vec::new();
+        for (source, folder) in self.sources.iter().zip(folders) {
+            if *folder {
+                if self.folder {
+                    paths.extend(self.places(source));
+                } else {
+                    paths.push(self.destination.clone());
+                }
+            } else if self.no_directory || self.parents {
+                paths.extend(self.places(source));
+            } else {
+                // Unlike a folder transfer, a file writes one concrete entry,
+                // not every path below the destination folder.
+                let into_folder = if self.folder {
+                    true
+                } else if let Some(root) = root {
+                    match std::fs::metadata(
+                        std::path::Path::new(root)
+                            .join(cwd.as_deref().unwrap_or(""))
+                            .join(&self.destination),
+                    ) {
+                        Ok(metadata) => metadata.is_dir(),
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            false
+                        }
+                        Err(error) => {
+                            return Err(ReadError::Link(format!(
+                                "cannot inspect destination `{}`: {error}; use a readable destination",
+                                self.destination
+                            )));
+                        }
+                    }
+                } else {
+                    false
+                };
+                if into_folder {
+                    let name = source
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("");
+                    paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+                } else {
+                    paths.push(self.destination.clone());
+                }
+            }
+        }
+        Ok(paths)
     }
 
     fn places(&self, source: &str) -> Vec<String> {
@@ -1007,6 +1121,54 @@ impl TransferOperands {
         }
         // No root or no entry on disk: either file or folder form may run.
         self.destinations()
+    }
+}
+
+fn source_is_folder(
+    root: Option<&str>,
+    cwd: &Option<String>,
+    source: &str,
+) -> Result<bool, ReadError> {
+    if source.ends_with('/') || source.ends_with("/.") {
+        return Ok(true);
+    }
+    let Some(root) = root else { return Ok(true) };
+    match std::fs::metadata(root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        // Without a real root, no source can be proven to be a file. Preserve
+        // the conservative text-only checks used by synthetic callers.
+        Ok(_) => return Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(true);
+        }
+        Err(error) => {
+            return Err(ReadError::Link(format!(
+                "cannot inspect repository root `{root}`: {error}; use a readable repository root"
+            )));
+        }
+    }
+    match std::fs::symlink_metadata(
+        std::path::Path::new(root)
+            .join(cwd.as_deref().unwrap_or(""))
+            .join(source),
+    ) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(ReadError::Link(format!(
+            "cannot inspect source `{source}`: {error}; use a readable source"
+        ))),
     }
 }
 

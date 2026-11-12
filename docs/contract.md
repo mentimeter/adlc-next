@@ -349,11 +349,16 @@ processes from earlier steps. This change does not handle those tools or forms.
   checks each carried link like an `ln -s` link made there. A write through that place in the same call is denied with
   the next action "Run the commands separately: copy or move the link in one command, then write through it in the next,
   so the core can follow the link." Archives stay unknown commands (**decided**, issue #51).
-- A recursive copy (`cp -r`, `-R`, `-a`) or a move writes its destination folder and everything below it. A move also
-  removes everything below its source. The core denies one when a frozen pattern could match the folder or a path below
-  it, or when `mayWrite` does not cover every path below it. It decides from the command text without reading the disk.
-  A single source counts as copied to the destination itself and into it. A source ending in `/.` or `/`, and `-T`, put
-  the contents in the destination itself. To copy a folder next to frozen files, name the new folder in full, such as
+- A recursive copy (`cp -r`, `-R`, `-a`) of a folder, or a folder move, writes its destination folder and everything below
+  it. A folder move also removes everything below its source. The core reads whether each source is a real folder, without
+  following a source symlink. A source ending in `/.` or `/` also counts as a folder. Files, symlinks and missing sources
+  without that ending get plain path checks, not subtree checks. A file transfer writes the destination entry, inside
+  an existing destination folder when applicable. An unreadable source is denied. Without a real
+  repository root, sources not known to be files keep the conservative folder checks.
+  The core denies a folder transfer when a frozen pattern could match the folder or a path below it, or when `mayWrite`
+  does not cover every path below it. A single folder source counts as copied to the destination itself and into it.
+  A source ending in `/.` or `/`, and `-T`, put the contents in the destination itself. To copy a folder next to frozen
+  files, name the new folder in full, such as
   `cp -r src/a tests/unit/a` (**decided**, issue #55).
 - Path rules are a guardrail against mistakes, not a sandbox. They do not inspect code run by a command or infer paths
   returned by command substitution (`$(...)`) or `mktemp`. A bare `cd` with its implicit home target is also a known gap.
