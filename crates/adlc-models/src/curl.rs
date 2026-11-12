@@ -40,10 +40,16 @@ pub fn parse_curl_version(text: &str) -> Option<(u32, u32, u32)> {
         return None;
     }
     let mut parts = fields.next()?.split('.');
+    let leading_number = |part: &str| {
+        part.split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse::<u32>()
+            .ok()
+    };
     let version = (
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
+        leading_number(parts.next()?)?,
+        leading_number(parts.next()?)?,
+        leading_number(parts.next()?)?,
     );
     parts.next().is_none().then_some(version)
 }
@@ -609,11 +615,22 @@ mod tests {
             Some((8, 7, 1))
         );
         assert_eq!(parse_curl_version("curl 7.54.0 test"), Some((7, 54, 0)));
+        for (text, patch) in [
+            ("curl 8.12.0-DEV (x86_64) libcurl/8.12.0-DEV", 0),
+            ("curl 8.12.1-rc1 (test)", 1),
+            ("curl 8.12.2+vendor (test)", 2),
+            ("curl 8-dev.12-dev.3-dev (test)", 3),
+        ] {
+            assert_eq!(parse_curl_version(text), Some((8, 12, patch)), "{text}");
+        }
         for text in [
             "",
             "not curl 8.7.1",
             "curl 8.7",
             "curl x.7.1",
+            "curl 8..1",
+            "curl 8.12.-DEV",
+            "curl 8.12.0.1",
             "\ncurl 8.7.1",
         ] {
             assert_eq!(parse_curl_version(text), None, "{text}");
