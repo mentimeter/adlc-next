@@ -14,6 +14,7 @@
 //! - [`conformance`]: the reply of `adlc-next conformance glob` and
 //!   `adlc-next conformance tool-before`, one input line at a time.
 
+mod broad;
 pub mod config;
 pub mod conformance;
 pub mod decide;

@@ -1,5 +1,93 @@
 //! Visible risks in shell commands whose write targets are unknown.
 
+use crate::normalise::normalise;
+use crate::resolve::resolve;
+use crate::shell::{DISCARDS, has_drive};
+
+/// Scan text, including quoted code, without running or expanding it.
+pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
+    if let Some(workdir) = workdir.filter(|dir| !dir.is_empty())
+        && (variable_path(workdir) || resolve(root, Some(workdir), ".").is_err())
+    {
+        return Some(format!(
+            "has a workdir `{workdir}` not known to be inside the worktree"
+        ));
+    }
+
+    // Keep both spellings: backslashes may hide command names as escapes,
+    // or separate path segments in text meant for another interpreter.
+    let unescaped = command.replace('\\', "");
+    for text in [command, unescaped.as_str()] {
+        let words: Vec<_> = text
+            .split(|c: char| c.is_whitespace() || ";&|()<>`=,\"'".contains(c))
+            .filter(|word| !word.is_empty())
+            .collect();
+        for (at, word) in words.iter().enumerate() {
+            let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+            let call = name.rsplit(['.', ':']).next().unwrap_or(name);
+            if matches!(name, "ln" | "link" | "mklink")
+                || matches!(
+                    call,
+                    "symlink" | "symlinkat" | "symlinkSync" | "symlink_sync" | "symlink_to"
+                )
+                || (name == "cp" && words[at + 1..].iter().any(|word| copy_link_option(word)))
+            {
+                return Some(format!("contains a link command `{word}`"));
+            }
+            if word.split(['/', '\\']).any(|part| part == "..") {
+                return Some(format!("contains a `..` path segment in `{word}`"));
+            }
+            if variable_path(word) {
+                return Some(format!(
+                    "contains a path starting with a variable in `{word}`"
+                ));
+            }
+            if word.starts_with('~') {
+                return Some(format!("contains a path starting with `~` in `{word}`"));
+            }
+            if DISCARDS.contains(word) {
+                continue;
+            }
+            let path = if has_drive(word) {
+                word.replace('\\', "/")
+            } else {
+                word.to_string()
+            };
+            if (path.starts_with('/') || has_drive(&path)) && normalise(root, None, &path).is_err()
+            {
+                return Some(format!(
+                    "contains an absolute path `{word}` outside the worktree"
+                ));
+            }
+            // A glob's literal prefix can already cross an existing link.
+            let prefix = path.split(['*', '?', '[', '{']).next().unwrap_or("");
+            if resolve(root, workdir, prefix).is_err() {
+                return Some(format!(
+                    "contains a path `{word}` not known to be inside the worktree"
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn variable_path(word: &str) -> bool {
+    word.strip_prefix('$').is_some_and(|rest| {
+        rest.starts_with('{') || rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+    })
+}
+
+fn copy_link_option(word: &str) -> bool {
+    if word.starts_with("--") {
+        // The parser also treats these long-option abbreviations as links.
+        (word.starts_with("--s") && "--symbolic-link".starts_with(word))
+            || (word.starts_with("--l") && "--link".starts_with(word))
+    } else {
+        word.strip_prefix('-')
+            .is_some_and(|flags| flags.contains(['s', 'l']))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::risk;
@@ -21,6 +109,8 @@ mod tests {
             r"bash -c 'l\n -s a b'",
             "python3 gen.py /outside/x",
             "python3 gen.py /work/repo2/x",
+            "python3 gen.py /work/repo[2]/x",
+            "python3 gen.py /work/repo*/x",
             "python3 gen.py /tmp/x",
             "python3 gen.py /dev/null/x",
             "python3 gen.py C:/outside/x",
@@ -57,11 +147,25 @@ mod tests {
 
     #[test]
     fn workdirs_are_resolved_inside_the_worktree() {
-        for workdir in ["/outside", "/work/repo2", "../outside", "~/work", "$HOME", "${OUT}/x"] {
-            assert!(risk("python3 -c 1", Some(workdir), "/work/repo").is_some(), "{workdir}");
+        for workdir in [
+            "/outside",
+            "/work/repo2",
+            "../outside",
+            "~/work",
+            "$HOME",
+            "${OUT}/x",
+        ] {
+            assert!(
+                risk("python3 -c 1", Some(workdir), "/work/repo").is_some(),
+                "{workdir}"
+            );
         }
         for workdir in ["", ".", "src", "/work/repo", "/work/repo/src"] {
-            assert_eq!(risk("python3 -c 1", Some(workdir), "/work/repo"), None, "{workdir}");
+            assert_eq!(
+                risk("python3 -c 1", Some(workdir), "/work/repo"),
+                None,
+                "{workdir}"
+            );
         }
     }
 }
