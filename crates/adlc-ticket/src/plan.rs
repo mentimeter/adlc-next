@@ -283,11 +283,44 @@ pub fn check_step(
     }
     if matches!(stage, Stage::Approval) {
         let covered = approval::covered(&plan.spec, &ticket::decisions(&plan.ticket));
-        return match approval::decide(state_dir, &covered, answers).map_err(|e| io_problem("approvals", e))? {
+        return match approval::decide(state_dir, &covered, answers)
+            .map_err(|e| io_problem("approvals", e))?
+        {
             approval::State::Approved => Ok(Progress::Pass),
-            approval::State::Ask { id, text } => Ok(Progress::Ask(vec![Question { id, text, options: vec!["approve".into(), "change".into()] }])),
-            approval::State::ChangeAsked => Err(vec![problem("spec.md", "The owner asked for a change to the covered plan.".into(), "Dispatch the planner with the owner's requested change, then call done for a new approval request.".into())]),
+            approval::State::Ask { id, text } => Ok(Progress::Ask(vec![Question {
+                id,
+                text,
+                options: vec!["approve".into(), "change".into()],
+            }])),
+            approval::State::ChangeAsked => {
+                let id = approval::change_id(&covered);
+                let Some((_, text)) = answers.iter().rev().find(|(q, _)| *q == id) else {
+                    return Ok(Progress::Ask(vec![Question {
+                        id,
+                        text: "What should change in the plan?".into(),
+                        options: vec![],
+                    }]));
+                };
+                approval::record_change(state_dir, &covered, text)
+                    .map_err(|e| io_problem("approval change text", e))?;
+                Err(vec![problem("spec.md", "The owner asked for a change to the covered plan.".into(), "Dispatch the planner with the owner's requested change, then call done for a new approval request.".into())])
+            }
         };
     }
     Ok(Progress::Pass)
+}
+
+pub fn planner_change(
+    top: &Path,
+    run: &str,
+    state_dir: &Path,
+    answers: &[(&str, &str)],
+    lookup: &program::Lookup,
+) -> Option<approval::Change> {
+    let plan = check_plan(top, run, lookup).ok()?;
+    if !check_decisions(&plan, state_dir, answers).is_empty() {
+        return None;
+    }
+    let covered = approval::covered(&plan.spec, &ticket::decisions(&plan.ticket));
+    approval::planner_change(state_dir, &covered, answers)
 }

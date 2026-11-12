@@ -22,6 +22,44 @@ pub enum State {
     ChangeAsked,
 }
 
+pub struct Change {
+    pub text: String,
+    pub file: PathBuf,
+}
+
+pub fn change_id(now: &Covered) -> String {
+    format!("change-{}", &now.hash()[7..19])
+}
+
+pub fn record_change(state_dir: &Path, now: &Covered, text: &str) -> io::Result<()> {
+    std::fs::write(
+        state_dir.join(format!("{}.txt", change_id(now))),
+        text.as_bytes(),
+    )
+}
+
+/// A change dispatch exists only for the currently rejected covered plan and
+/// only after the owner has supplied the free-text change through the core.
+pub fn planner_change(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> Option<Change> {
+    let approval = id(now);
+    let choice = answers.iter().rev().find(|(q, _)| *q == approval)?.1;
+    if !choice.trim().eq_ignore_ascii_case("change")
+        || request(state_dir, &approval).ok()?.hash() != now.hash()
+    {
+        return None;
+    }
+    let followup = change_id(now);
+    let text = answers.iter().rev().find(|(q, _)| *q == followup)?.1;
+    let file = state_dir.join(format!("{followup}.txt"));
+    if std::fs::read(&file).ok()? != text.as_bytes() {
+        return None;
+    }
+    Some(Change {
+        text: text.into(),
+        file,
+    })
+}
+
 pub(crate) fn canonical(text: &str) -> String {
     let text = text.replace("\r\n", "\n");
     let lines: Vec<_> = text.lines().map(str::trim_end).collect();

@@ -2,7 +2,7 @@
 
 use crate::{
     state::Question,
-    steps::{CheckCtx, Dispatch, Outcome, Step, StepTable},
+    steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step, StepTable},
 };
 use adlc_ticket::{
     plan::{self, Progress, Stage},
@@ -11,20 +11,48 @@ use adlc_ticket::{
 
 const BRIEF: &str = "Plan run {run}. Read the full request verbatim in `{requestFile}`. The owner's request: {request}\nWrite .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md with Intent, Done when, Out of scope, optional Behavior, and Appendix in order. Give each Done-when line a Check N: `<command>` in Appendix. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. Preserve every answer exactly. Link each decision to a changed specSection or mark noChange true with specSection null. Call done when the files are ready.";
 
+const CHANGE_BRIEF: &str = "Revise the plan for run {run}. Read the full owner's change verbatim in `{requestFile}` and the original request in request.txt beside that file. The owner's change: {request}\nUpdate .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. Keep a check in Appendix for each Done-when outcome. Call done to request approval of the revised covered plan.";
+
 pub fn table() -> StepTable {
     StepTable::new(vec![
-        Step { id: "plan", instruction: "Dispatch the planner. Write .adlc/changes/{run}/ticket.json and spec.md. Give every Done-when outcome a runnable check in Appendix, then call done.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner()) },
-        Step { id: "questions", instruction: "Relay the core's questions. Submit each owner's answer word for word with answer. Dispatch the planner to link each answer to a changed specSection or noChange: true, then call done.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner()) },
-        Step { id: "plan-approval", instruction: "Show the core's approval request. Submit the owner's approve or change answer. If the owner chooses change, ask what to change, dispatch the planner with that answer, then call done for a new approval request. After approval, call done.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves Done when, Out of scope and the decision answers, not unrelated prose.", check: check_approval, dispatch: Some(planner()) },
+        Step { id: "plan", instruction: "Dispatch the planner. Write .adlc/changes/{run}/ticket.json and spec.md. Give every Done-when outcome a runnable check in Appendix, then call done.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
+        Step { id: "questions", instruction: "Relay the core's questions. Submit each owner's answer word for word with answer. Dispatch the planner to link each answer to a changed specSection or noChange: true, then call done.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
+        Step { id: "plan-approval", instruction: "Show the core's approval request. Submit the owner's approve or change answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, then call done for a new approval request. After approval, call done.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves Done when, Out of scope and the decision answers, not unrelated prose.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
-fn planner() -> Dispatch {
-    Dispatch {
+fn planner(_: &CheckCtx) -> Option<Dispatch> {
+    Some(Dispatch {
         role: "planner",
         model: None,
         effort: None,
         brief: BRIEF,
-    }
+        input: None,
+    })
+}
+fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
+    let answers: Vec<_> = ctx
+        .answers
+        .iter()
+        .map(|a| (a.question.as_str(), a.text.as_str()))
+        .collect();
+    let change = plan::planner_change(
+        ctx.top,
+        ctx.run,
+        ctx.state_dir,
+        &answers,
+        &Lookup::from_env(ctx.top),
+    )?;
+    Some(Dispatch {
+        role: "planner",
+        model: None,
+        effort: None,
+        brief: CHANGE_BRIEF,
+        input: Some(DispatchInput {
+            label: "change",
+            text: change.text,
+            file: change.file,
+        }),
+    })
 }
 fn check_plan(ctx: &CheckCtx) -> Outcome {
     check(ctx, Stage::Plan)

@@ -4,17 +4,31 @@ use crate::refusal::Refusal;
 use crate::state::{Answer, Question};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::path::PathBuf;
+
+pub struct DispatchInput {
+    pub label: &'static str,
+    pub text: String,
+    pub file: PathBuf,
+}
 
 pub struct Dispatch {
     pub role: &'static str,
     pub model: Option<&'static str>,
     pub effort: Option<&'static str>,
     pub brief: &'static str,
+    pub input: Option<DispatchInput>,
 }
 
 impl Dispatch {
     /// Preserve the request's whitespace; a bounded excerpt always names its source.
     pub fn brief_for(&self, run: &str, request: &str, request_file: &Path) -> String {
+        let (label, request, request_file) = self
+            .input
+            .as_ref()
+            .map_or(("request", request, request_file), |input| {
+                (input.label, input.text.as_str(), input.file.as_path())
+            });
         let path = request_file.to_string_lossy();
         let template = fill(self.brief, run).replace("{requestFile}", &path);
         let full = template.replace("{request}", request);
@@ -22,7 +36,7 @@ impl Dispatch {
             return full;
         }
 
-        let marker = |count| format!("(request cut at {count} words; full text in `{path}`)");
+        let marker = |count| format!("({label} cut at {count} words; full text in `{path}`)");
         let reserved = word_count(&template.replace("{request}", "")) + word_count(&marker(0));
         let budget = MAX_INSTRUCTION_WORDS.saturating_sub(reserved);
         let mut count = 0;
@@ -77,7 +91,7 @@ pub struct Step {
     pub may_write: &'static [&'static str],
     pub why: &'static str,
     pub check: fn(&CheckCtx) -> Outcome,
-    pub dispatch: Option<Dispatch>,
+    pub dispatch: Option<fn(&CheckCtx) -> Option<Dispatch>>,
 }
 
 /// An ordered, validated list of steps.
@@ -361,8 +375,17 @@ mod tests {
             .filter_map(|s| s.dispatch.as_ref())
             .collect();
         assert_eq!(briefs.len(), 3);
-        for dispatch in briefs {
-            assert!(word_count(dispatch.brief) <= 300);
+        let top = temp_dir("dispatch-briefs");
+        let ctx = CheckCtx {
+            top: &top,
+            run: "T-0000000000000000000000000A",
+            state_dir: &top,
+            answers: &[],
+        };
+        for hook in briefs {
+            if let Some(dispatch) = hook(&ctx) {
+                assert!(word_count(dispatch.brief) <= 300);
+            }
         }
     }
 }

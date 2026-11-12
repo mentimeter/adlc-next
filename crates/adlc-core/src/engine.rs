@@ -543,6 +543,17 @@ impl Engine {
         } else {
             json!(st.questions)
         };
+        let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        let ctx = CheckCtx {
+            top: &repo.top,
+            run: &st.run,
+            state_dir: &state_dir,
+            answers: &st.answers,
+        };
+        let dispatch = self
+            .open_step(st)
+            .and_then(|s| s.dispatch)
+            .and_then(|hook| hook(&ctx));
         json!({
             "ok": true,
             "run": st.run,
@@ -550,7 +561,7 @@ impl Engine {
             "position": self.position(st),
             "instruction": instruction,
             "mayWrite": may_write,
-            "dispatch": self.open_step(st).and_then(|s| s.dispatch.as_ref()).map(|d| {
+            "dispatch": dispatch.as_ref().map(|d| {
                 json!({ "role": d.role, "model": d.model, "effort": d.effort,
                     "brief": d.brief_for(&st.run, &st.request, &state::run_dir(&repo.common_dir, &st.run).join("request.txt")) })
             }),
