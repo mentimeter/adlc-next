@@ -292,7 +292,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
     check_fields(&v["expect"], &[req("decision", DECISION)], "expect")
 }
 
-/// Fixture names are relative to the scratch folder, including link targets.
+/// Fixture entries stay inside scratch; link targets start at the link's parent.
 pub fn check_path_fixture(fixture: &Value) -> Result<(), String> {
     check_fields(
         fixture,
@@ -329,7 +329,41 @@ pub fn check_path_fixture(fixture: &Value) -> Result<(), String> {
             "fixture.symlinks[]",
         )?;
         name(&link["path"])?;
-        name(&link["target"])?;
+        let path = link["path"].as_str().expect("checked link path");
+        let target = link["target"].as_str().expect("checked link target");
+        let mut parts: Vec<_> = path.split('/').collect();
+        parts.pop();
+        let target = if target == "{fixture}" {
+            parts.clear();
+            ""
+        } else if let Some(rest) = target.strip_prefix("{fixture}/") {
+            parts.clear();
+            rest
+        } else {
+            target
+        };
+        if target.starts_with('/')
+            || target.contains(['\\', ':', '\0'])
+            || target.contains("{fixture}")
+        {
+            return Err(
+                "fixture link target must be relative or start with {fixture}/; fix the target"
+                    .into(),
+            );
+        }
+        for part in target.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    if parts.pop().is_none() {
+                        return Err(
+                            "fixture link target leaves scratch; keep it inside {fixture}".into(),
+                        );
+                    }
+                }
+                name => parts.push(name),
+            }
+        }
     }
     Ok(())
 }
@@ -470,11 +504,14 @@ mod tests {
             for key in ["dirs", "files"] {
                 assert!(check_path_fixture(&json!({key: [bad]})).is_err());
             }
-            for key in ["path", "target"] {
-                let mut fixture = json!({"symlinks":[{"path":"repo/link","target":"outside"}]});
-                fixture["symlinks"][0][key] = json!(bad);
-                assert!(check_path_fixture(&fixture).is_err());
-            }
+            let fixture = json!({"symlinks":[{"path":bad,"target":"outside"}]});
+            assert!(check_path_fixture(&fixture).is_err());
+        }
+        for bad in ["", "/outside", "C:/repo", "repo\\x"] {
+            assert!(
+                check_path_fixture(&json!({"symlinks":[{"path":"repo/link", "target":bad}]}))
+                    .is_err()
+            );
         }
         for fixture in [
             json!({"dir":[]}),

@@ -2,11 +2,10 @@
 
 use crate::normalise::{PathError, normalise};
 
-/// Keep the text spelling for frozen rules, and check both written paths.
+/// Keep the text spelling for frozen rules and every possible written path.
 pub(crate) struct Paths {
     pub text: Option<String>,
-    pub link: String,
-    pub target: String,
+    pub written: Vec<String>,
 }
 
 pub(crate) enum ResolveError {
@@ -33,8 +32,7 @@ pub(crate) fn resolve(root: &str, cwd: Option<&str>, raw: &str) -> Result<Paths,
     let path = normalise(root, cwd, raw)?;
     Ok(Paths {
         text: Some(path.clone()),
-        link: path.clone(),
-        target: path,
+        written: vec![path],
     })
 }
 
@@ -73,6 +71,7 @@ fn physical(
     let disk_error = |error: std::io::Error| {
         ResolveError::Disk(format!("Cannot resolve `{raw}` on disk: {error}."))
     };
+    let absolute = std::path::absolute(absolute).map_err(disk_error)?;
     let relative = |path: &Path| -> Result<String, ResolveError> {
         let path = path.strip_prefix(canonical_root).map_err(|_| outside())?;
         path.to_str().map(str::to_string).ok_or_else(|| {
@@ -81,13 +80,27 @@ fn physical(
             ))
         })
     };
-    // A tool may replace the link itself or write through it. Both must be safe.
-    let link = match (absolute.parent(), absolute.file_name()) {
-        (Some(parent), Some(name)) => walk(parent).map_err(disk_error)?.join(name),
-        _ => walk(&absolute).map_err(disk_error)?,
-    };
-    let link = relative(&link)?;
-    let target = relative(&walk(&absolute).map_err(disk_error)?)?;
+    // Tools may fold `..` as text or follow the physical parent. Check both.
+    let mut folded = std::path::PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                folded.pop();
+            }
+            std::path::Component::CurDir => {}
+            _ => folded.push(part.as_os_str()),
+        }
+    }
+    let mut written = Vec::with_capacity(4);
+    for path in [&absolute, &folded] {
+        // A tool may replace the link itself or write through it.
+        let link = match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => walk(parent).map_err(disk_error)?.join(name),
+            _ => walk(path).map_err(disk_error)?,
+        };
+        written.push(relative(&link)?);
+        written.push(relative(&walk(path).map_err(disk_error)?)?);
+    }
     let canonical_text = canonical_root.to_str().ok_or_else(|| {
         ResolveError::Disk(format!(
             "Cannot read the repository root of `{raw}` as UTF-8."
@@ -96,7 +109,7 @@ fn physical(
     let text = normalise(root, cwd, raw)
         .or_else(|_| normalise(canonical_text, cwd, raw))
         .ok();
-    Ok(Paths { text, link, target })
+    Ok(Paths { text, written })
 }
 
 /// Walk before folding `..`: a symlink changes the physical parent.
@@ -120,6 +133,13 @@ fn walk(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
             resolved.push(Path::new("/"));
         } else if part == ".." {
             resolved.pop();
+            if missing {
+                match fs::symlink_metadata(&resolved) {
+                    Ok(_) => missing = false,
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
         } else if part != "." {
             let candidate = resolved.join(&part);
             if missing {

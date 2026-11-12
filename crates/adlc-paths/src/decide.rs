@@ -152,7 +152,7 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
             ));
         }
     };
-    for path in paths.text.iter().chain([&paths.link, &paths.target]) {
+    for path in paths.text.iter().chain(&paths.written) {
         if !glob::any_match(&ctx.frozen, path) {
             continue;
         }
@@ -173,7 +173,7 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
             format!("Leave `{path}` unchanged{joiner}{allowed}."),
         ));
     }
-    for path in [&paths.link, &paths.target] {
+    for path in &paths.written {
         if glob::any_match(&ctx.harness_owned, path) || glob::any_match(&ctx.may_write, path) {
             continue;
         }

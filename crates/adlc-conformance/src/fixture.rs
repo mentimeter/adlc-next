@@ -70,7 +70,12 @@ pub fn materialise_paths(
     }
     for link in links {
         let path = root.join(link["path"].as_str().expect("checked link path"));
-        let target = root.join(link["target"].as_str().expect("checked link target"));
+        let target = link["target"].as_str().expect("checked link target");
+        let target = if target.starts_with("{fixture}") {
+            PathBuf::from(target.replacen("{fixture}", &root.to_string_lossy(), 1))
+        } else {
+            PathBuf::from(target)
+        };
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, path).map_err(|e| e.to_string())?;
         #[cfg(not(unix))]
