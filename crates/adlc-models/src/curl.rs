@@ -544,10 +544,6 @@ fn read_failure(status: Option<u16>) -> ProviderError {
 
 fn curl_failure(code: Option<i32>, stderr: &str, key: &ApiKey) -> ProviderError {
     let (message, next) = match code {
-        Some(28) => (
-            "The AI Gateway request timed out.",
-            "Check ADLC_AI_GATEWAY_URL and the network before making another paid call.",
-        ),
         Some(6 | 7) => (
             "Cannot reach the AI Gateway.",
             "Check ADLC_AI_GATEWAY_URL and the network, or use the harness route.",
@@ -661,10 +657,34 @@ mod tests {
         let raw = format!("{}-{}", ["synthetic", "key"].join("-"), std::process::id());
         let key = ApiKey::new(raw.clone()).unwrap();
         for (code, message) in [(28, "timed out"), (6, "Cannot reach"), (7, "Cannot reach")] {
-            let error = curl_failure(Some(code), &format!("peer echoed {raw}"), &key);
+            let stderr = format!("peer echoed {raw}");
+            let error = if code == 28 {
+                // send handles timeouts before the generic curl failure path.
+                timeout_failure(Duration::from_secs(60), &key.scrub(&stderr))
+            } else {
+                curl_failure(Some(code), &stderr, &key)
+            };
             assert!(matches!(error, ProviderError::Transport { .. }));
             assert!(error.to_string().contains(message));
             assert!(error.next_action().contains("ADLC_AI_GATEWAY_URL"));
+            assert!(!format!("{error:?} {error}").contains(&raw));
+        }
+    }
+
+    #[test]
+    fn generic_curl_failure_only_special_cases_connection_errors() {
+        let raw = ["synthetic", "key"].join("-");
+        let key = ApiKey::new(raw.clone()).unwrap();
+        for code in [None, Some(26), Some(28)] {
+            let error = curl_failure(code, &format!("peer echoed {raw}"), &key);
+            let ProviderError::Transport { message, next } = &error else {
+                panic!("expected transport error");
+            };
+            assert_eq!(
+                message,
+                "curl could not complete the AI Gateway request. peer echoed <redacted>"
+            );
+            assert!(next.contains("Check curl, ADLC_AI_GATEWAY_URL and the network"));
             assert!(!format!("{error:?} {error}").contains(&raw));
         }
     }
