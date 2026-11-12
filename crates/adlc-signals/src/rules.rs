@@ -264,30 +264,22 @@ fn changed_lines<'a>(old: &'a str, new: &'a str) -> Vec<&'a str> {
         .copied()
         .collect()
 }
-fn newline_significant(path: &str, old: &str, new: &str) -> bool {
+fn newline_insensitive(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase());
-    if let Some(ext) = ext {
-        return [
-            "sh", "bash", "zsh", "js", "mjs", "cjs", "jsx", "ts", "tsx", "rb", "go", "swift", "kt",
-            "scala", "lua", "r",
-        ]
-        .contains(&ext.as_str());
-    }
-    [old, new].iter().any(|text| {
-        text.lines().next().is_some_and(|line| {
-            line.starts_with("#!")
-                && line
-                    .split(['/', ' '])
-                    .any(|part| ["sh", "bash", "zsh"].contains(&part))
-        })
-    })
+    ext.is_some_and(|ext| ["rs", "c", "h", "cc", "cpp", "hpp", "java", "cs", "json", "css", "scss"].contains(&ext.as_str()))
+}
+fn shebang(text: &Option<String>) -> bool {
+    text.as_ref().is_some_and(|text| text.starts_with("#!"))
 }
 fn behavior(file: &FileChange) -> Behavior {
     if file.binary {
         return Behavior::Add;
+    }
+    if shebang(&file.old) || shebang(&file.new) {
+        return if file.status == Status::Modified && file.old == file.new { Behavior::None } else { Behavior::Add };
     }
     if fixture_path(&file.path) && docs_type(&file.path) {
         return Behavior::Add;
@@ -320,9 +312,9 @@ fn behavior(file: &FileChange) -> Behavior {
         return Behavior::Add;
     }
     if old.split_whitespace().eq(new.split_whitespace()) && !sensitive {
-        if newline_significant(&file.path, old, new)
+        if !newline_insensitive(&file.path)
             || changed_lines(old, new).iter().any(|line| {
-                ["//", "#", "--", ";;"]
+                ["//", "/*", "#", "--", ";;"]
                     .iter()
                     .any(|marker| line.contains(marker))
             })
