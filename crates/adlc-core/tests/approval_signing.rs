@@ -136,6 +136,27 @@ fn approval_preserves_state_written_during_confirmation() {
 }
 
 #[test]
+fn approval_retries_brief_lock_contention() {
+    use std::{sync::mpsc, time::Duration};
+    let (_, repo, run, _) = setup();
+    let discovered = git::discover(&repo).unwrap();
+    let lock = state::lock(&state::run_dir(&discovered.common_dir, &run)).unwrap();
+    let (confirmed, release) = mpsc::channel();
+    let task = std::thread::spawn(move || {
+        release.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Start the delay at confirmation, not before the approval preflight.
+        std::thread::sleep(Duration::from_millis(200));
+        drop(lock);
+    });
+    let mut confirm = During(|| confirmed.send(()).unwrap());
+    let result = approve(&discovered, &run, &mut confirm);
+    task.join().unwrap();
+    result.expect("approval must retry brief lock contention instead of refusing run-busy");
+    assert_eq!(read_chain(&repo, &run).unwrap().len(), 1);
+    assert!(planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
 fn approval_refuses_busy_run_without_writing_statement() {
     let (_, repo, run, _) = setup();
     let discovered = git::discover(&repo).unwrap();
