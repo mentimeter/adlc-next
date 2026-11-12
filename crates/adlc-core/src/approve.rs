@@ -7,6 +7,7 @@ use crate::{
     state::{self, Answer, RunStatus, WaitingFor},
 };
 use adlc_ticket::{approval, plan, program::Lookup};
+use std::time::{Duration, Instant};
 
 pub trait Confirm {
     /// Show all covered text and its digest; return true only for `approve`.
@@ -63,7 +64,21 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
     }
     // Do not hold a lock while the person reads. Reload under the same lock as
     // engine operations, so approval cannot overwrite their newer state.
-    let _lock = state::try_lock(&dir)?;
+    // A concurrent fork may retain a dropped lock until exec. Retry briefly,
+    // but still refuse when another operation keeps the run busy.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let _lock = loop {
+        match state::try_lock(&dir) {
+            Ok(lock) => break lock,
+            Err(error) if error.code == "run-busy" && Instant::now() < deadline => {
+                std::thread::sleep(
+                    Duration::from_millis(25)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    };
     let mut st = state::load(&repo.common_dir, run)?;
     if st.status != RunStatus::Open
         || !st.questions.iter().any(|q| q.id == id)
