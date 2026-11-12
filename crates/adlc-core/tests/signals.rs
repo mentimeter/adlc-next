@@ -204,6 +204,45 @@ fn request_signal_survives_quiet_diff() {
     ));
 }
 #[test]
+fn dropped_signal_stays_in_certificate() {
+    if signing_fixture::isolated("dropped_signal_stays_in_certificate") {
+        return;
+    }
+    let r = Run::new("signals-dropped");
+    let p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let id = p["run"].as_str().unwrap().to_owned();
+    let mut saved = r.saved(&id);
+    saved["signals"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|s| s["id"] != "trust-root-change");
+    std::fs::write(
+        r.repo
+            .join(format!(".git/adlc-next/runs/{id}/signals.json")),
+        saved.to_string(),
+    )
+    .unwrap();
+    std::fs::write(r.repo.join("README.md"), "Docs\n").unwrap();
+    r.finish(p);
+    let chain = r.chain(&id);
+    let last = &chain.last().unwrap()["predicate"];
+    assert_eq!(last["step"], "certificate");
+    assert!(
+        last["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("trust-root-change"))
+    );
+    assert!(
+        r.saved(&id)["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "trust-root-change" && s["from"] == "request")
+    );
+}
+
+#[test]
 fn premortem_not_run_asks_a_person() {
     if signing_fixture::isolated("premortem_not_run_asks_a_person") {
         return;

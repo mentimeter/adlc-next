@@ -92,6 +92,46 @@ fn close_is_idempotent_and_signal_selects_certificate() {
 }
 
 #[test]
+fn close_keeps_signals_from_earlier_statements() {
+    let repo = Repo::new();
+    let mut plan = statement(&repo.0, "plan");
+    plan.predicate.signals = vec!["trust-root-change".into()];
+    append(&repo.0, TICKET, plan, &Signer::Unsigned).unwrap();
+    let report = close_run(&CloseRun {
+        repo: &repo.0,
+        ticket: TICKET,
+        branch: None,
+        signals: &[],
+        signer: &Signer::Unsigned,
+    });
+    assert_eq!(report.event, "certificate", "{report:?}");
+    let entries = read_chain(&repo.0, TICKET).unwrap();
+    let st: Statement = serde_json::from_slice(&entries.last().unwrap().1).unwrap();
+    assert_eq!(st.predicate.step, "certificate");
+    assert_eq!(st.predicate.signals, ["trust-root-change"]);
+}
+
+#[test]
+fn close_union_keeps_request_order_and_dedupes() {
+    let repo = Repo::new();
+    let mut plan = statement(&repo.0, "plan");
+    plan.predicate.signals = vec!["a".into(), "b".into()];
+    append(&repo.0, TICKET, plan, &Signer::Unsigned).unwrap();
+    let report = close_run(&CloseRun {
+        repo: &repo.0,
+        ticket: TICKET,
+        branch: None,
+        signals: &["b".into(), "c".into()],
+        signer: &Signer::Unsigned,
+    });
+    assert_eq!(report.event, "certificate", "{report:?}");
+    let entries = read_chain(&repo.0, TICKET).unwrap();
+    let st: Statement = serde_json::from_slice(&entries.last().unwrap().1).unwrap();
+    assert_eq!(st.predicate.step, "certificate");
+    assert_eq!(st.predicate.signals, ["b", "c", "a"]);
+}
+
+#[test]
 fn close_pushes_without_running_pre_push_hook() {
     let repo = Repo::new();
     let remote = repo.bare();
