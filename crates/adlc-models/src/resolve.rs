@@ -52,10 +52,23 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
         return reviewer;
     }
     let strength = reviewer.strength.unwrap_or(Strength::Mid);
-    if let Some(model) = cfg.strengths[&strength]
-        .iter()
-        .find(|m| m.family() != builder.family)
-    {
+    let strengths = std::iter::once(strength).chain(
+        [Strength::Mid, Strength::Frontier, Strength::Cheap]
+            .into_iter()
+            .filter(|s| *s != strength),
+    );
+    let mut candidates =
+        strengths
+            .flat_map(|s| cfg.strengths[&s].iter())
+            .chain(
+                cfg.roles
+                    .values()
+                    .filter_map(|setting| match &setting.choice {
+                        Choice::Model(model) => Some(model),
+                        Choice::Strength(_) => None,
+                    }),
+            );
+    if let Some(model) = candidates.find(|m| m.family() != builder.family) {
         reviewer.note = Some(format!(
             "Replaced {} with {} to review from another model family.",
             reviewer.model.as_str(),
@@ -64,8 +77,11 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
         reviewer.model = model.clone();
         reviewer.family = model.family().into();
     } else {
-        reviewer.same_family = true;
-        reviewer.note = Some("Only one family is configured at the reviewer's strength; the review uses the builder's family. Add another family to models.strengths in .adlc/config.json.".into());
+        reviewer.same_family = cfg
+            .families()
+            .iter()
+            .all(|family| *family == builder.family);
+        reviewer.note = Some("Only one family is configured; the review uses the builder's family. Add another family to models.strengths or a role's pinned model in .adlc/config.json.".into());
     }
     reviewer
 }
