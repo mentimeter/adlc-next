@@ -262,6 +262,7 @@ Rules for `done` (**decided**, spike 6):
 - `done` for a step that is already finished answers with the current open step. It is not an error.
 - `uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree. Its message lists up to
   five changed paths and the remaining count. Its next action is "Commit or remove these changes, then retry done."
+  Hidden index flags instead name the action to clear skip-worktree and assume-unchanged on the listed paths.
 
 ### 7.3 Modes of the binary
 
@@ -542,8 +543,8 @@ The shape follows the in-toto statement format, so standard tools can read it (*
 
 - `result` is `pass`, `fail`, `needs-attention` or `not-run`. Only `not-run` carries `reason`, which must contain
   non-whitespace text.
-- A statement has exactly one subject, named `change`. Its `gitCommit` and `gitTree` are hexadecimal object ids of
-  40 or 64 characters. An optional `patchId` is a non-empty hexadecimal string. When an expected head digest is
+- A statement has exactly one subject, named `change`. Its `gitCommit` and `gitTree` are lowercase hexadecimal object ids of
+  40 or 64 characters. An optional `patchId` is a non-empty lowercase hexadecimal string. When an expected head digest is
   supplied, the subject must match it, including the presence or absence of `patchId`.
 - `subject` ties the statement to the change. `patchId` is git's patch id of the diff between the merge base and the
   head, so that a clean rebase or merge of the base branch keeps the certificate valid, and only a hand-resolved conflict
@@ -561,6 +562,10 @@ The core writes a checked-step or closing statement only from a clean working tr
 untracked files. Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Ignored
 files and run state under `.git/adlc-next` do not count as changes. Files under `.adlc/changes/<run>/` are not exempt.
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
+Skip-worktree or assume-unchanged flags on tracked paths are refused, even when git status hides their changes.
+Submodule changes count regardless of configured ignore settings. Before running a checked-step or minimal check,
+the core requires a clean tree and records HEAD. After the check, it refuses a changed HEAD or dirty tree before
+writing a statement, even when the check itself reports failure. Planning checks retain their exemptions.
 
 ### 9.3 Signing
 
@@ -603,12 +608,15 @@ The core tests exercise this working-tree rule; the statement vectors check the 
   summaries, lesson records.
 - **Never stored:** a copy of a diff. A statement names the commits; the reviewed commit is pinned by its ref (**decided**).
 - Before writing text evidence, the core replaces known secret values from `AI_GATEWAY_API_KEY`, `GITHUB_TOKEN` and
-  `GH_TOKEN` with `[redacted]`. It also redacts PEM private-key blocks (including an unterminated block),
+  `GH_TOKEN` with `[redacted]` before matching secret patterns, so a pattern cannot leave a fragment of a known value.
+  It also redacts PEM private-key and PGP private-key blocks (including an unterminated block),
   `Authorization:` header values, `Bearer` values, GitHub token prefixes (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
   `github_pat_`) with a value, `AKIA` followed by at least 16 alphanumeric characters, and Slack tokens beginning
   `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-` or `xoxs-` with a value. It redacts quoted or unquoted values after `token`,
-  `secret`, `password` or `api_key` in `key=value` or `key: value` forms. Header names, `Bearer` and these key names
-  are case-insensitive. Bare token prefixes and longer, unrelated key names are not secrets.
+  `secret`, `password`, `api_key` or `apikey` in `key=value` or `key: value` forms. An underscore before a key name
+  also starts a match, so names such as `OPENAI_API_KEY`, `client_secret`, `GITHUB_TOKEN` and `DB_PASSWORD` count.
+  Header names, `Bearer` and these key names are case-insensitive. Bare token prefixes and longer, unrelated key
+  names without a matching underscore-separated suffix are not secrets.
 - Text evidence must be UTF-8. Screenshots keep their bytes, but a screenshot containing a known secret value is
   refused before storage. This does not detect text rendered in image pixels.
 - Scrubbing happens before the diff-copy check and before hashing. The content address names the scrubbed bytes,
