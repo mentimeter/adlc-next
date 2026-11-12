@@ -126,7 +126,17 @@ fn check_entries(
 
 /// Appends with compare-and-swap; it never changes HEAD, the index or files.
 pub fn append(repo: &Path, ticket: &str, st: Statement, signer: &Signer) -> Result<String, Error> {
-    append_actor(repo, ticket, st, signer, "run")
+    append_actor(repo, ticket, st, signer, "run", true)
+}
+
+/// Closing publishes all refs together after the reviewed ref is pinned.
+pub(crate) fn append_local(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+) -> Result<String, Error> {
+    append_actor(repo, ticket, st, signer, "run", false)
 }
 
 /// The terminal approval boundary uses `person`; the engine always uses `append`.
@@ -142,7 +152,7 @@ pub fn append_person(
             "Use append for engine statements.",
         ));
     }
-    append_actor(repo, ticket, st, signer, "person")
+    append_actor(repo, ticket, st, signer, "person", true)
 }
 
 fn append_actor(
@@ -151,6 +161,7 @@ fn append_actor(
     mut st: Statement,
     signer: &Signer,
     actor: &str,
+    publish: bool,
 ) -> Result<String, Error> {
     let reference = git::reference("cert", ticket)?;
     if st._type != STATEMENT_TYPE
@@ -199,9 +210,10 @@ fn append_actor(
     git::update(repo, &reference, &commit, parent)?;
     // Local-only repositories retain their refs. Publication retry policy belongs
     // to the run lifecycle; never roll back a statement after a failed push.
-    if git::text(repo, &["remote"], &[])?
-        .lines()
-        .any(|r| r == "origin")
+    if publish
+        && git::text(repo, &["remote"], &[])?
+            .lines()
+            .any(|r| r == "origin")
     {
         git::run(
             repo,

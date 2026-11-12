@@ -422,13 +422,15 @@ impl Engine {
                         signals: &crate::signals::signal_ids(&dir, &self.table)?,
                         signer: &crate::signing::load_for_approval(&repo.top)?.signer,
                     });
-                    if self.table.signal_driven()
-                        && (report.event == "certificate-failed"
-                            || (report.commit.is_some()
-                                && !report.pushed
-                                && git::git(&repo.top, &["remote"])?
-                                    .lines()
-                                    .any(|remote| remote == "origin")))
+                    let mut certificate = json!(report);
+                    certificate["ts"] = json!(now_millis());
+                    state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
+                    if (self.table.signal_driven() && report.event == "certificate-failed")
+                        || (report.commit.is_some()
+                            && !report.pushed
+                            && git::git(&repo.top, &["remote"])?
+                                .lines()
+                                .any(|remote| remote == "origin"))
                     {
                         return Err(Refusal::new(
                             "evidence",
@@ -436,10 +438,6 @@ impl Engine {
                             format!("{} Then retry done.", report.next),
                         ));
                     }
-                    let mut certificate = json!(report);
-                    certificate["ts"] = json!(now_millis());
-                    let dir = state::run_dir(&repo.common_dir, &st.run);
-                    state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
                     st.status = RunStatus::Finished;
                     st.waiting_for = WaitingFor::Owner;
                 }
