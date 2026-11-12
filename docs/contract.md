@@ -126,8 +126,8 @@ Rules (**decided**):
 **Proposed (#5).** The exact rules for the four initial signals are the vectors in
 `conformance/vectors/signals/`. Rules ignore only `.adlc/changes/<one segment>/<file>` where
 `<file>` ends in `.json` or `.md`, with no deeper nesting. Other files there follow the normal rules.
-Files whose names match `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` under Unicode simple case folding
-are agent instructions, not exempt run data.
+Files whose names match `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` under the case-insensitive matching
+below are agent instructions, not exempt run data.
 Built-in trust roots are
 `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`, `.buildkite/**`,
 `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
@@ -141,11 +141,16 @@ Built-in trust roots are
 `**/setup*.sh` and `**/setup*.ps1`.
 A root listed without `**/` matches only at the repository root (for example `.claude/**`,
 `.husky/**`, `opencode.json`, `.gitmodules`). A root ending in `/**` also matches the bare directory itself.
-Every built-in root uses Unicode simple case folding. Repository-configured paths stay
-case-sensitive. The run-data exemption above applies first. Deleted and renamed-away roots still
-raise the signal. Repository settings cannot remove a built-in root.
+Every built-in root uses case-insensitive matching by Unicode full case mapping (uppercase, then lowercase).
+Repository-configured paths stay case-sensitive. A mode change also counts when the path is a literal
+directory prefix of a built-in root. For `**/` roots, only paths whose last component is the leading
+literal directory count as parents (for example `.cargo` or `lib/.cargo`, not `lib`).
+The run-data exemption above applies first. Deleted and renamed-away roots still raise the signal.
+Repository settings cannot remove a built-in root.
 Request rules also test each piece of a whitespace-delimited word split on characters other than
-letters, digits and `./_-`, trimming trailing `.,:;`, so links, line numbers and possessives still name roots.
+letters, digits and `./_-`, trimming trailing `.,:;`. This recognizes relative paths and Markdown links
+to repository files, including line references and possessives. A URL is not parsed for a repository
+path below `/blob/<ref>/`.
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason,
 and the run asks a person.
 
