@@ -125,6 +125,15 @@ Rules (**decided**):
 
 ## 6. Steps
 
+**Proposed (#5).** The exact rules for the four initial signals are the vectors in
+`conformance/vectors/signals/`. All rules ignore `.adlc/changes/**`. Built-in trust roots are
+`.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`, `.buildkite/**`,
+`azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
+`docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/install*.sh` and `**/install*.ps1`.
+A step that a signal switches on but this version lacks gets a `not-run` statement with its reason,
+and the run asks a person. No signal gives the `minimal` step: make the change, then check the diff's
+signals; new signals add steps.
+
 Every step has the same shape: an instruction of at most 300 words, what the agent may write during it, and a check that
 **the core runs itself** before it moves on (**decided**, spike 6: an agent once reported done without running the tests).
 
@@ -184,6 +193,10 @@ Four verbs (**decided**), on the command line or over the adapter:
 Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
 
 No verb writes a `plan-approval` statement. `answer` with `approve` is refused; ask the owner to run `adlc-next approve`.
+
+**Proposed (#5).** `why <signal>` returns `signal`, `present`, `from`, `reason` and the steps it adds,
+each with `step`, `state` (`in-run` or `not-run`) and a reason when not run. An absent signal returns
+`present: false` and the steps it would add. `why <step>` also lists the signals that added it.
 
 A **step packet**, the answer to `start`, `next` and a successful `done`:
 
@@ -549,6 +562,10 @@ A named set of checks and prose that a directory can turn on, such as accessibil
 `REVIEW.md` and goes to the planner, the builder and the reviewers for the directories a change touches (**decided**).
 
 ## 12. Settings and policy
+
+**Proposed (#5).** `.adlc/config.json` may hold `"signals": {"sensitive-code": {"paths": []},
+"trust-root-change": {"paths": []}}`. Patterns use the path globs. Listed paths only add; built-in
+trust roots cannot be removed. The core uses both the config at the run's base and the working tree.
 
 Three levels (**decided**). A lower level cannot change what a higher level locks.
 

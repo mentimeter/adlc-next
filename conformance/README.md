@@ -6,6 +6,7 @@ written before the core, so a core change can be checked against it from the fir
 
 | Folder | What it holds |
 |---|---|
+| [`vectors/signals/`](vectors/signals) | Four add-only signals and their steps (contract 5 and 6, issue #5) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |

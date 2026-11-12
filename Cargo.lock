@@ -60,6 +60,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "adlc-signals"
+version = "0.0.0"
+dependencies = [
+ "adlc-conformance",
+ "adlc-models",
+ "adlc-paths",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "adlc-ticket"
 version = "0.0.0"
 dependencies = [
