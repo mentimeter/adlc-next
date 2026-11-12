@@ -90,6 +90,7 @@ fn tool_before_vectors_pass() {
 
 #[test]
 fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
+    let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
         if ![
             "tool-before.copy-file-into-folder-frozen-denied",
@@ -103,6 +104,7 @@ fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
         {
             continue;
         }
+        matched += 1;
         if !cfg!(unix) && case.get("fixture").get("symlinks").is_some() {
             eprintln!("skipped: {} needs Unix symlinks", case.id());
             continue;
@@ -128,14 +130,17 @@ fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
             case.id()
         );
     }
+    assert_eq!(matched, 6);
 }
 
 #[test]
 fn file_copy_folder_review_vectors_give_the_rule_specific_denial() {
+    let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
         if !case.id().starts_with("tool-before.copy-folder-review-") {
             continue;
         }
+        matched += 1;
         let mut input = input_of(&case, &["expect"]);
         let fixture = materialise_paths(
             std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
@@ -166,6 +171,54 @@ fn file_copy_folder_review_vectors_give_the_rule_specific_denial() {
             assert!(next.contains("copy single files"), "{}: {reply}", case.id());
         }
     }
+    assert_eq!(matched, 13);
+}
+
+#[test]
+fn late_dash_folder_vectors_check_the_frozen_subtree() {
+    let mut matched = 0;
+    for case in cases("path-rules/tool-before.jsonl") {
+        if !case.id().starts_with("tool-before.copy-folder-dash-") {
+            continue;
+        }
+        matched += 1;
+        let mut input = input_of(&case, &["expect"]);
+        let fixture = materialise_paths(
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        input["context"]["root"] = json!(root.to_str().unwrap());
+        let reply = tool_before_reply(&input);
+        assert_eq!(
+            reply["decision"],
+            case.get("expect")["decision"],
+            "{}: {reply}",
+            case.id()
+        );
+        if case.get("expect")["decision"] == "deny" {
+            let folder = input["context"]["frozen"][0]
+                .as_str()
+                .unwrap()
+                .split('/')
+                .next()
+                .unwrap();
+            let reason = reply["reason"].as_str().unwrap();
+            assert!(reason.contains(folder), "{}: {reply}", case.id());
+            assert!(reason.contains("may hold frozen"), "{}: {reply}", case.id());
+            assert!(
+                reply["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("copy single files"),
+                "{}: {reply}",
+                case.id()
+            );
+        }
+    }
+    assert_eq!(matched, 11);
 }
 
 #[test]

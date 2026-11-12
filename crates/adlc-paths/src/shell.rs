@@ -2626,12 +2626,12 @@ mod carry_tests {
     #[test]
     fn target_folder_letters_in_option_values_do_not_make_transfers_uncertain() {
         for command in [
-            "cp src/a/other.rs -ST tests/unit",
-            "cp src/a/other.rs -St tests/unit",
-            "cp src/a/other.rs -S -T tests/unit",
-            "cp src/a/other.rs --suffix=-T tests/unit",
-            "cp src/a/other.rs --suffix -t tests/unit",
-            "mv src/a/other.rs -ST tests/unit",
+            "cp -ST src/a/other.rs tests/unit",
+            "cp -St src/a/other.rs tests/unit",
+            "cp -S -T src/a/other.rs tests/unit",
+            "cp --suffix=-T src/a/other.rs tests/unit",
+            "cp --suffix -t src/a/other.rs tests/unit",
+            "mv -ST src/a/other.rs tests/unit",
             "git mv src/a/other.rs -f tests/unit",
         ] {
             assert_eq!(transfer(command).destination, "tests/unit", "{command}");
@@ -2642,6 +2642,12 @@ mod carry_tests {
     #[test]
     fn an_unreadable_copy_destination_does_not_claim_to_be_a_link_command() {
         use std::os::unix::fs::PermissionsExt;
+        struct RestorePermissions(std::path::PathBuf, std::fs::Permissions);
+        impl Drop for RestorePermissions {
+            fn drop(&mut self) {
+                std::fs::set_permissions(&self.0, self.1.clone()).unwrap();
+            }
+        }
         let uid = std::process::Command::new("id").arg("-u").output().unwrap();
         assert!(uid.status.success());
         if uid.stdout == b"0\n" {
@@ -2673,14 +2679,52 @@ mod carry_tests {
         input["context"]["root"] = serde_json::json!(root.to_str().unwrap());
         let locked = root.join("tests/locked");
         let permissions = std::fs::metadata(&locked).unwrap().permissions();
+        let _restore = RestorePermissions(locked.clone(), permissions);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let reply = crate::conformance::tool_before_reply(&input);
-        std::fs::set_permissions(&locked, permissions).unwrap();
         assert_eq!(reply["decision"], "deny", "{reply}");
         let reason = reply["reason"].as_str().unwrap();
         assert!(reason.contains("tests/locked"), "{reply}");
         assert!(!reason.contains("link command"), "{reply}");
         assert!(!reply["next"].as_str().unwrap().is_empty(), "{reply}");
+    }
+
+    #[test]
+    fn late_dash_words_are_possible_transfer_operands() {
+        for program in ["cp", "mv"] {
+            for word in ["-T", "-v", "-f", "--no-target-directory", "--", "-ST"] {
+                let command = format!("{program} src/a/other.rs src/a/fee_test.rs {word}");
+                let transfer = transfer(&command);
+                assert!(transfer.destination.is_empty(), "{command}");
+                assert!(
+                    transfer.sources.iter().any(|path| path == word),
+                    "{command}"
+                );
+                assert!(
+                    transfer.subtrees(&[]).iter().any(|path| path == word),
+                    "{command}"
+                );
+            }
+        }
+        for command in [
+            "cp src/a/other.rs -S -T tests/unit",
+            "cp src/a/other.rs --suffix -T tests/unit",
+            "cp -S -T src/a/other.rs -v",
+        ] {
+            let transfer = transfer(command);
+            assert!(transfer.destination.is_empty(), "{command}");
+            let operand = if command.ends_with("-v") { "-v" } else { "-T" };
+            assert!(
+                transfer.sources.iter().any(|path| path == operand),
+                "{command}"
+            );
+            if command.starts_with("cp -S") {
+                assert!(
+                    !transfer.sources.iter().any(|path| path == "-T"),
+                    "{command}"
+                );
+            }
+        }
     }
 
     #[test]
