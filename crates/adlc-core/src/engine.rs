@@ -414,8 +414,19 @@ impl Engine {
                         signals: &crate::signals::signal_ids(&dir)?,
                         signer: &crate::signing::load_for_approval(&repo.top)?.signer,
                     });
-                    if self.table.signal_driven() && report.event == "certificate-failed" {
-                        return Err(Refusal::new("evidence", report.message, report.next));
+                    if self.table.signal_driven()
+                        && (report.event == "certificate-failed"
+                            || (report.commit.is_some()
+                                && !report.pushed
+                                && git::git(&repo.top, &["remote"])?
+                                    .lines()
+                                    .any(|remote| remote == "origin")))
+                    {
+                        return Err(Refusal::new(
+                            "evidence",
+                            report.message,
+                            format!("{} Then retry done.", report.next),
+                        ));
                     }
                     let mut certificate = json!(report);
                     certificate["ts"] = json!(now_millis());
