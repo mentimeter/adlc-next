@@ -11,10 +11,10 @@
 //! One denied path denies the whole call. A denial always says why and what
 //! to do next (contract 7.2).
 
-use crate::glob;
 use crate::normalise::PathError;
 use crate::resolve::{ResolveError, resolve};
 use crate::tools::{Access, Target, classify};
+use crate::{glob, shell};
 use serde_json::{Value, json};
 
 /// The deepest chain of parent sessions that [`decide_for_session`] follows.
@@ -74,8 +74,48 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             "Send the call again in the form the tool expects, or use write, edit or apply_patch."
                 .into(),
         ),
-        Access::Unknown { why } => decide_unknown(ctx, tool, &why),
+        Access::Unknown { why } => {
+            if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+                && let Some(command) = args["command"].as_str()
+                && let Err(shell::ReadError::Link(why)) =
+                    shell::read_checked(command, args["workdir"].as_str(), Some(&ctx.root))
+            {
+                return unreadable_link(&why);
+            }
+            decide_unknown(ctx, tool, &why)
+        }
         Access::Write(targets) => {
+            let line = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+                match shell::read_checked(
+                    args["command"].as_str().unwrap_or(""),
+                    args["workdir"].as_str(),
+                    Some(&ctx.root),
+                ) {
+                    Ok(line) => Some(line),
+                    Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
+                    Err(shell::ReadError::Unknown(why)) => return decide_unknown(ctx, tool, &why),
+                }
+            } else {
+                None
+            };
+            // Link operands may name a directory rather than the file made in it.
+            // Check their actual places and sources below, not that directory.
+            let targets = match &line {
+                Some(line) => line
+                    .commands
+                    .iter()
+                    .flat_map(|cmd| &cmd.targets)
+                    .cloned()
+                    .collect(),
+                None => targets,
+            };
+            // Name a link transfer's concrete risk before a directory operand
+            // gets a generic mayWrite refusal. Both checks must still pass.
+            if let Some(line) = &line
+                && let Some(denial) = check_links(ctx, line)
+            {
+                return denial;
+            }
             for target in &targets {
                 if let Some(denial) = check_target(ctx, target) {
                     return denial;
@@ -84,6 +124,135 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             Decision::Allow
         }
     }
+}
+
+const SEPARATE_LINK_COMMANDS: &str = "Run the commands separately: make the link in one command, then write through it in the next, so the core can follow the link.";
+
+fn unreadable_link(why: &str) -> Decision {
+    deny(
+        format!("Cannot read this link command: {why}."),
+        "Rewrite the link command with plain options, or run the commands separately so the core can check each path.".into(),
+    )
+}
+
+/// Non-ASCII names may fold case or normalize differently on disk. Without
+/// Unicode tables, treat those segments as aliases, not the whole path.
+fn at_or_below(path: &str, ancestor: &str) -> bool {
+    if ancestor.is_empty() {
+        return true;
+    }
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    ancestor.split('/').all(|ancestor| {
+        parts.next().is_some_and(|part| {
+            part.eq_ignore_ascii_case(ancestor) || !part.is_ascii() || !ancestor.is_ascii()
+        })
+    })
+}
+
+/// Check all orders: pipes and background commands may run at the same time.
+fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
+    let links: Vec<_> = line
+        .commands
+        .iter()
+        .enumerate()
+        .flat_map(|(command, cmd)| cmd.links.iter().map(move |link| (command, link)))
+        .collect();
+    if links.is_empty() {
+        return None;
+    }
+    let mut paths = Vec::new();
+    let mut new_links = Vec::new();
+    for (owner, (command, link)) in links.iter().enumerate() {
+        for place in &link.places {
+            let directory_target = link.symbolic
+                && matches!(place.target.raw.rsplit('/').next(), Some("" | "." | ".."));
+            for (target, directory) in [(&place.path, false), (&place.target, directory_target)] {
+                if let Some(denial) = check_target_kind(ctx, target, directory) {
+                    return Some(denial);
+                }
+                paths.push((Some(owner), target));
+            }
+            if link.symbolic {
+                let resolved = match resolve(&ctx.root, place.path.cwd.as_deref(), &place.path.raw)
+                {
+                    Ok(paths) => paths,
+                    Err(_) => return Some(unresolved_link_path(&place.path.raw)),
+                };
+                for path in resolved.text.into_iter().chain(resolved.written) {
+                    new_links.push((owner, *command, path));
+                }
+            }
+        }
+    }
+    paths.extend(
+        line.commands
+            .iter()
+            .flat_map(|cmd| cmd.targets.iter().map(|path| (None, path))),
+    );
+    for (owner, target) in paths {
+        let resolved = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
+            Ok(paths) => paths,
+            Err(_) => {
+                return Some(
+                    check_target(ctx, target).unwrap_or_else(|| unresolved_link_path(&target.raw)),
+                );
+            }
+        };
+        for path in resolved
+            .visited
+            .iter()
+            .chain(&resolved.written)
+            .chain(resolved.text.iter())
+        {
+            for (maker, _, link) in &new_links {
+                if owner == Some(*maker) {
+                    continue;
+                }
+                if at_or_below(path, link) {
+                    return Some(deny(
+                        format!(
+                            "`{}` goes through the link `{link}`, which this command makes. The core checks paths before the command runs, so it can't see where the link leads.",
+                            target.raw
+                        ),
+                        SEPARATE_LINK_COMMANDS.into(),
+                    ));
+                }
+            }
+        }
+    }
+    for (command, source) in line
+        .commands
+        .iter()
+        .enumerate()
+        .flat_map(|(command, cmd)| cmd.sources.iter().map(move |source| (command, source)))
+    {
+        let resolved = match resolve(&ctx.root, source.cwd.as_deref(), &source.raw) {
+            Ok(paths) => paths,
+            Err(_) => return Some(unresolved_link_path(&source.raw)),
+        };
+        for path in resolved.text.iter().chain(&resolved.written) {
+            if let Some((_, _, link)) = new_links
+                .iter()
+                .find(|(_, maker, link)| *maker != command && at_or_below(link, path))
+            {
+                return Some(deny(
+                    format!(
+                        "`{}` may move or copy the link `{link}` or its parent, which this command makes. Moving the folder can change where a relative link leads.",
+                        source.raw
+                    ),
+                    "Make the link after the move or copy, in a separate command. Run the commands separately so the core can follow each path.".into(),
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn unresolved_link_path(path: &str) -> Decision {
+    deny(
+        format!("Cannot resolve `{path}` while checking links made by this command."),
+        SEPARATE_LINK_COMMANDS.into(),
+    )
 }
 
 /// A call that may write, with no way to tell where: allowed only when the
@@ -124,6 +293,10 @@ fn list_or_none(patterns: &[String]) -> String {
 
 /// The denial for one written path, or `None` when the path may be written.
 fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
+    check_target_kind(ctx, target, false)
+}
+
+fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
         Err(ResolveError::Path(PathError::OutsideRoot { raw })) => {
@@ -174,7 +347,13 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
         ));
     }
     for path in &paths.written {
-        if glob::any_match(&ctx.harness_owned, path) || glob::any_match(&ctx.may_write, path) {
+        let allowed = |patterns: &[String]| {
+            glob::any_match(patterns, path)
+                // `src/**` includes the folder named by a `.` link target,
+                // but does not grant ordinary writes to `src` itself.
+                || (directory && glob::any_match(patterns, &format!("{path}/")))
+        };
+        if allowed(&ctx.harness_owned) || allowed(&ctx.may_write) {
             continue;
         }
         let (reason, next) = if ctx.may_write.is_empty() {

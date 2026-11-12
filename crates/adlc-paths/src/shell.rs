@@ -29,10 +29,77 @@ pub enum ShellTargets {
     Unknown { why: String },
 }
 
+/// A command line with its writes and the links it makes.
+#[derive(Debug, Default)]
+pub struct Line {
+    pub commands: Vec<CommandWrites>,
+}
+
+/// Writes from one simple command, including its redirects.
+#[derive(Debug, Default)]
+pub struct CommandWrites {
+    pub targets: Vec<Target>,
+    pub links: Vec<Link>,
+    /// Operands that may carry a folder's links to another place.
+    pub(crate) sources: Vec<Target>,
+    /// Keep the public target list while checking files made inside a folder.
+    flat_targets: Option<Vec<Target>>,
+}
+
+pub(crate) enum ReadError {
+    Unknown(String),
+    Link(String),
+}
+
+impl From<String> for ReadError {
+    fn from(why: String) -> Self {
+        Self::Unknown(why)
+    }
+}
+
+impl From<&str> for ReadError {
+    fn from(why: &str) -> Self {
+        Self::Unknown(why.into())
+    }
+}
+
+/// A link and every place where its destination argument may put it.
+#[derive(Debug)]
+pub struct Link {
+    /// Hard links do not change how later paths are followed.
+    pub symbolic: bool,
+    pub places: Vec<LinkPlace>,
+    targets: Vec<Target>,
+}
+
+/// The source is read from the link's parent for a relative symlink.
+#[derive(Debug)]
+pub struct LinkPlace {
+    pub path: Target,
+    pub target: Target,
+}
+
+impl Line {
+    /// The primary write targets, in command order.
+    pub fn targets(&self) -> Vec<Target> {
+        self.commands
+            .iter()
+            .flat_map(|cmd| {
+                cmd.flat_targets
+                    .as_ref()
+                    .unwrap_or(&cmd.targets)
+                    .iter()
+                    .chain(cmd.links.iter().flat_map(|link| &link.targets))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 /// The write targets of `command`, run in `workdir` (the root when `None`).
 pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
-    match analyse(command, workdir) {
-        Ok(list) => ShellTargets::Known(list),
+    match read(command, workdir) {
+        Ok(line) => ShellTargets::Known(line.targets()),
         Err(why) => ShellTargets::Unknown { why },
     }
 }
@@ -340,13 +407,34 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
     }
 }
 
-fn analyse(command: &str, workdir: Option<&str>) -> Result<Vec<Target>, String> {
+/// Read a line without running it. Unknown shell forms return a reason.
+pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
+    read_checked(command, workdir, None).map_err(|error| match error {
+        ReadError::Unknown(why) | ReadError::Link(why) => why,
+    })
+}
+
+pub(crate) fn read_checked(
+    command: &str,
+    workdir: Option<&str>,
+    root: Option<&str>,
+) -> Result<Line, ReadError> {
     let commands = split_commands(tokenise(command)?)?;
+    if commands.iter().any(sets_backup_environment) {
+        return Err("backup naming depends on an environment assignment; use explicit simple backup options in a separate command".into());
+    }
+    // An unknown program must not hide a malformed link elsewhere in the line.
+    for cmd in &commands {
+        let words = skip_assignments(&cmd.words);
+        if !words.is_empty() && is_link_command(words).unwrap_or(false) {
+            links(words, None).map_err(ReadError::Link)?;
+        }
+    }
     let start = workdir.filter(|dir| !dir.is_empty()).map(str::to_string);
     let mut now: Directories = vec![start];
     // Where a command may still run when the `cd` before an `&&` fails.
     let mut fallback: Directories = Vec::new();
-    let mut found = Vec::new();
+    let mut line = Line::default();
 
     for cmd in &commands {
         if cmd.before != Some(Sep::And) {
@@ -354,7 +442,11 @@ fn analyse(command: &str, workdir: Option<&str>) -> Result<Vec<Target>, String> 
             fallback.clear();
         }
 
+        let mut found = CommandWrites::default();
         let mut raws = Vec::new();
+        let mut sources = Vec::new();
+        let mut flat_raws = None;
+        let mut backup_transfer = None;
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -387,21 +479,734 @@ fn analyse(command: &str, workdir: Option<&str>) -> Result<Vec<Target>, String> 
                 if now.len() + fallback.len() > MAX_DIRECTORIES {
                     return Err("many `cd` commands".into());
                 }
-            } else {
-                raws.extend(program_targets(words)?);
+            } else if !is_link_command(words)? {
+                let paths = program_targets(words)?;
+                if let Some(transfer) = transfer_operands(words, &paths)? {
+                    sources.extend(transfer.sources.iter().cloned());
+                    if transfer.folder {
+                        let mut flat = raws.clone();
+                        flat.extend(paths);
+                        flat_raws = Some(flat);
+                        raws.extend(transfer.sources.iter().cloned());
+                        raws.extend(transfer.destinations());
+                    } else {
+                        raws.extend(paths);
+                    }
+                    if transfer.backup_suffix.is_some() {
+                        backup_transfer = Some(transfer);
+                    }
+                } else {
+                    raws.extend(paths);
+                }
             }
         }
 
         for cwd in &now {
+            if let Some(flat) = &flat_raws {
+                found
+                    .flat_targets
+                    .get_or_insert_with(Vec::new)
+                    .extend(flat.iter().map(|raw| target(raw, cwd)));
+            }
             for raw in &raws {
-                found.push(Target {
+                found.targets.push(Target {
                     raw: raw.clone(),
                     cwd: cwd.clone(),
                 });
             }
+            if let Some(transfer) = &backup_transfer
+                && let Some(suffix) = &transfer.backup_suffix
+            {
+                for destination in transfer.backup_destinations(root, cwd) {
+                    // Renaming a destination to its backup can carry new links.
+                    found.sources.push(target(&destination, cwd));
+                    let backup = target(&format!("{destination}{suffix}"), cwd);
+                    found.targets.push(backup.clone());
+                    if let Some(flat) = &mut found.flat_targets {
+                        flat.push(backup);
+                    }
+                }
+            }
+            if !words.is_empty() && is_link_command(words)? {
+                let links = links(words, cwd.clone()).map_err(ReadError::Link)?;
+                if program_name(&words[0])? == "cp" {
+                    // Recursive hard-link copies can carry symlinks too. Their
+                    // source operands are read from the working folder.
+                    found.sources.extend(
+                        links
+                            .iter()
+                            .map(|link| target(&link.places[0].target.raw, cwd)),
+                    );
+                }
+                found.links.extend(links);
+            }
+            found
+                .sources
+                .extend(sources.iter().map(|raw| target(raw, cwd)));
+        }
+        line.commands.push(found);
+    }
+    Ok(line)
+}
+
+struct TransferOperands {
+    sources: Vec<String>,
+    destination: String,
+    folder: bool,
+    no_directory: bool,
+    backup_suffix: Option<String>,
+}
+
+impl TransferOperands {
+    fn destinations(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        if !self.folder {
+            paths.push(self.destination.clone());
+        }
+        if !self.no_directory {
+            for source in &self.sources {
+                let name = source
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("");
+                paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+            }
+        }
+        paths
+    }
+
+    fn backup_destinations(&self, root: Option<&str>, cwd: &Option<String>) -> Vec<String> {
+        if !self.folder
+            && !self.no_directory
+            && let Some(root) = root
+            && let Ok(meta) = std::fs::metadata(
+                std::path::Path::new(root)
+                    .join(cwd.as_deref().unwrap_or(""))
+                    .join(&self.destination),
+            )
+        {
+            if !meta.is_dir() {
+                return vec![self.destination.clone()];
+            }
+            return self
+                .sources
+                .iter()
+                .map(|source| {
+                    let name = source
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("");
+                    format!("{}/{name}", self.destination.trim_end_matches('/'))
+                })
+                .collect();
+        }
+        // No root or no entry on disk: either file or folder form may run.
+        self.destinations()
+    }
+}
+
+fn sets_backup_environment(command: &Command) -> bool {
+    let words = if command
+        .words
+        .first()
+        .is_some_and(|word| word.text == "export")
+    {
+        &command.words[1..]
+    } else {
+        &command.words[..]
+    };
+    for word in words {
+        let Some((name, _)) = word.text.split_once('=') else {
+            break;
+        };
+        if matches!(
+            name.trim_end_matches('+'),
+            "SIMPLE_BACKUP_SUFFIX" | "VERSION_CONTROL"
+        ) {
+            return true;
         }
     }
-    Ok(found)
+    false
+}
+
+#[derive(Default)]
+struct Backups {
+    requested: bool,
+    control: Option<bool>,
+    suffix: Option<String>,
+}
+
+impl Backups {
+    fn control(&mut self, value: Option<&str>) -> Result<(), String> {
+        self.control = Some(match value {
+            None | Some("" | "simple" | "never") => true,
+            Some("none" | "off") => false,
+            _ => return Err("backup numbers depend on disk contents; use --backup=simple with an explicit suffix".into()),
+        });
+        Ok(())
+    }
+
+    fn suffix(&mut self, value: String) -> Result<(), String> {
+        if value.is_empty() {
+            return Err("the backup suffix is empty; give --suffix a plain nonempty value".into());
+        }
+        self.requested = true;
+        // GNU uses the default suffix when a supplied suffix contains a slash.
+        self.suffix = Some(if value.contains('/') {
+            "~".into()
+        } else {
+            value
+        });
+        Ok(())
+    }
+
+    fn simple_suffix(self) -> Option<String> {
+        self.control
+            .unwrap_or(self.requested)
+            .then(|| self.suffix.unwrap_or_else(|| "~".into()))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TransferOption {
+    Flag,
+    Value,
+    OptionalValue,
+    Directory,
+    Mkdir,
+}
+
+fn long_transfer_option(program: &str, option: &str) -> Option<TransferOption> {
+    use TransferOption::*;
+    if program == "git" {
+        return matches!(
+            option,
+            "--force" | "--dry-run" | "--verbose" | "--skip-errors" | "--sparse"
+        )
+        .then_some(Flag);
+    }
+    match option {
+        "--target-directory" => Some(Directory),
+        "--suffix" => Some(Value),
+        "--backup" => Some(OptionalValue),
+        "--verbose" | "--no-target-directory" | "--help" | "--version" => Some(Flag),
+        "--force" | "--interactive" | "--no-clobber" if matches!(program, "cp" | "mv") => {
+            Some(Flag)
+        }
+        "--update" if matches!(program, "cp" | "mv") => Some(OptionalValue),
+        "--archive"
+        | "--recursive"
+        | "--no-dereference"
+        | "--dereference"
+        | "--parents"
+        | "--one-file-system"
+        | "--remove-destination"
+        | "--strip-trailing-slashes"
+        | "--copy-contents"
+        | "--debug"
+            if program == "cp" =>
+        {
+            Some(Flag)
+        }
+        "--no-preserve" | "--sparse" if program == "cp" => Some(Value),
+        "--preserve" | "--reflink" if program == "cp" => Some(OptionalValue),
+        "--strip-trailing-slashes" | "--exchange" | "--no-copy" | "--debug" | "--context"
+            if program == "mv" =>
+        {
+            Some(Flag)
+        }
+        "--context" if matches!(program, "cp" | "install") => Some(OptionalValue),
+        "--directory" if program == "install" => Some(Mkdir),
+        "--mode" | "--owner" | "--group" | "--strip-program" if program == "install" => Some(Value),
+        "--compare" | "--preserve-timestamps" | "--strip" | "--preserve-context" | "--debug"
+            if program == "install" =>
+        {
+            Some(Flag)
+        }
+        _ => None,
+    }
+}
+
+fn short_transfer_option(program: &str, flag: char) -> Option<TransferOption> {
+    use TransferOption::*;
+    if program == "git" {
+        return "fnvk".contains(flag).then_some(Flag);
+    }
+    match flag {
+        'S' => Some(Value),
+        't' => Some(Directory),
+        'b' | 'v' | 'T' => Some(Flag),
+        'd' if program == "install" => Some(Mkdir),
+        'm' | 'o' | 'g' if program == "install" => Some(Value),
+        c if program == "cp" && "aRrfinpdHLPuxZ".contains(c) => Some(Flag),
+        c if program == "mv" && "finuZ".contains(c) => Some(Flag),
+        c if program == "install" && "cCDpsZ".contains(c) => Some(Flag),
+        _ => None,
+    }
+}
+
+/// Unknown options may consume words that look like other options. Preserve
+/// the old path checks and every literal operand, including skipped values.
+fn conservative_transfer(args: &[Word], paths: &[String]) -> TransferOperands {
+    let mut sources = paths.to_vec();
+    let mut options_end = false;
+    for word in args {
+        let Ok(text) = word.literal() else { continue };
+        if !options_end && text == "--" {
+            options_end = true;
+            continue;
+        }
+        let candidate = if options_end || !text.starts_with('-') || text == "-" {
+            Some(text)
+        } else {
+            text.split_once('=')
+                .map(|(_, value)| value)
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(path) = candidate
+            && !sources.iter().any(|source| source == path)
+        {
+            sources.push(path.into());
+        }
+    }
+    TransferOperands {
+        sources,
+        destination: String::new(),
+        folder: false,
+        no_directory: false,
+        backup_suffix: None,
+    }
+}
+
+/// Destination folders receive files; they do not carry their own contents away.
+fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<TransferOperands>, String> {
+    let program = program_name(&words[0])?;
+    let args = match program {
+        "cp" | "mv" | "install" => &words[1..],
+        "git" if words.get(1).is_some_and(|word| word.text == "mv") => &words[2..],
+        _ => return Ok(None),
+    };
+    let operands = args;
+    let mut args = args.iter();
+    let mut files = Vec::new();
+    let mut directory = None;
+    let mut mkdir = false;
+    let mut options_end = false;
+    let mut uncertain = false;
+    let mut no_directory = false;
+    let mut parents = false;
+    let mut backups = Backups::default();
+    while let Some(word) = args.next() {
+        let text = word.text.as_str();
+        if options_end || !text.starts_with('-') || text == "-" {
+            match word.literal() {
+                Ok(path) => files.push(path.to_string()),
+                Err(_) => uncertain = true,
+            }
+        } else if text == "--" {
+            options_end = true;
+        } else if text.starts_with("--") {
+            let (name, value) = text
+                .split_once('=')
+                .map_or((text, None), |(name, value)| (name, Some(value)));
+            let Some(kind) = long_transfer_option(program, name) else {
+                if program != "git"
+                    && ["--backup", "--suffix"]
+                        .iter()
+                        .any(|option| option.starts_with(name))
+                {
+                    return Err("the backup option is abbreviated; spell out --backup and --suffix so their writes can be checked".into());
+                }
+                uncertain = true;
+                continue;
+            };
+            if value.is_some() && matches!(kind, TransferOption::Flag | TransferOption::Mkdir) {
+                uncertain = true;
+                continue;
+            }
+            if program != "git" {
+                match name {
+                    "--backup" => {
+                        word.literal()?;
+                        backups.control(value)?;
+                    }
+                    "--no-target-directory" => no_directory = true,
+                    "--parents" => parents = true,
+                    _ => {}
+                }
+            }
+            match kind {
+                TransferOption::Mkdir => mkdir = true,
+                TransferOption::Directory => {
+                    directory = match value {
+                        Some(value) => attached(word, value).ok(),
+                        None => args
+                            .next()
+                            .and_then(|word| word.literal().ok())
+                            .map(str::to_string),
+                    };
+                    uncertain |= directory.as_deref().is_none_or(str::is_empty);
+                }
+                TransferOption::Value if name == "--suffix" => {
+                    let suffix = match value {
+                        Some(value) => attached(word, value)?,
+                        None => args
+                            .next()
+                            .ok_or("the backup suffix is missing; give --suffix a plain value")?
+                            .literal()?
+                            .to_string(),
+                    };
+                    backups.suffix(suffix)?;
+                }
+                TransferOption::Value if value.is_none() => uncertain |= args.next().is_none(),
+                _ => {}
+            }
+        } else if let Some(cluster) = text.strip_prefix('-') {
+            for (at, flag) in cluster.char_indices() {
+                let rest = &cluster[at + flag.len_utf8()..];
+                if program != "git" {
+                    match flag {
+                        'b' => backups.control(None)?,
+                        'T' => no_directory = true,
+                        _ => {}
+                    }
+                }
+                match short_transfer_option(program, flag) {
+                    Some(TransferOption::Mkdir) => mkdir = true,
+                    Some(TransferOption::Directory) => {
+                        directory = if rest.is_empty() {
+                            args.next()
+                                .and_then(|word| word.literal().ok())
+                                .map(str::to_string)
+                        } else {
+                            attached(word, rest).ok()
+                        };
+                        uncertain |= directory.as_deref().is_none_or(str::is_empty);
+                        break;
+                    }
+                    Some(TransferOption::Value) if flag == 'S' => {
+                        let suffix = if rest.is_empty() {
+                            args.next()
+                                .ok_or("the backup suffix is missing; give -S a plain value")?
+                                .literal()?
+                                .to_string()
+                        } else {
+                            attached(word, rest)?
+                        };
+                        backups.suffix(suffix)?;
+                        break;
+                    }
+                    Some(TransferOption::Value) => {
+                        if rest.is_empty() {
+                            uncertain |= args.next().is_none();
+                        }
+                        break;
+                    }
+                    None => uncertain = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let backup_suffix = backups.simple_suffix();
+    if backup_suffix.is_some() && (uncertain || parents) {
+        return Err("the backup destinations are not known; use plain copy or move options with an explicit simple suffix".into());
+    }
+    if uncertain {
+        return Ok(Some(conservative_transfer(operands, paths)));
+    }
+    if mkdir {
+        return Ok(None);
+    }
+    let (destination, folder) = if let Some(dir) = directory {
+        (dir, true)
+    } else if let Some(dest) = files.pop() {
+        let folder = files.len() > 1 || matches!(dest.rsplit('/').next(), Some("" | "." | ".."));
+        (dest, folder)
+    } else {
+        return Ok(None);
+    };
+    if no_directory && folder {
+        return Err("the destination is both a folder and -T; name one file or remove -T".into());
+    }
+    Ok(Some(TransferOperands {
+        sources: files,
+        destination,
+        folder,
+        no_directory,
+        backup_suffix,
+    }))
+}
+
+fn is_link_command(words: &[Word]) -> Result<bool, String> {
+    match program_name(&words[0])? {
+        "ln" | "link" | "mklink" => Ok(true),
+        "cp" => {
+            let mut args = words[1..].iter();
+            while let Some(word) = args.next() {
+                let text = word.text.as_str();
+                if text == "--" {
+                    break;
+                }
+                let option = text.split('=').next().unwrap_or(text);
+                if (option.starts_with("--s") && "--symbolic-link".starts_with(option))
+                    || (option.starts_with("--l") && "--link".starts_with(option))
+                {
+                    return Ok(true);
+                }
+                if text.starts_with("--") {
+                    if !text.contains('=')
+                        && matches!(
+                            long_transfer_option("cp", option),
+                            Some(TransferOption::Directory | TransferOption::Value)
+                        )
+                    {
+                        args.next();
+                    }
+                } else if let Some(cluster) = text.strip_prefix('-') {
+                    for (at, flag) in cluster.char_indices() {
+                        if matches!(flag, 's' | 'l') {
+                            return Ok(true);
+                        }
+                        if matches!(
+                            short_transfer_option("cp", flag),
+                            Some(TransferOption::Directory | TransferOption::Value)
+                        ) {
+                            if cluster[at + flag.len_utf8()..].is_empty() {
+                                args.next();
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn target(raw: &str, cwd: &Option<String>) -> Target {
+    Target {
+        raw: raw.into(),
+        cwd: cwd.clone(),
+    }
+}
+
+fn join_folder(cwd: &Option<String>, folder: &str) -> Option<String> {
+    if folder.is_empty() {
+        cwd.clone()
+    } else if folder.starts_with('/') || has_drive(folder) {
+        Some(folder.into())
+    } else {
+        Some(match cwd {
+            Some(cwd) => format!("{cwd}/{folder}"),
+            None => folder.into(),
+        })
+    }
+}
+
+fn parent(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some(("", _)) => "/",
+        Some((folder, _)) => folder,
+        None => "",
+    }
+}
+
+fn basename(source: &str) -> Result<&str, String> {
+    match source.trim_end_matches('/').rsplit('/').next() {
+        Some(name) if !matches!(name, "" | "." | "..") => Ok(name),
+        _ => Err(
+            "a link source with no file name; name the source and destination explicitly".into(),
+        ),
+    }
+}
+
+fn make_link(
+    source: &str,
+    places: Vec<String>,
+    cwd: &Option<String>,
+    symbolic: bool,
+    relative: bool,
+) -> Link {
+    let places: Vec<_> = places
+        .into_iter()
+        .map(|path| {
+            let source_cwd = if symbolic && !relative {
+                join_folder(cwd, parent(&path))
+            } else {
+                cwd.clone()
+            };
+            LinkPlace {
+                path: target(&path, cwd),
+                target: target(source, &source_cwd),
+            }
+        })
+        .collect();
+    Link {
+        symbolic,
+        targets: vec![places[0].target.clone(), places[0].path.clone()],
+        places,
+    }
+}
+
+/// Read link forms rather than treating relative symlink text as a source file.
+fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
+    let program = program_name(&words[0])?;
+    let mut args = words[1..].iter();
+    let mut sources = Vec::new();
+    let mut symbolic = program == "mklink";
+    let mut relative = false;
+    let mut directory = None;
+    let mut no_directory = false;
+    let mut options_end = false;
+    while let Some(word) = args.next() {
+        let text = word.literal()?;
+        if program == "mklink" && text.starts_with('/') {
+            match text.to_ascii_uppercase().as_str() {
+                "/D" => {}
+                "/H" => symbolic = false,
+                "/J" => relative = true,
+                _ => return Err("an unknown mklink flag; use /D, /H or /J".into()),
+            }
+        } else if !options_end && text == "--" {
+            options_end = true;
+        } else if !options_end && text.starts_with('-') && text != "-" {
+            if program == "link" || program == "mklink" {
+                return Err(
+                    "a link option the core cannot read; name the two paths without options".into(),
+                );
+            }
+            match text {
+                "--symbolic" if program == "ln" => symbolic = true,
+                "--symbolic-link" if program == "cp" => symbolic = true,
+                "--link" if program == "cp" => symbolic = false,
+                "--relative" if program == "ln" => relative = true,
+                "--no-target-directory" => no_directory = true,
+                "--force" | "--no-dereference" | "--verbose" | "--interactive" | "--logical" | "--physical" => {},
+                "--recursive" if program == "cp" => {},
+                "--target-directory" => {
+                    directory = Some(args.next().ok_or("a link target directory is missing; give -t a folder")?.literal()?.to_string());
+                }
+                _ if text.starts_with("--target-directory=") => {
+                    directory = text.strip_prefix("--target-directory=").map(str::to_string);
+                }
+                _ if !text.starts_with("--") => {
+                    let cluster = &text[1..];
+                    for (at, flag) in cluster.char_indices() {
+                        match flag {
+                            's' => symbolic = true,
+                            'l' if program == "cp" => symbolic = false,
+                            'r' if program == "ln" => relative = true,
+                            'r' | 'R' if program == "cp" => {},
+                            'T' => no_directory = true,
+                            'f' | 'n' | 'v' | 'i' | 'L' | 'P' => {},
+                            't' => {
+                                let rest = &cluster[at + flag.len_utf8()..];
+                                directory = Some(if rest.is_empty() {
+                                    args.next().ok_or("a link target directory is missing; give -t a folder")?.literal()?.to_string()
+                                } else { rest.to_string() });
+                                break;
+                            }
+                            _ => return Err("a link option with unknown writes; run a plain link command without backup options".into()),
+                        }
+                    }
+                }
+                _ => return Err("a link option with unknown writes; run a plain link command without backup options".into()),
+            }
+        } else {
+            sources.push(text.to_string());
+        }
+    }
+    if matches!(program, "link" | "mklink") {
+        if sources.len() != 2 {
+            return Err("a link command needs two paths; name the source and destination".into());
+        }
+        if program == "mklink" {
+            sources.swap(0, 1);
+        }
+        return Ok(vec![make_link(
+            &sources[0],
+            vec![sources[1].clone()],
+            &cwd,
+            symbolic,
+            relative,
+        )]);
+    }
+    if sources.is_empty()
+        || directory.as_deref() == Some("")
+        || (directory.is_some() && no_directory)
+    {
+        return Err("a link destination is not clear; name the source and destination".into());
+    }
+    let mut result = Vec::new();
+    if let Some(dir) = directory {
+        for source in sources {
+            let path = format!(
+                "{}/{name}",
+                dir.trim_end_matches('/'),
+                name = basename(&source)?
+            );
+            result.push(make_link(&source, vec![path], &cwd, symbolic, relative));
+        }
+        result.last_mut().unwrap().targets[1] = target(&dir, &cwd);
+    } else if sources.len() == 1 {
+        let source = &sources[0];
+        result.push(make_link(
+            source,
+            vec![basename(source)?.into()],
+            &cwd,
+            symbolic,
+            relative,
+        ));
+    } else {
+        let dest = sources.pop().expect("at least two operands");
+        let many = sources.len() > 1;
+        if no_directory && many {
+            return Err(
+                "multiple link sources with -T; use a target folder or separate commands".into(),
+            );
+        }
+        for source in sources {
+            let mut places = Vec::new();
+            if !many && !dest.ends_with('/') {
+                places.push(dest.clone());
+            }
+            if !no_directory {
+                match basename(&source) {
+                    Ok(name) => places.push(format!("{}/{name}", dest.trim_end_matches('/'))),
+                    // A directory cannot receive another entry named `.` or `..`.
+                    // With an explicit destination, only the file form can run.
+                    Err(_)
+                        if !places.is_empty()
+                            && matches!(
+                                source.trim_end_matches('/').rsplit('/').next(),
+                                Some("." | "..")
+                            ) => {}
+                    Err(why) => return Err(why),
+                }
+            }
+            if places.is_empty() {
+                return Err(
+                    "a link destination ends in / with -T; name a file or remove -T".into(),
+                );
+            }
+            result.push(make_link(&source, places, &cwd, symbolic, relative));
+        }
+        result.last_mut().unwrap().targets[1] = target(&dest, &cwd);
+    }
+    // Keep targets() in source-then-destination order for existing callers.
+    if result.len() > 1 {
+        let destination = result.last().unwrap().targets[1].clone();
+        for link in &mut result {
+            link.targets.truncate(1);
+        }
+        result.last_mut().unwrap().targets.push(destination);
+    }
+    Ok(result)
 }
 
 /// Files that discard what is written to them, or write to the terminal.
@@ -492,10 +1297,13 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
         "rm" | "rmdir" => operands(args, &[]),
         "truncate" => operands(args, &["-s", "--size", "-r", "--reference"]),
         "chmod" | "chown" | "chgrp" => change_mode(args),
-        "cp" | "mv" | "ln" => with_target_directory(args, &[]),
-        "install" => {
-            with_target_directory(args, &["-m", "--mode", "-o", "--owner", "-g", "--group"])
-        }
+        "cp" | "mv" => with_target_directory(args, &["-S", "--suffix"]),
+        "install" => with_target_directory(
+            args,
+            &[
+                "-m", "--mode", "-o", "--owner", "-g", "--group", "-S", "--suffix",
+            ],
+        ),
         "sed" => in_place_editor(args, Editor::Sed),
         "perl" => in_place_editor(args, Editor::Perl),
         "git" => git(args),
@@ -611,16 +1419,24 @@ fn change_mode(args: &[Word]) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
-/// `cp`, `mv`, `ln` and `install`: every operand is a path, and so is the value
+/// `cp`, `mv` and `install`: every operand is a path, and so is the value
 /// of `-t` and `--target-directory`, which `operands` would take for an option.
 fn with_target_directory(args: &[Word], valued: &[&str]) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
-    for word in args {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
         let text = word.text.as_str();
+        if text == "--" {
+            break;
+        }
+        if valued.contains(&text) {
+            words.next();
+            continue;
+        }
         if let Some(dir) = text.strip_prefix("--target-directory=") {
             found.push(attached(word, dir)?);
-        } else if text.len() > 2 && text.starts_with("-t") {
-            found.push(attached(word, &text[2..])?);
+        } else if let Some(dir) = text.strip_prefix("-t").filter(|dir| !dir.is_empty()) {
+            found.push(attached(word, dir)?);
         }
     }
     found.extend(operands(args, valued)?);
@@ -698,7 +1514,7 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                     }
                     'e' | 'f' if editor == Editor::Sed => {
                         script_given = true;
-                        let attached = &cluster[at + 1..];
+                        let attached = &cluster[at + c.len_utf8()..];
                         let value = if rest_is_empty {
                             words.next().map(|w| w.text.as_str())
                         } else {
