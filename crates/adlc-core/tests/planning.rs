@@ -390,11 +390,20 @@ fn approval(model: &mut Model, run: &str) -> Value {
     reply
 }
 fn approve(model: &mut Model, reply: &Value) {
-    answer(
-        model,
-        reply["questions"][0]["id"].as_str().unwrap(),
-        "approve",
+    struct Yes;
+    impl adlc_core::approve::Confirm for Yes {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            true
+        }
+    }
+    let run = reply["run"].as_str().unwrap();
+    let result = adlc_core::approve::approve(
+        &adlc_core::git::discover(&model.repo).unwrap(),
+        run,
+        &mut Yes,
     );
+    assert!(result.is_ok(), "{result:?}");
+    model.one(Call::send("next"));
 }
 
 #[test]
@@ -514,11 +523,8 @@ fn plan_approval_dispatches_the_planner_for_changes() {
     );
     let reply = model.one(Call::send("done"));
     assert!(reply["dispatch"].is_null(), "{reply}");
-    let reply = answer(
-        &mut model,
-        reply["questions"][0]["id"].as_str().unwrap(),
-        "approve",
-    );
+    approve(&mut model, &reply);
+    let reply = model.one(Call::send("next"));
     assert!(reply["dispatch"].is_null(), "{reply}");
 }
 
@@ -629,7 +635,12 @@ fn edited_answer_after_questions_is_refused_at_approval() {
     let mut value = ticket(&model, &run);
     value["decisions"][0]["answer"] = json!("TSV");
     save_ticket(&mut model, &run, &value);
-    approve(&mut model, &reply);
+    let refused = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    );
+    assert_refusal(&refused, "person-approval-required");
     let reply = model.one(Call::send("done"));
     assert_refusal(&reply, "not-ready");
     assert!(reply["refusal"]["message"].as_str().unwrap().contains("D1"));

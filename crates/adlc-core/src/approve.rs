@@ -1,0 +1,98 @@
+//! The person-only boundary. No engine or adapter operation calls this module.
+use crate::{
+    git::Repo,
+    planning,
+    refusal::Refusal,
+    signing,
+    state::{self, Answer, RunStatus, WaitingFor},
+};
+use adlc_ticket::{approval, plan, program::Lookup};
+
+pub trait Confirm {
+    /// Show all covered text and its digest; return true only for `approve`.
+    fn confirm(&mut self, text: &str, digest: &str) -> bool;
+}
+pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<String, Refusal> {
+    if !crate::ids::is_ticket_id(run) {
+        return Err(Refusal::new(
+            "bad-request",
+            "The run id is not a ticket id.",
+            "Use the run id returned by start, then run adlc-next approve again.",
+        ));
+    }
+    let mut st = state::load(&repo.common_dir, run)?;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let covered = planning::covered_plan(&repo.top, run)?;
+    let id = format!("approval-{}", &covered.hash()[7..19]);
+    if st.status != RunStatus::Open || !st.questions.iter().any(|q| q.id == id) {
+        return Err(Refusal::new(
+            "no-open-approval",
+            "There is no open approval for this covered plan.",
+            "Call next to get the current approval request, then run adlc-next approve again.",
+        ));
+    }
+    let plan = plan::check_plan(&repo.top, run, &Lookup::from_env(&repo.top))
+        .map_err(planning::problems)?;
+    let answers: Vec<_> = st
+        .answers
+        .iter()
+        .map(|a| (a.question.as_str(), a.text.as_str()))
+        .collect();
+    let errors = plan::check_decisions(&plan, &dir, &answers);
+    if !errors.is_empty() {
+        return Err(planning::problems(errors));
+    }
+    let text = format!(
+        "## Done when\n{}\n\n## Out of scope\n{}\n\nDecisions\n{}",
+        covered.done_when,
+        covered.out_of_scope,
+        covered
+            .decisions
+            .iter()
+            .map(|(id, a)| format!("{id}: {a}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let digest = covered.hash();
+    if !confirm.confirm(&text, &digest) {
+        return Err(Refusal::new(
+            "approval-cancelled",
+            "The plan was not approved.",
+            "Run adlc-next approve when the covered plan is ready.",
+        ));
+    }
+    // A concurrent edit while the person reads must never approve different text.
+    if planning::covered_plan(&repo.top, run)?.hash() != digest {
+        return Err(Refusal::new(
+            "plan-changed",
+            "The covered plan changed during confirmation.",
+            "Call next and approve the updated plan.",
+        ));
+    }
+    let signer = signing::load(&repo.top)?.signer;
+    let statement = planning::approval_statement(&repo.top, run, &covered)?;
+    let commit = adlc_evidence::append_person(&repo.top, run, statement, &signer)
+        .map_err(signing::evidence_error)?;
+    st.answers.push(Answer {
+        question: id.clone(),
+        text: "approve".into(),
+    });
+    st.questions.retain(|q| q.id != id);
+    st.waiting_for = WaitingFor::Agent;
+    state::save_atomic(&dir, &st).map_err(|_| {
+        Refusal::new(
+            "state-io",
+            "Approval was written but run state could not be saved.",
+            "Make the run state writable, then call next.",
+        )
+    })?;
+    // Keep the canonical request for the next covered-text diff.
+    let _ = approval::decide(&dir, &covered, &[]).map_err(|_| {
+        Refusal::new(
+            "state-io",
+            "Cannot save the approval request.",
+            "Make the approval folder writable, then call next.",
+        )
+    })?;
+    Ok(commit)
+}

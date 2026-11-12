@@ -10,9 +10,14 @@ fn github_live_is_opt_in() {
         );
         return;
     };
-    let sha = std::env::var("ADLC_NEXT_LIVE_SHA").expect(
-        "Set ADLC_NEXT_LIVE_SHA to a statement commit already pushed to the live repository.",
-    );
+    let sha = std::env::var("ADLC_NEXT_LIVE_SHA").unwrap_or_else(|_| {
+        let output = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("Install git before running the live check.");
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().into()
+    });
     let host = GitHub::new("https://api.github.com".into(), repo, Secret::new(token)).unwrap();
     assert_eq!(host.verify(&sha).unwrap().sha, sha);
 }

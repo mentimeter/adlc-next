@@ -89,6 +89,22 @@ fn report(cases: &[Case], replies: &[Value], check: impl Fn(&Case, &Value) -> Op
 }
 
 #[test]
+fn signing_identity() {
+    let Some(bin) = core::bin_or_skip("signing_identity") else {
+        return;
+    };
+    run_area(
+        &bin,
+        "signing",
+        "signing/identity.jsonl",
+        &["expect"],
+        |case, reply| {
+            (reply["outcome"] != case.value["expect"]).then(|| "identity outcome differs".into())
+        },
+    );
+}
+
+#[test]
 fn path_rules_glob() {
     let Some(bin) = core::bin_or_skip("path_rules_glob") else {
         return;

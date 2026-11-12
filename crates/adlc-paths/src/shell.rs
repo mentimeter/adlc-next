@@ -104,6 +104,72 @@ pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
     }
 }
 
+/// Signing and certificate plumbing are reserved for the core, even when a
+/// build step can write every file. Reuse the parser, not a content substring.
+pub fn reserved_signing(command: &str) -> bool {
+    fn reserved(command: &str, depth: usize) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        let Ok(tokens) = tokenise(command) else {
+            return false;
+        };
+        let Ok(commands) = split_commands(tokens) else {
+            return false;
+        };
+        commands.iter().any(|cmd| {
+            let words = skip_assignments(&cmd.words);
+            let Some(first) = words.first() else {
+                return false;
+            };
+            let name = first.text.rsplit('/').next().unwrap_or_default();
+            let args = &words[1..];
+            match name {
+                "adlc-next" | "adlc-next.exe" => args.iter().any(|w| w.text == "approve"),
+                "git" | "git.exe" => {
+                    let mut i = 0;
+                    while i < args.len() && args[i].text.starts_with('-') {
+                        if [
+                            "-c",
+                            "-C",
+                            "--git-dir",
+                            "--work-tree",
+                            "--namespace",
+                            "--config-env",
+                        ]
+                        .contains(&args[i].text.as_str())
+                        {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    let Some(sub) = args.get(i) else {
+                        return false;
+                    };
+                    sub.text == "commit-tree"
+                        || matches!(sub.text.as_str(), "update-ref" | "symbolic-ref")
+                            && args[i + 1..]
+                                .iter()
+                                .any(|w| w.text.starts_with("refs/adlc/") || w.text == "--stdin")
+                }
+                "sh" | "bash" | "zsh" | "dash" => args
+                    .windows(2)
+                    .any(|a| a[0].text == "-c" && reserved(&a[1].text, depth + 1)),
+                "env" | "command" | "exec" | "sudo" => {
+                    let rest = args
+                        .iter()
+                        .map(|w| format!("'{}'", w.text.replace('\'', "'\\''")))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    reserved(&rest, depth + 1)
+                }
+                _ => false,
+            }
+        })
+    }
+    reserved(command, 0)
+}
+
 /// The most working directories one command line may leave possible. A line
 /// with more `cd` commands than this is not worth reading.
 const MAX_DIRECTORIES: usize = 8;

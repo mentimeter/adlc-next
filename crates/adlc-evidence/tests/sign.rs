@@ -5,6 +5,9 @@ use support::*;
 
 #[test]
 fn git_ssh_signs_verifies_and_marks_actor() {
+    if isolated("git_ssh_signs_verifies_and_marks_actor") {
+        return;
+    }
     let repo = Repo::new();
     let Some((_, verify)) = key(&repo.0) else {
         return;
@@ -15,14 +18,13 @@ fn git_ssh_signs_verifies_and_marks_actor() {
     assert!(git(&repo.0, &["show", "-s", "--format=%B", &commit]).contains("Adlc-Actor: run"));
 }
 
-#[cfg(unix)]
 #[test]
 fn git_gpg_signs_verifies_without_overriding_user_config() {
-    use std::os::unix::fs::PermissionsExt;
+    if isolated("git_gpg_signs_verifies_without_overriding_user_config") {
+        return;
+    }
     let repo = Repo::new();
-    let home = repo.0.join("gpg");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let home = std::env::var_os("GNUPGHOME").expect("isolated keyring");
     let mut command = Command::new("gpg");
     command
         .env("HOME", &repo.0)
@@ -53,13 +55,10 @@ fn git_gpg_signs_verifies_without_overriding_user_config() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let wrapper = repo.0.join("isolated-gpg");
-    std::fs::write(&wrapper, format!("#!/bin/sh\nexport HOME='{}'\nexport GNUPGHOME='{}'\nexport GIT_CONFIG_GLOBAL='{}'\nexport GIT_CONFIG_NOSYSTEM=1\nexec gpg \"$@\"\n", repo.0.display(), home.display(), repo.0.join("no-global").display())).unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
     for (k, v) in [
         ("gpg.format", "openpgp"),
         ("user.signingkey", "a@example.org"),
-        ("gpg.program", wrapper.to_str().unwrap()),
+        ("gpg.program", "gpg"),
     ] {
         git(&repo.0, &["config", k, v]);
     }
@@ -67,11 +66,6 @@ fn git_gpg_signs_verifies_without_overriding_user_config() {
     assert!(has_signature(&repo.0, &commit).unwrap());
     git(&repo.0, &["verify-commit", &commit]);
     assert!(git(&repo.0, &["show", "-s", "--format=%B", &commit]).contains("Adlc-Actor: run"));
-    let _ = Command::new("gpgconf")
-        .env("HOME", &repo.0)
-        .env("GNUPGHOME", &home)
-        .args(["--kill", "gpg-agent"])
-        .output();
 }
 
 #[test]
@@ -92,4 +86,106 @@ fn unsigned_chain_never_calls_host() {
     .unwrap();
     assert_eq!(report.signatures.summary, "unsigned");
     assert_eq!(report.signatures.commits.len(), 3);
+}
+
+#[test]
+fn signed_chain_reports_host_identity_and_rejects_run_approval() {
+    if isolated("signed_chain_reports_host_identity_and_rejects_run_approval") {
+        return;
+    }
+    struct Host {
+        email: &'static str,
+    }
+    impl HostVerifier for Host {
+        fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
+            Ok(HostVerification {
+                sha: sha.into(),
+                verified: true,
+                reason: "valid".into(),
+                committer_email: self.email.into(),
+            })
+        }
+    }
+    let repo = Repo::new();
+    if key(&repo.0).is_none() {
+        return;
+    }
+    let domain = Domain::parse("example.org").unwrap();
+    let host = Host {
+        email: "a@example.org",
+    };
+    let remote = repo.bare();
+    let root = append_person(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "plan-approval"),
+        &Signer::Git,
+    )
+    .unwrap();
+    assert_eq!(
+        git(&remote, &["rev-parse", &format!("refs/adlc/cert/{TICKET}")]),
+        root
+    );
+    let report = check_chain(&repo.0, TICKET, &Verify::Host(&host, &domain)).unwrap();
+    assert_eq!(report.signatures.summary, "certified");
+    let outside = Host {
+        email: "a@outside.example.org",
+    };
+    assert_eq!(
+        check_chain(&repo.0, TICKET, &Verify::Host(&outside, &domain))
+            .unwrap()
+            .signatures
+            .summary,
+        "evidence-only"
+    );
+    let run = append(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "plan-approval"),
+        &Signer::Git,
+    )
+    .unwrap();
+    let report = check_chain(&repo.0, TICKET, &Verify::Host(&host, &domain)).unwrap();
+    assert_eq!(report.signatures.summary, "evidence-only");
+    assert_eq!(
+        report.signatures.commits[1].outcome,
+        Outcome::EvidenceOnly {
+            reason: "approval-by-run".into()
+        }
+    );
+    assert_eq!(
+        git(&remote, &["rev-parse", &format!("refs/adlc/cert/{TICKET}")]),
+        run
+    );
+}
+
+#[test]
+fn host_cannot_certify_a_different_sha() {
+    if isolated("host_cannot_certify_a_different_sha") {
+        return;
+    }
+    struct WrongSha;
+    impl HostVerifier for WrongSha {
+        fn verify(&self, _: &str) -> Result<HostVerification, Error> {
+            Ok(HostVerification {
+                sha: "b".repeat(40),
+                verified: true,
+                reason: "valid".into(),
+                committer_email: "a@example.org".into(),
+            })
+        }
+    }
+    let repo = Repo::new();
+    if key(&repo.0).is_none() {
+        return;
+    }
+    append(&repo.0, TICKET, statement(&repo.0, "build"), &Signer::Git).unwrap();
+    assert!(
+        check_chain(
+            &repo.0,
+            TICKET,
+            &Verify::Host(&WrongSha, &Domain::parse("example.org").unwrap())
+        )
+        .is_err()
+    );
 }

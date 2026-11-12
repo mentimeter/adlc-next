@@ -1,3 +1,5 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod signing_fixture;
 mod support;
 use adlc_core::{
     approve::{Confirm, approve},
@@ -174,4 +176,90 @@ fn approve_refuses_piped_stdin() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("run it in a terminal"));
+}
+
+#[test]
+fn signed_terminal_approval_passes_planning_and_allowed_host() {
+    if signing_fixture::isolated("signed_terminal_approval_passes_planning_and_allowed_host") {
+        return;
+    }
+    let (engine, repo, run, _) = setup();
+    let key = repo.join("signing-key");
+    let output = match Command::new("ssh-keygen")
+        .args(["-t", "ed25519", "-N", "", "-q", "-f"])
+        .arg(&key)
+        .output()
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
+            eprintln!("Skipping signed approval: install ssh-keygen.");
+            return;
+        }
+        result => result.expect("Install ssh-keygen to run signed approval tests in CI."),
+    };
+    assert!(output.status.success());
+    git_cmd(&repo, &["config", "gpg.format", "ssh"]);
+    git_cmd(
+        &repo,
+        &[
+            "config",
+            "user.signingkey",
+            &key.to_string_lossy().replace('\\', "/"),
+        ],
+    );
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+    )
+    .unwrap();
+    let commit = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    assert!(has_signature(&repo, &commit).unwrap());
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    struct Allowed;
+    impl HostVerifier for Allowed {
+        fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
+            Ok(HostVerification {
+                sha: sha.into(),
+                verified: true,
+                reason: "valid".into(),
+                committer_email: "a@example.org".into(),
+            })
+        }
+    }
+    assert_eq!(
+        check_chain(
+            &repo,
+            &run,
+            &Verify::Host(&Allowed, &Domain::parse("example.org").unwrap())
+        )
+        .unwrap()
+        .signatures
+        .summary,
+        "certified"
+    );
+    assert!(ask(&engine, "done", json!({}))["step"].is_null());
+}
+
+#[test]
+fn git_mode_does_not_accept_unsigned_person_approval() {
+    let (_, repo, run, _) = setup();
+    approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+    )
+    .unwrap();
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn declined_confirmation_writes_no_approval() {
+    struct No;
+    impl Confirm for No {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+    let (_, repo, run, _) = setup();
+    assert!(approve(&git::discover(&repo).unwrap(), &run, &mut No).is_err());
+    assert!(read_chain(&repo, &run).unwrap().is_empty());
 }

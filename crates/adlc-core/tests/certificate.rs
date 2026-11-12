@@ -7,6 +7,7 @@ use fixtures::{Repo, git};
 use serde_json::{Value, json};
 
 fn engine(repo: &Repo) -> Engine {
+    unsigned(&repo.0);
     Engine::new(
         repo.0.clone(),
         StepTable::new(vec![Step {
@@ -19,6 +20,18 @@ fn engine(repo: &Repo) -> Engine {
         }])
         .unwrap(),
     )
+}
+fn unsigned(repo: &std::path::Path) {
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"}}"#,
+    )
+    .unwrap();
+    let exclude = repo.join(".git/info/exclude");
+    let mut contents = std::fs::read_to_string(&exclude).unwrap_or_default();
+    contents.push_str("\n.adlc/config.json\n");
+    std::fs::write(exclude, contents).unwrap();
 }
 fn ask(engine: &Engine, op: &str) -> Value {
     engine.handle(&json!({"session": "test", "op": op, "request": "Check the change"}))
@@ -183,6 +196,7 @@ fn certificate_binds_patch_id_to_origin_default_branch() {
     .unwrap();
     let expected = expected.split_whitespace().next().unwrap();
     // The outer fixture owns and cleans up the clone as well.
+    unsigned(&clone);
     let engine = Engine::new(
         clone.clone(),
         StepTable::new(vec![Step {

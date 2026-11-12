@@ -61,6 +61,14 @@ pub fn is_narrow(may_write: &[String]) -> bool {
 
 /// Decides one tool call against the open step.
 pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(crate::shell::reserved_signing)
+    {
+        return deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "Ask the owner to run `adlc-next approve` in their terminal; do not write refs/adlc/ from the agent.".into());
+    }
     if ctx.harness != "opencode" {
         return deny(
             format!("The harness `{}` is not supported.", ctx.harness),

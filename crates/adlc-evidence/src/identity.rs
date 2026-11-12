@@ -1,0 +1,107 @@
+//! Host verification is evidence; the domain policy decides who can certify.
+use crate::Error;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone)]
+pub struct Domain(String);
+impl Domain {
+    pub fn parse(value: &str) -> Result<Self, Error> {
+        let valid = !value.is_empty()
+            && value.is_ascii()
+            && value.split('.').all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+            && value != "github.com"
+            && !value.ends_with(".github.com");
+        if !valid {
+            return Err(Error::new(
+                "Invalid signing emailDomain.",
+                "Set signing.emailDomain to a lowercase ASCII domain, not github.com or its subdomains, in .adlc/config.json.",
+            ));
+        }
+        Ok(Self(value.into()))
+    }
+    fn matches(&self, email: &str) -> bool {
+        let Some((local, domain)) = email.split_once('@') else {
+            return false;
+        };
+        !local.is_empty()
+            && !local.contains(char::is_whitespace)
+            && domain.eq_ignore_ascii_case(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct HostVerification {
+    pub sha: String,
+    pub verified: bool,
+    pub reason: String,
+    pub committer_email: String,
+}
+pub trait HostVerifier {
+    fn verify(&self, sha: &str) -> Result<HostVerification, Error>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum Outcome {
+    Certified,
+    EvidenceOnly { reason: String },
+    Unsigned,
+}
+
+pub fn judge(v: &HostVerification, domain: &Domain, step: &str, actor: &str) -> Outcome {
+    if step == "plan-approval" && actor != "person" {
+        return Outcome::EvidenceOnly {
+            reason: "approval-by-run".into(),
+        };
+    }
+    if !v.verified && v.reason == "unsigned" {
+        return Outcome::Unsigned;
+    }
+    if !v.verified || v.reason != "valid" {
+        return Outcome::EvidenceOnly {
+            reason: "signature-not-verified".into(),
+        };
+    }
+    if !domain.matches(&v.committer_email) {
+        return Outcome::EvidenceOnly {
+            reason: "identity-not-allowed".into(),
+        };
+    }
+    Outcome::Certified
+}
+
+#[derive(Debug, Serialize)]
+pub struct SignatureEntry {
+    pub sha: String,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+}
+#[derive(Debug, Serialize)]
+pub struct SignatureReport {
+    pub summary: String,
+    pub commits: Vec<SignatureEntry>,
+}
+impl SignatureReport {
+    pub(crate) fn new(commits: Vec<SignatureEntry>) -> Self {
+        let summary = if !commits.is_empty()
+            && commits.iter().all(|c| c.outcome == Outcome::Certified)
+        {
+            "certified"
+        } else if !commits.is_empty() && commits.iter().all(|c| c.outcome == Outcome::Unsigned) {
+            "unsigned"
+        } else {
+            "evidence-only"
+        };
+        Self {
+            summary: summary.into(),
+            commits,
+        }
+    }
+}

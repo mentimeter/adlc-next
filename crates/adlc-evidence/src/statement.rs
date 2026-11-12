@@ -93,18 +93,20 @@ pub enum EvidenceKind {
 
 pub enum Signer {
     Unsigned,
-    LocalKey { key: PathBuf },
+    Git,
 }
 
-pub enum Verify {
+pub enum Verify<'a> {
     Unsigned,
     AllowedSigners(PathBuf),
+    Host(&'a dyn crate::HostVerifier, &'a crate::Domain),
 }
 
 #[derive(Debug)]
 pub struct ChainReport {
     pub commits: Vec<String>,
     pub signed: bool,
+    pub signatures: crate::SignatureReport,
 }
 
 pub struct CloseRun<'a> {

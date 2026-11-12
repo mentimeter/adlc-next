@@ -90,6 +90,17 @@ impl Drop for Repo {
 pub fn output(repo: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
     let mut child = Command::new("git")
         .current_dir(repo)
+        .env("HOME", repo)
+        .env(
+            "GNUPGHOME",
+            if std::env::var_os("ADLC_SIGNING_TEST").is_some() {
+                std::env::var_os("GNUPGHOME").expect("isolated keyring")
+            } else {
+                repo.join("isolated-keyring").into_os_string()
+            },
+        )
+        .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -98,6 +109,46 @@ pub fn output(repo: &Path, args: &[&str], input: &[u8]) -> std::process::Output 
         .unwrap();
     child.stdin.take().unwrap().write_all(input).unwrap();
     child.wait_with_output().unwrap()
+}
+
+/// Re-exec a signing test with an isolated environment for library-spawned git
+/// children too. Never mutate process-wide environment in parallel Rust tests.
+pub fn isolated(name: &str) -> bool {
+    if std::env::var("ADLC_SIGNING_TEST").as_deref() == Ok(name) {
+        return false;
+    }
+    let home = Repo::empty();
+    // A short path also works with Unix-domain gpg-agent sockets on macOS.
+    let keyring = std::env::temp_dir().join(format!(
+        "sg-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&keyring).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("ADLC_SIGNING_TEST", name)
+        .env("HOME", &home.0)
+        .env("GNUPGHOME", &keyring)
+        .env("GIT_CONFIG_GLOBAL", home.0.join("no-global"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("GPG_AGENT_INFO")
+        .status()
+        .unwrap();
+    let _ = Command::new("gpgconf")
+        .env("HOME", &home.0)
+        .env("GNUPGHOME", &keyring)
+        .args(["--kill", "gpg-agent"])
+        .output();
+    std::fs::remove_dir_all(keyring).unwrap();
+    assert!(status.success(), "isolated signing test {name} failed");
+    true
 }
 pub fn git_bytes(repo: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     let out = output(repo, args, input);

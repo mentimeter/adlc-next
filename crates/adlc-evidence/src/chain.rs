@@ -55,9 +55,36 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
 pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainReport, Error> {
     let entries = read_chain(repo, ticket)?;
     check_entries(repo, ticket, verify, &entries)?;
+    let mut signatures = Vec::new();
+    for (commit, bytes) in &entries {
+        let st = statement::decode(commit, bytes)?;
+        let actor = sign::actor(repo, commit)?;
+        let outcome = if st.predicate.step == "plan-approval" && actor != "person" {
+            crate::Outcome::EvidenceOnly {
+                reason: "approval-by-run".into(),
+            }
+        } else if !sign::has_signature(repo, commit)? {
+            crate::Outcome::Unsigned
+        } else if let Verify::Host(host, domain) = verify {
+            let answer = host.verify(commit)?;
+            if answer.sha != *commit {
+                return Err(invalid(commit, "host verification SHA does not match"));
+            }
+            crate::judge(&answer, domain, &st.predicate.step, &actor)
+        } else {
+            crate::Outcome::EvidenceOnly {
+                reason: "identity-not-checked".into(),
+            }
+        };
+        signatures.push(crate::SignatureEntry {
+            sha: commit.clone(),
+            outcome,
+        });
+    }
     Ok(ChainReport {
         signed: !entries.is_empty() && matches!(verify, Verify::AllowedSigners(_)),
         commits: entries.into_iter().map(|e| e.0).collect(),
+        signatures: crate::SignatureReport::new(signatures),
     })
 }
 
@@ -98,11 +125,32 @@ fn check_entries(
 }
 
 /// Appends with compare-and-swap; it never changes HEAD, the index or files.
-pub fn append(
+pub fn append(repo: &Path, ticket: &str, st: Statement, signer: &Signer) -> Result<String, Error> {
+    append_actor(repo, ticket, st, signer, "run")
+}
+
+/// The terminal approval boundary uses `person`; the engine always uses `append`.
+pub fn append_person(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+) -> Result<String, Error> {
+    if st.predicate.step != "plan-approval" {
+        return Err(Error::new(
+            "Person statements are only plan approvals.",
+            "Use append for engine statements.",
+        ));
+    }
+    append_actor(repo, ticket, st, signer, "person")
+}
+
+fn append_actor(
     repo: &Path,
     ticket: &str,
     mut st: Statement,
     signer: &Signer,
+    actor: &str,
 ) -> Result<String, Error> {
     let reference = git::reference("cert", ticket)?;
     if st._type != STATEMENT_TYPE
@@ -139,7 +187,35 @@ pub fn append(
         parent,
         &format!("Record {}", st.predicate.step),
         signer,
+        actor,
     )?;
     git::update(repo, &reference, &commit, parent)?;
+    // Local-only repositories retain their refs. Publication retry policy belongs
+    // to the run lifecycle; never roll back a statement after a failed push.
+    if git::text(repo, &["remote"], &[])?
+        .lines()
+        .any(|r| r == "origin")
+    {
+        git::run(
+            repo,
+            &[
+                "push",
+                "--no-follow-tags",
+                "--no-verify",
+                "--",
+                "origin",
+                &format!("{reference}:{reference}"),
+            ],
+            &[],
+        )
+        .map_err(|e| {
+            Error::new(
+                e.message,
+                format!(
+                    "Fix the remote error, then run `git push origin {reference}:{reference}`."
+                ),
+            )
+        })?;
+    }
     Ok(commit)
 }

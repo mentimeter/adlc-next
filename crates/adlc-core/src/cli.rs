@@ -7,7 +7,7 @@ use crate::engine::Engine;
 use crate::serve::serve;
 use crate::steps;
 use serde_json::{Value, json};
-use std::io;
+use std::io::{self, IsTerminal, Write};
 
 const USAGE: &str = "\
 Usage: adlc-next [--session S] [--run ID] <verb>
@@ -21,7 +21,10 @@ Verbs:
   status                  where the run is and who is waiting
   why [step]              why a step applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
-  conformance <area>      JSON Lines for glob or tool-before conformance checks
+  approve [--run ID]      approve the covered plan in a person's terminal
+  verify --chain TICKET [--mode warn|enforce] [--repo owner/name]
+                          check one statement chain's links and identities
+  conformance <area>      JSON Lines for glob, tool-before or signing checks
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
   doctor                  install or update the user-level OpenCode plugin
 
@@ -73,6 +76,52 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let rest: Vec<String> = rest.collect();
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
+        "approve" => {
+            if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                eprintln!(
+                    "adlc-next: run it in a terminal: adlc-next approve. The agent cannot approve a plan."
+                );
+                return Ok(1);
+            }
+            match rest.as_slice() {
+                [] => {}
+                [flag, id] if flag == "--run" => run_id = Some(id.clone()),
+                _ => return Err(usage("approve takes only --run ID.")),
+            }
+            let cwd = std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
+            let result = (|| {
+                let repo = crate::git::discover(&cwd)?;
+                let run = match run_id {
+                    Some(id) => id,
+                    None => {
+                        crate::state::find_run(
+                            &repo.common_dir,
+                            repo.branch.as_deref().unwrap_or_default(),
+                        )
+                        .ok_or_else(|| {
+                            crate::refusal::Refusal::new(
+                                "no-run",
+                                "No run on this branch.",
+                                "Call start first.",
+                            )
+                        })?
+                        .run
+                    }
+                };
+                crate::approve::approve(&repo, &run, &mut TerminalConfirm)
+            })();
+            return Ok(match result {
+                Ok(commit) => {
+                    println!("{commit}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{} {}", e.message, e.next);
+                    1
+                }
+            });
+        }
+        "verify" => return verify_chain(&rest),
         "conformance" => {
             let [area] = rest.as_slice() else {
                 return Err(usage(&format!(
@@ -144,6 +193,102 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     } else {
         1
     })
+}
+
+struct TerminalConfirm;
+impl crate::approve::Confirm for TerminalConfirm {
+    fn confirm(&mut self, text: &str, digest: &str) -> bool {
+        println!("{text}\n\nDigest: {digest}\nType approve to sign this plan:");
+        if io::stdout().flush().is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == "approve"
+    }
+}
+
+fn verify_chain(args: &[String]) -> Result<i32, Usage> {
+    use adlc_evidence::{GitHub, HostVerification, HostVerifier, Secret, Verify};
+    let mut chain = None;
+    let mut mode = "warn";
+    let mut repository = None;
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        let value = rest.next().ok_or_else(|| {
+            usage("verify needs --chain TICKET [--mode warn|enforce] [--repo owner/name].")
+        })?;
+        match flag.as_str() {
+            "--chain" => chain = Some(value.as_str()),
+            "--mode" => mode = value.as_str(),
+            "--repo" => repository = Some(value.clone()),
+            _ => return Err(usage("Unknown verify option.")),
+        }
+    }
+    let chain = chain.ok_or_else(|| usage("verify needs --chain TICKET."))?;
+    if !["warn", "enforce"].contains(&mode) {
+        return Err(usage("verify --mode must be warn or enforce."));
+    }
+    // Lazily construct the host client. Unsigned commits never need a token,
+    // repository, or domain setting and never make a network request.
+    struct Host {
+        repository: Option<String>,
+    }
+    impl HostVerifier for Host {
+        fn verify(&self, sha: &str) -> Result<HostVerification, adlc_evidence::Error> {
+            let error = |message: &str| {
+                adlc_evidence::Error { message: message.into(), next: "Set signing.emailDomain, pass --repo owner/name, and set GITHUB_TOKEN with contents: read, then retry.".into() }
+            };
+            let repo = self
+                .repository
+                .clone()
+                .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
+                .ok_or_else(|| error("No GitHub repository configured."))?;
+            let token = std::env::var("GITHUB_TOKEN")
+                .or_else(|_| std::env::var("GH_TOKEN"))
+                .map_err(|_| error("No GitHub read token configured."))?;
+            GitHub::new("https://api.github.com".into(), repo, Secret::new(token))?.verify(sha)
+        }
+    }
+    let result = (|| {
+        let cwd = std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
+        let repo =
+            crate::git::discover(&cwd).map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
+        let settings = crate::signing::load(&repo.top)
+            .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
+        let signed = adlc_evidence::read_chain(&repo.top, chain)
+            .map_err(|e| usage(&e.to_string()))?
+            .iter()
+            .try_fold(false, |found, (sha, _)| {
+                adlc_evidence::has_signature(&repo.top, sha).map(|signed| found || signed)
+            })
+            .map_err(|e| usage(&e.to_string()))?;
+        let host = Host { repository };
+        let verify = if signed {
+            Verify::Host(&host, settings.domain.as_ref().ok_or_else(|| usage("Set signing.emailDomain in .adlc/config.json before verifying signed statements."))?)
+        } else {
+            Verify::Unsigned
+        };
+        adlc_evidence::check_chain(&repo.top, chain, &verify).map_err(|e| usage(&e.to_string()))
+    })();
+    match result {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::to_string(&report.signatures).expect("serializable report")
+            );
+            Ok(
+                if mode == "enforce" && report.signatures.summary != "certified" {
+                    1
+                } else {
+                    0
+                },
+            )
+        }
+        Err(Usage(message)) => {
+            eprintln!("adlc-next: {message}");
+            Ok(1)
+        }
+    }
 }
 
 fn no_more(rest: &[String], verb: &str) -> Result<(), Usage> {

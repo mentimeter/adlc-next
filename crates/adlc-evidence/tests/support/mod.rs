@@ -114,7 +114,7 @@ pub fn rewrite(
     );
     changed
 }
-pub fn key(repo: &Path) -> Option<(Signer, Verify)> {
+pub fn key(repo: &Path) -> Option<(Signer, Verify<'static>)> {
     let path = repo.join("test signing key");
     let result = Command::new("ssh-keygen")
         .args(["-t", "ed25519", "-N", "", "-q", "-f"])
@@ -136,8 +136,14 @@ pub fn key(repo: &Path) -> Option<(Signer, Verify)> {
     let public = std::fs::read_to_string(path.with_extension("pub")).unwrap();
     let allowed = repo.join("allowed signers");
     std::fs::write(&allowed, format!("author@example.test {public}")).unwrap();
-    Some((
-        Signer::LocalKey { key: path },
-        Verify::AllowedSigners(allowed),
-    ))
+    git(repo, &["config", "gpg.format", "ssh"]);
+    git(
+        repo,
+        &[
+            "config",
+            "user.signingkey",
+            &path.to_string_lossy().replace('\\', "/"),
+        ],
+    );
+    Some((Signer::Git, Verify::AllowedSigners(allowed)))
 }
