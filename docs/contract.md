@@ -124,7 +124,9 @@ Rules (**decided**):
   Without a provider for typed judgments, the configured cheap model answers.
 
 **Proposed (#5).** The exact rules for the four initial signals are the vectors in
-`conformance/vectors/signals/`. All rules ignore `.adlc/changes/**`. Built-in trust roots are
+`conformance/vectors/signals/`. Rules ignore only `.adlc/changes/<one segment>/<file>` where
+`<file>` ends in `.json` or `.md`, with no deeper nesting. Other files there follow the normal rules.
+Built-in trust roots are
 `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`, `.buildkite/**`,
 `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
 `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`,

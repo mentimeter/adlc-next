@@ -310,3 +310,15 @@ fn not_run_stop_does_not_close_the_run() {
             .all(|s| s["predicate"]["result"] == "not-run")
     );
 }
+#[test]
+fn minimal_checks_scripts_under_the_run_directory() {
+    let r=Run::new("signals-run-script");
+    let p=r.call(&["start","Edit README.md"]);
+    assert_eq!(p["step"],"minimal");
+    let dir=r.repo.join(".adlc/changes/x");std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hook.sh"),"execute\n").unwrap();
+    let p=r.call(&["done"]);
+    assert_eq!(p["ok"],true,"{p}");assert_eq!(p["step"],"plan");
+    let s=r.saved(p["run"].as_str().unwrap());
+    assert!(s["signals"].as_array().unwrap().iter().any(|s|s["id"]=="trust-root-change"));
+}
