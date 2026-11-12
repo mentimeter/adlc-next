@@ -15,6 +15,7 @@ version = "0.0.0"
 dependencies = [
  "adlc-conformance",
  "adlc-evidence",
+ "adlc-gate",
  "adlc-models",
  "adlc-packs",
  "adlc-paths",

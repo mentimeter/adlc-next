@@ -13,6 +13,7 @@ name = "adlc-next"
 path = "src/main.rs"
 
 [dependencies]
+adlc-gate = { path = "../adlc-gate" }
 adlc-signals = { path = "../adlc-signals" }
 # Model resolution and provider calls; the core only wires them to CLI and run state.
 adlc-models = { path = "../adlc-models" }

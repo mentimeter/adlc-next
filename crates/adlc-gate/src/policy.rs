@@ -1,0 +1,81 @@
+use crate::{
+    Mode,
+    git::{self, error},
+};
+use adlc_evidence::{Error, Settings, signing_settings};
+use adlc_signals::RepoRules;
+use serde_json::Value;
+use std::path::{Component, Path};
+
+pub struct BasePolicy {
+    pub mode: Mode,
+    pub signing: Settings,
+    pub rules: RepoRules,
+}
+fn parse(bytes: &[u8]) -> Result<Value, Error> {
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|_| error("Cannot parse trusted base config or policy; fix its JSON."))?;
+    if !value.is_object() {
+        return Err(error("Trusted base config or policy must be an object."));
+    }
+    Ok(value)
+}
+fn mode(value: &Value) -> Result<Option<Mode>, Error> {
+    let Some(gate) = value.get("gate") else {
+        return Ok(None);
+    };
+    if !gate.is_object() {
+        return Err(error("Set gate to an object in the trusted base config."));
+    }
+    gate.get("mode")
+        .map(|v| match v.as_str() {
+            Some("off") => Ok(Mode::Off),
+            Some("warn") => Ok(Mode::Warn),
+            Some("enforce") => Ok(Mode::Enforce),
+            _ => Err(error(
+                "Set gate.mode to off, warn or enforce in the trusted base config.",
+            )),
+        })
+        .transpose()
+}
+impl BasePolicy {
+    pub fn read(top: &Path, base: &str, requested: Option<Mode>) -> Result<Self, Error> {
+        let bytes = git::file(top, base, ".adlc/config.json")?.unwrap_or_else(|| b"{}".to_vec());
+        let config = parse(&bytes)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| error("Base config must be UTF-8."))?;
+        let mut signing = signing_settings(text)?;
+        let mut rules = RepoRules::from_config_json(Some(text))
+            .map_err(|_| error("Fix signal rules in the trusted base config."))?;
+        let mut selected = mode(&config)?.or(requested).unwrap_or(Mode::Warn);
+        if let Some(policy) = config.get("policy") {
+            let path = policy.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
+                error("Set policy to a repository-relative data path in the trusted base config.")
+            })?;
+            if path.contains(['\\', ':'])
+                || Path::new(path)
+                    .components()
+                    .any(|c| !matches!(c, Component::Normal(_)))
+            {
+                return Err(error(
+                    "Policy must name a repository-relative file on the trusted base.",
+                ));
+            }
+            let bytes = git::file(top, base, path)?
+                .ok_or_else(|| error("The trusted base policy is missing; restore it."))?;
+            let org = parse(&bytes)?;
+            selected = mode(&org)?.unwrap_or(selected);
+            if org.get("signing").is_some() {
+                signing = signing_settings(&org.to_string())?;
+            }
+            rules = rules.union(
+                RepoRules::from_config_json(Some(&org.to_string()))
+                    .map_err(|_| error("Fix signal rules in the trusted base policy."))?,
+            );
+        }
+        Ok(Self {
+            mode: selected,
+            signing,
+            rules,
+        })
+    }
+}
