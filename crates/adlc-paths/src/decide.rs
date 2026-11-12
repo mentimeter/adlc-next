@@ -108,15 +108,17 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                     .collect(),
                 None => targets,
             };
+            // Name a link transfer's concrete risk before a directory operand
+            // gets a generic mayWrite refusal. Both checks must still pass.
+            if let Some(line) = &line
+                && let Some(denial) = check_links(ctx, line)
+            {
+                return denial;
+            }
             for target in &targets {
                 if let Some(denial) = check_target(ctx, target) {
                     return denial;
                 }
-            }
-            if let Some(line) = line
-                && let Some(denial) = check_links(ctx, &line)
-            {
-                return denial;
             }
             Decision::Allow
         }
@@ -189,7 +191,11 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
     for (owner, target) in paths {
         let resolved = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
             Ok(paths) => paths,
-            Err(_) => return Some(unresolved_link_path(&target.raw)),
+            Err(_) => {
+                return Some(
+                    check_target(ctx, target).unwrap_or_else(|| unresolved_link_path(&target.raw)),
+                );
+            }
         };
         for path in resolved
             .visited
