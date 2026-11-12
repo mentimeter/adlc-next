@@ -126,11 +126,31 @@ Rules (**decided**):
 **Proposed (#5).** The exact rules for the four initial signals are the vectors in
 `conformance/vectors/signals/`. Rules ignore only `.adlc/changes/<one segment>/<file>` where
 `<file>` ends in `.json` or `.md`, with no deeper nesting. Other files there follow the normal rules.
+Files whose names match `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` under the case-insensitive matching
+below are agent instructions, not exempt run data.
 Built-in trust roots are
 `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`, `.buildkite/**`,
 `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
 `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`,
-`.gitlab/ci/**`, `**/install*.sh` and `**/install*.ps1`. Install-script matching is case-insensitive.
+`.gitlab/ci/**`, `**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/CLAUDE.md`,
+`**/GEMINI.md`, `.claude/**`, `.cursor/**`, `.cursorrules`, `.windsurfrules`, `.opencode/**`,
+`opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`, `.github/copilot-instructions.md`,
+`.github/instructions/**`, `.husky/**`, `.githooks/**`, `.pre-commit-config.yaml`, `lefthook.yml`,
+`lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `**/.gitattributes`, `.gitmodules`,
+`**/.cargo/config`, `**/.cargo/config.toml`, `.github/dependabot.yml`, `.github/dependabot.yaml`,
+`**/setup*.sh` and `**/setup*.ps1`.
+A root listed without `**/` matches only at the repository root (for example `.claude/**`,
+`.husky/**`, `opencode.json`, `.gitmodules`). A root ending in `/**` also matches the bare directory itself.
+Every built-in root uses case-insensitive matching by Unicode full case mapping (uppercase, then lowercase).
+Repository-configured paths stay case-sensitive. A mode change also counts when the path is a literal
+directory prefix of a built-in root. For `**/` roots, only paths whose last component is the leading
+literal directory count as parents (for example `.cargo` or `lib/.cargo`, not `lib`).
+The run-data exemption above applies first. Deleted and renamed-away roots still raise the signal.
+Repository settings cannot remove a built-in root.
+Request rules also test each piece of a whitespace-delimited word split on characters other than
+letters, digits and `./_-`, trimming trailing `.,:;`. This recognizes relative paths and Markdown links
+to repository files, including line references and possessives. A URL is not parsed for a repository
+path below `/blob/<ref>/`.
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason,
 and the run asks a person.
 

@@ -8,18 +8,47 @@ const TRUST: &[&str] = &[
     ".circleci/**",
     ".buildkite/**",
     "azure-pipelines.yml",
-    "Jenkinsfile",
+    "jenkinsfile",
     ".adlc/**",
-    "CODEOWNERS",
-    ".github/CODEOWNERS",
-    "docs/CODEOWNERS",
-    ".gitlab/CODEOWNERS",
+    "codeowners",
+    ".github/codeowners",
+    "docs/codeowners",
+    ".gitlab/codeowners",
     "**/action.yml",
     "**/action.yaml",
-    "**/Jenkinsfile",
+    "**/jenkinsfile",
     ".gitlab/ci/**",
     "**/install*.sh",
     "**/install*.ps1",
+    "**/agents.md",
+    "**/claude.md",
+    "**/gemini.md",
+    ".claude/**",
+    ".cursor/**",
+    ".cursorrules",
+    ".windsurfrules",
+    ".opencode/**",
+    "opencode.json",
+    "opencode.jsonc",
+    ".mcp.json",
+    ".gemini/**",
+    ".github/copilot-instructions.md",
+    ".github/instructions/**",
+    ".husky/**",
+    ".githooks/**",
+    ".pre-commit-config.yaml",
+    "lefthook.yml",
+    "lefthook.yaml",
+    ".lefthook.yml",
+    ".lefthook.yaml",
+    "**/.gitattributes",
+    ".gitmodules",
+    "**/.cargo/config",
+    "**/.cargo/config.toml",
+    ".github/dependabot.yml",
+    ".github/dependabot.yaml",
+    "**/setup*.sh",
+    "**/setup*.ps1",
 ];
 pub fn ignored(path: &str) -> bool {
     let Some(rest) = path.strip_prefix(".adlc/changes/") else {
@@ -33,15 +62,38 @@ pub fn ignored(path: &str) -> bool {
         && run != ".."
         && !file.contains('/')
         && (file.ends_with(".json") || file.ends_with(".md"))
+        && !["agents.md", "claude.md", "gemini.md"].contains(&fold_case(file).as_str())
 }
 fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))
 }
-fn built_in(path: &str) -> bool {
-    TRUST.iter().any(|p| matches(p, path))
-        || ["**/install*.sh", "**/install*.ps1"]
-            .iter()
-            .any(|p| matches(p, &path.to_ascii_lowercase()))
+fn built_in(path: &str, mode_changed: bool) -> bool {
+    let path = fold_case(path);
+    TRUST.iter().any(|p| {
+        matches(p, &path)
+            || p.strip_suffix("/**") == Some(path.as_str())
+            || (mode_changed && root_parent(p, &path))
+    })
+}
+fn root_parent(pattern: &str, path: &str) -> bool {
+    if let Some(tail) = pattern.strip_prefix("**/") {
+        // A leading **/ alone must not make every mode-changed path a root.
+        return tail
+            .split_once('/')
+            .is_some_and(|(dir, _)| path.rsplit('/').next() == Some(dir));
+    }
+    pattern
+        .split('*')
+        .next()
+        .unwrap()
+        .strip_prefix(path)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+fn fold_case(path: &str) -> String {
+    path.chars()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 fn signal(id: SignalId, from: Source, reason: impl Into<String>) -> Signal {
     Signal {
@@ -59,7 +111,7 @@ pub fn config_unavailable() -> Signal {
         "Cannot read current signal config; fix .adlc/config.json",
     )
 }
-fn path_rules(path: &str, repo: &RepoRules, request: bool) -> Vec<Signal> {
+fn path_rules(path: &str, repo: &RepoRules, request: bool, mode_changed: bool) -> Vec<Signal> {
     if ignored(path) {
         return vec![];
     }
@@ -75,12 +127,13 @@ fn path_rules(path: &str, repo: &RepoRules, request: bool) -> Vec<Signal> {
             format!("{path} matches a sensitive-code path"),
         ));
     }
-    if built_in(path) || matched(&repo.trust_root, path) {
+    let built_in = built_in(path, mode_changed);
+    if built_in || matched(&repo.trust_root, path) {
         out.push(signal(
             SignalId::TrustRootChange,
             if request {
                 Source::Request
-            } else if built_in(path) {
+            } else if built_in {
                 Source::Diff
             } else {
                 Source::RepoConfig
@@ -94,9 +147,18 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
     let mut raised = vec![];
     for word in text.split_whitespace() {
         let path = word
+            .trim_end_matches(['.', ',', ':', ';'])
             .trim_matches(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
             .trim_end_matches(['.', ',', ':', ';']);
-        raised.extend(path_rules(path, repo, true));
+        raised.extend(path_rules(path, repo, true, false));
+        for piece in
+            word.split(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
+        {
+            let piece = piece.trim_end_matches(['.', ',', ':', ';']);
+            if !piece.is_empty() && piece != path {
+                raised.extend(path_rules(piece, repo, true, false));
+            }
+        }
     }
     RuleOutcome {
         raised,
@@ -436,10 +498,10 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
             continue;
         }
         if !ignored(&f.path) {
-            set.merge(path_rules(&f.path, repo, false));
+            set.merge(path_rules(&f.path, repo, false, f.mode_changed));
         }
         if let Some(path) = old_path {
-            set.merge(path_rules(path, repo, false));
+            set.merge(path_rules(path, repo, false, f.mode_changed));
         }
         // Renaming code into the run-data folder must still count as a removal.
         let mut candidate = f.clone();
