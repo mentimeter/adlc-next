@@ -243,3 +243,29 @@ fn docs_content_and_executable_modes_are_detected_for_all_git_states() {
         );
     }
 }
+#[test]
+fn deletions_do_not_turn_missing_modes_into_mode_changes() {
+    for (path, sensitive, behavior) in [
+        ("README.md", false, false),
+        ("auth/x.md", true, false),
+        ("src/x.rs", false, true),
+    ] {
+        let top = repo("signals-deletion-modes");
+        let file = top.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "synthetic content\n").unwrap();
+        commit(&top);
+        std::fs::remove_file(file).unwrap();
+        let diff = read_diff(&top, Some("HEAD")).unwrap();
+        assert_eq!(diff.files[0].status, Status::Deleted);
+        assert!(!diff.files[0].mode_changed, "{path}");
+        let rules = RepoRules {
+            sensitive: vec!["auth/**".into()],
+            trust_root: vec![],
+        };
+        let outcome = diff_rules(&diff, &rules);
+        assert!(outcome.undecided.is_empty());
+        assert_eq!(outcome.raised.iter().any(|s| s.id == SignalId::BehaviorChange), behavior, "{path}");
+        assert_eq!(outcome.raised.iter().any(|s| s.id == SignalId::SensitiveCode), sensitive, "{path}");
+    }
+}
