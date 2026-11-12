@@ -668,3 +668,21 @@ fn uncertainty_overrides_directory_and_value_option_guesses() {
         );
     }
 }
+#[test]
+fn separate_suffix_values_are_not_write_targets() {
+    let scratch = transfer_repo();
+    let mut ctx = context(&scratch, false);
+    ctx.may_write = vec!["src/**".into()];
+    ctx.frozen.clear();
+    for program in ["cp", "mv", "install"] {
+        for suffix in ["-S xt", "--suffix xt", "--suffix=xt"] {
+            let command =
+                format!("{program} {suffix} src/a.rs src/m.rs && ln -s lib.rs src/alias.rs");
+            assert_eq!(
+                decide(&ctx, "bash", &json!({"command":command})),
+                Decision::Allow,
+                "{command}"
+            );
+        }
+    }
+}
