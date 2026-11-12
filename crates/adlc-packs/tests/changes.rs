@@ -38,3 +38,19 @@ fn an_unborn_base_includes_new_files() {
         ["new"]
     );
 }
+
+#[test]
+fn saved_base_errors_ask_the_owner_to_restart_the_run() {
+    let top = support::scratch("base-errors");
+    let state = top.join(".git/run");
+    std::fs::create_dir(&state).unwrap();
+    record_base(&top, &state).unwrap();
+    std::fs::remove_file(state.join("base")).unwrap();
+    let error = base(&state).unwrap_err();
+    assert!(error.next.contains("restart the run"), "{error}");
+    std::fs::write(state.join("base"), "invalid").unwrap();
+    let error = base(&state).unwrap_err();
+    assert!(error.next.contains("restart the run"), "{error}");
+    let error = record_base(&top, &state.join("missing")).unwrap_err();
+    assert!(error.next.contains("restart the run"), "{error}");
+}

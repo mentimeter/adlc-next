@@ -201,10 +201,11 @@ fn static_checks_retest_code_changed_by_a_static_command() {
     .unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
-    refusal(
+    let message = refusal(
         steps::static_checks(&s.ctx()),
         "A static check changed the code",
     );
+    assert!(message.contains("src/lib.rs"), "{message}");
     refusal(steps::static_checks(&s.ctx()), "Test command");
     assert!(
         std::fs::read_to_string(s.top.join("src/lib.rs"))
@@ -529,4 +530,61 @@ fn cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair() {
         next.contains("readable") && !next.contains("built.json"),
         "{next}"
     );
+}
+
+#[test]
+fn build_names_a_generated_lock_file_and_accepts_it_on_retry() {
+    if !support::isolate_cargo("build_names_a_generated_lock_file_and_accepts_it_on_retry") {
+        return;
+    }
+    let s = Scenario::new("generated-lock", false, "cargo test --offline");
+    support::git(&s.top, &["rm", "Cargo.lock"]);
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.spec("cargo test --offline", "test -f Cargo.lock");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("a generated lock file must be reported");
+    };
+    assert!(
+        message.contains("changed the code while it ran") && message.contains("Cargo.lock"),
+        "{message}"
+    );
+    assert_eq!(
+        next,
+        "If a check creates a file such as a lock file, keep it and call done again. Otherwise stop the check from editing files, then call done again."
+    );
+    assert!(s.top.join("Cargo.lock").exists());
+    assert!(!s.state.join("built.json").exists());
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_new_tests_ask_for_read_access_not_a_run_restart() {
+    if !support::isolate_cargo("unreadable_new_tests_ask_for_read_access_not_a_run_restart") {
+        return;
+    }
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success());
+    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
+        eprintln!("skipped: root can read files with mode 000");
+        return;
+    }
+    let s = Scenario::new("unreadable-test", true, "cargo test --offline");
+    let test = s.top.join("tests/new.rs");
+    std::fs::write(&test, "synthetic new test").unwrap();
+    std::fs::set_permissions(&test, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let verdict = steps::test_first(&s.ctx());
+    std::fs::set_permissions(&test, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("an unreadable new test must refuse");
+    };
+    assert!(message.contains("tests/new.rs"), "{message}");
+    assert!(
+        next.contains("readable") && !next.contains("restart"),
+        "{next}"
+    );
+    assert!(!s.state.join("output/test-first").exists());
 }

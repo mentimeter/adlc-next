@@ -166,4 +166,49 @@ mod tests {
         let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":"cargo test"}}));
         assert_eq!(reply["decision"], "allow", "{reply}");
     }
+
+    #[test]
+    fn tool_before_denies_frozen_ancestors_and_root_but_allows_sibling_writes() {
+        let top = temp_repo("protect-frozen-ancestors");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let run_dir = crate::state::run_dir(&repo.common_dir, run);
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.open = 1;
+        crate::state::save_atomic(&run_dir, &state).unwrap();
+        std::fs::create_dir_all(top.join("tests/sub")).unwrap();
+        std::fs::write(top.join("tests/sub/a.rs"), "synthetic frozen test").unwrap();
+        adlc_packs::freeze::freeze(&top, &["tests/sub/a.rs".into()])
+            .unwrap()
+            .save(&run_dir)
+            .unwrap();
+        let absolute = top.display();
+        for command in [
+            format!("rm -rf {absolute}"),
+            format!("rm -rf {absolute}/"),
+            format!("rm -rf {absolute}/."),
+            format!("cd / && rm -rf {absolute}"),
+            "rm -r .".into(),
+            "rm -rf ./".into(),
+            "rm -rf tests".into(),
+            "rm -rf tests/sub".into(),
+            "mv tests x".into(),
+        ] {
+            let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
+            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        }
+        for command in [
+            "echo x > a.rs",
+            "touch new.rs",
+            "mkdir -p tests/new",
+            "echo x > tests/new.rs",
+            "cargo test",
+        ] {
+            let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
+            assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+        }
+    }
 }

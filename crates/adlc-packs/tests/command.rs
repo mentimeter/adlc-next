@@ -109,7 +109,7 @@ fn timeout_kills_the_process_group() {
     use std::os::unix::fs::PermissionsExt;
     let top = support::scratch("timeout");
     let script = top.join("wait");
-    std::fs::write(&script, "#!/bin/sh\n(sleep 2; touch escaped) &\nwait\n").unwrap();
+    std::fs::write(&script, "#!/bin/sh\n(sleep 2 && touch escaped) &\nwait\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let limits = Limits {
         timeout: Duration::from_millis(300),
@@ -165,7 +165,7 @@ fn a_command_that_leaves_a_process_holding_its_output_fails() {
     use std::os::unix::fs::PermissionsExt;
     let top = support::scratch("left-holder");
     let script = top.join("wait");
-    std::fs::write(&script, "#!/bin/sh\n(sleep 2; touch escaped) &\nexit 0\n").unwrap();
+    std::fs::write(&script, "#!/bin/sh\n(sleep 2 && touch escaped) &\nexit 0\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let start = std::time::Instant::now();
     let result = run(
