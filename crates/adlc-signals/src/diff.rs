@@ -24,7 +24,7 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
             .output()?;
         if !out.status.success() {
             return Err(io::Error::other(
-                "Cannot read committed diff objects; fetch the base and head, then retry.",
+                "Cannot read committed diff objects; fetch the missing objects for the base and head, then retry.",
             ));
         }
         Ok(out.stdout)
@@ -123,15 +123,19 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
     }
     Ok(Diff { files })
 }
+#[derive(Clone)]
 struct Git {
     top: PathBuf,
     overrides: Vec<(OsString, OsString)>,
+    objects: Option<PathBuf>,
+    autocrlf: bool,
+    index: Option<PathBuf>,
 }
 
 impl Git {
     fn context(&self, args: &[&str], error: &dyn std::fmt::Display) -> io::Error {
         io::Error::other(format!(
-            "git {} in {} failed: {error}. Check the repository, changed paths and run base, then retry the diff.",
+            "git {} in {} failed: {error}. Check the repository, changed paths and run base; fetch the missing objects, then retry the diff.",
             args.join(" "),
             self.top.display()
         ))
@@ -144,6 +148,7 @@ impl Git {
                 ("core.fileMode", "true"),
                 ("core.symlinks", "true"),
                 ("core.ignoreStat", "false"),
+                ("core.ignoreCase", "false"),
                 ("core.trustctime", "true"),
                 ("core.checkStat", "default"),
                 ("core.autocrlf", "false"),
@@ -160,6 +165,9 @@ impl Git {
             .into_iter()
             .map(|(key, value)| (key.into(), value.into()))
             .collect(),
+            objects: None,
+            autocrlf: false,
+            index: None,
         };
         // Config inspection cannot run filters. Scan once per repository, and
         // read names only: commands can contain arbitrary bytes and newlines.
@@ -183,6 +191,10 @@ impl Git {
             git.overrides.push((os_string(name)?, OsString::new()));
             git.overrides.push((os_string(&required)?, "false".into()));
         }
+        git.autocrlf = checkout_autocrlf(&git)?;
+        if git.autocrlf {
+            git.overrides.push(("core.autocrlf".into(), "true".into()));
+        }
         Ok(git)
     }
 
@@ -192,6 +204,12 @@ impl Git {
         command
             .env_remove("GIT_TRACE2_EVENT")
             .env("GIT_OPTIONAL_LOCKS", "0");
+        if let Some(objects) = &self.objects {
+            command.env("GIT_OBJECT_DIRECTORY", objects);
+        }
+        if let Some(index) = &self.index {
+            command.env("GIT_INDEX_FILE", index);
+        }
         // Preserve any config entries the shared command builder supplies.
         // Unlike -c key=value, separate env keys handle '=' in filter names.
         let count = command
@@ -215,14 +233,16 @@ impl Git {
                 .env(format!("GIT_CONFIG_KEY_{}", count + i), key)
                 .env(format!("GIT_CONFIG_VALUE_{}", count + i), value);
         }
-        command
-            .env(
-                "GIT_CONFIG_COUNT",
-                (count + self.overrides.len()).to_string(),
-            )
-            .arg("--work-tree")
-            .arg(&self.top)
-            .args(args);
+        command.env(
+            "GIT_CONFIG_COUNT",
+            (count + self.overrides.len()).to_string(),
+        );
+        if args.first() == Some(&"check-ignore") {
+            // check-ignore rejects literal pathspec magic. Its stdin contains
+            // ./-prefixed paths instead, so names cannot introduce magic.
+            command.arg("--no-literal-pathspecs");
+        }
+        command.arg("--work-tree").arg(&self.top).args(args);
         Ok(command)
     }
 
@@ -231,6 +251,18 @@ impl Git {
     }
 
     fn run_input(&self, args: &[&str], input: Option<&[u8]>) -> io::Result<Vec<u8>> {
+        let out = self.output_input(args, input)?;
+        if !out.status.success() {
+            return Err(self.context(args, &String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(out.stdout)
+    }
+
+    fn output_input(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> io::Result<std::process::Output> {
         let mut command = self.command(args)?;
         let out = if let Some(input) = input {
             let mut child = command
@@ -253,10 +285,7 @@ impl Git {
         } else {
             command.output().map_err(|e| self.context(args, &e))?
         };
-        if !out.status.success() {
-            return Err(self.context(args, &String::from_utf8_lossy(&out.stderr)));
-        }
-        Ok(out.stdout)
+        Ok(out)
     }
 }
 
@@ -284,6 +313,232 @@ fn os_string(bytes: &[u8]) -> io::Result<OsString> {
             )
         })
 }
+
+/// A disposable index and ignore worktree, with no clone-local attributes,
+/// excludes, filters or hooks. Only the original object store is shared.
+struct CommittedRules {
+    git: Git,
+}
+
+#[derive(Default)]
+struct Attributes {
+    transformed: bool,
+    binary: bool,
+}
+
+impl Drop for CommittedRules {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.git.top);
+    }
+}
+
+impl CommittedRules {
+    fn new(reader: &Git, base: &str) -> io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = loop {
+            let root = std::env::temp_dir().join(format!(
+                "adlc-committed-rules-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(io::Error::other)?
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&root) {
+                Ok(()) => break root,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        let mut rules = Self {
+            git: Git {
+                top: root,
+                overrides: reader.overrides.clone(),
+                objects: None,
+                autocrlf: reader.autocrlf,
+                index: None,
+            },
+        };
+        let gitdir = rules.git.top.join(".git");
+        std::fs::create_dir_all(gitdir.join("objects"))?;
+        std::fs::create_dir(gitdir.join("refs"))?;
+        std::fs::write(gitdir.join("HEAD"), "ref: refs/heads/unused\n")?;
+        let format = reader.run(&["rev-parse", "--show-object-format"])?;
+        let config = if format == b"sha256\n" {
+            "[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n"
+        } else {
+            "[core]\nrepositoryformatversion = 0\n"
+        };
+        std::fs::write(gitdir.join("config"), config)?;
+        let objects = reader.run(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        ])?;
+        let objects = objects.strip_suffix(b"\n").unwrap_or(&objects);
+        rules.git.objects = Some(PathBuf::from(os_string(objects)?));
+        let tree = reader.run(&["rev-parse", "--verify", &format!("{base}^{{tree}}")])?;
+        let tree = std::str::from_utf8(&tree).map_err(io::Error::other)?;
+        rules.git.run(&["read-tree", tree.trim()])?;
+        Ok(rules)
+    }
+
+    fn attributes(&self, paths: &[u8]) -> io::Result<HashMap<Vec<u8>, Attributes>> {
+        let output = self.git.run_input(
+            &[
+                "check-attr",
+                "--cached",
+                "--stdin",
+                "-z",
+                "text",
+                "eol",
+                "ident",
+                "filter",
+                "working-tree-encoding",
+            ],
+            Some(paths),
+        )?;
+        let mut transformed = HashMap::new();
+        let fields: Vec<_> = output.split(|b| *b == 0).collect();
+        for triple in fields[..fields.len().saturating_sub(1)].chunks_exact(3) {
+            let value = triple[2];
+            let entry: &mut Attributes = transformed.entry(triple[0].to_vec()).or_default();
+            entry.transformed |= value != b"unspecified" && value != b"unset";
+            entry.binary |= triple[1] == b"text" && value == b"unset";
+        }
+        Ok(transformed)
+    }
+
+    fn working_reader(&self, reader: &Git) -> io::Result<Git> {
+        let path = reader.run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
+        let path = path.strip_suffix(b"\n").unwrap_or(&path);
+        let path = PathBuf::from(os_string(path)?);
+        let mut cached = reader.clone();
+        if !path.exists() {
+            return Ok(cached);
+        }
+        let index = self.git.top.join("working-index");
+        std::fs::copy(path, &index)?;
+        let shared = reader.run(&["rev-parse", "--shared-index-path"])?;
+        let shared = shared.strip_suffix(b"\n").unwrap_or(&shared);
+        if !shared.is_empty() {
+            let shared = reader.top.join(os_string(shared)?);
+            std::fs::copy(
+                &shared,
+                self.git
+                    .top
+                    .join(shared.file_name().expect("shared index name")),
+            )?;
+        }
+        // Avoid Git's racy-index re-cleaning of unchanged filtered files. The
+        // raw-byte pass below checks non-transformed files independently of
+        // this cache; actual stat changes still appear in the initial diff.
+        std::fs::File::options()
+            .write(true)
+            .open(&index)?
+            .set_times(
+                std::fs::FileTimes::new().set_modified(
+                    std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+                ),
+            )?;
+        cached.index = Some(index);
+        Ok(cached)
+    }
+
+    fn ignored(&self, reader: &Git, base: &str, paths: &[u8]) -> io::Result<HashSet<Vec<u8>>> {
+        if paths.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let tree = reader.run(&["ls-tree", "-r", "-z", base])?;
+        for entry in tree.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+            let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+                return Err(io::Error::other(
+                    "Invalid ignore tree; repair the clone and retry.",
+                ));
+            };
+            let path = &entry[tab + 1..];
+            if path.rsplit(|b| *b == b'/').next() != Some(b".gitignore".as_slice())
+                || !entry.starts_with(b"100")
+            {
+                continue;
+            }
+            let header = std::str::from_utf8(&entry[..tab]).map_err(io::Error::other)?;
+            let oid = header.split_whitespace().nth(2).ok_or_else(|| {
+                io::Error::other("Invalid ignore blob; repair the clone and retry.")
+            })?;
+            let relative = PathBuf::from(os_string(path)?);
+            if relative.components().any(|part| match part {
+                std::path::Component::Normal(name) => {
+                    name.as_encoded_bytes().eq_ignore_ascii_case(b".git")
+                }
+                _ => true,
+            }) {
+                return Err(io::Error::other(
+                    "Invalid committed ignore path; repair the clone and retry.",
+                ));
+            }
+            let path = self.git.top.join(relative);
+            std::fs::create_dir_all(path.parent().expect("ignore parent"))?;
+            std::fs::write(path, reader.run(&["cat-file", "blob", oid])?)?;
+        }
+        // Exit 1 means none of the paths are ignored, not a reader failure.
+        let args = ["check-ignore", "--no-index", "--stdin", "-z"];
+        let mut literal_paths = vec![];
+        for path in paths.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+            literal_paths.extend_from_slice(b"./");
+            literal_paths.extend_from_slice(path);
+            literal_paths.push(0);
+        }
+        let output = self.git.output_input(&args, Some(&literal_paths))?;
+        if !output.status.success() && output.status.code() != Some(1) {
+            return Err(self
+                .git
+                .context(&args, &String::from_utf8_lossy(&output.stderr)));
+        }
+        Ok(output
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|b| !b.is_empty())
+            .map(|path| path.strip_prefix(b"./").unwrap_or(path).to_vec())
+            .collect())
+    }
+}
+
+/// Read only this built-in setting from the user's config scopes. Do not carry
+/// their commands, repository selectors or other configuration into the reader.
+fn checkout_autocrlf(reader: &Git) -> io::Result<bool> {
+    let mut value = false;
+    for scope in ["--system", "--global"] {
+        let mut command = adlc_evidence::git_read_command(&reader.top).map_err(io::Error::other)?;
+        command.env("GIT_CONFIG_NOSYSTEM", "0");
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "XDG_CONFIG_HOME",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_GLOBAL",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let output = command
+            .args(["config", scope, "--includes", "--get", "core.autocrlf"])
+            .output()?;
+        if output.status.success() {
+            let setting = output.stdout.to_ascii_lowercase();
+            value = matches!(
+                setting.as_slice(),
+                b"true\n" | b"yes\n" | b"on\n" | b"1\n" | b"\n"
+            );
+        }
+    }
+    Ok(value)
+}
+
 pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
     let reader = Git::new(top)?;
     read_diff_with(&reader, base)
@@ -343,7 +598,9 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             empty.trim()
         }
     };
-    let mut raw = git(&[
+    let rules = CommittedRules::new(reader, base)?;
+    let working_reader = rules.working_reader(reader)?;
+    let mut raw = working_reader.run(&[
         "diff",
         "--no-ext-diff",
         "--no-textconv",
@@ -405,7 +662,14 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             }
         }
     }
-    let submodule_heads = complete_raw_diff(reader, base, &mut raw, &mut fallback, &sparse_absent)?;
+    let submodule_heads = complete_raw_diff(
+        reader,
+        &rules,
+        base,
+        &mut raw,
+        &mut fallback,
+        &sparse_absent,
+    )?;
     let mut fields = raw.split(|b| *b == 0).filter(|b| !b.is_empty());
     let mut files = vec![];
     while let Some(header) = fields.next() {
@@ -463,6 +727,12 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             _ => old_mode != "000000" && new_mode != "000000" && old_mode != new_mode,
         };
         if old_mode == "160000" || new_mode == "160000" {
+            let directory = top.join(&path);
+            if plain_directory(&directory)? {
+                // Its actual files are collected below, not an invented
+                // submodule HEAD inherited from the enclosing repository.
+                continue;
+            }
             let new = if status == Status::Deleted {
                 None
             } else {
@@ -502,6 +772,24 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 read_working(top, &path)?
             })
         };
+        if reader.autocrlf
+            && status == Status::Modified
+            && !mode_changed
+            && old_bytes
+                .as_deref()
+                .zip(new_bytes.as_deref())
+                .is_some_and(|(old, new)| crlf_checkout(old, new))
+        {
+            let mut input = path.as_bytes().to_vec();
+            input.push(0);
+            if !rules
+                .attributes(&input)?
+                .get(path.as_bytes())
+                .is_some_and(|a| a.binary)
+            {
+                continue;
+            }
+        }
         if (fallback.contains(&path) || status == Status::Modified)
             && old_bytes == new_bytes
             && !mode_changed
@@ -524,8 +812,35 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             mode_changed,
         });
     }
-    let untracked = git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut untracked = git(&["ls-files", "--others", "-z"])?;
+    // Git treats gitlinks as opaque even when there is no nested repository.
+    // Inspect both base and index links, since either can conceal plain files.
+    let mut plain_links = HashSet::new();
+    for args in [
+        vec!["ls-tree", "-r", "-z", base],
+        vec!["ls-files", "--stage", "-z"],
+    ] {
+        let entries = git(&args)?;
+        for entry in entries
+            .split(|b| *b == 0)
+            .filter(|b| b.starts_with(b"160000 "))
+        {
+            let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+                continue;
+            };
+            let path = &entry[tab + 1..];
+            let disk = top.join(os_string(path)?);
+            if plain_directory(&disk)? && plain_links.insert(path.to_vec()) {
+                list_plain_files(top, &disk, &mut untracked)?;
+            }
+        }
+    }
+    let ignored = rules.ignored(reader, base, &untracked)?;
+    let mut listed: HashSet<_> = files.iter().map(|f| f.path.as_bytes().to_vec()).collect();
     for bytes in untracked.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+        if ignored.contains(bytes) || !listed.insert(bytes.to_vec()) {
+            continue;
+        }
         let path = diff_path(bytes)?;
         if path.ends_with('/') {
             let path = path.trim_end_matches('/').to_string();
@@ -564,6 +879,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
 /// fallback. No index refresh, attribute conversion or per-file hash process.
 fn complete_raw_diff(
     reader: &Git,
+    rules: &CommittedRules,
     base: &str,
     raw: &mut Vec<u8>,
     fallback: &mut HashSet<String>,
@@ -601,13 +917,13 @@ fn complete_raw_diff(
             ));
         }
         let path = &entry[tab + 1..];
+        if (present.contains(path) && parts[0] != "160000") || sparse_absent.contains(path) {
+            continue;
+        }
         if path.contains(&b'\n') || path.contains(&b'\r') {
             return Err(io::Error::other(
                 "Cannot batch-hash a tracked path containing a newline. Rename the path without newlines, then retry the diff.",
             ));
-        }
-        if (present.contains(path) && parts[0] != "160000") || sparse_absent.contains(path) {
-            continue;
         }
         let disk_path = reader.top.join(os_string(path)?);
         let meta = match std::fs::symlink_metadata(&disk_path) {
@@ -660,7 +976,9 @@ fn complete_raw_diff(
         let mut remaining = output.as_slice();
         for (mode, oid, path) in links {
             let invalid = || {
-                io::Error::other("Invalid base symlink blob; repair the clone and retry the diff.")
+                io::Error::other(
+                    "Cannot read the base symlink blob; fetch the missing objects, then retry the diff.",
+                )
             };
             let end = remaining
                 .iter()
@@ -696,8 +1014,31 @@ fn complete_raw_diff(
                 "Cannot hash all tracked paths; check the working tree and retry the diff.",
             ));
         }
-        for ((mode, oid, path), hash) in candidates.into_iter().zip(hashes) {
-            if hash != oid.as_bytes() {
+        let mismatches: Vec<_> = candidates
+            .into_iter()
+            .zip(hashes)
+            .filter(|((_, oid, _), hash)| *hash != oid.as_bytes())
+            .map(|(candidate, _)| candidate)
+            .collect();
+        let mut paths = vec![];
+        for (_, _, path) in &mismatches {
+            paths.extend_from_slice(path);
+            paths.push(0);
+        }
+        let transformed = if paths.is_empty() {
+            HashMap::new()
+        } else {
+            rules.attributes(&paths)?
+        };
+        for (mode, oid, path) in mismatches {
+            if !transformed.get(path).is_some_and(|a| a.transformed) {
+                if reader.autocrlf && !transformed.get(path).is_some_and(|a| a.binary) {
+                    let old = reader.run(&["cat-file", "blob", oid])?;
+                    let new = std::fs::read(reader.top.join(os_string(path)?))?;
+                    if crlf_checkout(&old, &new) {
+                        continue;
+                    }
+                }
                 let path = diff_path(path)?;
                 fallback.insert(path.clone());
                 append_raw(raw, mode, oid, oid, path.as_bytes());
@@ -705,6 +1046,61 @@ fn complete_raw_diff(
         }
     }
     Ok(submodule_heads)
+}
+
+fn crlf_checkout(old: &[u8], new: &[u8]) -> bool {
+    !new.contains(&0)
+        && new
+            .iter()
+            .enumerate()
+            .filter_map(|(i, byte)| {
+                (*byte != b'\r' || new.get(i + 1) != Some(&b'\n')).then_some(*byte)
+            })
+            .eq(old.iter().copied())
+}
+
+fn list_plain_files(top: &Path, directory: &Path, paths: &mut Vec<u8>) -> io::Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            if entry.path().join(".git").exists() {
+                append_relative_path(top, &entry.path(), paths)?;
+                paths.extend_from_slice(b"/\0");
+            } else {
+                list_plain_files(top, &entry.path(), paths)?;
+            }
+        } else {
+            append_relative_path(top, &entry.path(), paths)?;
+            paths.push(0);
+        }
+    }
+    Ok(())
+}
+
+fn plain_directory(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_dir() && !path.join(".git").exists()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn append_relative_path(top: &Path, path: &Path, paths: &mut Vec<u8>) -> io::Result<()> {
+    let relative = path.strip_prefix(top).map_err(io::Error::other)?;
+    #[cfg(not(windows))]
+    paths.extend_from_slice(relative.as_os_str().as_encoded_bytes());
+    #[cfg(windows)]
+    paths.extend_from_slice(
+        relative
+            .to_str()
+            .ok_or_else(|| io::Error::other("Cannot read a non-UTF8 path; rename it and retry."))?
+            .replace('\\', "/")
+            .as_bytes(),
+    );
+    Ok(())
 }
 
 fn diff_path(path: &[u8]) -> io::Result<String> {

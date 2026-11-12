@@ -219,7 +219,17 @@ fn filter_configuration_is_scanned_once_per_diff() {
         return;
     }
     // The wrapper must live outside the checkout: production rejects tools in it.
-    let root = std::env::temp_dir().join(format!("signals-scan-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "signals-scan-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    if root.exists() {
+        std::fs::remove_dir_all(&root).unwrap();
+    }
     let top = root.join("repo");
     let bin = root.join("bin");
     std::fs::create_dir_all(&top).unwrap();
@@ -283,4 +293,5 @@ fn filter_configuration_is_scanned_once_per_diff() {
     );
     assert_eq!(std::fs::read(scans).unwrap().len(), 1);
     assert_eq!(std::fs::read(hashes).unwrap().len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
 }

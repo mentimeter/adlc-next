@@ -871,15 +871,57 @@ fn committed_transformations_do_not_make_clean_checkouts_dirty() {
         }
         std::fs::write(top.join("file.bat"), after).unwrap();
         git(&top, &["add", "file.bat"]);
-        // Local overrides must not erase the committed transformation rule.
+        // Ordinary Git must consider the normalized fixture clean too.
+        git(&top, &["diff", "--exit-code", "HEAD"]);
+        // Clone-local overrides must not erase the committed rule.
         std::fs::write(
             top.join(".git/info/attributes"),
             "*.bat -text -eol -ident -filter -working-tree-encoding\n",
         )
         .unwrap();
+        if attribute == "filter=fixture" {
+            git(
+                &top,
+                &[
+                    "config",
+                    "filter.fixture.clean",
+                    "echo ran > .git/filter-ran; printf 'stored\\n'",
+                ],
+            );
+        }
         let diff = read_diff(&top, Some("HEAD")).unwrap();
         assert!(diff.files.is_empty(), "{attribute}: {diff:?}");
+        assert!(!top.join(".git/filter-ran").exists());
+        if attribute == "filter=fixture" {
+            std::fs::remove_file(top.join(".git/info/attributes")).unwrap();
+            std::fs::write(top.join("file.bat"), "changed\n").unwrap();
+            let diff = read_diff(&top, Some("HEAD")).unwrap();
+            assert!(
+                diff.files
+                    .iter()
+                    .any(|f| f.path == "file.bat" && f.new.as_deref() == Some("changed\n"))
+            );
+            assert!(!top.join(".git/filter-ran").exists());
+        }
     }
+}
+
+#[test]
+fn split_index_is_read_only_and_does_not_hide_changes() {
+    let top = repo("signals-split-index");
+    std::fs::write(top.join("a.rs"), "a\n").unwrap();
+    commit(&top);
+    git(&top, &["update-index", "--split-index"]);
+    let index = std::fs::read(top.join(".git/index")).unwrap();
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+    std::fs::write(top.join("a.rs"), "b\n").unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert!(
+        diff.files
+            .iter()
+            .any(|f| f.path == "a.rs" && f.new.as_deref() == Some("b\n"))
+    );
+    assert_eq!(std::fs::read(top.join(".git/index")).unwrap(), index);
 }
 
 #[test]
@@ -1042,6 +1084,7 @@ fn missing_partial_clone_blobs_are_not_fetched_by_readers() {
             &format!("touch '{}'; git-upload-pack", marker.display()),
         ],
     );
+    git(&clone, &["config", "protocol.file.allow", "always"]);
     let result = read_diff(&clone, Some(&base));
     assert!(
         !marker.exists(),
