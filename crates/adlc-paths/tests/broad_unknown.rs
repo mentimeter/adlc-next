@@ -32,18 +32,8 @@ fn braces_quotes_and_shell_prefixes_cannot_hide_risks() {
 
 #[test]
 fn urls_code_slashes_and_shell_braces_stay_allowed() {
-    let scratch =
-        adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "broad-integration")
-            .unwrap();
-    let canonical = scratch.path.canonicalize().unwrap();
-    assert!(canonical.is_absolute());
-    let mut ctx = context();
-    ctx.root = canonical
-        .to_str()
-        .unwrap()
-        .trim_start_matches(r"\\?\")
-        .replace('\\', "/");
-    assert!(!canonical.join("src").exists());
+    let (scratch, ctx) = scratch_context();
+    assert!(!scratch.path.join("src").exists());
     let mut failures = Vec::new();
     for command in [
         "python3 fetch.py https://example.com/a",
@@ -67,8 +57,8 @@ fn urls_code_slashes_and_shell_braces_stay_allowed() {
         failures.is_empty(),
         "denied harmless commands: {failures:?}"
     );
-    std::fs::create_dir_all(canonical.join("src/deep")).unwrap();
-    std::fs::write(canonical.join("src/deep/a.ts"), "").unwrap();
+    std::fs::create_dir_all(scratch.path.join("src/deep")).unwrap();
+    std::fs::write(scratch.path.join("src/deep/a.ts"), "").unwrap();
     assert_eq!(
         decide(
             &ctx,
@@ -315,6 +305,21 @@ fn context() -> StepContext {
     }
 }
 
+fn scratch_context() -> (adlc_conformance::fixture::Scratch, StepContext) {
+    let scratch =
+        adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "broad-integration")
+            .unwrap();
+    let canonical = scratch.path.canonicalize().unwrap();
+    assert!(canonical.is_absolute());
+    let mut ctx = context();
+    ctx.root = canonical
+        .to_str()
+        .unwrap()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/");
+    (scratch, ctx)
+}
+
 fn denied(decision: Decision, command: &str) {
     let Decision::Deny { reason, next } = decision else {
         panic!("allowed {command}");
@@ -362,6 +367,9 @@ fn risky_unknown_commands_are_denied_for_both_shell_tools() {
 
 #[test]
 fn harmless_unknown_commands_stay_allowed() {
+    let (scratch, ctx) = scratch_context();
+    std::fs::create_dir_all(scratch.path.join("src")).unwrap();
+    std::fs::create_dir_all(scratch.path.join("a")).unwrap();
     for command in [
         "python3 -c 1",
         "bash -c 'npm test'",
@@ -375,12 +383,13 @@ fn harmless_unknown_commands_stay_allowed() {
         "eval \"$SCRIPT\"",
         "eval \"${SCRIPT}\"",
     ] {
+        let command = command.replace("/work/repo", &ctx.root);
         assert!(matches!(
-            targets(command, None),
+            targets(&command, None),
             ShellTargets::Unknown { .. }
         ));
         assert_eq!(
-            decide(&context(), "bash", &json!({"command":command})),
+            decide(&ctx, "bash", &json!({"command":command})),
             Decision::Allow,
             "{command}"
         );
@@ -388,7 +397,7 @@ fn harmless_unknown_commands_stay_allowed() {
     for command in ["npm test", "cargo build", "npm test > /dev/null 2>&1"] {
         assert!(matches!(targets(command, None), ShellTargets::Known(_)));
         assert_eq!(
-            decide(&context(), "bash", &json!({"command":command})),
+            decide(&ctx, "bash", &json!({"command":command})),
             Decision::Allow
         );
     }

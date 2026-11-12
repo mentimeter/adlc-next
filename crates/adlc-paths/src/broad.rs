@@ -505,6 +505,19 @@ mod tests {
     use super::risk;
     use adlc_conformance::fixture::Scratch;
 
+    fn scratch_root() -> (Scratch, String) {
+        let scratch = Scratch::new(&std::env::temp_dir(), "broad-unit").unwrap();
+        let canonical = scratch.path.canonicalize().unwrap();
+        assert!(canonical.is_absolute());
+        // Use shell spelling, without Windows' verbatim-path prefix or escapes.
+        let root = canonical
+            .to_str()
+            .unwrap()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/");
+        (scratch, root)
+    }
+
     #[test]
     fn quoted_braces_and_adjacent_quotes_do_not_hide_paths() {
         for command in [
@@ -524,16 +537,8 @@ mod tests {
 
     #[test]
     fn urls_slash_operators_and_missing_recursive_globs_are_allowed() {
-        let scratch = Scratch::new(&std::env::temp_dir(), "broad-unit").unwrap();
-        let canonical = scratch.path.canonicalize().unwrap();
-        assert!(canonical.is_absolute());
-        // Use shell spelling, without Windows' verbatim-path prefix or escapes.
-        let root = canonical
-            .to_str()
-            .unwrap()
-            .trim_start_matches(r"\\?\")
-            .replace('\\', "/");
-        assert!(!canonical.join("src").exists());
+        let (scratch, root) = scratch_root();
+        assert!(!scratch.path.join("src").exists());
         for command in [
             "python3 fetch.py https://example.com/a",
             "pip install git+https://github.com/x/y",
@@ -544,8 +549,8 @@ mod tests {
         ] {
             assert_eq!(risk(command, None, &root), None, "{command}");
         }
-        std::fs::create_dir_all(canonical.join("src/deep")).unwrap();
-        std::fs::write(canonical.join("src/deep/a.ts"), "").unwrap();
+        std::fs::create_dir_all(scratch.path.join("src/deep")).unwrap();
+        std::fs::write(scratch.path.join("src/deep/a.ts"), "").unwrap();
         assert_eq!(
             risk("npx prettier --write 'src/**/*.ts'", None, &root),
             None
@@ -634,6 +639,9 @@ mod tests {
 
     #[test]
     fn plain_paths_and_shell_values_are_not_risks() {
+        let (scratch, root) = scratch_root();
+        std::fs::create_dir_all(scratch.path.join("src")).unwrap();
+        std::fs::create_dir_all(scratch.path.join("a")).unwrap();
         for command in [
             "python3 -c 1",
             "npm test",
@@ -652,7 +660,8 @@ mod tests {
             "python3 gen.py $OUT",
             "python3 gen.py ${OUT}",
         ] {
-            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+            let command = command.replace("/work/repo", &root);
+            assert_eq!(risk(&command, None, &root), None, "{command}");
         }
     }
 
