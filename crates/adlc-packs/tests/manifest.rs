@@ -1,0 +1,67 @@
+use adlc_packs::manifest::{builtin, parse};
+use serde_json::{Value, json};
+
+const RUST: &str = include_str!("../../../packs/rust/pack.json");
+
+#[test]
+fn rust_pack_is_glob_only_and_mutator_fields_are_optional() {
+    let packs = builtin().unwrap();
+    let rust = packs.iter().find(|p| p.id == "rust").unwrap();
+    assert!(rust.owns("src/lib.rs"));
+    assert!(!rust.owns("notes.md"));
+    for file in ["tests/a.rs", "crates/example/tests/a.rs"] {
+        assert!(rust.is_test(file), "{file}");
+    }
+    assert!(!rust.is_test("src/lib.rs"));
+    assert!(rust.test.command.is_none());
+    assert!(rust.test.results.is_none());
+    assert!(rust.grammars.is_empty());
+    assert!(rust.rules.is_none());
+    assert!(rust.syntax_check.as_ref().unwrap().contains("cargo check"));
+}
+
+#[test]
+fn synthetic_non_rust_manifest_uses_the_same_loader() {
+    let text = json!({"schema":"adlc.pack/1", "id":"synthetic", "files":["**/*.ts", "**/*.tsx"],
+        "testFiles":["**/*.test.ts", "**/__tests__/**"], "test":{"command":null,"results":"junit"},
+        "staticChecks":[{"id":"lint","command":"lint"}], "syntaxCheck":"typecheck",
+        "grammars":[{"files":["**/*.tsx"],"wasm":"tsx.wasm"}],"rules":"rules.json"});
+    let pack = parse("synthetic", &text.to_string()).unwrap();
+    assert_eq!(pack.id, "synthetic");
+    assert!(pack.owns("ui/view.tsx"));
+    assert!(pack.is_test("ui/view.test.ts"));
+    assert_eq!(pack.grammars[0].wasm, "tsx.wasm");
+    assert_eq!(pack.rules.as_deref(), Some("rules.json"));
+}
+
+#[test]
+fn invalid_manifest_fields_name_the_field_and_next_action() {
+    let original: Value = serde_json::from_str(RUST).unwrap();
+    let mut cases = Vec::new();
+    for (field, value) in [
+        ("unknown", json!(true)),
+        ("schema", json!("adlc.pack/2")),
+        ("id", json!("other")),
+        ("testMarkers", json!(["marker"])),
+        ("files", json!(["../*.rs"])),
+        ("testFiles", json!(["/tests/**"])),
+    ] {
+        let mut changed = original.clone();
+        changed[field] = value;
+        cases.push((field, changed));
+    }
+    let mut changed = original.clone();
+    changed.as_object_mut().unwrap().remove("files");
+    cases.push(("files", changed));
+    let mut changed = original.clone();
+    changed["test"]["command"] = json!("cargo test");
+    cases.push(("command", changed));
+    let mut changed = original.clone();
+    changed["staticChecks"] = json!([{"id":"same","command":"a"},{"id":"same","command":"b"}]);
+    cases.push(("staticChecks", changed));
+    for (field, value) in cases {
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(error.message.contains(field), "{error}");
+        assert!(!error.next.trim().is_empty(), "{error}");
+    }
+}

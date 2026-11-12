@@ -1,0 +1,12 @@
+{
+  "schema": "adlc.pack/1",
+  "id": "rust",
+  "files": ["**/*.rs"],
+  "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs"],
+  "test": { "command": null, "results": null },
+  "staticChecks": [
+    { "id": "format", "command": "cargo fmt --check" },
+    { "id": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings" }
+  ],
+  "syntaxCheck": "cargo check --offline --all-targets --quiet"
+}

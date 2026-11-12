@@ -40,6 +40,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "adlc-packs"
+version = "0.0.0"
+dependencies = [
+ "adlc-conformance",
+ "adlc-paths",
+ "adlc-ticket",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "adlc-paths"
 version = "0.0.0"
 dependencies = [
