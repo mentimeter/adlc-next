@@ -180,7 +180,7 @@ pub(crate) fn send(
     let mut child = request.command(program).spawn().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             transport(
-                "Cannot find curl. Install curl, or use the harness route.",
+                "Cannot find curl.",
                 "Install curl, or use the harness route.",
             )
         } else {
@@ -367,6 +367,11 @@ fn read_failure(status: Option<u16>) -> ProviderError {
 
 fn curl_failure(code: Option<i32>, stderr: &str, key: &ApiKey) -> ProviderError {
     let stderr = key.scrub(stderr);
+    let stderr = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
     let (message, next) = match code {
         Some(28) => (
             "The AI Gateway request timed out.",
@@ -401,6 +406,25 @@ fn transport(message: &str, next: &'static str) -> ProviderError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curl_error_keeps_only_first_nonempty_trimmed_stderr_line() {
+        let raw = format!("{}-{}", ["synthetic", "key"].join("-"), std::process::id());
+        let key = ApiKey::new(raw.clone()).unwrap();
+        let error = curl_failure(
+            Some(26),
+            &format!("\n \t\n  curl: failure {raw}  \r\ntry 'curl --help' for more information\n"),
+            &key,
+        );
+        let ProviderError::Transport { message, .. } = &error else {
+            panic!("expected transport error");
+        };
+        assert_eq!(
+            message,
+            "curl could not complete the AI Gateway request. curl: failure <redacted>"
+        );
+        assert!(!format!("{error:?} {error}").contains(&raw));
+    }
 
     #[test]
     fn curl_exit_codes_name_the_fix_and_scrub_stderr() {

@@ -68,6 +68,10 @@ fn missing_curl_names_the_install_action() {
             .unwrap()
             .contains("Install curl")
     );
+    assert_eq!(
+        output["refusal"]["message"],
+        "Cannot find curl. Install curl, or use the harness route."
+    );
     assert!(!String::from_utf8_lossy(&out.stdout).contains(&raw));
     assert!(!String::from_utf8_lossy(&out.stderr).contains(&raw));
     assert!(stub.requests().is_empty());
