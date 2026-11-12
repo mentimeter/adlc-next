@@ -1,0 +1,145 @@
+use crate::{
+    ChainReport, Error, PREDICATE_TYPE, STATEMENT_TYPE, Signer, Statement, Verify, git, sha, sign,
+    statement,
+};
+use std::path::Path;
+
+fn invalid(commit: &str, reason: &str) -> Error {
+    Error::new(
+        format!("Certificate commit {commit}: {reason}."),
+        "Restore the original certificate ref, then check the chain again.",
+    )
+}
+
+pub(crate) fn closing(step: &str) -> bool {
+    matches!(step, "minimal" | "certificate")
+}
+
+/// Reads root first. Each commit must have one file and at most one parent.
+pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let reference = git::reference("cert", ticket)?;
+    let mut tip = git::resolve(repo, &reference)?;
+    let mut entries = Vec::new();
+    while let Some(commit) = tip {
+        let raw = git::run(repo, &["cat-file", "commit", &commit], &[])
+            .map_err(|e| invalid(&commit, &e.message))?;
+        let header = raw.split(|b| *b == b'\n').take_while(|s| !s.is_empty());
+        let parents: Vec<_> = header
+            .filter_map(|line| line.strip_prefix(b"parent "))
+            .collect();
+        if parents.len() > 1 {
+            return Err(invalid(&commit, "a statement cannot have multiple parents"));
+        }
+        tip = parents
+            .first()
+            .map(|p| String::from_utf8_lossy(p).into_owned());
+        let tree = git::run(repo, &["ls-tree", "-z", &commit], &[])?;
+        let files: Vec<_> = tree.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
+        if files.len() != 1
+            || !files[0].starts_with(b"100644 blob ")
+            || !files[0].ends_with(b"\tstatement.json")
+        {
+            return Err(invalid(
+                &commit,
+                "the tree must contain only statement.json as a regular file",
+            ));
+        }
+        let bytes = git::run(repo, &["show", &format!("{commit}:statement.json")], &[])?;
+        entries.push((commit, bytes));
+    }
+    entries.reverse();
+    Ok(entries)
+}
+
+/// Checks exact stored bytes and every link. Unsigned mode is not authentication.
+pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainReport, Error> {
+    let entries = read_chain(repo, ticket)?;
+    check_entries(repo, ticket, verify, &entries)?;
+    Ok(ChainReport {
+        signed: !entries.is_empty() && matches!(verify, Verify::AllowedSigners(_)),
+        commits: entries.into_iter().map(|e| e.0).collect(),
+    })
+}
+
+fn check_entries(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+) -> Result<(), Error> {
+    let mut previous = None;
+    for (i, (commit, bytes)) in entries.iter().enumerate() {
+        let st = statement::decode(commit, bytes)?;
+        if statement::encode(&st)? != *bytes {
+            return Err(invalid(
+                commit,
+                "statement bytes are not canonical JSON followed by one newline",
+            ));
+        }
+        if st._type != STATEMENT_TYPE
+            || st.predicate_type != PREDICATE_TYPE
+            || st.predicate.ticket != ticket
+        {
+            return Err(invalid(commit, "statement type or ticket does not match"));
+        }
+        if st.predicate.previous != previous {
+            return Err(invalid(
+                commit,
+                "previous does not match the preceding statement's SHA-256",
+            ));
+        }
+        if closing(&st.predicate.step) && i + 1 != entries.len() {
+            return Err(invalid(commit, "a closing statement must be last"));
+        }
+        sign::verify(repo, commit, verify)?;
+        previous = Some(sha::digest(bytes));
+    }
+    Ok(())
+}
+
+/// Appends with compare-and-swap; it never changes HEAD, the index or files.
+pub fn append(
+    repo: &Path,
+    ticket: &str,
+    mut st: Statement,
+    signer: &Signer,
+) -> Result<String, Error> {
+    let reference = git::reference("cert", ticket)?;
+    if st._type != STATEMENT_TYPE
+        || st.predicate_type != PREDICATE_TYPE
+        || st.predicate.ticket != ticket
+    {
+        return Err(Error::new(
+            "Statement type or ticket does not match.",
+            "Use the statement v1 types and the run's ticket, then retry.",
+        ));
+    }
+    let entries = read_chain(repo, ticket)?;
+    check_entries(repo, ticket, &Verify::Unsigned, &entries)?;
+    let parent = entries.last().map(|e| e.0.as_str());
+    if let Some((commit, bytes)) = entries.last() {
+        let last = statement::decode(commit, bytes)?;
+        if closing(&last.predicate.step) {
+            return Err(invalid(
+                commit,
+                "the run is already closed; start a new run for another change",
+            ));
+        }
+    }
+    st.predicate.previous = entries.last().map(|e| sha::digest(&e.1));
+    let bytes = statement::encode(&st)?;
+    let blob = git::blob(repo, &bytes)?;
+    let tree = git::tree(
+        repo,
+        format!("100644 blob {blob}\tstatement.json\0").as_bytes(),
+    )?;
+    let commit = sign::commit(
+        repo,
+        &tree,
+        parent,
+        &format!("Record {}", st.predicate.step),
+        signer,
+    )?;
+    git::update(repo, &reference, &commit, parent)?;
+    Ok(commit)
+}

@@ -51,14 +51,15 @@ pub fn rewrite(
 ) -> Vec<String> {
     let mut parent = index.checked_sub(1).map(|i| entries[i].0.clone());
     let mut changed = Vec::new();
-    for (i, (_, original)) in entries.iter().enumerate().skip(index) {
+    for (i, (original_commit, original)) in entries.iter().enumerate().skip(index) {
         let mut data = original.clone();
         if i == index {
             if whitespace {
                 data.insert(0, b' ');
             } else {
-                let n = data.windows(4).position(|w| w == b"pass").unwrap();
-                data[n..n + 4].copy_from_slice(b"fail");
+                let n = data.windows(4).position(|w| w == b"2026").unwrap();
+                data[n + 3] = b'7';
+                assert_eq!(data.iter().zip(original).filter(|(a, b)| a != b).count(), 1);
             }
         }
         let blob =
@@ -69,17 +70,36 @@ pub fn rewrite(
             format!("100644 blob {}\tstatement.json\n", blob.trim()).as_bytes(),
         ))
         .unwrap();
-        let mut args = vec![
-            "commit-tree",
-            tree.trim(),
-            "--no-gpg-sign",
-            "-m",
-            "rewrite\n\nAdlc-Signer: unsigned",
-        ];
-        if let Some(ref p) = parent {
-            args.extend(["-p", p]);
+        // Preserve the original signature: a signed tip must fail because the
+        // signed tree changed, not merely because the signature was removed.
+        let raw = String::from_utf8(git_bytes(
+            repo,
+            &["cat-file", "commit", original_commit],
+            &[],
+        ))
+        .unwrap();
+        let (headers, message) = raw.split_once("\n\n").unwrap();
+        let mut rebuilt = String::new();
+        for line in headers.lines() {
+            if line.starts_with("tree ") {
+                rebuilt.push_str(&format!("tree {}\n", tree.trim()));
+            } else if line.starts_with("parent ") {
+                rebuilt.push_str(&format!("parent {}\n", parent.as_deref().unwrap()));
+            } else {
+                rebuilt.push_str(line);
+                rebuilt.push('\n');
+            }
         }
-        let commit = git(repo, &args);
+        rebuilt.push('\n');
+        rebuilt.push_str(message);
+        let commit = String::from_utf8(git_bytes(
+            repo,
+            &["hash-object", "-w", "-t", "commit", "--stdin"],
+            rebuilt.as_bytes(),
+        ))
+        .unwrap()
+        .trim()
+        .to_string();
         parent = Some(commit.clone());
         changed.push(commit);
     }

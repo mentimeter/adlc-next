@@ -1,0 +1,126 @@
+use crate::{Error, EvidenceKind, EvidenceRef, Signer, git, sha, sign};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// Stores raw bytes by SHA-256, retaining existing files. Diff copies are refused.
+/// Secret scrubbing is not implemented here yet; callers must not submit secrets.
+pub fn put_evidence(
+    repo: &Path,
+    ticket: &str,
+    kind: EvidenceKind,
+    bytes: &[u8],
+) -> Result<EvidenceRef, Error> {
+    if bytes
+        .split(|b| *b == b'\n')
+        .any(|line| line.starts_with(b"diff --git "))
+    {
+        return Err(Error::new(
+            "Raw evidence must not contain a diff copy.",
+            "Name the reviewed commits instead of storing their diff, then retry.",
+        ));
+    }
+    let reference = git::reference(&format!("evidence/{}", sha::shard(ticket)), ticket)?;
+    let old = git::resolve(repo, &reference)?;
+    let hex = sha::hex(bytes);
+    let name = match kind {
+        EvidenceKind::ReviewPacket => "review-packet",
+        EvidenceKind::ReviewerAnswer => "reviewer-answer",
+        EvidenceKind::Transcript => "transcript",
+        EvidenceKind::Screenshot => "screenshot",
+        EvidenceKind::TestOutput => "test-output",
+        EvidenceKind::Lesson => "lesson",
+    };
+    let result = EvidenceRef {
+        name: name.into(),
+        digest: format!("sha256:{hex}"),
+    };
+    let mut files = BTreeMap::new();
+    if let Some(old) = &old {
+        let listing = git::text(repo, &["ls-tree", &format!("{old}:sha256")], &[])?;
+        for line in listing.lines() {
+            let Some((meta, name)) = line.split_once('\t') else {
+                return Err(bad_tree());
+            };
+            let Some(blob) = meta.strip_prefix("100644 blob ") else {
+                return Err(bad_tree());
+            };
+            if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(bad_tree());
+            }
+            files.insert(name.to_string(), blob.to_string());
+        }
+    }
+    if files.contains_key(&hex) {
+        return Ok(result);
+    }
+    files.insert(hex, git::blob(repo, bytes)?);
+    let mut listing = String::new();
+    for (name, blob) in files {
+        listing.push_str(&format!("100644 blob {blob}\t{name}\0"));
+    }
+    let subtree = git::tree(repo, listing.as_bytes())?;
+    let tree = git::tree(repo, format!("040000 tree {subtree}\tsha256\0").as_bytes())?;
+    let commit = sign::commit(
+        repo,
+        &tree,
+        old.as_deref(),
+        "Store raw evidence",
+        &Signer::Unsigned,
+    )?;
+    git::update(repo, &reference, &commit, old.as_deref())?;
+    Ok(result)
+}
+
+fn bad_tree() -> Error {
+    Error::new(
+        "The evidence tree has an unexpected entry.",
+        "Restore the original evidence ref, then retry.",
+    )
+}
+
+/// Pins the reviewed commit without altering the current branch.
+pub fn set_reviewed(repo: &Path, ticket: &str, commit: &str) -> Result<(), Error> {
+    let reference = git::reference("reviewed", ticket)?;
+    let old = git::resolve(repo, &reference)?;
+    let commit = git::text(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{commit}^{{commit}}"),
+        ],
+        &[],
+    )?;
+    git::update(repo, &reference, &commit, old.as_deref())
+}
+
+pub(crate) fn refs(ticket: &str) -> Result<Vec<String>, Error> {
+    [
+        git::reference("cert", ticket),
+        git::reference("reviewed", ticket),
+        git::reference(&format!("evidence/{}", sha::shard(ticket)), ticket),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// Pushes only the named run's existing refs, with no force or wildcard.
+pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
+    let mut specs = Vec::new();
+    for reference in refs(ticket)? {
+        if git::resolve(repo, &reference)?.is_some() {
+            specs.push(format!("{reference}:{reference}"));
+        }
+    }
+    if specs.is_empty() {
+        return Err(Error::new(
+            "There are no evidence refs to push.",
+            "Write the certificate first, then push it.",
+        ));
+    }
+    let mut args = vec!["push", "--no-follow-tags", "--", remote];
+    args.extend(specs.iter().map(String::as_str));
+    git::run(repo, &args, &[])?;
+    Ok(())
+}
