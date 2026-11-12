@@ -65,7 +65,7 @@ fn non_json_content_is_bad_reply_and_missing_cost_is_unknown() {
     for _ in 0..2 {
         assert!(matches!(
             provider.send(&support::request()),
-            Err(ProviderError::BadReply(_))
+            Err(ProviderError::BadReply { .. })
         ));
     }
 }

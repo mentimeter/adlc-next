@@ -33,9 +33,15 @@ pub struct ModelReply {
 #[derive(Debug, Clone)]
 pub enum ProviderError {
     NoKey,
-    Http { status: u16, body: String },
+    Http {
+        status: u16,
+        body: String,
+    },
     Transport(String),
-    BadReply(String),
+    BadReply {
+        message: String,
+        usage: Option<Usage>,
+    },
 }
 
 impl fmt::Display for ProviderError {
@@ -52,7 +58,7 @@ impl fmt::Display for ProviderError {
                 f,
                 "{message} Check the AI Gateway URL and connection, then retry."
             ),
-            Self::BadReply(message) => write!(
+            Self::BadReply { message, .. } => write!(
                 f,
                 "{message} Retry with a model that supports the requested JSON schema."
             ),
@@ -87,9 +93,10 @@ impl Provider for ScriptedProvider {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
         self.requests.borrow_mut().push(request.clone());
         self.replies.borrow_mut().pop_front().unwrap_or_else(|| {
-            Err(ProviderError::BadReply(
-                "Add another reply to the scripted provider.".into(),
-            ))
+            Err(ProviderError::BadReply {
+                message: "Add another reply to the scripted provider.".into(),
+                usage: None,
+            })
         })
     }
 }

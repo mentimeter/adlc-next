@@ -3,6 +3,58 @@ use adlc_models::*;
 use serde_json::json;
 
 #[test]
+fn billed_reply_with_unusable_content_still_counts() {
+    let mut completion = support::completion();
+    completion["choices"][0]["message"]["content"] = serde_json::Value::Null;
+    let stub = stub::Stub::start(vec![stub::Response::json(200, completion)]);
+    let provider =
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    let path = support::spend_path();
+    assert!(
+        call_role(
+            &provider,
+            &resolve(&support::config(), &Role::Judge),
+            "review",
+            "packet",
+            json!({}),
+            Some(&path)
+        )
+        .is_err()
+    );
+    let totals = summary(&path).unwrap();
+    assert_eq!(totals.run.calls, 1);
+    assert_eq!(totals.run.tokens_in, 10);
+    assert_eq!(totals.run.tokens_out, 4);
+    assert_eq!(totals.run.cost_usd, 0.02);
+    assert_eq!(totals.by_step["review"].calls, 1);
+}
+
+#[test]
+fn non_json_success_counts_with_unknown_cost() {
+    let stub = stub::Stub::start(vec![stub::Response::text(200, "not JSON".into())]);
+    let provider =
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    let path = support::spend_path();
+    assert!(
+        call_role(
+            &provider,
+            &resolve(&support::config(), &Role::Judge),
+            "review",
+            "packet",
+            json!({}),
+            Some(&path)
+        )
+        .is_err()
+    );
+    let totals = summary(&path).unwrap();
+    assert_eq!(totals.run.calls, 1);
+    assert_eq!(totals.run.tokens_in, 0);
+    assert_eq!(totals.run.tokens_out, 0);
+    assert!(!totals.run.cost_complete);
+    assert!(!totals.by_step["review"].cost_complete);
+}
+
+#[test]
 fn spend_is_summed_per_step_and_run() {
     let path = support::spend_path();
     let provider = ScriptedProvider::new(vec![

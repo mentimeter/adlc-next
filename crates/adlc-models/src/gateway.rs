@@ -93,7 +93,13 @@ impl Provider for GatewayProvider {
             .limit(2 * 1024 * 1024)
             .read_to_string()
             .map_err(|_| {
-                ProviderError::Transport("Cannot read the AI Gateway reply (limit 2 MiB).".into())
+                if (200..300).contains(&status) {
+                    bad("Cannot read the AI Gateway reply (limit 2 MiB).", None)
+                } else {
+                    ProviderError::Transport(
+                        "Cannot read the AI Gateway reply (limit 2 MiB).".into(),
+                    )
+                }
             })?;
         if !(200..300).contains(&status) {
             // Decode error JSON before scrubbing too, so escaped copies cannot survive.
@@ -103,41 +109,48 @@ impl Provider for GatewayProvider {
             };
             return Err(ProviderError::Http { status, body });
         }
-        let value: Value =
-            serde_json::from_str(&text).map_err(|_| bad("The AI Gateway reply is not JSON."))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| bad("The AI Gateway reply is not JSON.", None))?;
+        // A 2xx can be billed even if the answer is unusable. Preserve usage before
+        // parsing content or metadata so the caller can still write spend evidence.
+        let usage = read_usage(&value);
+        let bad = |message| bad(message, usage.clone());
+        let parsed_usage = usage
+            .clone()
+            .ok_or_else(|| bad("The AI Gateway reply has no readable usage."))?;
         let content = value["choices"][0]["message"]["content"]
             .as_str()
             .ok_or_else(|| bad("The AI Gateway reply has no JSON message content."))?;
         let answer: Value =
             serde_json::from_str(content).map_err(|_| bad("The model's answer is not JSON."))?;
-        let usage = &value["usage"];
-        let tokens_in = usage["prompt_tokens"]
-            .as_u64()
-            .ok_or_else(|| bad("The AI Gateway reply has no input token count."))?;
-        let tokens_out = usage["completion_tokens"]
-            .as_u64()
-            .ok_or_else(|| bad("The AI Gateway reply has no output token count."))?;
-        let cost_usd = usage
-            .get("cost")
-            .or_else(|| usage.get("cost_usd"))
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v >= 0.0);
         let model = value["model"]
             .as_str()
             .ok_or_else(|| bad("The AI Gateway reply has no model id."))?;
         Ok(ModelReply {
             answer: self.key.scrub_value(&answer),
-            usage: Usage {
-                tokens_in,
-                tokens_out,
-                cost_usd,
-            },
+            usage: parsed_usage,
             model: self.key.scrub(model),
             id: value["id"].as_str().map(|s| self.key.scrub(s)),
         })
     }
 }
 
-fn bad(message: &str) -> ProviderError {
-    ProviderError::BadReply(message.into())
+fn read_usage(value: &Value) -> Option<Usage> {
+    let usage = &value["usage"];
+    Some(Usage {
+        tokens_in: usage["prompt_tokens"].as_u64()?,
+        tokens_out: usage["completion_tokens"].as_u64()?,
+        cost_usd: usage
+            .get("cost")
+            .or_else(|| usage.get("cost_usd"))
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0),
+    })
+}
+
+fn bad(message: &str, usage: Option<Usage>) -> ProviderError {
+    ProviderError::BadReply {
+        message: message.into(),
+        usage,
+    }
 }

@@ -52,9 +52,12 @@ impl DebugCall {
             }) {
                 Ok(reply)
             } else {
-                Err(ProviderError::BadReply(
-                    "The debug answer must be an object with one string field named answer.".into(),
-                ))
+                Err(ProviderError::BadReply {
+                    message:
+                        "The debug answer must be an object with one string field named answer."
+                            .into(),
+                    usage: Some(reply.usage),
+                })
             }
         });
         let mut event = serde_json::json!({"kind":"provider-call","role":self.role.as_str(),"request":{"model":request.model.as_str(),"effort":request.effort,"system":request.system,"packet":request.packet,"schema":request.schema}});
@@ -97,14 +100,26 @@ pub fn call_role(
     spend: Option<&Path>,
 ) -> Result<ModelReply, ProviderError> {
     if resolution.role.reads_repo() {
-        return Err(ProviderError::BadReply(
-            "Dispatch repository-reading roles through the harness, not a provider.".into(),
-        ));
+        return Err(ProviderError::BadReply {
+            message: "Dispatch repository-reading roles through the harness, not a provider."
+                .into(),
+            usage: None,
+        });
     }
     let request = role_request(resolution, packet, schema);
-    let reply = provider.send(&request)?;
-    if let Some(path) = spend {
-        record(path, step, resolution, &reply.usage).map_err(|_| ProviderError::Transport("Cannot append spend.jsonl. Check that the run folder is writable before retrying; the provider call already completed.".into()))?;
+    let result = provider.send(&request);
+    let unknown = crate::Usage {
+        tokens_in: 0,
+        tokens_out: 0,
+        cost_usd: None,
+    };
+    let usage = match &result {
+        Ok(reply) => Some(&reply.usage),
+        Err(ProviderError::BadReply { usage, .. }) => Some(usage.as_ref().unwrap_or(&unknown)),
+        Err(_) => None,
+    };
+    if let (Some(path), Some(usage)) = (spend, usage) {
+        record(path, step, resolution, usage).map_err(|_| ProviderError::Transport("Cannot append spend.jsonl. Check that the run folder is writable before retrying; the provider call already completed.".into()))?;
     }
-    Ok(reply)
+    result
 }
