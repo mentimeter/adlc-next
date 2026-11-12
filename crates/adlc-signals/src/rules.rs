@@ -156,6 +156,9 @@ enum Behavior {
     Judge,
 }
 fn changed_quotes(old: &str, new: &str) -> bool {
+    changed_lines(old, new).iter().any(|line| line.contains(['"', '\'', '`']))
+}
+fn changed_lines<'a>(old: &'a str, new: &'a str) -> Vec<&'a str> {
     let old: Vec<_> = old.lines().collect();
     let new: Vec<_> = new.lines().collect();
     let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
@@ -168,7 +171,17 @@ fn changed_quotes(old: &str, new: &str) -> bool {
     old[prefix..old.len() - suffix]
         .iter()
         .chain(new[prefix..new.len() - suffix].iter())
-        .any(|line| line.contains(['"', '\'', '`']))
+        .copied().collect()
+}
+fn newline_significant(path: &str, old: &str, new: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    if let Some(ext) = ext {
+        return ["sh", "bash", "zsh", "js", "mjs", "cjs", "jsx", "ts", "tsx", "rb", "go", "swift", "kt", "scala", "lua", "r"].contains(&ext.as_str());
+    }
+    [old, new].iter().any(|text| text.lines().next().is_some_and(|line| {
+        line.starts_with("#!") && line.split(['/', ' ']).any(|part| ["sh", "bash", "zsh"].contains(&part))
+    }))
 }
 fn behavior(file: &FileChange) -> Behavior {
     if docs(&file.path) && !matches!(&file.status,Status::Renamed{from} if !docs(from)) {
@@ -194,6 +207,9 @@ fn behavior(file: &FileChange) -> Behavior {
         return Behavior::Add;
     }
     if old.split_whitespace().eq(new.split_whitespace()) && !sensitive {
+        if newline_significant(&file.path, old, new) || changed_lines(old, new).iter().any(|line| ["//", "#", "--", ";;"].iter().any(|marker| line.contains(marker))) {
+            return Behavior::Add;
+        }
         return if changed_quotes(old, new) {
             Behavior::Judge
         } else {
