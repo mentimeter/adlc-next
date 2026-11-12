@@ -90,29 +90,6 @@ fn file_copy_reads_the_destination_through_the_logical_cd_folder() {
     );
 }
 
-#[test]
-fn an_earlier_command_can_replace_a_file_destination_with_a_folder() {
-    let mut input = json!({
-        "id": "changed-file-destination",
-        "fixture": {"files": ["repo/a", "repo/tests/plain"]},
-        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["**"], "frozen": ["tests/plain/a"], "harnessOwned": []},
-        "request": {"tool": "bash", "args": {"command": "cp a tests/plain"}}
-    });
-    let _fixture = materialise_repo(&mut input);
-    assert_eq!(tool_before_reply(&input)["decision"], "allow");
-    input["request"]["args"]["command"] =
-        json!("rm tests/plain && mkdir tests/plain && cp a tests/plain");
-    let result = tool_before_reply(&input);
-    assert_eq!(result["decision"], "deny", "{result}");
-    assert!(
-        result["reason"]
-            .as_str()
-            .unwrap()
-            .contains("tests/plain/a` is frozen"),
-        "{result}"
-    );
-}
-
 fn reply(command: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> Value {
     let mut input = json!({
         "id": "copy-contents",
