@@ -240,6 +240,61 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    fn flagged_repo(label: &str) -> crate::git::Repo {
+        let top = crate::testutil::temp_repo(label);
+        std::fs::write(top.join("base.txt"), "base\n").unwrap();
+        super::git(&top, &["add", "base.txt"]).unwrap();
+        super::git(
+            &top,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
+        )
+        .unwrap();
+        crate::git::discover(&top).unwrap()
+    }
+
+    #[test]
+    fn clean_or_sparse_index_flags_pass_the_clean_tree_check() {
+        let repo = flagged_repo("clean-sparse-flags");
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            super::git(&repo.top, &["update-index", flag, "base.txt"]).unwrap();
+            super::require_clean(&repo, "build").unwrap();
+            super::git(
+                &repo.top,
+                &[
+                    "update-index",
+                    "--no-skip-worktree",
+                    "--no-assume-unchanged",
+                    "base.txt",
+                ],
+            )
+            .unwrap();
+        }
+        super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+        std::fs::remove_file(repo.top.join("base.txt")).unwrap();
+        super::require_clean(&repo, "build").unwrap();
+        std::fs::write(repo.top.join("base.txt"), "Changed sparse entry\n").unwrap();
+        let refusal = super::require_clean(&repo, "build").unwrap_err();
+        assert_eq!(refusal.code, "uncommitted-changes");
+        assert!(refusal.message.contains("base.txt"));
+    }
+
+    #[test]
+    fn ignore_stat_accepts_matching_content_but_refuses_an_edit() {
+        let repo = flagged_repo("clean-ignore-stat");
+        super::git(&repo.top, &["config", "core.ignoreStat", "true"]).unwrap();
+        super::git(&repo.top, &["update-index", "--really-refresh"]).unwrap();
+        assert!(
+            super::git(&repo.top, &["ls-files", "-v"])
+                .unwrap()
+                .starts_with("h ")
+        );
+        super::require_clean(&repo, "build").unwrap();
+        std::fs::write(repo.top.join("base.txt"), "Hidden modified content\n").unwrap();
+        let refusal = super::require_clean(&repo, "build").unwrap_err();
+        assert_eq!(refusal.code, "uncommitted-changes");
+        assert!(refusal.message.contains("base.txt"));
+    }
+
     #[test]
     fn only_checked_steps_get_run_statements() {
         for step in [

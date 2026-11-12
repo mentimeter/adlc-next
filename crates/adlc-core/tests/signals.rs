@@ -1238,7 +1238,7 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("tests.required is set by the core"),
+            .contains("No test file changed"),
         "{reply}"
     );
     assert_eq!(r.call(&["next"])["step"], "test-first");

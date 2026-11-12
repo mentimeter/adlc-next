@@ -250,6 +250,87 @@ fn index_flags_cannot_hide_tracked_edits() {
 }
 
 #[test]
+fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits() {
+    if fixture::isolated(
+        "late_behavior_change_requires_and_completes_test_first_without_ticket_edits",
+    ) {
+        return;
+    }
+    let run = Run::open_with_command(
+        false,
+        Some("git diff --no-index --exit-code tests/expected.rs actual.txt"),
+    );
+    std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
+    std::fs::create_dir_all(run.repo.0.join("src")).unwrap();
+    run.repo.commit("tests/expected.rs", "fn expected() {}\n");
+    run.repo.commit("actual.txt", "fn expected() {}\n");
+    run.repo
+        .commit("src/app.rs", "pub fn value() -> u8 { 0 }\n");
+    let ticket = run
+        .repo
+        .0
+        .join(format!(".adlc/changes/{}/ticket.json", run.id));
+    let original = std::fs::read(&ticket).unwrap();
+    let planned: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(planned["tests"]["required"], false);
+    let late = run.call(&["done"]);
+    assert_eq!(late["step"], "test-first", "{late}");
+    let signals: Value = serde_json::from_slice(
+        &std::fs::read(
+            run.repo
+                .0
+                .join(format!(".git/adlc-next/runs/{}/signals.json", run.id)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        signals["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "behavior-change" && s["from"] == "diff")
+    );
+    for question in late["questions"].as_array().unwrap() {
+        assert_eq!(
+            run.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
+            true
+        );
+    }
+    assert_eq!(std::fs::read(&ticket).unwrap(), original);
+    // The late test must really fail; the ticket's skip policy cannot bypass it.
+    let passing = run.call(&["done"]);
+    assert_eq!(passing["refusal"]["code"], "not-ready", "{passing}");
+    assert!(
+        passing["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("passed; it must fail first"),
+        "{passing}"
+    );
+    let expected = "fn expected() { assert!(true); }\n";
+    run.repo.commit("tests/expected.rs", expected);
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "build", "{built}");
+    assert_eq!(std::fs::read(&ticket).unwrap(), original);
+    let frozen: Value = serde_json::from_slice(
+        &std::fs::read(
+            run.repo
+                .0
+                .join(format!(".git/adlc-next/runs/{}/frozen.json", run.id)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(frozen.to_string().contains("tests/expected.rs"));
+    run.repo.commit("actual.txt", expected);
+    run.finish();
+    assert_eq!(run.call(&["status"])["finished"], true);
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+    assert_eq!(std::fs::read(ticket).unwrap(), original);
+}
+
+#[test]
 fn ignored_dirty_submodule_refuses_done() {
     if fixture::isolated("ignored_dirty_submodule_refuses_done") {
         return;

@@ -164,7 +164,7 @@ mod tests {
         };
         let outcome = prepare_without_test_first(&ctx);
         assert!(
-            matches!(outcome, Outcome::NotReady {ref message, ..} if message.contains("tests.required is set by the core")),
+            matches!(outcome, Outcome::NotReady {ref message, ..} if message.contains("This run requires a failing test before build")),
             "{outcome:?}"
         );
         assert_eq!(
