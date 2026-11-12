@@ -133,7 +133,27 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                             args,
                         );
                     }
-                    Ok(line) => Some(line),
+                    Ok(line) => {
+                        for runner in line.commands.iter().filter_map(|cmd| cmd.runner.as_ref()) {
+                            for folder in &runner.folders {
+                                if let Some(risk) = crate::broad::runner_risk(
+                                    &runner.program,
+                                    &runner.words,
+                                    folder.as_deref(),
+                                    &ctx.root,
+                                ) {
+                                    return deny(
+                                        format!(
+                                            "`{}` {risk}; step `{}` may write only inside the worktree.",
+                                            runner.program, ctx.step
+                                        ),
+                                        "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`.".into(),
+                                    );
+                                }
+                            }
+                        }
+                        Some(line)
+                    }
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
                     Err(shell::ReadError::Directory(why)) => return uncertain_directory(&why),
                     Err(shell::ReadError::GitEnvironment) => return git_environment_denial(),

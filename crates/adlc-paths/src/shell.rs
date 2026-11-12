@@ -14,7 +14,8 @@
 //!
 //! A command that only reads, or that runs a test runner, has no targets.
 //! What a program writes through its own code (the tests of `cargo test`) is
-//! content, not a path argument, and is not read. The one exception is `sed`
+//! content and is not read. Runner words and working folders are kept for
+//! visible path checks. The one exception is `sed`
 //! without `-i`: a script that has a `w` or `e` command is Unknown, because it
 //! can write a file or run a command.
 
@@ -41,6 +42,8 @@ pub struct CommandWrites {
     pub targets: Vec<Target>,
     pub links: Vec<Link>,
     pub carried: Vec<Carried>,
+    /// Visible paths of a runner whose own code may write files.
+    pub(crate) runner: Option<Runner>,
     // Redirects are writes through a path, not transfer destinations.
     pub(crate) redirects: Vec<Target>,
     /// Places where git may restore a committed link, including descendants.
@@ -57,6 +60,13 @@ pub struct CommandWrites {
     pub(crate) removed: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Runner {
+    pub program: String,
+    pub words: Vec<String>,
+    pub folders: Directories,
 }
 
 /// An existing entry and each place a transfer may put it.
@@ -840,6 +850,13 @@ pub(crate) fn read_checked(
                         continue;
                     }
                 };
+                if is_runner(name) {
+                    found.runner = Some(Runner {
+                        program: name.into(),
+                        words: cmd.words.iter().map(|word| word.text.clone()).collect(),
+                        folders: before.clone(),
+                    });
+                }
                 removal = recursive_removal(words)?;
                 if program_name(&words[0])? == "git"
                     && let Some(sub) = words.get(1)
@@ -3059,6 +3076,11 @@ pub(crate) fn has_drive(text: &str) -> bool {
 const READ_ONLY: &[&str] = &[
     "cat", "grep", "ls", "head", "tail", "wc", "echo", "printf", "pwd", "true", "test", "[", "diff",
 ];
+
+/// Used only after program_targets accepts this runner's subcommand.
+fn is_runner(program: &str) -> bool {
+    matches!(program, "cargo" | "npm" | "pnpm" | "yarn" | "go" | "pytest")
+}
 
 #[cfg(test)]
 mod runner_tests {

@@ -1,7 +1,7 @@
 //! Visible risks in shell commands whose write targets are unknown.
 
 use crate::normalise::normalise;
-use crate::resolve::resolve;
+use crate::resolve::{resolve, resolve_path};
 use crate::shell::{DISCARDS, has_drive};
 
 pub(crate) const MAX_DISK_WORK: usize = 1024;
@@ -80,14 +80,42 @@ pub(crate) fn dynamic_printf_variable(command: &str) -> bool {
     false
 }
 
-/// Scan text, including quoted code, without running a shell.
-pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
+fn workdir_risk(workdir: Option<&str>, root: &str) -> Option<String> {
     if let Some(workdir) = workdir.filter(|dir| !dir.is_empty())
         && (variable_path(workdir) || resolve(root, Some(workdir), ".").is_err())
     {
         return Some(format!(
             "has a workdir `{workdir}` not known to be inside the worktree"
         ));
+    }
+    None
+}
+
+/// Check a known runner's visible paths, not names of commands in its arguments.
+pub(crate) fn runner_risk(
+    program: &str,
+    words: &[String],
+    cwd: Option<&str>,
+    root: &str,
+) -> Option<String> {
+    if let Some(risk) = workdir_risk(cwd, root) {
+        return Some(risk);
+    }
+    let mut disk_work = MAX_DISK_WORK;
+    for word in words {
+        for path in path_pieces(word) {
+            if let Some(risk) = path_risk(path, cwd, root, false, &mut disk_work, program == "go") {
+                return Some(risk);
+            }
+        }
+    }
+    None
+}
+
+/// Scan text, including quoted code, without running a shell.
+pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
+    if let Some(risk) = workdir_risk(workdir, root) {
+        return Some(risk);
     }
 
     // Check raw, unescaped and quote-joined spellings. Backslashes may hide
@@ -152,6 +180,7 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
                         root,
                         unknown_directory,
                         &mut disk_work,
+                        false,
                     ) {
                         return Some(risk);
                     }
@@ -248,14 +277,15 @@ fn path_risk(
     root: &str,
     unknown_directory: bool,
     disk_work: &mut usize,
+    go_pattern: bool,
 ) -> Option<String> {
     let paths = match brace_paths(word, disk_work) {
         Ok(paths) => paths,
         Err(why) => return Some(format!("contains a brace word `{word}` that {why}")),
     };
-    paths
-        .into_iter()
-        .find_map(|path| plain_path_risk(&path, cwd, root, unknown_directory, disk_work))
+    paths.into_iter().find_map(|path| {
+        plain_path_risk(&path, cwd, root, unknown_directory, disk_work, go_pattern)
+    })
 }
 
 /// Expand comma alternatives separately from the text scanner. An unmatched
@@ -305,6 +335,7 @@ fn plain_path_risk(
     root: &str,
     unknown_directory: bool,
     disk_work: &mut usize,
+    go_pattern: bool,
 ) -> Option<String> {
     if word.is_empty() || word.chars().all(|c| c == '/') || DISCARDS.contains(&word) {
         return None;
@@ -346,7 +377,7 @@ fn plain_path_risk(
     } else {
         &path
     };
-    check_disk_path(root, cwd, path, disk_work)
+    check_disk_path(root, cwd, path, disk_work, go_pattern)
         .err()
         .map(|why| format!("contains a path `{word}` that {why}"))
 }
@@ -356,15 +387,16 @@ fn check_disk_path(
     cwd: Option<&str>,
     path: &str,
     work: &mut usize,
+    go_pattern: bool,
 ) -> Result<(), &'static str> {
     const UNRESOLVED: &str = "is not known to be inside the worktree";
     let prefix = path.split(['*', '?', '[']).next().unwrap_or("");
     if prefix == path {
-        resolve(root, cwd, path).map_err(|_| UNRESOLVED)?;
+        resolve_path(root, cwd, path, go_pattern).map_err(|_| UNRESOLVED)?;
         return Ok(());
     }
     let parent = prefix.rsplit_once('/').map_or("", |(parent, _)| parent);
-    resolve(root, cwd, parent).map_err(|_| UNRESOLVED)?;
+    resolve_path(root, cwd, parent, go_pattern).map_err(|_| UNRESOLVED)?;
     // Code operators and final glob segments do not name a folder to walk.
     if !path[prefix.len()..].contains('/') {
         return Ok(());
@@ -385,7 +417,7 @@ fn check_disk_path(
         let mut next = Vec::new();
         for place in places {
             if *segment == "**" {
-                next.extend(recursive_directories(root, place, work)?);
+                next.extend(recursive_directories(root, place, work, go_pattern)?);
             } else if segment.contains(['*', '?', '[']) {
                 // ? and bracket classes are conservatively widened to *. The
                 // path-rule matcher deliberately treats them as literals.
@@ -421,7 +453,8 @@ fn check_disk_path(
             *work = work
                 .checked_sub(1)
                 .ok_or("exceeds the glob disk scan limit")?;
-            resolve(root, None, place.to_str().ok_or(UNRESOLVED)?).map_err(|_| UNRESOLVED)?;
+            resolve_path(root, None, place.to_str().ok_or(UNRESOLVED)?, go_pattern)
+                .map_err(|_| UNRESOLVED)?;
         }
         places = next;
     }
@@ -434,6 +467,7 @@ fn recursive_directories(
     root: &str,
     start: std::path::PathBuf,
     work: &mut usize,
+    go_pattern: bool,
 ) -> Result<Vec<std::path::PathBuf>, &'static str> {
     const UNRESOLVED: &str = "is not known to be inside the worktree";
     let mut pending = vec![start];
@@ -442,7 +476,8 @@ fn recursive_directories(
         *work = work
             .checked_sub(1)
             .ok_or("exceeds the glob disk scan limit")?;
-        resolve(root, None, place.to_str().ok_or(UNRESOLVED)?).map_err(|_| UNRESOLVED)?;
+        resolve_path(root, None, place.to_str().ok_or(UNRESOLVED)?, go_pattern)
+            .map_err(|_| UNRESOLVED)?;
         let metadata = match std::fs::symlink_metadata(&place) {
             Ok(metadata) => metadata,
             Err(error)
@@ -466,7 +501,8 @@ fn recursive_directories(
                 .ok_or("exceeds the glob disk scan limit")?;
             let entry = entry.map_err(|_| UNRESOLVED)?;
             let path = entry.path();
-            resolve(root, None, path.to_str().ok_or(UNRESOLVED)?).map_err(|_| UNRESOLVED)?;
+            resolve_path(root, None, path.to_str().ok_or(UNRESOLVED)?, go_pattern)
+                .map_err(|_| UNRESOLVED)?;
             if entry.file_type().map_err(|_| UNRESOLVED)?.is_dir() {
                 pending.push(path);
             }
@@ -563,7 +599,10 @@ mod tests {
             "{.,.}./x",
         ] {
             let words = vec!["cargo".into(), "build".into(), word.into()];
-            assert!(super::runner_risk(&words, None, &root).is_some(), "{word}");
+            assert!(
+                super::runner_risk("cargo", &words, None, &root).is_some(),
+                "{word}"
+            );
         }
         for word in [
             "--nocapture",
@@ -580,32 +619,81 @@ mod tests {
             "CDPATH=sub",
             "/dev/null",
         ] {
-            let words = vec!["cargo".into(), "test".into(), word.into()];
-            assert_eq!(super::runner_risk(&words, None, &root), None, "{word}");
+            let program = if word == "./..." { "go" } else { "cargo" };
+            let words = vec![program.into(), "test".into(), word.into()];
+            assert_eq!(
+                super::runner_risk(program, &words, None, &root),
+                None,
+                "{word}"
+            );
         }
         let words = vec!["cargo".into(), "build".into(), format!("{root}/target")];
-        assert_eq!(super::runner_risk(&words, None, &root), None);
+        assert_eq!(super::runner_risk("cargo", &words, None, &root), None);
         for cwd in ["/outside", "../outside", "$HOME", "~/work"] {
-            assert!(super::runner_risk(&words, Some(cwd), &root).is_some());
+            assert!(super::runner_risk("cargo", &words, Some(cwd), &root).is_some());
         }
         for cwd in ["", ".", "target"] {
-            assert_eq!(super::runner_risk(&words, Some(cwd), &root), None);
+            assert_eq!(super::runner_risk("cargo", &words, Some(cwd), &root), None);
         }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("..", _scratch.path.join("up")).unwrap();
             let words = vec!["cargo".into(), "build".into(), "up/t".into()];
-            assert!(super::runner_risk(&words, None, &root).is_some());
-            assert!(super::runner_risk(&[], Some("up"), &root).is_some());
+            assert!(super::runner_risk("cargo", &words, None, &root).is_some());
+            assert!(super::runner_risk("cargo", &[], Some("up"), &root).is_some());
         }
     }
 
     #[test]
     fn runner_words_share_the_expansion_budget() {
         let words = vec!["{a,b}".repeat(9); 3];
-        let why = super::runner_risk(&words, None, "/work/repo")
+        let why = super::runner_risk("cargo", &words, None, "/work/repo")
             .expect("runner words must share the scan budget");
         assert!(why.contains("limit"), "{why}");
+    }
+
+    #[test]
+    fn go_package_wildcards_skip_only_the_exact_dots_segment_check() {
+        let (scratch, root) = scratch_root();
+        for root in [&*root, "/work/repo", "C:/work/repo"] {
+            for word in ["./...", "./src/...", "./.../src", "--packages=./src/..."] {
+                let words = vec!["go".into(), "test".into(), word.into()];
+                assert_eq!(super::runner_risk("go", &words, None, root), None, "{word}");
+                assert!(
+                    super::runner_risk("cargo", &words, None, root).is_some(),
+                    "{word}"
+                );
+            }
+            for word in [
+                "../...",
+                "/outside/...",
+                "./..../...",
+                "./... /x",
+                "$HOME/...",
+                "~/...",
+                "{../src,src}/...",
+            ] {
+                let words = vec!["go".into(), "test".into(), word.into()];
+                assert!(
+                    super::runner_risk("go", &words, None, root).is_some(),
+                    "{word}"
+                );
+            }
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("..", scratch.path.join("up")).unwrap();
+            std::os::unix::fs::symlink("..", scratch.path.join("...")).unwrap();
+            for word in ["up/...", "./...", "*/...", "./.../src"] {
+                let words = vec!["go".into(), "test".into(), word.into()];
+                assert!(
+                    super::runner_risk("go", &words, None, &root).is_some(),
+                    "{word}"
+                );
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = scratch;
     }
 
     fn scratch_root() -> (Scratch, String) {

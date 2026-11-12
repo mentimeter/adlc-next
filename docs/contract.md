@@ -382,6 +382,16 @@ processes from earlier steps. This change does not handle those tools or forms.
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
   unknown non-shell tools keep their existing rules (**decided**, issue #54).
+- A known runner (`cargo` except `install`, `npm`/`pnpm`/`yarn` `test` or `run`, `go test`, `pytest`) writes through its
+  own code, so the core finds no targets for it. In every step, each word of the runner command gets the path checks
+  of the broad-step bullet above: `..` segments, absolute paths outside the worktree, `~`, `$HOME` or variable paths,
+  glued, `=` and `:` values, braces, and existing links on disk. This includes leading `NAME=value` words and words
+  after `--`. Each folder the runner may run from, after a literal `cd`, must be inside the worktree. Link-command
+  names and `CDPATH` words are not checked in runner words, so `cargo test symlink` stays allowed. Visible program
+  arguments count too: `cargo run -- ../x` is denied. In Go runner words, a segment spelled exactly `...` is a package
+  wildcard exempt only from the dots-only check; every other path and disk check still applies to the word.
+  The next action is "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
+  Options read from config files or from the inherited environment are a known gap (**decided**, issue #58).
 - A redirect on `cd` is checked from the folder the shell was in before the change, because the shell opens the
   redirect first (**decided**, issue #52).
 - `CDPATH` can move a relative `cd`. When a line assigns `CDPATH`, including through `printf -v CDPATH` or
