@@ -14,6 +14,10 @@ const TRUST: &[&str] = &[
     ".github/CODEOWNERS",
     "docs/CODEOWNERS",
     ".gitlab/CODEOWNERS",
+    "**/action.yml",
+    "**/action.yaml",
+    "**/Jenkinsfile",
+    ".gitlab/ci/**",
     "**/install*.sh",
     "**/install*.ps1",
 ];
@@ -24,7 +28,7 @@ fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))
 }
 fn built_in(path: &str) -> bool {
-    TRUST.iter().any(|p| matches(p, path))
+    TRUST.iter().any(|p| matches(p, path)) || ["**/install*.sh", "**/install*.ps1"].iter().any(|p|matches(p,&path.to_ascii_lowercase()))
 }
 fn signal(id: SignalId, from: Source, reason: impl Into<String>) -> Signal {
     Signal {
