@@ -43,6 +43,10 @@ pub struct CommandWrites {
     pub carried: Vec<Carried>,
     // Redirects are writes through a path, not transfer destinations.
     pub(crate) redirects: Vec<Target>,
+    /// Places where git may restore a committed link, including descendants.
+    pub(crate) restored: Vec<Target>,
+    /// Branch switches and pathspec magic are not narrowed by the working folder.
+    pub(crate) restores_worktree: bool,
     /// Operands that may carry a folder's links to another place.
     pub(crate) sources: Vec<Target>,
     /// Folders whose descendants may be overwritten or removed.
@@ -751,6 +755,7 @@ pub(crate) fn read_checked(
         let mut backup_transfer = None;
         let mut carried_transfer = None;
         let mut recursive_transfer = None;
+        let mut restored = Vec::new();
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -786,6 +791,14 @@ pub(crate) fn read_checked(
                 }
             } else if !is_link_command(words)? {
                 let paths = program_targets(words)?;
+                if program_name(&words[0])? == "git"
+                    && let Some(sub) = words.get(1)
+                    && matches!(sub.text.as_str(), "restore" | "checkout")
+                {
+                    let restore = git_restore(&sub.text, &words[2..])?;
+                    restored = restore.places;
+                    found.restores_worktree = restore.worktree;
+                }
                 if let Some(transfer) = transfer_operands(words, &paths)? {
                     sources.extend(transfer.sources.iter().cloned());
                     if transfer.recursive && !transfer.destination.is_empty() {
@@ -821,6 +834,9 @@ pub(crate) fn read_checked(
             found
                 .redirects
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
+            found
+                .restored
+                .extend(restored.iter().map(|raw| target(raw, cwd)));
             if let Some(transfer) = &carried_transfer {
                 found.carried.extend(transfer.carried(cwd));
             }
@@ -1944,6 +1960,154 @@ mod carry_tests {
     }
 
     #[test]
+    fn restored_places_keep_cd_and_pathspec_folders() {
+        let line = read("cd src && git restore t 'deep/*/a.rs'", None).unwrap();
+        assert_eq!(
+            line.commands[1].restored,
+            vec![
+                target("t", &Some("src".into())),
+                target("deep", &Some("src".into()))
+            ]
+        );
+        assert!(!line.commands[1].restores_worktree);
+    }
+
+    #[test]
+    fn checkout_branch_forms_record_the_whole_worktree_not_the_cwd() {
+        for command in [
+            "git checkout -b x main",
+            "git checkout -B x main",
+            "git checkout --orphan x main",
+            "git checkout --detach R",
+            "git checkout main",
+            "git restore ':top:src/a.rs'",
+        ] {
+            let line = read(&format!("cd src && {command}"), None).unwrap();
+            assert!(line.commands[1].restores_worktree, "{command}");
+        }
+        let line = read("git checkout -b x", None).unwrap();
+        assert!(line.targets().is_empty());
+        assert!(line.commands[0].restored.is_empty());
+        assert!(!line.commands[0].restores_worktree);
+        let line = read("git checkout main", None).unwrap();
+        assert_eq!(line.commands[0].restored, vec![target("main", &None)]);
+        let line = read("git checkout R -- a", None).unwrap();
+        assert_eq!(line.commands[0].restored, vec![target("a", &None)]);
+        assert!(!line.commands[0].restores_worktree);
+    }
+
+    #[test]
+    fn checkout_without_pathspecs_covers_the_worktree_unless_only_creating_a_branch() {
+        for command in [
+            "git checkout",
+            "git checkout -f",
+            "git checkout --force",
+            "git checkout -f --",
+            "git checkout -fq",
+            "git checkout main --",
+            "git checkout -f main --",
+            "git checkout --no-overlay main --",
+        ] {
+            let line = read(command, Some("src")).unwrap();
+            assert!(line.commands[0].restores_worktree, "{command}");
+            assert!(line.commands[0].restored.is_empty(), "{command}");
+        }
+        for command in [
+            "git checkout -b feat",
+            "git checkout -B feat",
+            "git checkout --orphan feat",
+            "git checkout --detach",
+        ] {
+            let line = read(command, Some("src")).unwrap();
+            assert!(!line.commands[0].restores_worktree, "{command}");
+        }
+    }
+
+    #[test]
+    fn forced_branch_only_checkouts_restore_the_whole_worktree() {
+        for args in [
+            "-f -b feat",
+            "-fb feat",
+            "-bfeat -f",
+            "--force -b feat",
+            "--for --det",
+            "-f --detach",
+            "-fd",
+            "-f --orphan z",
+            "-B x -f",
+            "-b feat -f --",
+        ] {
+            let command = format!("cd src && git checkout {args}");
+            let line = read(&command, None).unwrap();
+            assert!(line.commands[1].restores_worktree, "{command}");
+            assert!(line.commands[1].restored.is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn branch_option_values_and_negated_force_do_not_force_checkout() {
+        for args in [
+            "-b y1",
+            "-m -b y1",
+            "-bfeat",
+            "-bf",
+            "-Bf",
+            "--orphan f",
+            "--no-force -b y1",
+            "-f --no-force -b y1",
+            "--no-for --det",
+        ] {
+            let command = format!("git checkout {args}");
+            let line = read(&command, Some("src")).unwrap();
+            assert!(!line.commands[0].restores_worktree, "{command}");
+        }
+    }
+
+    #[test]
+    fn pathless_restore_only_covers_the_worktree_in_patch_mode() {
+        for args in ["-p", "--patch", "--patc -s main", "-qp", "-p --"] {
+            let command = format!("cd src && git restore {args}");
+            let line = read(&command, None).unwrap();
+            assert!(line.commands[1].restores_worktree, "{command}");
+            assert!(line.commands[1].restored.is_empty(), "{command}");
+        }
+        for args in [
+            "",
+            "--worktree",
+            "--no-patch",
+            "-p --no-patch",
+            "-s patch",
+            "-sp",
+        ] {
+            let command = format!("git restore {args}");
+            let line = read(&command, Some("src")).unwrap();
+            assert!(!line.commands[0].restores_worktree, "{command}");
+        }
+        let line = read("git restore -p src/a.rs", None).unwrap();
+        assert!(!line.commands[0].restores_worktree);
+        assert_eq!(line.commands[0].restored, vec![target("src/a.rs", &None)]);
+    }
+
+    #[test]
+    fn backslash_pathspec_places_start_before_the_escape() {
+        for (command, place) in [
+            (r"git restore -s main 'src\/t'", "."),
+            (r"git checkout main 'sr\c/t'", "."),
+            (r"git checkout main -- 'sr\c/t'", "."),
+            (r"git restore 'src/t\?/a.rs'", "src"),
+        ] {
+            let line = read(command, Some("src")).unwrap();
+            assert!(
+                line.commands[0]
+                    .restored
+                    .contains(&target(place, &Some("src".into()))),
+                "{command}: {:?}",
+                line.commands[0].restored
+            );
+        }
+    }
+
+    #[test]
     fn shell_records_carried_operands_without_disk_access_on_all_hosts() {
         let line = read("cp -P a b", Some("src")).unwrap();
         let carried = &line.commands[0].carried;
@@ -2574,11 +2738,203 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
             return Err(format!("git {sub} with an output file"));
         }
         Ok(Vec::new())
-    } else if matches!(sub, "rm" | "mv" | "checkout" | "restore") {
+    } else if matches!(sub, "checkout" | "restore") {
+        Ok(git_restore(sub, rest)?.targets)
+    } else if matches!(sub, "rm" | "mv") {
         operands(rest, &[])
     } else {
         Err(format!("git {sub}"))
     }
+}
+
+#[derive(Default)]
+struct GitRestore {
+    targets: Vec<String>,
+    places: Vec<String>,
+    worktree: bool,
+}
+
+#[derive(Clone, Copy)]
+enum GitRestoreOption {
+    Flag,
+    Value,
+    OptionalValue,
+}
+
+/// Git 2.56's checkout/restore option lists, including their negated forms.
+/// Keep the complete lists: an omitted name could make a prefix falsely unique.
+fn git_restore_long_option(
+    checkout: bool,
+    option: &str,
+) -> Result<(&'static str, GitRestoreOption, bool), String> {
+    use GitRestoreOption::*;
+    const COMMON: &[(&str, GitRestoreOption)] = &[
+        ("quiet", Flag),
+        ("recurse-submodules", OptionalValue),
+        ("progress", Flag),
+        ("merge", Flag),
+        ("conflict", Value),
+        ("ours", Flag),
+        ("theirs", Flag),
+        ("patch", Flag),
+        ("unified", Value),
+        ("inter-hunk-context", Value),
+        ("ignore-skip-worktree-bits", Flag),
+        ("pathspec-from-file", Value),
+        ("pathspec-file-nul", Flag),
+    ];
+    const CHECKOUT: &[(&str, GitRestoreOption)] = &[
+        ("guess", Flag),
+        ("overlay", Flag),
+        ("auto-advance", Flag),
+        ("detach", Flag),
+        ("track", OptionalValue),
+        ("force", Flag),
+        ("orphan", Value),
+        ("overwrite-ignore", Flag),
+        ("ignore-other-worktrees", Flag),
+    ];
+    const RESTORE: &[(&str, GitRestoreOption)] = &[
+        ("source", Value),
+        ("staged", Flag),
+        ("worktree", Flag),
+        ("ignore-unmerged", Flag),
+        ("overlay", Flag),
+    ];
+    let name = option.strip_prefix("--").unwrap_or(option);
+    let (name, negated) = name
+        .strip_prefix("no-")
+        .map_or((name, false), |name| (name, true));
+    let options = COMMON
+        .iter()
+        .chain(if checkout { CHECKOUT } else { RESTORE });
+    let mut found = None;
+    let mut ambiguous = false;
+    for &(candidate, kind) in options {
+        if negated
+            && matches!(
+                candidate,
+                "ours" | "theirs" | "unified" | "inter-hunk-context"
+            )
+        {
+            continue;
+        }
+        if candidate == name {
+            return Ok((candidate, if negated { Flag } else { kind }, negated));
+        }
+        if candidate.starts_with(name) {
+            ambiguous |= found.is_some();
+            found = Some((candidate, if negated { Flag } else { kind }, negated));
+        }
+    }
+    if ambiguous {
+        return Err(format!(
+            "ambiguous git option {option}; spell out the option"
+        ));
+    }
+    found.ok_or_else(|| format!("unknown git option {option}; use a supported plain option"))
+}
+
+fn git_restore_value(
+    sub: &str,
+    name: &str,
+    attached: Option<&str>,
+    args: &mut std::slice::Iter<'_, Word>,
+) -> Result<(), String> {
+    let value = match attached {
+        Some(value) => value,
+        None => args
+            .next()
+            .ok_or_else(|| format!("git {sub} {name} needs a value"))?
+            .literal()?,
+    };
+    if value.is_empty() || value.starts_with('-') {
+        return Err(format!("git {sub} {name} needs a plain nonempty value"));
+    }
+    Ok(())
+}
+
+/// Git pathspecs may restore links absent from disk, not just ordinary files.
+fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
+    let checkout = sub == "checkout";
+    let mut restore = GitRestore::default();
+    let mut args = args.iter();
+    let mut options_end = false;
+    let mut branch_without_start = false;
+    let mut ref_before_end = false;
+    let mut forced = false;
+    let mut patch = false;
+    while let Some(word) = args.next() {
+        let text = word.literal()?;
+        if !options_end && text == "--" {
+            options_end = true;
+            if checkout {
+                // The last operand before -- is a ref, never a pathspec.
+                ref_before_end = restore.targets.pop().is_some();
+            }
+        } else if !options_end && text.starts_with("--") {
+            let (name, attached) = text
+                .split_once('=')
+                .map_or((text, None), |(name, value)| (name, Some(value)));
+            let (name, kind, negated) = git_restore_long_option(checkout, name)?;
+            if name == "pathspec-from-file" && !negated {
+                return Err(format!(
+                    "git {sub} --pathspec-from-file has unknown paths; name the paths directly"
+                ));
+            }
+            branch_without_start |= checkout && !negated && matches!(name, "orphan" | "detach");
+            match name {
+                "force" => forced = !negated,
+                "patch" => patch = !negated,
+                _ => {}
+            }
+            match kind {
+                GitRestoreOption::Value => git_restore_value(sub, name, attached, &mut args)?,
+                GitRestoreOption::Flag if attached.is_some() => {
+                    return Err(format!("git {sub} --{name} takes no value"));
+                }
+                _ => {}
+            }
+        } else if !options_end && text.starts_with('-') && text != "-" {
+            for (at, flag) in text[1..].char_indices() {
+                branch_without_start |= checkout && matches!(flag, 'b' | 'B' | 'd');
+                forced |= checkout && flag == 'f';
+                patch |= flag == 'p';
+                if flag == 'U' || checkout && matches!(flag, 'b' | 'B') || !checkout && flag == 's'
+                {
+                    let value = &text[1 + at + flag.len_utf8()..];
+                    git_restore_value(
+                        sub,
+                        &format!("-{flag}"),
+                        (!value.is_empty()).then_some(value),
+                        &mut args,
+                    )?;
+                    break;
+                }
+            }
+        } else {
+            restore.targets.push(text.into());
+        }
+    }
+    restore.worktree = if checkout {
+        (!options_end && restore.targets.len() == 1)
+            || (restore.targets.is_empty() && (!branch_without_start || forced || ref_before_end))
+    } else {
+        patch && restore.targets.is_empty()
+    };
+    for path in &restore.targets {
+        if path.starts_with(':') {
+            restore.worktree = true;
+        } else if let Some(glob) = path.find(['*', '?', '[', '\\']) {
+            let folder = path[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
+                if folder.is_empty() { "/" } else { folder }
+            });
+            restore.places.push(folder.into());
+        } else {
+            restore.places.push(path.clone());
+        }
+    }
+    Ok(restore)
 }
 
 /// `find` reads, unless it deletes, runs a command, or prints to a file.

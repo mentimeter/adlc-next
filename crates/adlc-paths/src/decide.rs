@@ -174,6 +174,28 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
 
 const SEPARATE_LINK_COMMANDS: &str = "Run the commands separately: make the link in one command, then write through it in the next, so the core can follow the link.";
 const SEPARATE_CARRY_COMMANDS: &str = "Run the commands separately: copy or move the link in one command, then write through it in the next, so the core can follow the link.";
+const SEPARATE_RESTORE_COMMANDS: &str = "Run the commands separately: restore or check out in one command, then write in the next, so the core can follow any link it brings back.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Made,
+    Carried,
+    Restored,
+}
+
+fn restored_link_denial(path: &str, place: &str) -> Decision {
+    let place = if place.is_empty() {
+        "the whole worktree".into()
+    } else {
+        format!("`{place}`")
+    };
+    deny(
+        format!(
+            "`{path}` may go through {place}, which `git restore`/`checkout` in this call may bring back as a link."
+        ),
+        SEPARATE_RESTORE_COMMANDS.into(),
+    )
+}
 
 fn unreadable_link(why: &str) -> Decision {
     deny(
@@ -219,7 +241,11 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
         .commands
         .iter()
         .enumerate()
-        .flat_map(|(command, cmd)| cmd.links.iter().map(move |link| (command, link, false)))
+        .flat_map(|(command, cmd)| {
+            cmd.links
+                .iter()
+                .map(move |link| (command, link, Origin::Made))
+        })
         .collect();
     #[cfg(unix)]
     let links: Vec<_> = links
@@ -227,15 +253,20 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
         .chain(
             carried_links
                 .iter()
-                .map(|(command, link)| (*command, link, true)),
+                .map(|(command, link)| (*command, link, Origin::Carried)),
         )
         .collect();
-    if links.is_empty() {
+    if links.is_empty()
+        && line
+            .commands
+            .iter()
+            .all(|cmd| cmd.restored.is_empty() && !cmd.restores_worktree)
+    {
         return None;
     }
     let mut paths = Vec::new();
     let mut new_links = Vec::new();
-    for (owner, (command, link, carried)) in links.iter().enumerate() {
+    for (owner, (command, link, origin)) in links.iter().enumerate() {
         for place in &link.places {
             let directory_target = link.symbolic
                 && matches!(place.target.raw.rsplit('/').next(), Some("" | "." | ".."));
@@ -254,9 +285,23 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                     Err(_) => return Some(unresolved_link_path(&place.path.raw)),
                 };
                 for path in resolved.text.into_iter().chain(resolved.written) {
-                    new_links.push((owner, *command, path, *carried));
+                    new_links.push((Some(owner), *command, path, *origin));
                 }
             }
+        }
+    }
+    for (command, cmd) in line.commands.iter().enumerate() {
+        for place in &cmd.restored {
+            let resolved = match resolve(&ctx.root, place.cwd.as_deref(), &place.raw) {
+                Ok(paths) => paths,
+                Err(_) => return Some(unresolved_link_path(&place.raw)),
+            };
+            for path in resolved.text.into_iter().chain(resolved.written) {
+                new_links.push((None, command, path, Origin::Restored));
+            }
+        }
+        if cmd.restores_worktree {
+            new_links.push((None, command, String::new(), Origin::Restored));
         }
     }
     paths.extend(line.commands.iter().enumerate().flat_map(|(command, cmd)| {
@@ -286,17 +331,22 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
             .chain(&resolved.written)
             .chain(resolved.text.iter())
         {
-            for (maker, maker_command, link, carried) in &new_links {
-                if owner == Some(*maker) || (*carried && command == Some(*maker_command)) {
+            for (maker, maker_command, link, origin) in &new_links {
+                if (maker.is_some() && owner == *maker)
+                    || (*origin != Origin::Made && command == Some(*maker_command))
+                {
                     continue;
                 }
                 if at_or_below(path, link) {
+                    if *origin == Origin::Restored {
+                        return Some(restored_link_denial(&target.raw, link));
+                    }
                     return Some(deny(
                         format!(
                             "`{}` goes through the link `{link}`, which this command makes. The core checks paths before the command runs, so it can't see where the link leads.",
                             target.raw
                         ),
-                        if *carried {
+                        if *origin == Origin::Carried {
                             SEPARATE_CARRY_COMMANDS
                         } else {
                             SEPARATE_LINK_COMMANDS
@@ -318,10 +368,13 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
             Err(_) => return Some(unresolved_link_path(&source.raw)),
         };
         for path in resolved.text.iter().chain(&resolved.written) {
-            if let Some((_, _, link, _)) = new_links
+            if let Some((_, _, link, origin)) = new_links
                 .iter()
                 .find(|(_, maker, link, _)| *maker != command && at_or_below(link, path))
             {
+                if *origin == Origin::Restored {
+                    return Some(restored_link_denial(&source.raw, link));
+                }
                 return Some(deny(
                     format!(
                         "`{}` may move or copy the link `{link}` or its parent, which this command makes. Moving the folder can change where a relative link leads.",

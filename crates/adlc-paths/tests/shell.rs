@@ -205,6 +205,77 @@ fn git_commands_that_change_files_name_their_paths() {
 }
 
 #[test]
+fn git_restore_and_checkout_values_are_not_paths() {
+    for command in [
+        "git restore -s R a",
+        "git restore --source R a",
+        "git restore --source=R a",
+        "git restore -sR a",
+        "git restore --conflict merge a",
+        "git checkout --conflict=merge R -- a",
+        "git checkout R -- a",
+    ] {
+        assert_eq!(raws(command), ["a"], "{command}");
+    }
+    for command in [
+        "git checkout -b x",
+        "git checkout -B x",
+        "git checkout --orphan x",
+    ] {
+        none(command);
+    }
+    assert_eq!(raws("git checkout main"), ["main"]);
+}
+
+#[test]
+fn git_restore_unreadable_pathspecs_and_missing_values_are_unknown() {
+    for command in [
+        "git restore --pathspec-from-file=l",
+        "git checkout --pathspec-from-file l",
+        "git restore -s",
+        "git restore --source",
+        "git restore --source=",
+        "git checkout -b",
+        "git checkout --conflict",
+    ] {
+        unknown(command);
+    }
+}
+
+#[test]
+fn git_long_options_resolve_unique_prefixes_and_consume_their_values() {
+    for command in [
+        "git restore --sour R a",
+        "git restore --sour=R a",
+        "git restore --confl merge a",
+        "git checkout --confl=merge R -- a",
+        "git checkout --orph feat R -- a",
+        "git checkout --orpha feat R -- a",
+        "git checkout --det R -- a",
+        "git restore --unified 3 a",
+        "git checkout --inter-hunk-context 3 R -- a",
+        "git restore --no-overlay --worktree --quiet --progress --ignore-unmerged a",
+    ] {
+        assert_eq!(raws(command), ["a"], "{command}");
+    }
+    for command in [
+        "git restore --pathspec-from=l",
+        "git checkout --pathspec-from=l",
+        "git restore --sour",
+        "git checkout --confl",
+        "git restore --p a",
+        "git checkout --o a",
+        "git restore --made-up a",
+        "git checkout --source R a",
+        "git restore --orphan feat a",
+        "git checkout --no-ours a",
+        "git restore --no-theirs a",
+    ] {
+        unknown(command);
+    }
+}
+
+#[test]
 fn read_only_programs_name_no_target() {
     for command in [
         "cat tests/fee_test.rs",

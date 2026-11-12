@@ -370,6 +370,22 @@ processes from earlier steps. This change does not handle those tools or forms.
   checks each carried link like an `ln -s` link made there. A write through that place in the same call is denied with
   the next action "Run the commands separately: copy or move the link in one command, then write through it in the next,
   so the core can follow the link." Archives stay unknown commands (**decided**, issue #51).
+- `git restore` and `git checkout` may bring back a committed link at each path they name, or below it. A glob pathspec
+  counts from its folder before the first glob segment, including backslash escapes (`\`) as well as `*`, `?` and `[`;
+  leading `:` pathspec magic counts as the whole worktree. `git checkout` with one operand and no `--`, or with no
+  pathspec after removing the ref before `--`, counts as the whole worktree, even after `cd`. The `-b`, `-B`, `--orphan`
+  and `--detach` forms without a start point are exempt from the no-pathspec rule unless forced by `-f` (including short
+  option clusters) or `--force` (including unique prefixes); `--no-force` clears force. A start point still counts as an
+  operand. `git restore -p`/`--patch` with no pathspec also counts as the whole worktree. Plain `git restore` and
+  `git restore --worktree` with no pathspec keep their existing checks; git rejects them without writing files.
+  A write, redirect, move or copy at or below such a place in another command of the same call is denied, in
+  every command order. The restore's own path operands are exempt; its redirects
+  are not. The next action is "Run the commands separately: restore or check out in one command, then write in the next,
+  so the core can follow any link it brings back." Values of `-s`/`--source` and the checkout ref before `--` are not paths.
+  Long options accept unique prefixes from each command's option list, and their values are not paths. Ambiguous or
+  unknown long options make the command unknown, as does `--pathspec-from-file` (including its unique prefixes).
+  Unknown commands in broad steps still get the text scan above. `git switch` and other worktree-changing git commands
+  stay unknown commands (**decided**, issue #50).
 - A recursive copy (`cp -r`, `-R`, `-a`) of a folder, or a folder move, writes its destination folder and everything below
   it. A folder move also removes everything below its source. The core reads whether each source is a folder. Copy options
   `-L`, `-H` and `--dereference` follow source symlinks for this check; the last dereference option wins, and `-P` keeps
