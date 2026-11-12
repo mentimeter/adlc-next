@@ -2,6 +2,18 @@ mod support;
 use adlc_models::*;
 
 #[test]
+fn reviewer_searches_its_own_strength_before_mid() {
+    let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":["acme/c","initech/c"],"mid":["acme/m","globex/m"]},"roles":{"reviewer":"cheap"}}}"#)).unwrap();
+    let reviewer = resolve_reviewer(
+        &cfg,
+        &Role::Reviewer("tests".into()),
+        &resolve(&cfg, &Role::Builder),
+    );
+    assert_eq!(reviewer.model.as_str(), "initech/c");
+    assert!(!reviewer.same_family);
+}
+
+#[test]
 fn frontier_reviewer_crosses_strengths_for_another_family() {
     let cfg =
         ModelsConfig::from_config_json(Some(r#"{"models":{"roles":{"reviewer":"frontier"}}}"#))
