@@ -19,12 +19,12 @@ Verbs:
   done [--step ID]        report the open step finished
   answer <qid> <text…>    submit the owner's answer, word for word
   status                  where the run is and who is waiting
-  why [step]              why a step applies
+  why [signal or step]    why a signal or step applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
   approve [--run ID]      approve the covered plan in a person's terminal
   verify --chain TICKET [--mode warn|enforce] [--repo owner/name]
                           check one statement chain's links and identities
-  conformance <area>      JSON Lines for glob, tool-before or signing checks
+  conformance <area>      JSON Lines for glob, tool-before, signing or signals checks
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
   doctor                  install or update the user-level OpenCode plugin
 
@@ -309,11 +309,12 @@ fn engine() -> Result<Engine, Usage> {
     let table = match std::env::var_os("ADLC_NEXT_STEP_TABLE") {
         None => steps::builtin(),
         Some(value) if value == "builtin" => steps::builtin(),
+        Some(value) if value == "planning" => steps::planning(),
         Some(value) if value == "stubs" => steps::stubs(),
         Some(value) if value == "build-steps" => steps::build_steps(),
         Some(_) => {
             return Err(usage(
-                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin, stubs or build-steps, or unset it.",
+                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin, planning, stubs or build-steps, or unset it.",
             ));
         }
     };

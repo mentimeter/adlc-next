@@ -12,6 +12,46 @@ use std::time::Duration;
 const QUICK: Duration = Duration::from_secs(60);
 const MUTATION: Duration = Duration::from_secs(900);
 
+#[test]
+fn signals_rules_and_steps() {
+    let Some(bin) = core::bin_or_skip("signals_rules_and_steps") else {
+        return;
+    };
+    for file in ["signals/rules.jsonl", "signals/steps.jsonl"] {
+        run_area(&bin, "signals", file, &["expect"], |case, reply| {
+            for (key, want) in case.get("expect").as_object().unwrap() {
+                if key == "reasonHas" {
+                    for (id, needle) in want.as_object().unwrap() {
+                        let reason = reply["signals"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|s| s["id"] == *id)
+                            .and_then(|s| s["reason"].as_str())
+                            .unwrap_or("");
+                        if !reason.contains(needle.as_str().unwrap()) {
+                            return Some(format!("{id} reason must contain {needle}"));
+                        }
+                    }
+                } else if key == "signals" {
+                    let actual: Vec<_> = reply["signals"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|s| json!({"id":s["id"],"from":s["from"]}))
+                        .collect();
+                    if json!(actual) != *want {
+                        return Some(format!("signals should be {want}"));
+                    }
+                } else if reply[key] != *want {
+                    return Some(format!("{key} should be {want}"));
+                }
+            }
+            None
+        });
+    }
+}
+
 fn scratch_base() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
 }

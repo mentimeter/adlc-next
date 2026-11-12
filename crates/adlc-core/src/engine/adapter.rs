@@ -79,7 +79,7 @@ impl Engine {
         if st.waiting_for != WaitingFor::Agent {
             return Ok(silent);
         }
-        let Some(step) = self.open_step(&st) else {
+        let Some(step) = self.open_step(&st, &repo) else {
             return Ok(silent);
         };
         let count = st.nudges.entry(step.id.to_string()).or_default();

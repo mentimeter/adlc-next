@@ -5,10 +5,12 @@ mod evidence;
 mod git;
 mod github;
 mod identity;
+mod not_run;
 mod sha;
 mod sign;
 mod statement;
 mod time;
+pub use not_run::{NotRun, not_run};
 
 pub use chain::{append, append_person, check_chain, read_chain};
 pub use close::close_run;

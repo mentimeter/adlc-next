@@ -84,6 +84,51 @@ fn check_pattern(pattern: &str) -> Result<(), ConfigError> {
     )))
 }
 
+/// Reads a nested list of repository-relative patterns. Missing keys hold no patterns.
+pub fn patterns_at(config_json: Option<&str>, keys: &[&str]) -> Result<Vec<String>, ConfigError> {
+    let Some(text) = config_json else {
+        return Ok(Vec::new());
+    };
+    let mut value: Value =
+        serde_json::from_str(text).map_err(|e| error(format!("Fix {FILE}: {e}.")))?;
+    for key in keys {
+        let object = value
+            .as_object()
+            .ok_or_else(|| error(format!("{FILE}: make {} an object.", keys.join("."))))?;
+        let Some(child) = object.get(*key) else {
+            return Ok(Vec::new());
+        };
+        value = child.clone();
+    }
+    let list = value.as_array().ok_or_else(|| {
+        error(format!(
+            "{FILE}: make {} a list of path patterns.",
+            keys.join(".")
+        ))
+    })?;
+    list.iter()
+        .map(|item| {
+            let pattern = item.as_str().ok_or_else(|| {
+                error(format!(
+                    "{FILE}: use string path patterns in {}.",
+                    keys.join(".")
+                ))
+            })?;
+            check_pattern(pattern)?;
+            if pattern.contains(['\\', ':', '\0'])
+                || pattern
+                    .split('/')
+                    .any(|part| part.is_empty() || part == ".")
+            {
+                return Err(error(format!(
+                    "{FILE}: write {pattern:?} as a relative path glob with slash separators."
+                )));
+            }
+            Ok(pattern.to_string())
+        })
+        .collect()
+}
+
 /// The harness-owned patterns of the repository at `root`. A missing file
 /// holds none.
 pub fn load_harness_owned(root: &Path) -> Result<Vec<String>, ConfigError> {

@@ -1,0 +1,256 @@
+use crate::*;
+use adlc_paths::glob::matches;
+
+const TRUST: &[&str] = &[
+    ".github/workflows/**",
+    ".github/actions/**",
+    ".gitlab-ci.yml",
+    ".circleci/**",
+    ".buildkite/**",
+    "azure-pipelines.yml",
+    "Jenkinsfile",
+    ".adlc/**",
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    "docs/CODEOWNERS",
+    ".gitlab/CODEOWNERS",
+    "**/install*.sh",
+    "**/install*.ps1",
+];
+fn ignored(path: &str) -> bool {
+    path.starts_with(".adlc/changes/")
+}
+fn matched(patterns: &[String], path: &str) -> bool {
+    patterns.iter().any(|p| matches(p, path))
+}
+fn built_in(path: &str) -> bool {
+    TRUST.iter().any(|p| matches(p, path))
+}
+fn signal(id: SignalId, from: Source, reason: impl Into<String>) -> Signal {
+    Signal {
+        id,
+        from,
+        reason: reason.into(),
+    }
+}
+
+/// Unreadable current settings cannot remove protection from the base settings.
+pub fn config_unavailable() -> Signal {
+    signal(
+        SignalId::SensitiveCode,
+        Source::RepoConfig,
+        "Cannot read current signal config; fix .adlc/config.json",
+    )
+}
+fn path_rules(path: &str, repo: &RepoRules, request: bool) -> Vec<Signal> {
+    if ignored(path) {
+        return vec![];
+    }
+    let mut out = vec![];
+    if matched(&repo.sensitive, path) {
+        out.push(signal(
+            SignalId::SensitiveCode,
+            if request {
+                Source::Request
+            } else {
+                Source::RepoConfig
+            },
+            format!("{path} matches a sensitive-code path"),
+        ));
+    }
+    if built_in(path) || matched(&repo.trust_root, path) {
+        out.push(signal(
+            SignalId::TrustRootChange,
+            if request {
+                Source::Request
+            } else if built_in(path) {
+                Source::Diff
+            } else {
+                Source::RepoConfig
+            },
+            format!("{path} is a trust-root path"),
+        ));
+    }
+    out
+}
+pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
+    let mut raised = vec![];
+    for word in text.split_whitespace() {
+        let path = word
+            .trim_matches(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
+            .trim_end_matches(['.', ',', ':', ';']);
+        raised.extend(path_rules(path, repo, true));
+    }
+    RuleOutcome {
+        raised,
+        undecided: vec![
+            Undecided {
+                id: SignalId::BehaviorChange,
+                question: "Does the request change behavior rather than only docs, formatting or copy?",
+                files: vec![],
+            },
+            Undecided {
+                id: SignalId::UnclearRequest,
+                question: "Does the request lack a clear outcome or need an owner decision?",
+                files: vec![],
+            },
+        ],
+    }
+}
+pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
+    if !questions.is_empty() || signals.iter().any(|s| s.id == SignalId::UnclearRequest) {
+        vec![signal(
+            SignalId::UnclearRequest,
+            Source::Request,
+            "The planner has open questions or low confidence",
+        )]
+    } else {
+        vec![]
+    }
+}
+fn docs(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    ["md", "markdown", "rst", "adoc", "txt"].contains(&path.rsplit('.').next().unwrap_or(""))
+        || name.starts_with("LICENSE")
+        || name.starts_with("CHANGELOG")
+        || ["AUTHORS", "NOTICE"].contains(&name)
+}
+fn whitespace_sensitive(path: &str) -> bool {
+    path.rsplit('/').next() == Some("Makefile")
+        || ["py", "yaml", "yml", "mk", "hs", "pug", "sass"]
+            .contains(&path.rsplit('.').next().unwrap_or(""))
+}
+fn lines(text: &str, sensitive: bool) -> Vec<&str> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| if sensitive { l.trim_end() } else { l.trim() })
+        .collect()
+}
+// A lexical mask is deliberately conservative: unmatched quotes go to the judge too.
+fn mask(text: &str) -> String {
+    let mut out = String::new();
+    let mut quote = None;
+    let mut escape = false;
+    for c in text.chars() {
+        if let Some(q) = quote {
+            if escape {
+                escape = false;
+            } else if c == '\\' {
+                escape = true;
+            } else if c == q {
+                quote = None;
+                out.push(c);
+            }
+        } else {
+            out.push(c);
+            if ['"', '\'', '`'].contains(&c) {
+                quote = Some(c);
+            }
+        }
+    }
+    out
+}
+enum Behavior {
+    None,
+    Add,
+    Judge,
+}
+fn changed_quotes(old: &str, new: &str) -> bool {
+    let old: Vec<_> = old.lines().collect();
+    let new: Vec<_> = new.lines().collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    old[prefix..old.len() - suffix]
+        .iter()
+        .chain(new[prefix..new.len() - suffix].iter())
+        .any(|line| line.contains(['"', '\'', '`']))
+}
+fn behavior(file: &FileChange) -> Behavior {
+    if docs(&file.path) && !matches!(&file.status,Status::Renamed{from} if !docs(from)) {
+        return Behavior::None;
+    }
+    if file.path.ends_with(".mdx") {
+        return Behavior::Judge;
+    }
+    if file.binary || file.status != Status::Modified {
+        return Behavior::Add;
+    }
+    let (Some(old), Some(new)) = (&file.old, &file.new) else {
+        return Behavior::Add;
+    };
+    if old.len() > 1024 * 1024 || new.len() > 1024 * 1024 {
+        return Behavior::Add;
+    }
+    let sensitive = whitespace_sensitive(&file.path);
+    if lines(old, sensitive) == lines(new, sensitive) {
+        return Behavior::None;
+    }
+    if sensitive && lines(old, false) == lines(new, false) {
+        return Behavior::Add;
+    }
+    if old.split_whitespace().eq(new.split_whitespace()) && !sensitive {
+        return if changed_quotes(old, new) {
+            Behavior::Judge
+        } else {
+            Behavior::None
+        };
+    }
+    if mask(old) == mask(new) {
+        Behavior::Judge
+    } else {
+        Behavior::Add
+    }
+}
+pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
+    let mut set = SignalSet::default();
+    let mut pending = vec![];
+    for f in &diff.files {
+        let old_path = match &f.status {
+            Status::Renamed { from } => Some(from.as_str()),
+            _ => None,
+        };
+        if ignored(&f.path) && old_path.is_none_or(ignored) {
+            continue;
+        }
+        if !ignored(&f.path) {
+            set.merge(path_rules(&f.path, repo, false));
+        }
+        if let Some(path) = old_path {
+            set.merge(path_rules(path, repo, false));
+        }
+        // Renaming code into the run-data folder must still count as a removal.
+        let mut candidate = f.clone();
+        if ignored(&f.path) {
+            candidate.path = old_path.unwrap().into();
+        }
+        match behavior(&candidate) {
+            Behavior::None => {}
+            Behavior::Add => {
+                set.merge([signal(
+                    SignalId::BehaviorChange,
+                    Source::Diff,
+                    format!("{} changes code or executable data", candidate.path),
+                )]);
+            }
+            Behavior::Judge => pending.push(f.path.clone()),
+        }
+    }
+    let undecided = if !set.contains(SignalId::BehaviorChange) && !pending.is_empty() {
+        vec![Undecided {
+            id: SignalId::BehaviorChange,
+            question: "Do these changes alter behavior rather than only copy or formatting?",
+            files: pending,
+        }]
+    } else {
+        vec![]
+    };
+    RuleOutcome {
+        raised: set.iter().cloned().collect(),
+        undecided,
+    }
+}

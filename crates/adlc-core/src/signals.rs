@@ -1,0 +1,343 @@
+//! Persistence and model wiring for the signal engine. Detection lives in adlc-signals.
+use crate::{
+    git::Repo,
+    refusal::Refusal,
+    state::{self, Question, RunState, WaitingFor},
+    steps::{CheckCtx, Outcome, Step, StepTable},
+};
+use adlc_models::{GatewayProvider, ModelsConfig, Role};
+use adlc_signals::{
+    Diff, RepoRules, RuleOutcome, Signal, SignalId, SignalSet, Source, steps::RunSteps,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{io, path::Path, process::Command};
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSignals {
+    pub base: Option<String>,
+    pub signals: SignalSet,
+    #[serde(flatten)]
+    pub derived: RunSteps,
+}
+fn failure(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(
+        "signals-state",
+        format!("Cannot update the run's signals: {error}."),
+        "Restore signals.json or make the run folder writable, then retry.",
+    )
+}
+pub fn load(dir: &Path) -> Result<Option<RunSignals>, Refusal> {
+    match std::fs::read(dir.join("signals.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(failure),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(failure(e)),
+    }
+}
+fn save(dir: &Path, run: &RunSignals) -> Result<(), Refusal> {
+    let temp = dir.join("signals.json.tmp");
+    std::fs::write(&temp, serde_json::to_vec_pretty(run).map_err(failure)?).map_err(failure)?;
+    std::fs::rename(temp, dir.join("signals.json")).map_err(failure)
+}
+pub fn ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal> {
+    let ids: Vec<String> = load(dir)?.map_or_else(
+        || table.ids().iter().map(|id| (*id).into()).collect(),
+        |s| s.derived.steps,
+    );
+    if ids.is_empty()
+        || ids
+            .iter()
+            .enumerate()
+            .any(|(i, id)| table.index_of(id).is_none() || ids[..i].contains(id))
+    {
+        return Err(failure("missing, repeated or unavailable step ids"));
+    }
+    Ok(ids)
+}
+pub fn step_at<'a>(dir: &Path, table: &'a StepTable, index: usize) -> Option<&'a Step> {
+    let ids = ids(dir, table).ok()?;
+    table
+        .index_of(ids.get(index)?)
+        .and_then(|i| table.steps().get(i))
+}
+fn config(top: &Path) -> Result<Option<String>, io::Error> {
+    match std::fs::read_to_string(top.join(".adlc/config.json")) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+fn config_error(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(
+        "config-invalid",
+        error.to_string(),
+        "Fix .adlc/config.json and make it readable, then call start again.",
+    )
+}
+fn head(top: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(top)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().into())
+}
+fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
+    let Some(base) = base else {
+        return Ok(RepoRules::default());
+    };
+    let out = Command::new("git")
+        .args(["show", &format!("{base}:.adlc/config.json")])
+        .current_dir(top)
+        .output()
+        .map_err(config_error)?;
+    // A missing base file is normal; a present malformed file is not.
+    if !out.status.success() {
+        return Ok(RepoRules::default());
+    }
+    RepoRules::from_config_json(Some(&String::from_utf8_lossy(&out.stdout))).map_err(config_error)
+}
+fn judge(
+    dir: &Path,
+    text: Option<&str>,
+    request: &str,
+    diff: &Diff,
+    outcome: RuleOutcome,
+    from: Source,
+) -> Vec<Signal> {
+    let mut signals = outcome.raised;
+    let result = ModelsConfig::from_config_json(text)
+        .ok()
+        .zip(GatewayProvider::from_env().ok());
+    let judged = match result {
+        Some((config, provider)) => adlc_signals::judge::ask(
+            &provider,
+            &adlc_models::resolve(&config, &Role::Judge),
+            Some(&dir.join("spend.jsonl")),
+            &outcome.undecided,
+            from,
+            request,
+            diff,
+        ),
+        None => adlc_signals::judge::decide(
+            &outcome.undecided,
+            from,
+            Err(adlc_models::ProviderError::NoKey),
+        ),
+    };
+    signals.extend(judged);
+    signals
+}
+pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Refusal> {
+    // Custom and stub tables remain fixed lifecycle fixtures.
+    if !table.signal_driven() {
+        return Ok(());
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let text = config(&repo.top).map_err(config_error)?;
+    let base = head(&repo.top);
+    let rules = base_rules(&repo.top, base.as_deref())?
+        .union(RepoRules::from_config_json(text.as_deref()).map_err(config_error)?);
+    ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
+    let mut signals = SignalSet::default();
+    signals.merge(judge(
+        &dir,
+        text.as_deref(),
+        &st.request,
+        &Diff::default(),
+        adlc_signals::request_rules(&st.request, &rules),
+        Source::Request,
+    ));
+    let derived = adlc_signals::steps::derive(&signals, &table.ids());
+    let run = RunSignals {
+        base,
+        signals,
+        derived,
+    };
+    save(&dir, &run)?;
+    missing(repo, st, &run)?;
+    Ok(())
+}
+fn missing(repo: &Repo, st: &mut RunState, run: &RunSignals) -> Result<(), Refusal> {
+    for not_run in &run.derived.not_run {
+        adlc_evidence::not_run(&adlc_evidence::NotRun {
+            repo: &repo.top,
+            ticket: &st.run,
+            step: &not_run.step,
+            reason: &not_run.reason,
+            signals: &run.signals.ids(),
+                signer: &crate::signing::load_for_approval(&repo.top)?.signer,
+        })
+        .map_err(failure)?;
+        let id = format!("not-run-{}", not_run.step);
+        if !st.answers.iter().any(|a| a.question == id) && !st.questions.iter().any(|q| q.id == id)
+        {
+            st.questions.push(Question {
+                id,
+                text: format!("{}. Continue without it, or stop the run?", not_run.reason),
+                options: vec!["continue".into(), "stop".into()],
+            });
+        }
+    }
+    if !st.questions.is_empty() {
+        st.waiting_for = WaitingFor::Owner;
+    }
+    Ok(())
+}
+pub fn after(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    step: &str,
+    last: bool,
+) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let Some(mut run) = load(&dir)? else {
+        return Ok(());
+    };
+    let mut added = vec![];
+    if ["plan", "questions"].contains(&step) {
+        let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
+        let questions: Value = std::fs::read(changes.join("questions.json"))
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or(json!([]));
+        let question_ids: Vec<String> = questions
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|q| q["id"].as_str().map(String::from))
+            .collect();
+        let ticket: Value = std::fs::read(changes.join("ticket.json"))
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or(Value::Null);
+        let planner: Vec<Signal> = ticket["signals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| serde_json::from_value(s.clone()).ok())
+            .collect();
+        added.extend(adlc_signals::plan_rules(&question_ids, &planner));
+    }
+    if ["build", "minimal"].contains(&step) || last {
+        let text = config(&repo.top);
+        let current = text
+            .as_ref()
+            .ok()
+            .and_then(|t| RepoRules::from_config_json(t.as_deref()).ok());
+        let rules =
+            base_rules(&repo.top, run.base.as_deref())?.union(current.clone().unwrap_or_default());
+        if current.is_none() {
+            added.push(adlc_signals::config_unavailable());
+        }
+        let diff = adlc_signals::read_diff(&repo.top, run.base.as_deref()).map_err(failure)?;
+        let mut outcome = adlc_signals::diff_rules(&diff, &rules);
+        outcome.undecided.retain(|u| !run.signals.contains(u.id));
+        added.extend(judge(
+            &dir,
+            text.as_ref().ok().and_then(|t| t.as_deref()),
+            &st.request,
+            &diff,
+            outcome,
+            Source::Diff,
+        ));
+    }
+    run.signals.merge(added);
+    let derived = adlc_signals::steps::derive(&run.signals, &table.ids());
+    // Keep completed and open steps stable; insert newly required steps just after the open step.
+    let mut insertion = st.open + 1;
+    for id in &derived.steps {
+        if !run.derived.steps.contains(id) {
+            run.derived.steps.insert(insertion, id.clone());
+            insertion += 1;
+        }
+    }
+    run.derived.not_run = derived.not_run;
+    run.derived.reviewers = derived.reviewers;
+    run.derived.size = derived.size;
+    save(&dir, &run)?;
+    adlc_ticket::set_run_fields(
+        &repo
+            .top
+            .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+        &json!(run.signals),
+        &run.derived.steps,
+        &run.derived.size,
+        run.signals.contains(SignalId::BehaviorChange),
+    )
+    .map_err(failure)?;
+    missing(repo, st, &run)
+}
+pub fn signal_ids(dir: &Path) -> Result<Vec<String>, Refusal> {
+    Ok(load(dir)?.map_or_else(Vec::new, |r| r.signals.ids()))
+}
+pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Refusal> {
+    let Some(signal) = SignalId::parse(id) else {
+        return Ok(None);
+    };
+    let run = load(dir)?;
+    let present = run
+        .as_ref()
+        .and_then(|r| r.signals.iter().find(|s| s.id == signal));
+    let mut set = SignalSet::default();
+    set.merge([Signal {
+        id: signal,
+        from: Source::Request,
+        reason: String::new(),
+    }]);
+    let derived = adlc_signals::steps::derive(&set, &table.ids());
+    let mut steps: Vec<Value> = derived
+        .steps
+        .iter()
+        .map(|step| json!({"step":step,"state":"in-run"}))
+        .collect();
+    steps.extend(
+        derived
+            .not_run
+            .iter()
+            .map(|n| json!({"step":n.step,"state":"not-run","reason":n.reason})),
+    );
+    Ok(Some(
+        json!({"ok":true,"signal":id,"present":present.is_some(),"from":present.map(|s|s.from),"reason":present.map(|s|s.reason.as_str()),"steps":steps}),
+    ))
+}
+pub fn step_signals(dir: &Path, id: &str) -> Result<Vec<String>, Refusal> {
+    Ok(load(dir)?.map_or_else(Vec::new, |r| {
+        r.signals
+            .iter()
+            .filter(|s| {
+                ["plan", "build", "static-checks"].contains(&id)
+                    || adlc_signals::steps::added_by(s.id).contains(&id)
+            })
+            .map(|s| s.id.as_str().into())
+            .collect()
+    }))
+}
+pub fn minimal(ctx: &CheckCtx) -> Outcome {
+    let result = load(ctx.state_dir).and_then(|r| {
+        adlc_signals::read_diff(ctx.top, r.as_ref().and_then(|r| r.base.as_deref()))
+            .map_err(failure)
+    });
+    match result {
+        Ok(diff)
+            if diff
+                .files
+                .iter()
+                .any(|f| !f.path.starts_with(".adlc/changes/")) =>
+        {
+            Outcome::Pass
+        }
+        Ok(_) => Outcome::NotReady {
+            message: "The diff is empty.".into(),
+            next: "Make the requested change, then call done.".into(),
+        },
+        Err(e) => Outcome::NotReady {
+            message: e.message,
+            next: e.next,
+        },
+    }
+}

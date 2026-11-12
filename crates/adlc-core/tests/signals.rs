@@ -4,41 +4,104 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::Command;
 
-struct Run { repo: PathBuf, stub: Stub, key: String }
+struct Run {
+    repo: PathBuf,
+    stub: Stub,
+    key: String,
+}
 impl Run {
     fn new(label: &str) -> Self {
         let answer = json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"docs"},{"signal":"unclear-request","verdict":"none","reason":"clear"}]});
-        let stub = Stub::start(vec![Response::json(200, json!({"model":"synthetic/judge","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}))]);
-        let repo=support::scratch_repo(label);
-        let status=Command::new("git").args(["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","--allow-empty","-m","Initial fixture"]).current_dir(&repo).output().unwrap();
+        let stub = Stub::start(vec![Response::json(
+            200,
+            json!({"model":"synthetic/judge","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        )]);
+        let repo = support::scratch_repo(label);
+        let status = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Initial fixture",
+            ])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
         assert!(status.status.success());
-        Self {repo, stub, key: ["test", "key"].join("-")}
+        Self {
+            repo,
+            stub,
+            key: ["test", "key"].join("-"),
+        }
     }
     fn call(&self, args: &[&str]) -> Value {
-        let out = Command::new(support::BIN).args(args).current_dir(&self.repo).env("ADLC_NEXT_SESSION","signals-test").env("ADLC_NEXT_STEP_TABLE","builtin").env("ADLC_AI_GATEWAY_URL",self.stub.url()).env("AI_GATEWAY_API_KEY", &self.key).output().unwrap();
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}",String::from_utf8_lossy(&out.stderr)))
+        let out = Command::new(support::BIN)
+            .args(args)
+            .current_dir(&self.repo)
+            .env("ADLC_NEXT_SESSION", "signals-test")
+            .env("ADLC_NEXT_STEP_TABLE", "builtin")
+            .env("ADLC_AI_GATEWAY_URL", self.stub.url())
+            .env("AI_GATEWAY_API_KEY", &self.key)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
     }
     fn saved(&self, id: &str) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(self.repo.join(format!(".git/adlc-next/runs/{id}/signals.json"))).expect("start must persist signals")).unwrap()
+        serde_json::from_str(
+            &std::fs::read_to_string(
+                self.repo
+                    .join(format!(".git/adlc-next/runs/{id}/signals.json")),
+            )
+            .expect("start must persist signals"),
+        )
+        .unwrap()
     }
     fn chain(&self, id: &str) -> Vec<Value> {
-        adlc_evidence::read_chain(&self.repo,id).unwrap().iter().map(|(_,b)|serde_json::from_slice(b).unwrap()).collect()
+        adlc_evidence::read_chain(&self.repo, id)
+            .unwrap()
+            .iter()
+            .map(|(_, b)| serde_json::from_slice(b).unwrap())
+            .collect()
     }
     fn finish(&self, mut packet: Value) {
-        let id=packet["run"].as_str().unwrap().to_owned();
-        let dir=self.repo.join(format!(".adlc/changes/{id}"));
+        let id = packet["run"].as_str().unwrap().to_owned();
+        let dir = self.repo.join(format!(".adlc/changes/{id}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut ticket: Value=serde_json::from_str(include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json")).unwrap();
-        ticket["id"]=json!(id); ticket["decisions"]=json!([]); ticket["signals"]=json!([]);
-        std::fs::write(dir.join("ticket.json"),ticket.to_string()).unwrap();
-        std::fs::write(dir.join("spec.md"),include_str!("../../adlc-ticket/tests/fixtures/specs/good.md")).unwrap();
+        let mut ticket: Value = serde_json::from_str(include_str!(
+            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(id);
+        ticket["decisions"] = json!([]);
+        ticket["signals"] = json!([]);
+        std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(
+            dir.join("spec.md"),
+            include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        )
+        .unwrap();
         for _ in 0..30 {
-            if packet["step"].is_null() { return; }
-            if let Some(q)=packet["questions"].as_array().and_then(|q|q.first()) {
-                let choice=if q["id"].as_str().unwrap().starts_with("not-run-") {"continue"} else {"approve"};
-                packet=self.call(&["answer",q["id"].as_str().unwrap(),choice]);
-            } else { packet=self.call(&["done"]); }
-            assert_eq!(packet["ok"],true,"{packet}");
+            if packet["step"].is_null() {
+                return;
+            }
+            if let Some(q) = packet["questions"].as_array().and_then(|q| q.first()) {
+                let choice = if q["id"].as_str().unwrap().starts_with("not-run-") {
+                    "continue"
+                } else {
+                    "approve"
+                };
+                packet = self.call(&["answer", q["id"].as_str().unwrap(), choice]);
+            } else {
+                packet = self.call(&["done"]);
+            }
+            assert_eq!(packet["ok"], true, "{packet}");
         }
         panic!("run did not finish: {packet}");
     }
@@ -46,40 +109,204 @@ impl Run {
 
 #[test]
 fn docs_only_diff_is_minimal() {
-    let r=Run::new("signals-docs"); let p=r.call(&["start","Edit README.md"]); let id=p["run"].as_str().unwrap();
-    assert_eq!(r.saved(id)["steps"],json!(["minimal"]));
-    std::fs::write(r.repo.join("README.md"),"New docs\n").unwrap();
-    let done=r.call(&["done"]); assert!(done["step"].is_null(),"{done}");
-    assert_eq!(r.stub.requests().len(),1);
-    let c=r.chain(id); assert_eq!(c.len(),1); assert_eq!(c[0]["predicate"]["step"],"minimal"); assert_eq!(c[0]["predicate"]["signals"],json!([]));
+    let r = Run::new("signals-docs");
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    assert_eq!(r.saved(id)["steps"], json!(["minimal"]));
+    std::fs::write(r.repo.join("README.md"), "New docs\n").unwrap();
+    let done = r.call(&["done"]);
+    assert!(done["step"].is_null(), "{done}");
+    assert_eq!(r.stub.requests().len(), 1);
+    let c = r.chain(id);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0]["predicate"]["step"], "minimal");
+    assert_eq!(c[0]["predicate"]["signals"], json!([]));
 }
 #[test]
 fn why_trust_root_change_names_reason_and_steps() {
-    let r=Run::new("signals-why"); r.call(&["start","Edit .github/workflows/ci.yml"]);
-    let p=r.call(&["why","trust-root-change"]); assert_eq!(p["ok"],true,"{p}");
-    assert!(p["reason"].as_str().unwrap().contains(".github/workflows/ci.yml"));
-    for step in ["plan-approval","second-opinion"] { assert!(p["steps"].as_array().unwrap().iter().any(|s|s["step"]==step)); }
+    let r = Run::new("signals-why");
+    r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let p = r.call(&["why", "trust-root-change"]);
+    assert_eq!(p["ok"], true, "{p}");
+    assert!(
+        p["reason"]
+            .as_str()
+            .unwrap()
+            .contains(".github/workflows/ci.yml")
+    );
+    for step in ["plan-approval", "second-opinion"] {
+        assert!(
+            p["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["step"] == step)
+        );
+    }
 }
 #[test]
 fn request_signal_survives_quiet_diff() {
-    let r=Run::new("signals-kept"); let p=r.call(&["start","Edit .github/workflows/ci.yml"]); let id=p["run"].as_str().unwrap().to_owned();
-    std::fs::write(r.repo.join("README.md"),"Docs\n").unwrap(); r.finish(p);
-    assert!(r.saved(&id)["signals"].as_array().unwrap().iter().any(|s|s["id"]=="trust-root-change" && s["from"]=="request"));
-    let c=r.chain(&id); let last=&c.last().unwrap()["predicate"]; assert_eq!(last["step"],"certificate"); assert!(last["signals"].as_array().unwrap().contains(&json!("trust-root-change")));
-    assert!(c[..c.len()-1].iter().any(|s|s["predicate"]["step"]=="second-opinion" && s["predicate"]["result"]=="not-run"));
+    let r = Run::new("signals-kept");
+    let p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let id = p["run"].as_str().unwrap().to_owned();
+    std::fs::write(r.repo.join("README.md"), "Docs\n").unwrap();
+    r.finish(p);
+    assert!(
+        r.saved(&id)["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "trust-root-change" && s["from"] == "request")
+    );
+    let c = r.chain(&id);
+    let last = &c.last().unwrap()["predicate"];
+    assert_eq!(last["step"], "certificate");
+    assert!(
+        last["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("trust-root-change"))
+    );
+    assert!(c[..c.len() - 1].iter().any(
+        |s| s["predicate"]["step"] == "second-opinion" && s["predicate"]["result"] == "not-run"
+    ));
 }
 #[test]
 fn premortem_not_run_asks_a_person() {
-    let r=Run::new("signals-premortem"); std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
-    std::fs::write(r.repo.join(".adlc/config.json"),r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}}}"#).unwrap();
-    let p=r.call(&["start","Edit auth/README.md"]); let id=p["run"].as_str().unwrap();
-    assert_eq!(p["waitingFor"],"owner","{p}");
-    assert!(p["questions"].as_array().unwrap().iter().any(|q|q["id"]=="not-run-premortem"));
-    assert!(r.chain(id).iter().any(|s|s["predicate"]["step"]=="premortem" && s["predicate"]["result"]=="not-run" && s["predicate"]["reason"].as_str().unwrap().contains("not built")));
+    let r = Run::new("signals-premortem");
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}}}"#,
+    )
+    .unwrap();
+    let p = r.call(&["start", "Edit auth/README.md"]);
+    let id = p["run"].as_str().unwrap();
+    assert_eq!(p["waitingFor"], "owner", "{p}");
+    assert!(
+        p["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["id"] == "not-run-premortem")
+    );
+    assert!(r.chain(id).iter().any(|s| {
+        s["predicate"]["step"] == "premortem"
+            && s["predicate"]["result"] == "not-run"
+            && s["predicate"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("not built")
+    }));
 }
 #[test]
 fn judge_unavailable_adds_signals() {
-    let mut r=Run::new("signals-no-key"); r.key.clear(); let p=r.call(&["start","Improve it"]); let s=r.saved(p["run"].as_str().unwrap());
-    for id in ["behavior-change","unclear-request"] { let signal=s["signals"].as_array().unwrap().iter().find(|s|s["id"]==id).unwrap(); assert!(signal["reason"].as_str().unwrap().contains("unavailable")); }
+    let mut r = Run::new("signals-no-key");
+    r.key.clear();
+    let p = r.call(&["start", "Improve it"]);
+    let s = r.saved(p["run"].as_str().unwrap());
+    for id in ["behavior-change", "unclear-request"] {
+        let signal = s["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap();
+        assert!(signal["reason"].as_str().unwrap().contains("unavailable"));
+    }
     assert!(r.stub.requests().is_empty());
+}
+
+#[test]
+fn diff_uses_removed_base_patterns_and_adds_steps() {
+    let r = Run::new("signals-base-config");
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::create_dir_all(r.repo.join("auth")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(r.repo.join("auth/README.md"), "Old docs\n").unwrap();
+    for args in [
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Base settings",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&r.repo)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    assert_eq!(p["step"], "minimal");
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"signals":{"sensitive-code":{"paths":[]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(r.repo.join("auth/README.md"), "New docs\n").unwrap();
+    let p = r.call(&["done"]);
+    assert_eq!(p["step"], "plan", "{p}");
+    assert_eq!(p["waitingFor"], "owner");
+    let s = r.saved(id);
+    assert!(
+        s["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "sensitive-code" && s["from"] == "repo-config")
+    );
+    assert!(
+        s["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("plan-approval"))
+    );
+    assert!(
+        r.chain(id)
+            .iter()
+            .all(|s| s["predicate"]["result"] == "not-run")
+    );
+}
+
+#[test]
+fn minimal_refuses_empty_diff() {
+    let r = Run::new("signals-empty");
+    r.call(&["start", "Edit README.md"]);
+    let p = r.call(&["done"]);
+    assert_eq!(p["refusal"]["code"], "not-ready");
+    assert!(p["refusal"]["next"].as_str().unwrap().contains("Make"));
+}
+
+#[test]
+fn not_run_stop_does_not_close_the_run() {
+    let r = Run::new("signals-stop");
+    let p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let id = p["run"].as_str().unwrap();
+    let q = p["questions"][0]["id"].as_str().unwrap();
+    assert!(q.starts_with("not-run-"));
+    let p = r.call(&["answer", q, "stop"]);
+    assert!(p["step"].is_null());
+    assert_eq!(r.call(&["status"])["status"], "stopped");
+    assert!(
+        r.chain(id)
+            .iter()
+            .all(|s| s["predicate"]["result"] == "not-run")
+    );
 }

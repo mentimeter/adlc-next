@@ -43,7 +43,7 @@ Tests never install tools: missing Node or fixture dependencies print a named sk
 
 **Proposed.** The contract does not define these yet. The first core pull request settles them, with the contract.
 
-- `adlc-next conformance <area>`, for `glob`, `tool-before`, `signing`, `substitute`, `run-tests` and `mutate`. JSON Lines on
+- `adlc-next conformance <area>`, for `glob`, `tool-before`, `signing`, `signals`, `substitute`, `run-tests` and `mutate`. JSON Lines on
   stdin; one reply line per input line, in order, each with the input's `id`. An input is the vector without `section`,
   `issue`, `note` and its expected answer. For `run-tests` and `mutate`, `repo` is an absolute path to a fresh copy of
   the test repository, and `mutate` also gets `"pack": "rust"`.

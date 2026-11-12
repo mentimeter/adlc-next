@@ -123,22 +123,25 @@ Rules (**decided**):
 - A signal engine is rules first (paths, file types, the diff), then one typed judgment for what rules cannot decide.
   Without a provider for typed judgments, the configured cheap model answers.
 
-## 6. Steps
-
 **Proposed (#5).** The exact rules for the four initial signals are the vectors in
 `conformance/vectors/signals/`. All rules ignore `.adlc/changes/**`. Built-in trust roots are
 `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`, `.buildkite/**`,
 `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
 `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/install*.sh` and `**/install*.ps1`.
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason,
-and the run asks a person. No signal gives the `minimal` step: make the change, then check the diff's
-signals; new signals add steps.
+and the run asks a person.
+
+## 6. Steps
+
+**Proposed (#5).** No signal gives the `minimal` step. A step that a signal switches on but this
+version lacks gets a `not-run` statement with its reason, and the run asks a person.
 
 Every step has the same shape: an instruction of at most 300 words, what the agent may write during it, and a check that
 **the core runs itself** before it moves on (**decided**, spike 6: an agent once reported done without running the tests).
 
 | Step | The agent does | The core checks | When |
 |---|---|---|---|
+| `minimal` (**Proposed #5**) | Makes the change | The signals of the diff; new ones add steps | No signal |
 | `plan` | Writes the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run | Any signal |
 | `questions` | Relays the core's questions; submits the answers | Every answer is linked to a spec change or marked no change | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request | A `plan-approval` statement from `adlc-next approve` whose digest matches the covered text | Approval signals; technical ones go to an engineer when the owner is not one |
