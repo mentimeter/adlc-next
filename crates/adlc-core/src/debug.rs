@@ -30,8 +30,14 @@ pub fn provider(args: &[String], run_id: Option<&str>) -> Result<i32, String> {
         };
         let dir = run.map(|run| state::run_dir(&repo.common_dir, &run.run));
         let spend = dir.as_ref().map(|dir| dir.join("spend.jsonl"));
-        let (reply, event) = call.invoke(&config, &provider, spend.as_deref());
+        let (reply, mut event) = call.invoke(&config, &provider, spend.as_deref());
         if let Some(dir) = dir {
+            // Match the engine's epoch-millisecond timestamps; its helper is private.
+            event["ts"] = json!(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64)
+            );
             state::append_log(&dir, &event).map_err(|_| "Cannot append log.jsonl. Make the run folder writable before retrying; the provider call may already have completed.".to_string())?;
         }
         Ok(reply)

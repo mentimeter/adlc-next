@@ -63,6 +63,50 @@ fn debug_provider_answers_from_stub() {
 }
 
 #[test]
+fn provider_call_log_matches_engine_shape() {
+    let repo = scratch_repo("provider-log-shape");
+    let started = run(&repo, &["start", "Synthetic change"], None, None);
+    assert!(started.status.success());
+    let start: Value = serde_json::from_slice(&started.stdout).unwrap();
+    let stub = Stub::start(vec![Response::json(
+        200,
+        completion(json!({"answer":"pong"})),
+    )]);
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let out = run(
+        &repo,
+        &["debug", "provider", "--role", "judge", "ping"],
+        Some(&secret()),
+        Some(&stub.url()),
+    );
+    assert!(out.status.success());
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let path = repo
+        .join(".git/adlc-next/runs")
+        .join(start["run"].as_str().unwrap())
+        .join("log.jsonl");
+    let log = std::fs::read_to_string(path).unwrap();
+    let entry: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(entry["event"], "provider-call");
+    let ts = entry["ts"]
+        .as_u64()
+        .expect("epoch milliseconds like engine log entries");
+    assert!((before..=after).contains(&ts));
+    assert_eq!(entry["request"]["packet"], "ping");
+    assert_eq!(
+        entry["reply"],
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    );
+    assert!(entry.get("kind").is_none());
+}
+
+#[test]
 fn debug_provider_without_key_names_the_fix() {
     let repo = scratch_repo("provider-no-key");
     let stub = Stub::start(vec![]);
@@ -130,12 +174,12 @@ fn key_never_appears_in_run_log() {
     let events: Vec<Value> = log
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|v: &Value| v["kind"] == "provider-call")
+        .filter(|v: &Value| v["event"] == "provider-call")
         .collect();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["request"]["packet"], "ping");
-    assert!(events[0]["answer"].is_object());
-    assert!(events[1]["error"].is_string());
+    assert!(events[0]["reply"]["answer"].is_object());
+    assert!(events[1]["reply"]["refusal"]["message"].is_string());
     assert_eq!(
         std::fs::read_to_string(dir.join("spend.jsonl"))
             .unwrap()

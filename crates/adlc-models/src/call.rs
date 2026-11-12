@@ -60,20 +60,16 @@ impl DebugCall {
                 })
             }
         });
-        let mut event = serde_json::json!({"kind":"provider-call","role":self.role.as_str(),"request":{"model":request.model.as_str(),"effort":request.effort,"system":request.system,"packet":request.packet,"schema":request.schema}});
         let output = match result {
             Ok(reply) => {
-                event["answer"] = reply.answer.clone();
-                event["usage"] = serde_json::json!({"tokens_in":reply.usage.tokens_in,"tokens_out":reply.usage.tokens_out,"cost_usd":reply.usage.cost_usd});
-                event["model"] = serde_json::json!(reply.model);
-                event["id"] = serde_json::json!(reply.id);
-                serde_json::json!({"ok":true,"answer":reply.answer,"usage":event["usage"],"model":reply.model,"id":reply.id})
+                let usage = serde_json::json!({"tokens_in":reply.usage.tokens_in,"tokens_out":reply.usage.tokens_out,"cost_usd":reply.usage.cost_usd});
+                serde_json::json!({"ok":true,"answer":reply.answer,"usage":usage,"model":reply.model,"id":reply.id})
             }
             Err(error) => {
-                event["error"] = serde_json::json!(error.to_string());
                 serde_json::json!({"ok":false,"refusal":{"code":"provider","message":error.to_string(),"next":error.next_action()}})
             }
         };
+        let event = serde_json::json!({"event":"provider-call","request":{"role":self.role.as_str(),"model":request.model.as_str(),"effort":request.effort,"system":request.system,"packet":request.packet,"schema":request.schema},"reply":output});
         (provider.scrub_value(&output), provider.scrub_value(&event))
     }
 }
