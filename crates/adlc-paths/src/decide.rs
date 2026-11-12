@@ -605,8 +605,11 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
     check_target_kind(ctx, target, false)
 }
 
-fn frozen_spellings(ctx: &StepContext) -> Vec<String> {
+fn frozen_spellings(ctx: &StepContext, include_git: bool) -> Vec<String> {
     let mut patterns = ctx.frozen.clone();
+    if include_git {
+        patterns.extend([".git".into(), ".git/**".into()]);
+    }
     for pattern in &ctx.frozen {
         if let Ok(Some(folded)) = fold_windows_names(pattern) {
             patterns.push(folded);
@@ -620,9 +623,9 @@ fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Opt
         Ok(paths) => paths,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
-    let frozen = frozen_spellings(ctx);
+    let frozen = frozen_spellings(ctx, true);
     for path in paths.text.iter().chain(&paths.written) {
-        if !glob::any_match(&frozen, path) {
+        if !glob::any_match(&frozen, path) && !crate::broad::is_git_dir(path) {
             continue;
         }
         let allowed = if ctx.may_write.is_empty() {
@@ -673,6 +676,13 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
         ResolveError::Path(error @ PathError::DotsOnly { .. }) => deny(
             format!("{error}."),
             "Name the path without a part made only of dots and spaces.".into(),
+        ),
+        ResolveError::Path(error @ PathError::DriveRelative { .. }) => deny(
+            format!("{error}."),
+            format!(
+                "Use an absolute path inside {}, or a path without a drive prefix.",
+                ctx.root
+            ),
         ),
         #[cfg(unix)]
         ResolveError::Disk(reason) | ResolveError::NotDirectory(reason) => deny(
@@ -740,7 +750,9 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
         Err(ResolveError::NotDirectory(_)) => return None,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
-    let frozen = frozen_spellings(ctx);
+    // Restores ignore metadata. Keep their declared-frozen ancestor rules too:
+    // implicit metadata must not make a caller's frozen root redundant.
+    let frozen = frozen_spellings(ctx, !matches!(action, SubtreeAction::Restore { .. }));
     for path in paths.text.iter().chain(&paths.written) {
         if let Some(pattern) = frozen.iter().find(|pattern| {
             subtree_frozen_pattern(pattern, &frozen, action) && glob::may_match_below(pattern, path)

@@ -3571,6 +3571,23 @@ fn is_runner(program: &str) -> bool {
     matches!(program, "cargo" | "npm" | "pnpm" | "yarn" | "go" | "pytest")
 }
 
+/// Cargo's global options precede its subcommand, and some consume a value.
+fn cargo_subcommand(args: &[Word]) -> Option<&str> {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if text == "--" {
+            return words.next().map(|word| word.text.as_str());
+        }
+        if matches!(text, "-C" | "-Z" | "--config" | "--color") {
+            words.next();
+        } else if !text.starts_with(['+', '-']) {
+            return Some(text);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod runner_tests {
     use super::read_checked;
@@ -3716,14 +3733,12 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
                 Ok(Vec::new())
             }
         }
-        "cargo" => {
-            let subcommand = args.iter().find(|a| !a.text.starts_with('+'));
-            if subcommand.is_some_and(|a| a.text == "install") {
-                Err("cargo install".into())
-            } else {
-                Ok(Vec::new())
-            }
-        }
+        "cargo" => match cargo_subcommand(args) {
+            Some(
+                sub @ ("install" | "uninstall" | "login" | "logout" | "publish" | "owner" | "yank"),
+            ) => Err(format!("cargo {sub}")),
+            _ => Ok(Vec::new()),
+        },
         "npm" | "pnpm" | "yarn" => match args.first() {
             Some(a) if a.text == "test" || a.text == "run" => Ok(Vec::new()),
             _ => Err(format!("{program} with a command that is not test or run")),

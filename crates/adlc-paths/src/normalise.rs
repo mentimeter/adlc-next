@@ -15,6 +15,8 @@ pub enum PathError {
     Home { raw: String },
     /// A part consists only of dots and spaces, but is not `.` or `..`.
     DotsOnly { raw: String },
+    /// A Windows drive's current folder is not known.
+    DriveRelative { raw: String },
 }
 
 impl fmt::Display for PathError {
@@ -28,6 +30,12 @@ impl fmt::Display for PathError {
             }
             PathError::DotsOnly { raw } => {
                 write!(f, "`{raw}` has a part made only of dots and spaces")
+            }
+            PathError::DriveRelative { raw } => {
+                write!(
+                    f,
+                    "`{raw}` is drive-relative, and the drive's current folder is not known"
+                )
             }
         }
     }
@@ -73,6 +81,13 @@ pub fn normalise(root: &str, cwd: Option<&str>, raw: &str) -> Result<String, Pat
         }
     };
 
+    if windows {
+        for path in std::iter::once(raw).chain(cwd) {
+            if has_drive(path) && !matches!(path.as_bytes().get(2), Some(b'/' | b'\\')) {
+                return Err(PathError::DriveRelative { raw: path.into() });
+            }
+        }
+    }
     let own = unify(raw);
     let joined = match cwd.filter(|c| !c.is_empty()) {
         Some(cwd) if !is_absolute(&own) && !own.starts_with('~') => {

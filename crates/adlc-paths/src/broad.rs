@@ -115,6 +115,9 @@ pub(crate) fn runner_risk_with_budget(
         if at == program_word {
             continue;
         }
+        if named_variable(word) {
+            return Some(format!("contains a named variable in `{word}`"));
+        }
         let config_value =
             at > program_word && cargo_options && (config_next || word.starts_with("--config="));
         if at > program_word && cargo_options {
@@ -155,7 +158,7 @@ pub(crate) fn runner_risk_with_budget(
                     }
                     scanned.push(path);
                     if let Some(risk) =
-                        path_risk(path, cwd, root, false, disk_work, program == "go")
+                        path_risk(path, cwd, root, false, disk_work, program == "go", true)
                     {
                         return Some(risk);
                     }
@@ -219,7 +222,9 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
         for (at, piece) in pieces.iter().enumerate() {
             let word = match piece {
                 Piece::Boundary => {
-                    unknown_directory |= directory_next;
+                    if directory_next {
+                        return Some("contains a directory change with no folder, which goes to the home folder".into());
+                    }
                     directory_next = false;
                     command_position = true;
                     previous = "";
@@ -239,7 +244,7 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
             let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
             let call = name.rsplit(['.', ':']).next().unwrap_or(name);
             if matches!(name, "ln" | "mklink")
-                || (name == "link" && command_position)
+                || (matches!(name, "link" | "ditto") && command_position)
                 || matches!(
                     call,
                     "symlink" | "symlinkat" | "symlinkSync" | "symlink_sync" | "symlink_to"
@@ -261,12 +266,18 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
                         unknown_directory,
                         &mut disk_work,
                         false,
+                        false,
                     ) {
                         return Some(risk);
                     }
                 }
             }
             if directory_next {
+                // Options do not supply the missing folder of a bare cd.
+                if word.starts_with('-') {
+                    previous = word;
+                    continue;
+                }
                 directory_next = false;
                 if word.contains(['$', '*', '?', '[', '{', '~']) || word.starts_with(['-', '+']) {
                     unknown_directory = true;
@@ -316,6 +327,11 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
             }
             previous = word;
         }
+        if directory_next {
+            return Some(
+                "contains a directory change with no folder, which goes to the home folder".into(),
+            );
+        }
     }
     None
 }
@@ -358,13 +374,22 @@ fn path_risk(
     unknown_directory: bool,
     disk_work: &mut usize,
     go_pattern: bool,
+    final_glob: bool,
 ) -> Option<String> {
     let paths = match brace_paths(word, disk_work) {
         Ok(paths) => paths,
         Err(why) => return Some(format!("contains a brace word `{word}` that {why}")),
     };
     paths.into_iter().find_map(|path| {
-        plain_path_risk(&path, cwd, root, unknown_directory, disk_work, go_pattern)
+        plain_path_risk(
+            &path,
+            cwd,
+            root,
+            unknown_directory,
+            disk_work,
+            go_pattern,
+            final_glob,
+        )
     })
 }
 
@@ -416,6 +441,7 @@ fn plain_path_risk(
     unknown_directory: bool,
     disk_work: &mut usize,
     go_pattern: bool,
+    final_glob: bool,
 ) -> Option<String> {
     if word.is_empty() || word.chars().all(|c| c == '/') || DISCARDS.contains(&word) {
         return None;
@@ -441,6 +467,9 @@ fn plain_path_risk(
         word.to_string()
     };
     let absolute = path.starts_with('/') || has_drive(&path);
+    if let Some(risk) = git_dir_risk(&path, cwd, root) {
+        return Some(risk);
+    }
     if absolute && normalise(root, None, &path).is_err() {
         return Some(format!(
             "contains an absolute path `{word}` outside the worktree"
@@ -457,7 +486,7 @@ fn plain_path_risk(
     } else {
         &path
     };
-    check_disk_path(root, cwd, path, disk_work, go_pattern)
+    check_disk_path(root, cwd, path, disk_work, go_pattern, final_glob)
         .err()
         .map(|why| format!("contains a path `{word}` that {why}"))
 }
@@ -468,6 +497,7 @@ fn check_disk_path(
     path: &str,
     work: &mut usize,
     go_pattern: bool,
+    final_glob: bool,
 ) -> Result<(), &'static str> {
     const UNRESOLVED: &str = "is not known to be inside the worktree";
     let prefix = path.split(['*', '?', '[']).next().unwrap_or("");
@@ -477,8 +507,8 @@ fn check_disk_path(
     }
     let parent = prefix.rsplit_once('/').map_or("", |(parent, _)| parent);
     resolve_path(root, cwd, parent, go_pattern).map_err(|_| UNRESOLVED)?;
-    // Code operators and final glob segments do not name a folder to walk.
-    if !path[prefix.len()..].contains('/') {
+    // Broad scans leave final globs alone: code operators can look like globs.
+    if !final_glob && !path[prefix.len()..].contains('/') {
         return Ok(());
     }
     let absolute = path.starts_with('/') || has_drive(path);
@@ -491,7 +521,7 @@ fn check_disk_path(
         vec![std::path::Path::new(root).join(if absolute { "" } else { cwd.unwrap_or("") })];
     let segments: Vec<_> = relative.split('/').filter(|s| !s.is_empty()).collect();
     for (at, segment) in segments.iter().enumerate() {
-        if at + 1 == segments.len() && segment.contains(['*', '?', '[']) {
+        if !final_glob && at + 1 == segments.len() && segment.contains(['*', '?', '[']) {
             break;
         }
         let mut next = Vec::new();
@@ -609,6 +639,35 @@ fn wide_segment(segment: &str) -> String {
         }
     }
     result
+}
+
+/// The root metadata entry is protected under case and Windows-name aliases too.
+pub(crate) fn is_git_dir(path: &str) -> bool {
+    path.split('/').next().is_some_and(|part| {
+        part.trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case(".git")
+    })
+}
+
+fn git_dir_risk(path: &str, cwd: Option<&str>, root: &str) -> Option<String> {
+    let text = normalise(root, cwd, path).ok();
+    let mut git_dir = text.as_deref().is_some_and(is_git_dir);
+    if !git_dir && let Ok(paths) = resolve(root, cwd, path) {
+        git_dir = paths
+            .text
+            .iter()
+            .chain(&paths.written)
+            .any(|path| is_git_dir(path));
+    }
+    git_dir.then(|| format!("names the frozen .git directory in `{path}`"))
+}
+
+fn named_variable(word: &str) -> bool {
+    word.match_indices('$').any(|(at, _)| {
+        word[at + 1..]
+            .trim_start_matches('{')
+            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+    })
 }
 
 fn variable_path(word: &str) -> bool {
