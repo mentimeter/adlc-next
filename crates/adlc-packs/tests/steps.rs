@@ -306,9 +306,12 @@ fn test_first_refuses_a_step_level_timeout() {
     let s = Scenario::new("step-timeout", true, "sleep 2");
     std::fs::write(s.top.join("tests/new.rs"), "synthetic changed test").unwrap();
     refusal(
-        steps::test_first(&s.budget(Duration::from_millis(100))),
+        // Leave room for Git/setup under parallel scenario load. The command
+        // must still start and time out, not be skipped for an expired budget.
+        steps::test_first(&s.budget(Duration::from_secs(1))),
         "TimedOut",
     );
+    assert!(s.state.join("output/test-first/test.log").exists());
 }
 
 #[test]
