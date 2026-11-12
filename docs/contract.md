@@ -374,8 +374,11 @@ processes from earlier steps. This change does not handle those tools or forms.
   counts from its folder before the first glob segment, including backslash escapes (`\`) as well as `*`, `?` and `[`;
   leading `:` pathspec magic counts as the whole worktree. `git checkout` with one operand and no `--`, or with no
   pathspec after removing the ref before `--`, counts as the whole worktree, even after `cd`. The `-b`, `-B`, `--orphan`
-  and `--detach` forms without a start point are exempt from the no-pathspec rule; a start point still counts as an
-  operand. A write, redirect, move or copy at or below such a place in another command of the same call is denied, in
+  and `--detach` forms without a start point are exempt from the no-pathspec rule unless forced by `-f` (including short
+  option clusters) or `--force` (including unique prefixes); `--no-force` clears force. A start point still counts as an
+  operand. `git restore -p`/`--patch` with no pathspec also counts as the whole worktree. Plain `git restore` and
+  `git restore --worktree` with no pathspec keep their existing checks; git rejects them without writing files.
+  A write, redirect, move or copy at or below such a place in another command of the same call is denied, in
   every command order. The restore's own path operands are exempt; its redirects
   are not. The next action is "Run the commands separately: restore or check out in one command, then write in the next,
   so the core can follow any link it brings back." Values of `-s`/`--source` and the checkout ref before `--` are not paths.

@@ -2862,6 +2862,8 @@ fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
     let mut options_end = false;
     let mut branch_without_start = false;
     let mut ref_before_end = false;
+    let mut forced = false;
+    let mut patch = false;
     while let Some(word) = args.next() {
         let text = word.literal()?;
         if !options_end && text == "--" {
@@ -2881,6 +2883,11 @@ fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
                 ));
             }
             branch_without_start |= checkout && !negated && matches!(name, "orphan" | "detach");
+            match name {
+                "force" => forced = !negated,
+                "patch" => patch = !negated,
+                _ => {}
+            }
             match kind {
                 GitRestoreOption::Value => git_restore_value(sub, name, attached, &mut args)?,
                 GitRestoreOption::Flag if attached.is_some() => {
@@ -2891,6 +2898,8 @@ fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
         } else if !options_end && text.starts_with('-') && text != "-" {
             for (at, flag) in text[1..].char_indices() {
                 branch_without_start |= checkout && matches!(flag, 'b' | 'B' | 'd');
+                forced |= checkout && flag == 'f';
+                patch |= flag == 'p';
                 if flag == 'U' || checkout && matches!(flag, 'b' | 'B') || !checkout && flag == 's'
                 {
                     let value = &text[1 + at + flag.len_utf8()..];
@@ -2907,9 +2916,12 @@ fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
             restore.targets.push(text.into());
         }
     }
-    restore.worktree = checkout
-        && ((!options_end && restore.targets.len() == 1)
-            || (restore.targets.is_empty() && (!branch_without_start || ref_before_end)));
+    restore.worktree = if checkout {
+        (!options_end && restore.targets.len() == 1)
+            || (restore.targets.is_empty() && (!branch_without_start || forced || ref_before_end))
+    } else {
+        patch && restore.targets.is_empty()
+    };
     for path in &restore.targets {
         if path.starts_with(':') {
             restore.worktree = true;
