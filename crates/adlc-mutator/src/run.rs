@@ -89,6 +89,7 @@ pub fn run(
 ) -> Result<(), MutatorError> {
     recover(top, state)?;
     fs::create_dir_all(state).map_err(error)?;
+    let mut made_progress = false;
     for index in 0..mutants.len() {
         if mutants[index].outcome != "pending" {
             continue;
@@ -128,9 +129,9 @@ pub fn run(
         let ran = runner.run(timeout.min(left));
         restore.restore()?;
         let ran = ran?;
-        // An interrupted run says nothing about this mutant's test outcome.
-        // Keep it pending so the caller can resume it with a fresh step budget.
-        if ran == RunResult::TimedOut && left < timeout {
+        // Defer a budget cut only after this call has made progress. Otherwise
+        // a long baseline and a hanging first mutant could repeat forever.
+        if ran == RunResult::TimedOut && left < timeout && made_progress {
             break;
         }
         mutant.outcome = match ran {
@@ -147,6 +148,7 @@ pub fn run(
         };
         result["mutants"] = serde_json::to_value(&mutants).map_err(error)?;
         save(state, &result)?;
+        made_progress = true;
     }
     Ok(())
 }

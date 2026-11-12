@@ -2,8 +2,8 @@
 use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step, StepTable};
 use adlc_packs::steps::{self, Ctx, Verdict};
 
-const TEST_BRIEF: &str = "Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Commit the change, then call done; the core runs the repository's test.command and requires a nonzero exit code. The core then freezes the changed test files and the test-command config. Do not change the implementation in this step.";
-const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the frozen tests and .adlc/config.json unchanged. Change the implementation so the test command and every Check N in the Appendix pass. Commit the change, then call done; the core runs every check itself.";
+const TEST_BRIEF: &str = "Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Commit the change, then call done; the core runs the repository's test.command and requires a nonzero exit code. At test-first, the core freezes the changed test files, .adlc/config.json and ticket.json. Do not change the implementation in this step.";
+const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. Change the implementation so the test command and every Check N in the Appendix pass. Commit the change, then call done; the core runs every check itself.";
 const MUTATION_BRIEF: &str = "Strengthen tests for run {run}. Keep implementation and frozen tests unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Commit the change, then call done to rerun mutation. Survivors or request:\n{request}";
 
 pub fn table() -> StepTable {

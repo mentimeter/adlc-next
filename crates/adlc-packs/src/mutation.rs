@@ -120,7 +120,10 @@ fn baseline(top: &Path, command: &str, deadline: Instant) -> Result<Duration, Pa
     let budget_cut = || {
         PackError::new(
             "The mutation step budget ran out before the baseline could finish.",
-            "Call done to continue the baseline and mutation checks.",
+            format!(
+                "The test command may hang. A fresh mutation step has a budget of {} seconds. Check the new test files for hangs; fix or remove those files. If it still hangs with no new tests, restore the implementation from build. Call done to continue once the command can finish within the budget.",
+                crate::steps::STEP_BUDGET.as_secs()
+            ),
         )
     };
     let left = deadline.saturating_duration_since(Instant::now());
@@ -285,7 +288,7 @@ fn explanations(ctx: &Ctx) -> Result<Vec<(String, String)>, PackError> {
     let text = match fs::read(notes_path(ctx)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(error(e.to_string())),
+        Err(e) => return Err(invalid(format!("Cannot read mutation.json: {e}."))),
     };
     let value: Value = serde_json::from_slice(&text)
         .map_err(|e| invalid(format!("Invalid mutation.json: {e}.")))?;
