@@ -406,6 +406,18 @@ fn a_shell_command_with_unknown_targets_is_allowed_in_a_wide_step_with_nothing_f
 }
 
 #[test]
+fn a_read_only_sed_is_allowed_in_a_narrow_step() {
+    assert_eq!(
+        decide(
+            &plan(),
+            "bash",
+            &json!({"command": "sed -n '1,5p' src/lib.rs"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
 fn shell_work_in_a_directory_is_checked_against_that_directory() {
     assert_eq!(
         decide(

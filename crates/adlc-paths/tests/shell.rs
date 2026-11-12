@@ -156,6 +156,43 @@ fn in_place_editors_name_their_files() {
 }
 
 #[test]
+fn sed_without_in_place_writes_to_stdout_and_names_no_target() {
+    for command in [
+        "sed -n '1,50p' tests/fee_test.rs",
+        "sed 's/the/x/' f",
+        "sed -e 's/a/b/' f",
+        "sed --expression='s/a/b/' f",
+        "sed '/e/d' f",
+        "sed -n -e '1,5p' f",
+        "sed 's/a/b/' x",
+        "cat f | sed 's/a/b/;s/c/d/'",
+        "sed -E 's/(a|b)+/x/g' f",
+    ] {
+        none(command);
+    }
+}
+
+#[test]
+fn sed_with_a_script_that_may_write_or_run_a_command_is_unknown() {
+    for command in [
+        "sed 's/a/b/w out.txt' f",
+        "sed 's/a/b/e' f",
+        "sed 'w out.txt' f",
+        "sed -n '1,3w out.txt' f",
+        "sed -e 's/a/b/;w out.txt' f",
+        "sed -n '/x/{w out.txt\n}' f",
+        "sed -f script.sed f",
+        "sed --file=script.sed f",
+        "sed -n -f script.sed f",
+        "sed 'W out.txt' f",
+        "sed '$w out.txt' f",
+        "sed 'e' f",
+    ] {
+        unknown(command);
+    }
+}
+
+#[test]
 fn git_commands_that_change_files_name_their_paths() {
     assert_eq!(raws("git rm tests/fee_test.rs"), ["tests/fee_test.rs"]);
     assert_eq!(raws("git rm -r --cached a b"), ["a", "b"]);
@@ -368,7 +405,6 @@ fn programs_that_run_other_commands_are_unknown() {
         "git commit -m x",
         "git -C other rm a",
         "git diff --output=out.txt",
-        "sed 's/a/b/' x",
         "perl -pe 's/a/b/' x",
         "sort -o out a",
         "uniq in out",
