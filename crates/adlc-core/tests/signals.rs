@@ -459,3 +459,36 @@ fn why_uses_saved_step_states_and_marks_absent_signals_would_add() {
             .all(|s| s["state"] == "would-add")
     );
 }
+#[test]
+fn approval_revision_keeps_new_planner_signals_and_questions() {
+    let r=Run::new("signals-approval-revision");
+    let started=r.call(&["start","Edit .github/workflows/ci.yml"]);
+    let id=started["run"].as_str().unwrap();
+    for question in started["questions"].as_array().unwrap() {
+        assert_eq!(r.call(&["answer",question["id"].as_str().unwrap(),"continue"])["ok"],true);
+    }
+    support::planning::write_plan(&r.repo,id);
+    let dir=r.repo.join(format!(".adlc/changes/{id}"));let path=dir.join("ticket.json");
+    let mut ticket:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ticket["signals"]=json!([]);std::fs::write(&path,ticket.to_string()).unwrap();
+    let approval=r.call(&["done"]);assert_eq!(approval["step"],"plan-approval");
+    let change=r.call(&["answer",approval["questions"][0]["id"].as_str().unwrap(),"change"]);
+    r.call(&["answer",change["questions"][0]["id"].as_str().unwrap(),"Add a security review."]);
+    ticket=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ticket["signals"]=json!([{"id":"sensitive-code","from":"request","reason":"revision adds security work"}]);
+    std::fs::write(&path,ticket.to_string()).unwrap();
+    let spec=std::fs::read_to_string(dir.join("spec.md")).unwrap();
+    std::fs::write(dir.join("spec.md"),spec.replace("Rows are exported.","Rows are saved.")).unwrap();
+    std::fs::write(dir.join("questions.json"),json!([{"id":"D1","text":"Which security boundary?","options":[]}]).to_string()).unwrap();
+    let revised=r.call(&["done"]);assert_eq!(revised["ok"],true,"{revised}");
+    r.call(&["answer",revised["questions"][0]["id"].as_str().unwrap(),"approve"]);
+    let passed=r.call(&["done"]);assert_eq!(passed["ok"],true,"{passed}");
+    let saved=r.saved(id);
+    let ticket:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for value in [&saved,&ticket] {
+        for signal in ["sensitive-code","unclear-request"] {
+            assert!(value["signals"].as_array().unwrap().iter().any(|s|s["id"]==signal),"{value}");
+        }
+    }
+    assert!(saved["steps"].as_array().unwrap().contains(&json!("questions")));
+}
