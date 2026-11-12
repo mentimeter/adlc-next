@@ -66,6 +66,17 @@ fn config_freeze(ctx: &Ctx) -> Vec<String> {
         Vec::new()
     }
 }
+fn verify_config_freeze(ctx: &Ctx) -> Result<(), PackError> {
+    let path = ".adlc/config.json";
+    if ctx.top.join(path).exists() && !freeze::frozen_paths(ctx.run_dir)?.iter().any(|p| p == path)
+    {
+        return Err(PackError::new(
+            "Repository config `.adlc/config.json` exists but was not frozen at test-first.",
+            "Ask the owner to restart the run with this config in place so test-first can validate and freeze it.",
+        ));
+    }
+    Ok(())
+}
 fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
     let remaining = ctx.deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -95,6 +106,7 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 }
 fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
+    config::static_checks(ctx.top, manifest::builtin()?)?;
     if ticket["tests"]["required"] == false {
         if ticket["tests"]["skipReason"]
             .as_str()
@@ -182,7 +194,7 @@ fn run_checks(
         Err(PackError::new(
             failures.join("\n"),
             if step == "static-checks" {
-                "Dispatch the builder to fix every failed check. For missing tools, install them as the pack README says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
+                "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
             } else {
                 "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
             },
@@ -199,6 +211,7 @@ fn build_check(ctx: &Ctx) -> Result<(), PackError> {
 fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
+    verify_config_freeze(ctx)?;
     let command = required_command(ctx.top)?;
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
         PackError::new(
@@ -260,6 +273,7 @@ pub fn static_checks(ctx: &Ctx) -> Verdict {
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
+    verify_config_freeze(ctx)?;
     let mut built = changes::load_built(ctx.run_dir)?;
     if changes::snapshot(ctx.top, ctx.run_dir)? != built {
         built = build_checked(ctx)?;

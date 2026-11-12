@@ -21,6 +21,7 @@ The type check covers the project, so it can check relationships across files. T
 The minimal security lint denies `no-eval` and `no-new-func`. It is not a security audit. It checks only this pack's
 changed files that still exist. Commands never run through a shell; `{files}` expands after splitting the command,
 with one argument per path, including paths with spaces. Commands without `{files}` run once for the whole project.
+Inline `oxlint-disable`/`eslint-disable` comments turn lint off for their lines or file, so reviewers must look for them.
 
 ## Repository settings
 
