@@ -7,47 +7,60 @@ use std::time::Duration;
 fn detached_descendant_cannot_hold_output_readers_past_timeout() {
     use std::{os::unix::fs::PermissionsExt, process::Command, time::Instant};
     let top = support::scratch("detached");
-    let python = adlc_ticket::program::Lookup::from_env(&top)
-        .find("python3")
-        .ok();
-    let Some(python) = python else {
-        eprintln!("skipped: python3 is needed to create a setsid-detached descendant");
+    let lookup = adlc_ticket::program::Lookup::from_env(&top);
+    let runtime = lookup.find("perl").ok().filter(|perl| {
+        Command::new(perl).args(["-MPOSIX", "-e", "exit 0"]).status().is_ok_and(|s| s.success())
+    }).map(|perl| (perl, "detach.pl", "use POSIX qw(setsid);\nmy $pid = fork();\ndie 'fork failed' unless defined $pid;\nif ($pid == 0) {\n    setsid() >= 0 or die 'setsid failed';\n    open my $out, '>', 'detached.pid' or die 'pid file failed';\n    print $out $$;\n    close $out;\n    sleep 30;\n} else { sleep 30; }\n"))
+        .or_else(|| lookup.find("python3").ok().map(|python| (python, "detach.py", "import os, time\nif os.fork() == 0:\n    os.setsid()\n    open('detached.pid', 'w').write(str(os.getpid()))\n    time.sleep(30)\nelse:\n    time.sleep(30)\n")));
+    let Some((program, file, source)) = runtime else {
+        eprintln!("skipped: perl with POSIX or python3 is needed for a setsid-detached descendant");
         return;
     };
-    std::fs::write(top.join("detach.py"), "import os, time\nif os.fork() == 0:\n    os.setsid()\n    open('detached.pid', 'w').write(str(os.getpid()))\n    time.sleep(30)\nelse:\n    time.sleep(30)\n").unwrap();
+    std::fs::write(top.join(file), source).unwrap();
     let script = top.join("wait");
     std::fs::write(
         &script,
-        format!("#!/bin/sh\nexec {} detach.py\n", python.display()),
+        format!("#!/bin/sh\nexec '{}' {file}\n", program.display()),
     )
     .unwrap();
     std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
     // A watchdog also bounds this regression on the unfixed implementation.
     // Kill the detached child even if the core gets stuck joining its readers.
-    let cleanup_top = top.clone();
-    let cleanup = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
-        let pid = std::fs::read_to_string(cleanup_top.join("detached.pid")).unwrap();
-        let _ = Command::new("/bin/kill")
-            .args(["-KILL", pid.trim()])
-            .status();
-    });
-    let start = Instant::now();
-    let result = run(
-        &top,
-        "./wait",
-        &Limits {
-            timeout: Duration::from_millis(300),
-            ..Limits::default()
-        },
-    );
-    let elapsed = start.elapsed();
-    cleanup.join().unwrap();
-    assert_eq!(result.unwrap().exit, Exit::TimedOut);
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "output readers held the core for {elapsed:?}"
-    );
+    for _ in 0..3 {
+        let cleanup_top = top.clone();
+        let cleanup = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            let Ok(pid) = std::fs::read_to_string(cleanup_top.join("detached.pid")) else {
+                return false;
+            };
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", pid.trim()])
+                .status();
+            true
+        });
+        let start = Instant::now();
+        let result = run(
+            &top,
+            "./wait",
+            &Limits {
+                timeout: Duration::from_millis(300),
+                ..Limits::default()
+            },
+        );
+        let elapsed = start.elapsed();
+        if !cleanup.join().unwrap() {
+            // On a busy host the parent may be killed before the interpreter
+            // forks. Retry setup; never pass without exercising a detached child.
+            continue;
+        }
+        assert_eq!(result.unwrap().exit, Exit::TimedOut);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "output readers held the core for {elapsed:?}"
+        );
+        return;
+    }
+    panic!("the detached fixture never started before the 300 ms command deadline");
 }
 
 #[test]
