@@ -216,7 +216,11 @@ fn docs_content_and_executable_modes_are_detected_for_all_git_states() {
     use std::os::unix::fs::PermissionsExt;
     for kind in ["modified", "staged", "untracked"] {
         let top = repo("signals-executable-docs");
-        let path = top.join(if kind == "modified" {"README.md"} else {"notes.md"});
+        let path = top.join(if kind == "modified" {
+            "README.md"
+        } else {
+            "notes.md"
+        });
         if kind == "modified" {
             std::fs::write(&path, "before\n").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -224,10 +228,18 @@ fn docs_content_and_executable_modes_are_detected_for_all_git_states() {
         commit(&top);
         std::fs::write(&path, "after\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if kind == "staged" {git(&top, &["add", "notes.md"]);}
+        if kind == "staged" {
+            git(&top, &["add", "notes.md"]);
+        }
         let diff = read_diff(&top, Some("HEAD")).unwrap();
         let outcome = diff_rules(&diff, &RepoRules::default());
         assert!(outcome.undecided.is_empty(), "{kind}");
-        assert!(outcome.raised.iter().any(|s| s.id == SignalId::BehaviorChange), "{kind}");
+        assert!(
+            outcome
+                .raised
+                .iter()
+                .any(|s| s.id == SignalId::BehaviorChange),
+            "{kind}"
+        );
     }
 }

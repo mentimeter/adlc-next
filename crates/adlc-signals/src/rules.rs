@@ -307,13 +307,20 @@ fn changed_lines<'a>(old: &'a str, new: &'a str) -> ChangedLines<'a> {
         old.get(old.len() - suffix),
         new.get(new.len() - suffix),
     ];
-    let continuation_boundary = different && neighbors.into_iter().flatten().any(|line| line.trim_end().ends_with('\\'));
+    let continuation_boundary = different
+        && neighbors
+            .into_iter()
+            .flatten()
+            .any(|line| line.trim_end().ends_with('\\'));
     let lines = old[prefix..old.len() - suffix]
         .iter()
         .chain(new[prefix..new.len() - suffix].iter())
         .copied()
         .collect();
-    ChangedLines {lines, continuation_boundary}
+    ChangedLines {
+        lines,
+        continuation_boundary,
+    }
 }
 fn newline_insensitive(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -328,10 +335,13 @@ fn newline_insensitive(path: &str) -> bool {
     })
 }
 fn rust_file(path: &str) -> bool {
-    path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+    path.rsplit('.')
+        .next()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
 }
 fn shebang(path: &str, text: &Option<String>) -> bool {
-    text.as_ref().is_some_and(|text| text.starts_with("#!") && !(rust_file(path) && text.starts_with("#![")))
+    text.as_ref()
+        .is_some_and(|text| text.starts_with("#!") && !(rust_file(path) && text.starts_with("#![")))
 }
 fn carriage_returns(text: &str) -> Vec<(usize, usize)> {
     text.split('\n')

@@ -650,7 +650,11 @@ fn local_origin_named_branches_cannot_shadow_remote_base_candidates() {
         let reference = format!("refs/remotes/origin/{name}");
         let (base, _) = branch_before_start(&r, &reference);
         let local = format!("origin/{name}");
-        let output = Command::new("git").args(["branch", &local, "HEAD"]).current_dir(&r.repo).output().unwrap();
+        let output = Command::new("git")
+            .args(["branch", &local, "HEAD"])
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
         assert!(output.status.success());
         let p = r.call(&["start", "Edit README.md"]);
         let id = p["run"].as_str().unwrap();
@@ -658,6 +662,12 @@ fn local_origin_named_branches_cannot_shadow_remote_base_candidates() {
         std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
         let done = r.call(&["done"]);
         assert_eq!(done["step"], "plan", "{done}");
-        assert!(r.saved(id)["signals"].as_array().unwrap().iter().any(|s| s["id"] == "trust-root-change"));
+        assert!(
+            r.saved(id)["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == "trust-root-change")
+        );
     }
 }
