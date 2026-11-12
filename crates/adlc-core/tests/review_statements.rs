@@ -204,10 +204,19 @@ impl Run {
     fn use_builtin(&mut self) {
         let dir = self.dir();
         let steps = vec!["review", "minimal", "static-checks"];
+        // Custom tables skip signals::start. Supply its original run-start
+        // baseline in both stores when switching to a signal-driven table.
+        let repo = adlc_core::git::discover(&self.repo.top).unwrap();
+        let mut state = adlc_core::state::load(&repo.common_dir, &self.id).unwrap();
+        state.signal_base = Some(adlc_core::state::SignalBase {
+            base: Some(self.base.clone()),
+            start_head: Some(self.base.clone()),
+        });
+        adlc_core::state::save_atomic(&dir, &state).unwrap();
         let table = adlc_core::steps::builtin();
         table.bind(&dir).unwrap();
         self.engine = Engine::new(self.repo.top.clone(), table);
-        std::fs::write(dir.join("signals.json"), json!({"base":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"small"}).to_string()).unwrap();
+        std::fs::write(dir.join("signals.json"), json!({"base":self.base,"startHead":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"small"}).to_string()).unwrap();
     }
     fn stage_builtin_review(&mut self) {
         self.prepare_builtin_ticket();
