@@ -17,6 +17,10 @@ use std::{io, path::Path, process::Command};
 #[serde(rename_all = "camelCase")]
 pub struct RunSignals {
     pub base: Option<String>,
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub start_head: Option<String>,
     pub signals: SignalSet,
     #[serde(flatten)]
     pub derived: RunSteps,
@@ -92,20 +96,20 @@ fn head(top: &Path) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().into())
 }
-fn run_base(top: &Path) -> Option<String> {
-    let head = head(top)?;
-    let base = Command::new("git")
-        .args(["merge-base", "refs/remotes/origin/HEAD", &head])
-        .current_dir(top)
-        .output()
-        .ok();
-    Some(
-        base.filter(|out| out.status.success())
+fn run_base(top: &Path, head: &str) -> (String,String) {
+    for reference in ["refs/remotes/origin/HEAD", "origin/main", "origin/master"] {
+        let base = Command::new("git")
+            .args(["merge-base", reference, head])
+            .current_dir(top)
+            .output()
+            .ok();
+        let base = base.filter(|out| out.status.success())
             .and_then(|out| String::from_utf8(out.stdout).ok())
             .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty())
-            .unwrap_or(head),
-    )
+            .filter(|text| !text.is_empty());
+        if let Some(base) = base {return (base,reference.into());}
+    }
+    (head.into(),"HEAD".into())
 }
 fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let Some(base) = base else {
@@ -160,7 +164,11 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let text = config(&repo.top).map_err(config_error)?;
-    let base = run_base(&repo.top);
+    let start_head = head(&repo.top);
+    let (base,base_ref) = match start_head.as_deref() {
+        Some(head) => {let (base,reference)=run_base(&repo.top,head);(Some(base),Some(reference))},
+        None => (None,None),
+    };
     let rules = base_rules(&repo.top, base.as_deref())?
         .union(RepoRules::from_config_json(text.as_deref()).map_err(config_error)?);
     ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
@@ -176,6 +184,8 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
     let derived = adlc_signals::steps::derive(&signals, &table.ids());
     let run = RunSignals {
         base,
+        base_ref,
+        start_head,
         signals,
         derived,
     };
@@ -339,7 +349,8 @@ pub fn step_signals(dir: &Path, id: &str) -> Result<Vec<String>, Refusal> {
 }
 pub fn minimal(ctx: &CheckCtx) -> Outcome {
     let result = load(ctx.state_dir).and_then(|r| {
-        adlc_signals::read_diff(ctx.top, r.as_ref().and_then(|r| r.base.as_deref()))
+        let start = r.as_ref().and_then(|r| r.start_head.as_deref().or(r.base.as_deref()));
+        adlc_signals::read_diff(ctx.top, start)
             .map_err(diff_failure)
     });
     match result {
