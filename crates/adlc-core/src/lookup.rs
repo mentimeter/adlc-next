@@ -94,6 +94,11 @@ impl RunLookup for StoreLookup<'_> {
             .canonicalize()
             .unwrap_or_else(|_| self.repo.top.clone());
         if let Ok(relative) = common.strip_prefix(top) {
+            // A write to a parent can remove or replace the entire state tree.
+            let state = relative.join("adlc-next");
+            for parent in state.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+                frozen.push(parent.to_string_lossy().replace('\\', "/"));
+            }
             frozen.push(
                 relative
                     .join("adlc-next")
