@@ -213,34 +213,42 @@ fn lines(text: &str, sensitive: bool) -> Vec<&str> {
 }
 // Only closed, single-line literals may hide their contents from the rules.
 fn mask(text: &str, rust: bool) -> String {
-    text.split_inclusive('\n').map(|line| mask_line(line,rust)).collect()
+    text.split_inclusive('\n')
+        .map(|line| mask_line(line, rust))
+        .collect()
 }
 fn rust_char_literal(text: &str) -> bool {
-    let mut chars=text.chars();
-    if chars.next()!=Some('\'') {return false;}
+    let mut chars = text.chars();
+    if chars.next() != Some('\'') {
+        return false;
+    }
     match chars.next() {
         Some('\\') => {
             match chars.next() {
                 Some('x') => {
-                    if !(0..2).all(|_|chars.next().is_some_and(|c|c.is_ascii_hexdigit())) {return false;}
-                },
+                    if !(0..2).all(|_| chars.next().is_some_and(|c| c.is_ascii_hexdigit())) {
+                        return false;
+                    }
+                }
                 Some('u') => {
-                    if chars.next()!=Some('{') {return false;}
-                    let mut digits=0;
+                    if chars.next() != Some('{') {
+                        return false;
+                    }
+                    let mut digits = 0;
                     loop {
                         match chars.next() {
-                            Some('}') if digits>0 => break,
-                            Some(c) if c.is_ascii_hexdigit() && digits<6 => digits+=1,
+                            Some('}') if digits > 0 => break,
+                            Some(c) if c.is_ascii_hexdigit() && digits < 6 => digits += 1,
                             _ => return false,
                         }
                     }
-                },
-                Some('n'|'r'|'t'|'0'|'\\'|'\''|'"') => {},
+                }
+                Some('n' | 'r' | 't' | '0' | '\\' | '\'' | '"') => {}
                 _ => return false,
             }
-            chars.next()==Some('\'')
-        },
-        Some(c) if !['\'','\n','\r'].contains(&c) => chars.next()==Some('\''),
+            chars.next() == Some('\'')
+        }
+        Some(c) if !['\'', '\n', '\r'].contains(&c) => chars.next() == Some('\''),
         _ => false,
     }
 }
@@ -248,7 +256,7 @@ fn mask_line(line: &str, rust: bool) -> String {
     let mut out = String::new();
     let mut quote = None;
     let mut escape = false;
-    for (index,c) in line.char_indices() {
+    for (index, c) in line.char_indices() {
         if let Some(q) = quote {
             if escape {
                 escape = false;
@@ -260,7 +268,9 @@ fn mask_line(line: &str, rust: bool) -> String {
             }
         } else {
             out.push(c);
-            if ['"', '`'].contains(&c) || (c=='\'' && (!rust || rust_char_literal(&line[index..]))) {
+            if ['"', '`'].contains(&c)
+                || (c == '\'' && (!rust || rust_char_literal(&line[index..])))
+            {
                 quote = Some(c);
             }
         }
@@ -298,27 +308,42 @@ fn newline_insensitive(path: &str) -> bool {
     let ext = name
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase());
-    ext.is_some_and(|ext| ["rs", "c", "h", "cc", "cpp", "hpp", "java", "cs", "json", "css", "scss"].contains(&ext.as_str()))
+    ext.is_some_and(|ext| {
+        [
+            "rs", "c", "h", "cc", "cpp", "hpp", "java", "cs", "json", "css", "scss",
+        ]
+        .contains(&ext.as_str())
+    })
 }
 fn shebang(text: &Option<String>) -> bool {
     text.as_ref().is_some_and(|text| text.starts_with("#!"))
 }
 fn carriage_returns(text: &str) -> Vec<(usize, usize)> {
-    text.split('\n').enumerate().flat_map(|(line, text)| {
-        text.bytes().enumerate().filter_map(move |(column, byte)| (byte == b'\r').then_some((line,column)))
-    }).collect()
+    text.split('\n')
+        .enumerate()
+        .flat_map(|(line, text)| {
+            text.bytes()
+                .enumerate()
+                .filter_map(move |(column, byte)| (byte == b'\r').then_some((line, column)))
+        })
+        .collect()
 }
 fn behavior(file: &FileChange) -> Behavior {
     if file.binary || file.status == Status::ModeOnly {
         return Behavior::Add;
     }
     if shebang(&file.old) || shebang(&file.new) {
-        return if file.status == Status::Modified && file.old == file.new { Behavior::None } else { Behavior::Add };
+        return if file.status == Status::Modified && file.old == file.new {
+            Behavior::None
+        } else {
+            Behavior::Add
+        };
     }
     if fixture_path(&file.path) && docs_type(&file.path) {
         return Behavior::Add;
     }
-    if docs(&file.path) && !matches!(&file.status,Status::Renamed{from} if !docs(from)) {
+    let renamed_code = file.status.renamed_from().is_some_and(|from| !docs(from));
+    if docs(&file.path) && !renamed_code {
         return Behavior::None;
     }
     if file.path.ends_with(".mdx") {
@@ -334,7 +359,7 @@ fn behavior(file: &FileChange) -> Behavior {
         return Behavior::Add;
     }
     let sensitive = whitespace_sensitive(&file.path);
-    let changed = changed_lines(old,new);
+    let changed = changed_lines(old, new);
     let continuation = changed.iter().any(|line| line.trim_end().ends_with('\\'));
     if (sensitive || continuation) && carriage_returns(old) != carriage_returns(new) {
         return Behavior::Add;
@@ -366,8 +391,12 @@ fn behavior(file: &FileChange) -> Behavior {
             Behavior::None
         };
     }
-    let rust = file.path.rsplit('.').next().is_some_and(|ext|ext.eq_ignore_ascii_case("rs"));
-    if mask(old,rust) == mask(new,rust) {
+    let rust = file
+        .path
+        .rsplit('.')
+        .next()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
+    if mask(old, rust) == mask(new, rust) {
         Behavior::Judge
     } else {
         Behavior::Add
@@ -377,10 +406,7 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
     let mut set = SignalSet::default();
     let mut pending = vec![];
     for f in &diff.files {
-        let old_path = match &f.status {
-            Status::Renamed { from } => Some(from.as_str()),
-            _ => None,
-        };
+        let old_path = f.status.renamed_from();
         if ignored(&f.path) && old_path.is_none_or(ignored) {
             continue;
         }

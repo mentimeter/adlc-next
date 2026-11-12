@@ -31,8 +31,36 @@ pub fn packet(undecided: &[Undecided], request: &str, diff: &Diff) -> (String, V
         .iter()
         .map(|f| json!({"path":f.path,"status":format!("{:?}",f.status),"old":f.old,"new":f.new}))
         .collect();
-    let data = json!({"undecided":undecided.iter().map(|u|json!({"signal":u.id,"question":u.question,"files":u.files})).collect::<Vec<_>>(),"request":request,"files":files,"truncated":false});
-    let schema = json!({"type":"object","additionalProperties":false,"required":["verdicts"],"properties":{"verdicts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["signal","verdict","reason"],"properties":{"signal":{"type":"string","enum":ids},"verdict":{"type":"string","enum":["add","none","unsure"]},"reason":{"type":"string"}}}}}});
+    let undecided: Vec<_> = undecided
+        .iter()
+        .map(|item| json!({"signal": item.id, "question": item.question, "files": item.files}))
+        .collect();
+    let data = json!({
+        "undecided": undecided,
+        "request": request,
+        "files": files,
+        "truncated": false
+    });
+    let schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["verdicts"],
+        "properties": {
+            "verdicts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["signal", "verdict", "reason"],
+                    "properties": {
+                        "signal": {"type": "string", "enum": ids},
+                        "verdict": {"type": "string", "enum": ["add", "none", "unsure"]},
+                        "reason": {"type": "string"}
+                    }
+                }
+            }
+        }
+    });
     (format!("{HEADER}\n{data}"), schema)
 }
 pub fn decide(

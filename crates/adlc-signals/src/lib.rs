@@ -103,7 +103,10 @@ impl RepoRules {
                             .as_object()
                             .is_some_and(|o| o.keys().all(|k| k == "paths"))
                     {
-                        return Err(ConfigError{message:"Use only paths for sensitive-code and trust-root-change in .adlc/config.json.".into()});
+                        let message = "Use only paths for sensitive-code and trust-root-change in .adlc/config.json.";
+                        return Err(ConfigError {
+                            message: message.into(),
+                        });
                     }
                 }
             }
@@ -132,6 +135,14 @@ pub enum Status {
     Deleted,
     Renamed { from: String },
     ModeOnly,
+}
+impl Status {
+    pub fn renamed_from(&self) -> Option<&str> {
+        match self {
+            Self::Renamed { from } => Some(from),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug, Clone)]
 pub struct FileChange {

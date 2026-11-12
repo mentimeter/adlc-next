@@ -118,20 +118,47 @@ fn blank_lines_do_not_hide_significant_trailing_space_changes() {
 }
 #[test]
 fn only_known_newline_insensitive_types_allow_token_rewraps() {
-    for path in ["Dockerfile", ".env", "app.properties", "x.ini", "x.bat", "x.ps1", "x.fish", ".bashrc", "x.erl", "x.tex", "x.el", "x.f90", "build.gradle.kts", "x.groovy", "x.ex", "x.jl", "x.dart", "x.toml"] {
-        deterministic_behavior(path,"first\nsecond","first second");
+    for path in [
+        "Dockerfile",
+        ".env",
+        "app.properties",
+        "x.ini",
+        "x.bat",
+        "x.ps1",
+        "x.fish",
+        ".bashrc",
+        "x.erl",
+        "x.tex",
+        "x.el",
+        "x.f90",
+        "build.gradle.kts",
+        "x.groovy",
+        "x.ex",
+        "x.jl",
+        "x.dart",
+        "x.toml",
+    ] {
+        deterministic_behavior(path, "first\nsecond", "first second");
     }
     for shebang in ["#!/usr/bin/env node", "#!/bin/ksh", "#!/bin/sh"] {
         for path in ["bin/tool", "bin/tool.cmdx", "README.md"] {
-            deterministic_behavior(path,&format!("{shebang}\nfirst"),&format!("{shebang}\n first"));
+            deterministic_behavior(
+                path,
+                &format!("{shebang}\nfirst"),
+                &format!("{shebang}\n first"),
+            );
         }
     }
     deterministic_behavior("x.c", "/* note\nexecute()", "/* note execute()");
 }
 #[test]
 fn significant_carriage_return_positions_are_not_formatting() {
-    for (path,old,new) in [("x.sh","echo a\n","echo a\r\n"),("Makefile","all:\n\trun\n","all:\r\n\trun\r\n"),("x.c","a \\\n","a \\\r\n")] {
-        deterministic_behavior(path,old,new);
-        deterministic_behavior(path,new,old);
+    for (path, old, new) in [
+        ("x.sh", "echo a\n", "echo a\r\n"),
+        ("Makefile", "all:\n\trun\n", "all:\r\n\trun\r\n"),
+        ("x.c", "a \\\n", "a \\\r\n"),
+    ] {
+        deterministic_behavior(path, old, new);
+        deterministic_behavior(path, new, old);
     }
 }

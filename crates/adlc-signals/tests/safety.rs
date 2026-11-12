@@ -44,9 +44,11 @@ fn missing_malformed_unsure_and_provider_errors_add() {
 #[test]
 fn unasked_invalid_verdicts_do_not_contaminate_asked_answers() {
     let outcome = request_rules("Edit README.md", &RepoRules::default());
-    let reply = answer(
-        json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"docs"},{"signal":"unclear-request","verdict":"none","reason":"clear"},{"signal":"not-a-signal","verdict":"invalid","extra":true}]}),
-    );
+    let reply = answer(json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"},
+        {"signal": "not-a-signal", "verdict": "invalid", "extra": true}
+    ]}));
     assert!(judge::decide(&outcome.undecided, Source::Request, reply).is_empty());
 }
 #[test]

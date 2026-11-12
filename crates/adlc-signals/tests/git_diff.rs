@@ -60,7 +60,7 @@ fn staged_rename_checks_both_paths() {
     commit(&top);
     git(&top, &["mv", ".github/workflows/ci.yml", "README.md"]);
     let diff = read_diff(&top, Some("HEAD")).unwrap();
-    assert!(matches!(diff.files[0].status, Status::Renamed { .. }));
+    assert!(diff.files[0].status.renamed_from().is_some());
     let signals = diff_rules(&diff, &RepoRules::default()).raised;
     assert!(signals.iter().any(|s| s.id == SignalId::TrustRootChange));
     assert!(signals.iter().any(|s| s.id == SignalId::BehaviorChange));
@@ -141,9 +141,13 @@ fn gitlink_add_move_and_nested_repo_are_binary_changes() {
     std::fs::write(nested.join("x.rs"), "fn x() {}\n").unwrap();
     commit(&nested);
     let changed = read_diff(&top, Some("HEAD")).unwrap();
-    assert!(changed.files.iter().any(|f| f.binary
-        && f.old.as_deref() == Some(&sha)
-        && f.new.as_deref() == Some(oid(&nested).as_str())));
+    let nested_head = oid(&nested);
+    let changed_gitlink = changed.files.iter().any(|file| {
+        file.binary
+            && file.old.as_deref() == Some(&sha)
+            && file.new.as_deref() == Some(&nested_head)
+    });
+    assert!(changed_gitlink);
     git(&nested, &["checkout", "--quiet", "--detach", &sha]);
     git(&top, &["update-index", "--force-remove", "module"]);
     std::fs::rename(&nested, top.join("moved")).unwrap();
@@ -161,7 +165,7 @@ fn gitlink_add_move_and_nested_repo_are_binary_changes() {
         moved
             .files
             .iter()
-            .any(|f| f.binary && matches!(&f.status,Status::Renamed{from} if from=="module"))
+            .any(|file| file.binary && file.status.renamed_from() == Some("module"))
     );
     for diff in [untracked, added, changed, moved] {
         assert!(
@@ -187,12 +191,22 @@ fn git_errors_name_command_repository_and_next_action() {
 #[test]
 fn making_a_docs_named_file_executable_is_a_behavior_change() {
     use std::os::unix::fs::PermissionsExt;
-    let top=repo("signals-docs-mode");
-    std::fs::write(top.join("README.md"),"execute\n").unwrap();commit(&top);
-    std::fs::set_permissions(top.join("README.md"),std::fs::Permissions::from_mode(0o755)).unwrap();
-    let diff=read_diff(&top,Some("HEAD")).unwrap();
-    assert_eq!(diff.files[0].status,Status::ModeOnly);
-    let outcome=diff_rules(&diff,&RepoRules::default());
+    let top = repo("signals-docs-mode");
+    std::fs::write(top.join("README.md"), "execute\n").unwrap();
+    commit(&top);
+    std::fs::set_permissions(
+        top.join("README.md"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files[0].status, Status::ModeOnly);
+    let outcome = diff_rules(&diff, &RepoRules::default());
     assert!(outcome.undecided.is_empty());
-    assert!(outcome.raised.iter().any(|s|s.id==SignalId::BehaviorChange));
+    assert!(
+        outcome
+            .raised
+            .iter()
+            .any(|s| s.id == SignalId::BehaviorChange)
+    );
 }

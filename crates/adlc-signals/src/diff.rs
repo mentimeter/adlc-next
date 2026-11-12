@@ -164,7 +164,15 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
     Ok(Diff { files })
 }
 fn read_working(top: &Path, path: &str) -> io::Result<Vec<u8>> {
-    read_path(top, path).map_err(|e|io::Error::other(format!("Cannot read {} while collecting git diff in {}: {e}. Check this changed path and its permissions, then retry the diff.",path,top.display())))
+    read_path(top, path).map_err(|error| {
+        let message = format!(
+            "Cannot read {} while collecting git diff in {}: {error}. \
+             Check this changed path and its permissions, then retry the diff.",
+            path,
+            top.display()
+        );
+        io::Error::other(message)
+    })
 }
 fn read_path(top: &Path, path: &str) -> io::Result<Vec<u8>> {
     let path = top.join(path);

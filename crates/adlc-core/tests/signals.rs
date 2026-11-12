@@ -11,10 +11,17 @@ struct Run {
 }
 impl Run {
     fn new(label: &str) -> Self {
-        let answer = json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"docs"},{"signal":"unclear-request","verdict":"none","reason":"clear"}]});
+        let answer = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]});
         let stub = Stub::start(vec![Response::json(
             200,
-            json!({"model":"synthetic/judge","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+            json!({
+                "model": "synthetic/judge",
+                "choices": [{"message": {"content": answer.to_string()}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            }),
         )]);
         let repo = support::scratch_repo(label);
         let status = Command::new("git")
@@ -463,83 +470,176 @@ fn why_uses_saved_step_states_and_marks_absent_signals_would_add() {
 }
 #[test]
 fn approval_revision_keeps_new_planner_signals_and_questions() {
-    let r=Run::new("signals-approval-revision");
-    let started=r.call(&["start","Edit .github/workflows/ci.yml"]);
-    let id=started["run"].as_str().unwrap();
+    let r = Run::new("signals-approval-revision");
+    let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let id = started["run"].as_str().unwrap();
     for question in started["questions"].as_array().unwrap() {
-        assert_eq!(r.call(&["answer",question["id"].as_str().unwrap(),"continue"])["ok"],true);
+        assert_eq!(
+            r.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
+            true
+        );
     }
-    support::planning::write_plan(&r.repo,id);
-    let dir=r.repo.join(format!(".adlc/changes/{id}"));let path=dir.join("ticket.json");
-    let mut ticket:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    ticket["signals"]=json!([]);std::fs::write(&path,ticket.to_string()).unwrap();
-    let approval=r.call(&["done"]);assert_eq!(approval["step"],"plan-approval");
-    let change=r.call(&["answer",approval["questions"][0]["id"].as_str().unwrap(),"change"]);
-    r.call(&["answer",change["questions"][0]["id"].as_str().unwrap(),"Add a security review."]);
-    ticket=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    ticket["signals"]=json!([{"id":"sensitive-code","from":"request","reason":"revision adds security work"}]);
-    std::fs::write(&path,ticket.to_string()).unwrap();
-    let spec=std::fs::read_to_string(dir.join("spec.md")).unwrap();
-    std::fs::write(dir.join("spec.md"),spec.replace("Rows are exported.","Rows are saved.")).unwrap();
-    std::fs::write(dir.join("questions.json"),json!([{"id":"D1","text":"Which security boundary?","options":[]}]).to_string()).unwrap();
-    let revised=r.call(&["done"]);assert_eq!(revised["ok"],true,"{revised}");
-    r.call(&["answer",revised["questions"][0]["id"].as_str().unwrap(),"approve"]);
-    let passed=r.call(&["done"]);assert_eq!(passed["ok"],true,"{passed}");
-    let saved=r.saved(id);
-    let ticket:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    for value in [&saved,&ticket] {
-        for signal in ["sensitive-code","unclear-request"] {
-            assert!(value["signals"].as_array().unwrap().iter().any(|s|s["id"]==signal),"{value}");
+    support::planning::write_plan(&r.repo, id);
+    let dir = r.repo.join(format!(".adlc/changes/{id}"));
+    let path = dir.join("ticket.json");
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ticket["signals"] = json!([]);
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval");
+    let change = r.call(&[
+        "answer",
+        approval["questions"][0]["id"].as_str().unwrap(),
+        "change",
+    ]);
+    r.call(&[
+        "answer",
+        change["questions"][0]["id"].as_str().unwrap(),
+        "Add a security review.",
+    ]);
+    ticket = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ticket["signals"] =
+        json!([{"id":"sensitive-code","from":"request","reason":"revision adds security work"}]);
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let spec = std::fs::read_to_string(dir.join("spec.md")).unwrap();
+    std::fs::write(
+        dir.join("spec.md"),
+        spec.replace("Rows are exported.", "Rows are saved."),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("questions.json"),
+        json!([{"id":"D1","text":"Which security boundary?","options":[]}]).to_string(),
+    )
+    .unwrap();
+    let revised = r.call(&["done"]);
+    assert_eq!(revised["ok"], true, "{revised}");
+    r.call(&[
+        "answer",
+        revised["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    ]);
+    let passed = r.call(&["done"]);
+    assert_eq!(passed["ok"], true, "{passed}");
+    let saved = r.saved(id);
+    let ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for value in [&saved, &ticket] {
+        for signal in ["sensitive-code", "unclear-request"] {
+            assert!(
+                value["signals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["id"] == signal),
+                "{value}"
+            );
         }
     }
-    assert!(saved["steps"].as_array().unwrap().contains(&json!("questions")));
+    assert!(
+        saved["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("questions"))
+    );
 }
-fn branch_before_start(r: &Run, reference: &str) -> (String,String) {
-    let git=|args:&[&str]| {
-        let out=Command::new("git").args(args).current_dir(&r.repo).output().unwrap();
-        assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+fn branch_before_start(r: &Run, reference: &str) -> (String, String) {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     };
-    let base=git(&["rev-parse","HEAD"]);git(&["update-ref",reference,&base]);
+    let base = git(&["rev-parse", "HEAD"]);
+    git(&["update-ref", reference, &base]);
     std::fs::create_dir_all(r.repo.join(".github/workflows")).unwrap();
-    std::fs::write(r.repo.join(".github/workflows/ci.yml"),"run: true\n").unwrap();
-    git(&["add","."]);
-    git(&["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","-m","Pre-start workflow"]);
-    (base,git(&["rev-parse","HEAD"]))
+    std::fs::write(r.repo.join(".github/workflows/ci.yml"), "run: true\n").unwrap();
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "Pre-start workflow",
+    ]);
+    (base, git(&["rev-parse", "HEAD"]))
 }
 
 #[test]
 fn remote_main_and_master_fallbacks_record_start_head_and_classify_branch() {
-    for name in ["main","master"] {
-        let r=Run::new("signals-base-ref");
-        let reference=format!("refs/remotes/origin/{name}");
-        let (base,head)=branch_before_start(&r,&reference);
-        let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
-        let saved=r.saved(id);
-        assert_eq!(saved["base"],base);assert_eq!(saved["baseRef"],format!("origin/{name}"));assert_eq!(saved["startHead"],head);
-        std::fs::write(r.repo.join("README.md"),"Own change\n").unwrap();
-        let done=r.call(&["done"]);assert_eq!(done["step"],"plan","{done}");
-        assert!(r.saved(id)["signals"].as_array().unwrap().iter().any(|s|s["id"]=="trust-root-change" && s["from"]=="diff"));
+    for name in ["main", "master"] {
+        let r = Run::new("signals-base-ref");
+        let reference = format!("refs/remotes/origin/{name}");
+        let (base, head) = branch_before_start(&r, &reference);
+        let p = r.call(&["start", "Edit README.md"]);
+        let id = p["run"].as_str().unwrap();
+        let saved = r.saved(id);
+        assert_eq!(saved["base"], base);
+        assert_eq!(saved["baseRef"], format!("origin/{name}"));
+        assert_eq!(saved["startHead"], head);
+        std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
+        let done = r.call(&["done"]);
+        assert_eq!(done["step"], "plan", "{done}");
+        assert!(
+            r.saved(id)["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == "trust-root-change" && s["from"] == "diff")
+        );
     }
 }
 
 #[test]
 fn minimal_rejects_pre_start_commits_without_a_run_change() {
-    let r=Run::new("signals-pre-start-only");
-    branch_before_start(&r,"refs/remotes/origin/main");
-    assert!(Command::new("git").args(["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main"]).current_dir(&r.repo).status().unwrap().success());
-    let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
-    let done=r.call(&["done"]);assert_eq!(done["refusal"]["code"],"not-ready","{done}");
-    assert_eq!(r.call(&["next"])["step"],"minimal");
+    let r = Run::new("signals-pre-start-only");
+    branch_before_start(&r, "refs/remotes/origin/main");
+    assert!(
+        Command::new("git")
+            .args([
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main"
+            ])
+            .current_dir(&r.repo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "not-ready", "{done}");
+    assert_eq!(r.call(&["next"])["step"], "minimal");
     assert!(r.chain(id).is_empty());
 }
 
 #[test]
 fn legacy_signals_without_base_metadata_still_load_and_run() {
-    let r=Run::new("signals-old-base");let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
-    let mut saved=r.saved(id);for key in ["baseRef","startHead"] {saved.as_object_mut().unwrap().remove(key);}
-    let path=r.repo.join(format!(".git/adlc-next/runs/{id}/signals.json"));std::fs::write(path,saved.to_string()).unwrap();
-    assert_eq!(r.call(&["done"])["refusal"]["code"],"not-ready");
-    std::fs::write(r.repo.join("README.md"),"Own change\n").unwrap();
-    let done=r.call(&["done"]);assert_eq!(done["ok"],true,"{done}");assert!(done["step"].is_null());
+    let r = Run::new("signals-old-base");
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    let mut saved = r.saved(id);
+    for key in ["baseRef", "startHead"] {
+        saved.as_object_mut().unwrap().remove(key);
+    }
+    let path = r
+        .repo
+        .join(format!(".git/adlc-next/runs/{id}/signals.json"));
+    std::fs::write(path, saved.to_string()).unwrap();
+    assert_eq!(r.call(&["done"])["refusal"]["code"], "not-ready");
+    std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(done["step"].is_null());
 }
