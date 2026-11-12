@@ -44,6 +44,30 @@ fn dispatch_names_the_configured_planner_model() {
 }
 
 #[test]
+fn broken_models_config_does_not_consume_an_answer() {
+    let mut model = Model::builtin("planning-config-retry-answer");
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
+    ));
+    let run = reply["run"].as_str().unwrap().to_owned();
+    questions(&mut model, &run);
+    let state_path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&state_path).unwrap();
+    model.replay(vec![Call::write(".adlc/config.json", "{")]);
+    assert_refusal(&answer(&mut model, "D1", "CSV"), "config");
+    assert_eq!(std::fs::read(&state_path).unwrap(), before);
+    assert_eq!(ticket(&model, &run)["decisions"], json!([]));
+    model.replay(vec![Call::write(".adlc/config.json", "{}")]);
+    let reply = answer(&mut model, "D1", "CSV");
+    assert_packet(&reply, "questions", [2, 3]);
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(ticket(&model, &run)["decisions"][0]["answer"], "CSV");
+}
+
+#[test]
 fn dispatch_uses_builtin_models_without_config() {
     let mut model = Model::builtin("planning-builtin-model");
     let reply = model.one(Call::send_with(
@@ -78,13 +102,30 @@ fn configured_model_is_not_sent_without_model_per_dispatch() {
 }
 
 #[test]
+fn broken_models_config_is_not_needed_without_model_per_dispatch() {
+    let mut model = Model::builtin("planning-unused-model-config");
+    model.replay(vec![Call::write(".adlc/config.json", "{")]);
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":false}}),
+    ));
+    assert_packet(&reply, "plan", [1, 3]);
+    let run = reply["run"].as_str().unwrap().to_owned();
+    questions(&mut model, &run);
+    assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
+}
+
+#[test]
 fn invalid_models_config_refuses_start_with_the_fix() {
     let mut model = Model::builtin("planning-invalid-model");
     model.replay(vec![Call::write(
         ".adlc/config.json",
         r#"{"models":{"roles":{"planner":"invalid"}}}"#,
     )]);
-    let reply = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
+    ));
     assert_refusal(&reply, "config");
     assert!(
         reply["refusal"]["message"]
@@ -102,7 +143,10 @@ fn invalid_models_config_refuses_start_with_the_fix() {
     );
     model.replay(vec![Call::write(".adlc/config.json", "{}")]);
     assert_eq!(
-        model.one(Call::send_with("start", json!({"request":"Export rows"})))["ok"],
+        model.one(Call::send_with(
+            "start",
+            json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
+        ))["ok"],
         true
     );
 }
