@@ -217,11 +217,12 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                 }
             }
             if let Some(line) = &line {
-                for subtree in line
-                    .commands
-                    .iter()
-                    .flat_map(|cmd| cmd.subtrees.iter().chain(&cmd.bsd_subtrees))
-                {
+                for subtree in line.commands.iter().flat_map(|cmd| {
+                    cmd.subtrees
+                        .iter()
+                        .chain(&cmd.bsd_subtrees)
+                        .chain(&cmd.hard_link_sources)
+                }) {
                     if let Some(denial) = check_subtree(ctx, subtree, SubtreeAction::Transfer) {
                         return denial;
                     }
@@ -241,6 +242,34 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                             },
                         ) {
                             return denial;
+                        }
+                    }
+                    for restored in &cmd.restored_below {
+                        let paths = match resolve(&ctx.root, restored.cwd.as_deref(), &restored.raw)
+                        {
+                            Ok(paths) => paths,
+                            Err(error) => return resolution_denial(ctx, error),
+                        };
+                        for path in &paths.written {
+                            if !ctx
+                                .may_write
+                                .iter()
+                                .chain(&ctx.harness_owned)
+                                .any(|pattern| glob::covers_below(pattern, path))
+                            {
+                                return deny(
+                                    format!(
+                                        "A checkout or restore of `{path}` can write paths outside step `{}`, which may write only {}.",
+                                        ctx.step,
+                                        list_or_none(&ctx.may_write)
+                                    ),
+                                    SubtreeAction::Restore {
+                                        whole_worktree: false,
+                                    }
+                                    .next()
+                                    .into(),
+                                );
+                            }
                         }
                     }
                 }

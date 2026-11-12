@@ -47,10 +47,14 @@ pub struct CommandWrites {
     pub(crate) redirects: Vec<Target>,
     /// Places where git may restore a committed link, including descendants.
     pub(crate) restored: Vec<Target>,
+    /// Restore places that need permission for every descendant.
+    pub(crate) restored_below: Vec<Target>,
     /// Branch switches and pathspec magic are not narrowed by the working folder.
     pub(crate) restores_worktree: bool,
     /// Operands that may carry a folder's links to another place.
     pub(crate) sources: Vec<Target>,
+    /// Folder sources whose hard-linked contents stay writable at the old name.
+    pub(crate) hard_link_sources: Vec<Target>,
     /// Folders whose descendants may be overwritten or removed.
     pub(crate) subtrees: Vec<Target>,
     /// Possible operands on hosts that stop options at the first file.
@@ -813,6 +817,7 @@ pub(crate) fn read_checked(
         let mut recursive_transfer = None;
         let mut file_transfer = None;
         let mut restored = Vec::new();
+        let mut restored_globs = Vec::new();
         let mut removal = Removal::default();
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
@@ -885,6 +890,7 @@ pub(crate) fn read_checked(
                 {
                     let restore = git_restore(&sub.text, &words[2..])?;
                     restored = restore.places;
+                    restored_globs = restore.glob_places;
                     found.restores_worktree = restore.worktree;
                 }
                 if let Some(transfer) = transfer_operands(words, &paths)? {
@@ -904,7 +910,7 @@ pub(crate) fn read_checked(
                         raws.extend(transfer.destinations());
                     } else {
                         raws.extend(paths);
-                        if name == "cp"
+                        if matches!(name, "cp" | "install")
                             && !transfer.destination.is_empty()
                             && !transfer.no_directory
                             && !transfer.parents
@@ -939,6 +945,16 @@ pub(crate) fn read_checked(
             found
                 .restored
                 .extend(restored.iter().map(|raw| target(raw, cwd)));
+            for place in &restored {
+                let real_root = root.is_some_and(|root| {
+                    std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir())
+                });
+                if restored_globs.contains(place)
+                    || (real_root && source_is_folder(root, cwd, place, true, false)?)
+                {
+                    found.restored_below.push(target(place, cwd));
+                }
+            }
             for operand in &removal.operands {
                 // An unreadable removal operand stays a possible folder. The
                 // path resolver below reports it without calling rm a link command.
@@ -1033,6 +1049,16 @@ pub(crate) fn read_checked(
                         );
                         if links.iter().any(|link| !link.symbolic) && transfer.keeps_links {
                             found.carried.extend(transfer.carried(cwd));
+                            if transfer.recursive {
+                                found.hard_link_sources.extend(
+                                    transfer
+                                        .sources
+                                        .iter()
+                                        .zip(&folders)
+                                        .filter(|(_, folder)| **folder)
+                                        .map(|(source, _)| target(source, cwd)),
+                                );
+                            }
                         }
                     }
                 } else {
@@ -1298,25 +1324,36 @@ fn destination_is_folder(
         }
         Err(_) => return Ok(true),
     }
-    match std::fs::metadata(
-        std::path::Path::new(root)
-            .join(cwd.as_deref().unwrap_or(""))
-            .join(destination),
-    ) {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            // An earlier command may create this destination as a folder.
-            Ok(earlier_command)
+    let physical = std::path::Path::new(root)
+        .join(cwd.as_deref().unwrap_or(""))
+        .join(destination);
+    // cd folds its folder logically; the operand still goes to the kernel as written.
+    let logical = cwd.as_deref().and_then(|cwd| {
+        crate::normalise::normalise(root, None, cwd)
+            .ok()
+            .map(|path| std::path::Path::new(root).join(path).join(destination))
+    });
+    for path in std::iter::once(physical).chain(logical) {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => return Ok(true),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                // An earlier command may create this destination as a folder.
+                if earlier_command {
+                    return Ok(true);
+                }
+            }
+            // Keep the possible child target and let path resolution explain the
+            // unreadable path, rather than calling the copy a link command.
+            Err(_) => return Ok(true),
         }
-        // Keep the possible child target and let path resolution explain the
-        // unreadable path, rather than calling the copy a link command.
-        Err(_) => Ok(true),
     }
+    Ok(false)
 }
 
 fn source_is_folder(
@@ -1352,27 +1389,38 @@ fn source_is_folder(
     let path = std::path::Path::new(root)
         .join(cwd.as_deref().unwrap_or(""))
         .join(source);
-    let metadata = if follows_source_links {
-        std::fs::metadata(&path)
-    } else {
-        std::fs::symlink_metadata(&path)
-    };
-    match metadata {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            // An earlier command may create this source as a folder before
-            // the transfer runs. A single-command missing source stays a file.
-            Ok(earlier_command)
+    let logical = cwd.as_deref().and_then(|cwd| {
+        crate::normalise::normalise(root, None, cwd)
+            .ok()
+            .map(|path| std::path::Path::new(root).join(path).join(source))
+    });
+    let mut folder = false;
+    for path in std::iter::once(path).chain(logical) {
+        let metadata = if follows_source_links {
+            std::fs::metadata(&path)
+        } else {
+            std::fs::symlink_metadata(&path)
+        };
+        match metadata {
+            Ok(metadata) => folder |= metadata.is_dir(),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                // An earlier command may create this source as a folder before
+                // the transfer runs. A single-command missing source stays a file.
+                folder |= earlier_command;
+            }
+            Err(error) => {
+                return Err(ReadError::Link(format!(
+                    "cannot inspect source `{source}`: {error}; use a readable source"
+                )));
+            }
         }
-        Err(error) => Err(ReadError::Link(format!(
-            "cannot inspect source `{source}`: {error}; use a readable source"
-        ))),
     }
+    Ok(folder)
 }
 
 fn sets_cd_search_path(command: &Command) -> bool {
@@ -2012,7 +2060,11 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
                 _ => return Err("a link option with unknown writes; run a plain link command without backup options".into()),
             }
         } else {
-            sources.push(text.to_string());
+            sources.push(if program == "mklink" {
+                text.replace('\\', "/")
+            } else {
+                text.to_string()
+            });
         }
     }
     if matches!(program, "link" | "mklink") {
@@ -2126,7 +2178,7 @@ mod carry_tests {
         let line = read(r#"mklink /D "src\l" "..\docs""#, None).unwrap();
         let place = &line.commands[0].links[0].places[0];
         assert_eq!(place.path, target("src/l", &None));
-        assert_eq!(place.target, target("src/../docs", &None));
+        assert_eq!(place.target, target("../docs", &Some("src".into())));
         let line = read(r#"mklink /J "src\l" "..\docs""#, None).unwrap();
         assert_eq!(
             line.commands[0].links[0].places[0].target,
@@ -3640,7 +3692,7 @@ fn recursive_removal(words: &[Word]) -> Result<Removal, String> {
             removal.operands.push(operand);
         }
     }
-    (removal.places, removal.worktree) = pathspec_places(&pathspecs);
+    (removal.places, removal.worktree, _) = pathspec_places(&pathspecs);
     Ok(removal)
 }
 
@@ -3648,6 +3700,7 @@ fn recursive_removal(words: &[Word]) -> Result<Removal, String> {
 struct GitRestore {
     targets: Vec<String>,
     places: Vec<String>,
+    glob_places: Vec<String>,
     worktree: bool,
 }
 
@@ -3819,14 +3872,16 @@ fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
     } else {
         patch && restore.targets.is_empty()
     };
-    let (places, worktree) = pathspec_places(&restore.targets);
+    let (places, worktree, glob_places) = pathspec_places(&restore.targets);
     restore.places = places;
+    restore.glob_places = glob_places;
     restore.worktree |= worktree;
     Ok(restore)
 }
 
-fn pathspec_places(paths: &[String]) -> (Vec<String>, bool) {
+fn pathspec_places(paths: &[String]) -> (Vec<String>, bool, Vec<String>) {
     let mut places = Vec::new();
+    let mut glob_places = Vec::new();
     let mut worktree = false;
     for path in paths {
         if path.starts_with(':') {
@@ -3840,11 +3895,12 @@ fn pathspec_places(paths: &[String]) -> (Vec<String>, bool) {
                 if folder.is_empty() { "/" } else { folder }
             });
             places.push(folder.into());
+            glob_places.push(folder.into());
         } else {
             places.push(path.clone());
         }
     }
-    (places, worktree)
+    (places, worktree, glob_places)
 }
 
 /// `find` reads, unless it deletes, runs a command, or prints to a file.
