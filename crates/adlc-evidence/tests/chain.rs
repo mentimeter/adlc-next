@@ -557,3 +557,40 @@ fn not_run_has_reason_and_other_results_do_not() {
             .is_none()
     );
 }
+
+#[test]
+fn not_run_retry_publishes_existing_statement() {
+    let repo = Repo::new();
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            repo.0.join("missing.git").to_str().unwrap(),
+        ],
+    );
+    let request = NotRun {
+        repo: &repo.0,
+        ticket: TICKET,
+        step: "review",
+        reason: "No reviewer configured; configure one.",
+        signals: &[],
+        signer: &Signer::Unsigned,
+    };
+    assert!(not_run(&request).is_err());
+    let entries = read_chain(&repo.0, TICKET).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(
+        not_run(&request).is_err(),
+        "retry must report the failed push"
+    );
+    git(&repo.0, &["remote", "remove", "origin"]);
+    let remote = repo.bare();
+    not_run(&request).unwrap();
+    assert_eq!(read_chain(&repo.0, TICKET).unwrap(), entries);
+    assert_eq!(
+        git(&remote, &["rev-parse", &format!("refs/adlc/cert/{TICKET}")]),
+        entries[0].0
+    );
+}

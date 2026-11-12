@@ -148,6 +148,29 @@ fn docs_only_diff_is_minimal() {
     assert_eq!(c[0]["predicate"]["step"], "minimal");
     assert_eq!(c[0]["predicate"]["signals"], json!([]));
 }
+
+#[test]
+fn minimal_refuses_uncommitted_changes_without_a_closing_statement() {
+    if signing_fixture::isolated("minimal_refuses_uncommitted_changes_without_a_closing_statement")
+    {
+        return;
+    }
+    let r = Run::new("signals-dirty-minimal");
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    std::fs::write(r.repo.join("README.md"), "Uncommitted docs\n").unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "uncommitted-changes", "{done}");
+    assert!(
+        done["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("README.md")
+    );
+    assert!(r.chain(id).is_empty());
+    assert_eq!(r.call(&["next"])["step"], "minimal");
+    assert_eq!(r.call(&["status"])["finished"], false);
+}
 #[test]
 fn why_trust_root_change_names_reason_and_steps() {
     if signing_fixture::isolated("why_trust_root_change_names_reason_and_steps") {

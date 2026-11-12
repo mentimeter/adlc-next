@@ -403,27 +403,101 @@ fn push_failure_refuses_done_and_retry_does_not_duplicate() {
 }
 
 #[test]
-fn dirty_tree_records_needs_attention() {
-    if fixture::isolated("dirty_tree_records_needs_attention") {
+fn dirty_tree_refuses_done_and_writes_no_statement() {
+    if fixture::isolated("dirty_tree_refuses_done_and_writes_no_statement") {
         return;
     }
     let run = Run::build_open();
+    let before = run.chain();
     std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted documentation\n").unwrap();
     let reply = run.call(&["done"]);
-    assert_eq!(reply["step"], "static-checks", "{reply}");
-    assert_eq!(
-        reply["notice"],
-        "The worktree had uncommitted changes, so build was recorded as needs-attention. Commit before the next step.",
-        "{reply}"
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("guide.md")
     );
-    let chain = run.chain();
-    let st = &chain.last().unwrap().1;
-    assert_eq!(st.predicate.step, "build");
-    assert_eq!(st.predicate.result, StepResult::NeedsAttention);
-    run.call(&["done"]);
-    let output = run.verify();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Missing passing `build` statement"));
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Commit or remove these changes, then retry done."
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn untracked_file_refuses_done() {
+    if fixture::isolated("untracked_file_refuses_done") {
+        return;
+    }
+    let run = Run::build_open();
+    let before = run.chain();
+    std::fs::write(run.repo.0.join("untracked.md"), "# Untracked\n").unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("untracked.md")
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn dirty_paths_include_run_notes_and_limit_the_list() {
+    if fixture::isolated("dirty_paths_include_run_notes_and_limit_the_list") {
+        return;
+    }
+    let run = Run::build_open();
+    let before = run.chain();
+    let note = format!(".adlc/changes/{}/notes.md", run.id);
+    std::fs::write(run.repo.0.join(&note), "Uncommitted run note\n").unwrap();
+    for i in 0..6 {
+        std::fs::write(run.repo.0.join(format!("dirty-{i}.md")), "Untracked\n").unwrap();
+    }
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(&note), "{message}");
+    for i in 0..4 {
+        assert!(message.contains(&format!("dirty-{i}.md")), "{message}");
+    }
+    assert!(!message.contains("dirty-4.md"), "{message}");
+    assert!(!message.contains("dirty-5.md"), "{message}");
+    assert!(message.contains("+2 more"), "{message}");
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn undone_risky_change_cannot_close() {
+    if fixture::isolated("undone_risky_change_cannot_close") {
+        return;
+    }
+    let run = Run::build_open();
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo.commit(".github/workflows/ci.yml", "run: true\n");
+    std::fs::remove_file(run.repo.0.join(".github/workflows/ci.yml")).unwrap();
+    let before = run.chain();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".github/workflows/ci.yml")
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["status"])["finished"], false);
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| !matches!(st.predicate.step.as_str(), "certificate" | "minimal"))
+    );
 }
 
 #[test]
@@ -679,24 +753,27 @@ fn commit_after_build_fails_verify_for_stale_patch_id() {
 }
 
 #[test]
-fn retry_after_dirty_result_changes_appends_new_statement() {
-    if fixture::isolated("retry_after_dirty_result_changes_appends_new_statement") {
+fn retry_after_commit_records_pass() {
+    if fixture::isolated("retry_after_commit_records_pass") {
         return;
     }
     let run = Run::build_open();
-    run.push_to(&run.repo.0.join("missing.git"));
+    let before = run.chain();
     std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted change\n").unwrap();
-    assert_eq!(run.call(&["done"])["refusal"]["code"], "evidence");
-    let first = run.chain().last().unwrap().1.clone();
-    assert_eq!(first.predicate.result, StepResult::NeedsAttention);
-    std::fs::write(run.repo.0.join("guide.md"), "# Synthetic guide\n").unwrap();
-    run.push_to(&run.remote);
+    assert_eq!(
+        run.call(&["done"])["refusal"]["code"],
+        "uncommitted-changes"
+    );
+    assert_eq!(run.chain(), before);
+    run.commit_all();
+    let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
     assert_eq!(run.call(&["done"])["step"], "static-checks");
     let chain = run.chain();
-    assert_eq!(chain.len(), 3);
+    assert_eq!(chain.len(), before.len() + 1);
     let last = &chain.last().unwrap().1;
+    assert_eq!(last.predicate.step, "build");
     assert_eq!(last.predicate.result, StepResult::Pass);
-    assert_eq!(first.subject, last.subject);
+    assert_eq!(last.subject[0].digest.git_commit, head);
 }
 
 #[test]
