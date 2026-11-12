@@ -1,0 +1,95 @@
+//! The provider boundary and a deterministic stand-in with recorded requests.
+
+use crate::ModelId;
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::fmt;
+
+#[derive(Debug, Clone)]
+pub struct ModelRequest {
+    pub model: ModelId,
+    pub effort: Option<String>,
+    pub system: String,
+    pub packet: String,
+    pub schema: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct Usage {
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelReply {
+    pub answer: Value,
+    pub usage: Usage,
+    pub model: String,
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ProviderError {
+    NoKey,
+    Http { status: u16, body: String },
+    Transport(String),
+    BadReply(String),
+}
+
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoKey => f.write_str(
+                "Set AI_GATEWAY_API_KEY to call the AI Gateway, or use the harness route.",
+            ),
+            Self::Http { status, body } => write!(
+                f,
+                "AI Gateway returned HTTP {status}: {body}. Check AI_GATEWAY_API_KEY and the model id, then retry."
+            ),
+            Self::Transport(message) => write!(
+                f,
+                "{message} Check the AI Gateway URL and connection, then retry."
+            ),
+            Self::BadReply(message) => write!(
+                f,
+                "{message} Retry with a model that supports the requested JSON schema."
+            ),
+        }
+    }
+}
+impl std::error::Error for ProviderError {}
+
+pub trait Provider {
+    fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError>;
+}
+
+pub struct ScriptedProvider {
+    replies: RefCell<VecDeque<Result<ModelReply, ProviderError>>>,
+    requests: RefCell<Vec<ModelRequest>>,
+}
+
+impl ScriptedProvider {
+    pub fn new(replies: Vec<Result<ModelReply, ProviderError>>) -> Self {
+        Self {
+            replies: RefCell::new(replies.into()),
+            requests: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub fn requests(&self) -> Vec<ModelRequest> {
+        self.requests.borrow().clone()
+    }
+}
+
+impl Provider for ScriptedProvider {
+    fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+        self.requests.borrow_mut().push(request.clone());
+        self.replies.borrow_mut().pop_front().unwrap_or_else(|| {
+            Err(ProviderError::BadReply(
+                "Add another reply to the scripted provider.".into(),
+            ))
+        })
+    }
+}

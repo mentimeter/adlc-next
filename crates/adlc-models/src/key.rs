@@ -1,0 +1,56 @@
+//! A key can authorize a request, but cannot format or serialize its contents.
+
+use serde_json::Value;
+use std::fmt;
+
+pub struct ApiKey(String);
+
+impl ApiKey {
+    pub const ENV: &str = "AI_GATEWAY_API_KEY";
+
+    pub fn new(value: String) -> Option<Self> {
+        let value = value.trim();
+        if value.is_empty() {
+            None
+        } else {
+            Some(Self(value.into()))
+        }
+    }
+
+    pub fn from_env() -> Option<Self> {
+        std::env::var(Self::ENV).ok().and_then(Self::new)
+    }
+
+    pub fn scrub(&self, text: &str) -> String {
+        text.replace(&self.0, "<redacted>")
+    }
+
+    /// Scrub after JSON decoding too: the server may escape characters in an echo.
+    pub fn scrub_value(&self, value: &Value) -> Value {
+        match value {
+            Value::String(s) => Value::String(self.scrub(s)),
+            Value::Array(list) => Value::Array(list.iter().map(|v| self.scrub_value(v)).collect()),
+            Value::Object(obj) => Value::Object(
+                obj.iter()
+                    .map(|(k, v)| (self.scrub(k), self.scrub_value(v)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    pub(crate) fn bearer(&self) -> String {
+        format!("Bearer {}", self.0)
+    }
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+impl fmt::Display for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}

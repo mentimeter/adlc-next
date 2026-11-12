@@ -13,6 +13,8 @@ name = "adlc-next"
 path = "src/main.rs"
 
 [dependencies]
+# Model resolution and provider calls; the core only wires them to CLI and run state.
+adlc-models = { path = "../adlc-models" }
 # The path rules and the `RunLookup` trait. The core depends on this crate, and
 # this crate does not know the core, so there is no cycle. Also the replies of
 # `adlc-next conformance glob|tool-before`.
