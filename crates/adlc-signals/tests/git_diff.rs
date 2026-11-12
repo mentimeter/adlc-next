@@ -283,3 +283,47 @@ fn deletions_do_not_turn_missing_modes_into_mode_changes() {
         );
     }
 }
+#[cfg(unix)]
+#[test]
+fn deleting_executable_or_symlink_docs_preserves_behavior_detection() {
+    use std::os::unix::{fs::PermissionsExt, fs::symlink};
+
+    for kind in ["executable", "symlink", "plain"] {
+        for staged in [false, true] {
+            let top = repo("signals-deleted-executable-docs");
+            let path = if kind == "plain" {
+                "README.md"
+            } else {
+                "tools/run.md"
+            };
+            let file = top.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            if kind == "symlink" {
+                symlink("missing-target", &file).unwrap();
+            } else {
+                std::fs::write(&file, "synthetic content\n").unwrap();
+                let mode = if kind == "executable" { 0o755 } else { 0o644 };
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            commit(&top);
+            if staged {
+                git(&top, &["rm", path]);
+            } else {
+                std::fs::remove_file(&file).unwrap();
+            }
+            let diff = read_diff(&top, Some("HEAD")).unwrap();
+            assert_eq!(diff.files.len(), 1);
+            assert_eq!(diff.files[0].status, Status::Deleted);
+            let outcome = diff_rules(&diff, &RepoRules::default());
+            assert!(outcome.undecided.is_empty());
+            assert_eq!(
+                outcome
+                    .raised
+                    .iter()
+                    .any(|signal| signal.id == SignalId::BehaviorChange),
+                kind != "plain",
+                "{kind}, staged={staged}"
+            );
+        }
+    }
+}
