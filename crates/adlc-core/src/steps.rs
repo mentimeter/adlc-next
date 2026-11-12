@@ -163,8 +163,11 @@ impl StepTable {
         };
         let saved: Value = match std::fs::read_to_string(run_dir.join("step-table.json")) {
             Ok(text) => serde_json::from_str(&text).map_err(|e| unreadable(e.to_string()))?,
-            // Runs made before table binding used the default planning table.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => builtin().binding(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Refusal::new(
+                "table-unknown",
+                "This run has no recorded step table. It may have been started by an older binary.",
+                format!("Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run. Do not guess its step table.", run_dir.display()),
+            )),
             Err(e) => return Err(unreadable(e.to_string())),
         };
         if saved == self.binding() {
