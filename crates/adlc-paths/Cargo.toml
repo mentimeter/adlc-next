@@ -1,0 +1,20 @@
+[package]
+name = "adlc-paths"
+description = "Path rules of adlc-next: globs, path normalisation, and the tool-before check."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Tool arguments and conformance replies are JSON values. Only `Value` is used.
+serde_json = "1"
+
+[dev-dependencies]
+# The vector files and their loader.
+adlc-conformance = { path = "../adlc-conformance" }
+
+[lints]
+workspace = true

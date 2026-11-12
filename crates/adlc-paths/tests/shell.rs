@@ -1,0 +1,415 @@
+//! The write targets of shell commands.
+
+use adlc_paths::shell::{ShellTargets, targets};
+use adlc_paths::tools::Target;
+
+fn known_in(command: &str, workdir: Option<&str>) -> Vec<Target> {
+    match targets(command, workdir) {
+        ShellTargets::Known(list) => list,
+        ShellTargets::Unknown { why } => panic!("{command:?} should be known, but: {why}"),
+    }
+}
+
+/// The raw targets of a command that runs in the root.
+fn raws(command: &str) -> Vec<String> {
+    known_in(command, None).into_iter().map(|t| t.raw).collect()
+}
+
+fn unknown(command: &str) -> String {
+    match targets(command, None) {
+        ShellTargets::Unknown { why } => {
+            assert!(!why.is_empty(), "{command:?}: the reason is empty");
+            why
+        }
+        ShellTargets::Known(list) => panic!("{command:?} should be unknown, but: {list:?}"),
+    }
+}
+
+fn none(command: &str) {
+    assert_eq!(raws(command), Vec::<String>::new(), "{command:?}");
+}
+
+#[test]
+fn redirects_add_their_target() {
+    assert_eq!(raws("echo x > tests/fee_test.rs"), ["tests/fee_test.rs"]);
+    assert_eq!(raws("echo x >> a.txt"), ["a.txt"]);
+    assert_eq!(raws("echo x >| a.txt"), ["a.txt"]);
+    assert_eq!(raws("echo x &> a.txt"), ["a.txt"]);
+    assert_eq!(raws("echo x &>> a.txt"), ["a.txt"]);
+    assert_eq!(raws("echo x 2> err.txt"), ["err.txt"]);
+    assert_eq!(raws("echo x 2>> err.txt"), ["err.txt"]);
+    assert_eq!(raws("echo x 1>out.txt"), ["out.txt"]);
+    assert_eq!(raws("echo x >out.txt"), ["out.txt"]);
+    assert_eq!(raws("echo x >&out.txt"), ["out.txt"]);
+    assert_eq!(raws("echo x > a.txt 2> b.txt"), ["a.txt", "b.txt"]);
+    assert_eq!(raws("> empty.txt"), ["empty.txt"]);
+}
+
+#[test]
+fn redirects_that_write_no_file_add_nothing() {
+    none("cargo test 2>&1");
+    none("echo x >&2");
+    none("echo x 2>&-");
+    none("cat < in.txt");
+    none("cat <&3");
+    none("cargo test > /dev/null");
+    none("cargo test >/dev/null 2>&1");
+    none("cargo test &> /dev/null");
+    none("echo x > /dev/stdout");
+    none("echo x 2> /dev/stderr");
+    // A plain number is a word, not a file descriptor.
+    assert_eq!(raws("echo 2 > 2"), ["2"]);
+}
+
+#[test]
+fn text_that_names_a_file_is_not_a_target() {
+    assert_eq!(
+        raws("echo \"see tests/fee_test.rs\" > src/notes.txt"),
+        ["src/notes.txt"]
+    );
+    none("echo 'rm tests/fee_test.rs > x'");
+    none("echo \"a > b\"");
+    none("grep -n fee tests/fee_test.rs");
+    none("echo a\\>b");
+    none("echo x # > tests/fee_test.rs");
+}
+
+#[test]
+fn quotes_and_escapes_make_one_word() {
+    assert_eq!(raws("touch 'my file.txt'"), ["my file.txt"]);
+    assert_eq!(raws("touch \"my file.txt\""), ["my file.txt"]);
+    assert_eq!(raws("touch my\\ file.txt"), ["my file.txt"]);
+    assert_eq!(raws("touch 'a'\"b\"c"), ["abc"]);
+    assert_eq!(raws("echo x > 'src/a b.txt'"), ["src/a b.txt"]);
+    assert_eq!(raws("touch \"a\\\"b\""), ["a\"b"]);
+    assert_eq!(raws("touch 'a\\b'"), ["a\\b"]);
+}
+
+#[test]
+fn commands_are_split_on_every_separator() {
+    assert_eq!(raws("touch a; touch b"), ["a", "b"]);
+    assert_eq!(raws("touch a && touch b"), ["a", "b"]);
+    assert_eq!(raws("touch a || touch b"), ["a", "b"]);
+    assert_eq!(raws("touch a | touch b"), ["a", "b"]);
+    assert_eq!(raws("touch a & touch b"), ["a", "b"]);
+    assert_eq!(raws("touch a\ntouch b"), ["a", "b"]);
+    assert_eq!(
+        raws("echo x | tee tests/fee_test.rs"),
+        ["tests/fee_test.rs"]
+    );
+    assert_eq!(raws("touch a;touch b"), ["a", "b"]);
+    assert_eq!(raws("touch a\\\n b"), ["a", "b"]);
+    none("");
+    none("   \n  ");
+}
+
+#[test]
+fn writers_name_their_arguments() {
+    assert_eq!(raws("tee a b"), ["a", "b"]);
+    assert_eq!(raws("tee -a a.log"), ["a.log"]);
+    assert_eq!(raws("touch a b"), ["a", "b"]);
+    assert_eq!(raws("touch -d '2020-01-01' a"), ["a"]);
+    assert_eq!(raws("mkdir -p src/new/dir"), ["src/new/dir"]);
+    assert_eq!(raws("mkdir -m 755 d"), ["d"]);
+    assert_eq!(raws("rm -rf a b"), ["a", "b"]);
+    assert_eq!(raws("rm -- -weird"), ["-weird"]);
+    assert_eq!(raws("rmdir d"), ["d"]);
+    assert_eq!(raws("truncate -s 0 a.log"), ["a.log"]);
+    assert_eq!(raws("chmod +x scripts/run.sh"), ["scripts/run.sh"]);
+    assert_eq!(raws("chmod -x scripts/run.sh"), ["scripts/run.sh"]);
+    assert_eq!(raws("chmod -R 755 d e"), ["d", "e"]);
+    assert_eq!(raws("chown user:group f"), ["f"]);
+}
+
+#[test]
+fn copies_and_moves_name_sources_and_destinations() {
+    assert_eq!(
+        raws("cp src/lib.rs tests/fee_test.rs"),
+        ["src/lib.rs", "tests/fee_test.rs"]
+    );
+    assert_eq!(raws("cp -r a b"), ["a", "b"]);
+    assert_eq!(
+        raws("mv tests/fee_test.rs tests/old.rs"),
+        ["tests/fee_test.rs", "tests/old.rs"]
+    );
+    assert_eq!(raws("install -m 755 a b"), ["a", "b"]);
+    assert_eq!(raws("ln -s a b"), ["a", "b"]);
+    assert_eq!(raws("cp -t tests a b"), ["tests", "a", "b"]);
+    assert_eq!(raws("cp --target-directory=tests a"), ["tests", "a"]);
+    assert_eq!(raws("cp -ttests a"), ["tests", "a"]);
+}
+
+#[test]
+fn in_place_editors_name_their_files() {
+    assert_eq!(
+        raws("sed -i 's/500/501/' tests/fee_test.rs"),
+        ["tests/fee_test.rs"]
+    );
+    assert_eq!(raws("sed -i.bak 's/a/b/' x y"), ["x", "y"]);
+    assert_eq!(raws("sed --in-place 's/a/b/' x"), ["x"]);
+    assert_eq!(raws("sed --in-place=.bak 's/a/b/' x"), ["x"]);
+    assert_eq!(raws("sed -n -i -e 's/a/b/' x"), ["x"]);
+    assert_eq!(raws("sed -ni 's/a/b/p' x"), ["x"]);
+    assert_eq!(raws("perl -i -pe 's/a/b/' x"), ["x"]);
+    assert_eq!(raws("perl -pi -e 's/a/b/' x y"), ["x", "y"]);
+    assert_eq!(raws("perl -i.bak -pe 's/a/b/' x"), ["x"]);
+}
+
+#[test]
+fn git_commands_that_change_files_name_their_paths() {
+    assert_eq!(raws("git rm tests/fee_test.rs"), ["tests/fee_test.rs"]);
+    assert_eq!(raws("git rm -r --cached a b"), ["a", "b"]);
+    assert_eq!(raws("git mv a b"), ["a", "b"]);
+    assert_eq!(
+        raws("git checkout -- tests/fee_test.rs"),
+        ["tests/fee_test.rs"]
+    );
+    assert_eq!(raws("git restore tests/fee_test.rs"), ["tests/fee_test.rs"]);
+}
+
+#[test]
+fn read_only_programs_name_no_target() {
+    for command in [
+        "cat tests/fee_test.rs",
+        "grep -rn fee .",
+        "rg fee",
+        "ls -la",
+        "head -n 5 a",
+        "tail -f a",
+        "wc -l a",
+        "echo hi",
+        "printf '%s' hi",
+        "pwd",
+        "true",
+        "test -f a",
+        "[ -f a ]",
+        "diff a b",
+        "sort a",
+        "sort -r a",
+        "uniq a",
+        "find . -name '*.rs'",
+        "git status",
+        "git diff HEAD~1",
+        "git log --oneline",
+        "git show HEAD",
+        "git blame a",
+        "git grep fee",
+        "git ls-files",
+        "git rev-parse HEAD",
+        "cat a | grep b | wc -l",
+        "FOO=1 cat a",
+    ] {
+        none(command);
+    }
+}
+
+#[test]
+fn test_runners_name_no_target() {
+    for command in [
+        "cargo test",
+        "cargo test --locked --workspace",
+        "cargo +nightly test",
+        "cargo build --release",
+        "cargo clippy -- -D warnings",
+        "npm test",
+        "npm run build",
+        "pnpm test",
+        "pnpm run lint",
+        "yarn test",
+        "yarn run build",
+        "go test ./...",
+        "pytest -x tests/",
+        "cd tests && cargo test",
+    ] {
+        none(command);
+    }
+}
+
+#[test]
+fn a_literal_cd_sets_the_directory_of_the_commands_after_it() {
+    assert_eq!(
+        known_in("cd tests && rm x", None),
+        [Target {
+            raw: "x".into(),
+            cwd: Some("tests".into())
+        }]
+    );
+    assert_eq!(
+        known_in("cd /work/repo/tests\nrm x", None).len(),
+        2,
+        "a cd that may fail leaves the old directory possible too"
+    );
+    assert_eq!(
+        known_in("rm x", Some("tests")),
+        [Target {
+            raw: "x".into(),
+            cwd: Some("tests".into())
+        }]
+    );
+    assert_eq!(
+        known_in("cd sub && rm x", Some("tests")),
+        [Target {
+            raw: "x".into(),
+            cwd: Some("tests/sub".into())
+        }]
+    );
+    assert_eq!(
+        known_in("cd /abs && rm x", Some("tests")),
+        [Target {
+            raw: "x".into(),
+            cwd: Some("/abs".into())
+        }]
+    );
+    assert_eq!(
+        known_in("rm x", None),
+        [Target {
+            raw: "x".into(),
+            cwd: None
+        }]
+    );
+}
+
+#[test]
+fn a_cd_that_may_fail_keeps_the_old_directory_as_a_possibility() {
+    // `cd nowhere; rm tests/x` runs `rm` in the old directory when the cd fails.
+    let found = known_in("cd src; rm tests/x", None);
+    assert!(
+        found.contains(&Target {
+            raw: "tests/x".into(),
+            cwd: None
+        }),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&Target {
+            raw: "tests/x".into(),
+            cwd: Some("src".into())
+        }),
+        "{found:?}"
+    );
+    let found = known_in("cd src || rm tests/x", None);
+    assert!(
+        found.contains(&Target {
+            raw: "tests/x".into(),
+            cwd: None
+        }),
+        "{found:?}"
+    );
+    // After `&&` the chain runs only when the cd worked, and the next line
+    // may run either way.
+    let found = known_in("cd src && touch a\ntouch b", None);
+    assert_eq!(
+        found,
+        [
+            Target {
+                raw: "a".into(),
+                cwd: Some("src".into())
+            },
+            Target {
+                raw: "b".into(),
+                cwd: Some("src".into())
+            },
+            Target {
+                raw: "b".into(),
+                cwd: None
+            },
+        ]
+    );
+}
+
+#[test]
+fn other_forms_of_cd_are_unknown() {
+    for command in [
+        "cd",
+        "cd -",
+        "cd ~",
+        "cd $HOME",
+        "cd ../*",
+        "cd a | rm x",
+        "cd a & rm x",
+        "(cd a; rm x)",
+    ] {
+        unknown(command);
+    }
+}
+
+#[test]
+fn programs_that_run_other_commands_are_unknown() {
+    assert!(unknown("eval \"$SCRIPT\"").contains("eval"));
+    for command in [
+        "source env.sh",
+        ". env.sh",
+        "exec rm a",
+        "ls | xargs rm",
+        "sh -c 'rm a'",
+        "bash -c 'rm a'",
+        "zsh -c 'rm a'",
+        "echo rm a | sh",
+        "echo rm a | bash",
+        "bash <<< 'rm a'",
+        "echo $(rm a)",
+        "echo `rm a`",
+        "echo \"$(rm a)\"",
+        "echo \"`rm a`\"",
+        "cat <<EOF > a\nx\nEOF",
+        "$CMD a",
+        "somecustomtool a",
+        "./script.sh",
+        "/usr/local/bin/rm a",
+        "if true; then rm a; fi",
+        "for f in a; do rm $f; done",
+        "echo a && { rm b; }",
+        "find . -delete",
+        "find . -exec rm {} ;",
+        "find . -fprint out.txt",
+        "npm install",
+        "go build",
+        "cargo install foo",
+        "git commit -m x",
+        "git -C other rm a",
+        "git diff --output=out.txt",
+        "sed 's/a/b/' x",
+        "perl -pe 's/a/b/' x",
+        "sort -o out a",
+        "uniq in out",
+        "rg --pre ./hook fee",
+    ] {
+        unknown(command);
+    }
+}
+
+#[test]
+fn a_target_that_the_shell_would_expand_is_unknown() {
+    for command in [
+        "echo x > $FILE",
+        "echo x > \"$FILE\"",
+        "echo x > ${DIR}/a",
+        "rm $F",
+        "rm *.txt",
+        "rm a?",
+        "rm [ab]",
+        "rm ~/notes",
+        "rm ~",
+        "rm {a,b}",
+        "cp src/* dest",
+        "touch \"a$B\"",
+    ] {
+        unknown(command);
+    }
+    // Quotes and escapes switch the expansion off.
+    assert_eq!(raws("rm '*.txt'"), ["*.txt"]);
+    assert_eq!(raws("rm \\*"), ["*"]);
+    assert_eq!(raws("rm '$F'"), ["$F"]);
+    assert_eq!(raws("rm 'a~'"), ["a~"]);
+    assert_eq!(raws("rm src/a~b"), ["src/a~b"]);
+    // A variable in a word that is not a target does no harm.
+    none("echo $HOME");
+    assert_eq!(raws("echo $HOME > a"), ["a"]);
+}
+
+#[test]
+fn unbalanced_quotes_are_unknown() {
+    for command in ["echo 'a", "echo \"a", "rm a\\", "echo \"a\\\""] {
+        unknown(command);
+    }
+}

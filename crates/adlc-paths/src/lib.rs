@@ -1,0 +1,26 @@
+//! The path rules of adlc-next (contract section 8, issue #3): which files a
+//! step may write, which are frozen, and the `tool-before` check that answers
+//! `allow` or `deny` for one tool call.
+//!
+//! The pieces, from the bottom up:
+//!
+//! - [`glob`]: the matcher for `mayWrite`, frozen and harness-owned patterns;
+//! - [`normalise`]: turns a path from a tool call into a path relative to the
+//!   repository root, or says it is outside;
+//! - [`tools`], [`patch`] and [`shell`]: find the files a tool call writes;
+//! - [`config`]: reads the harness-owned patterns from `.adlc/config.json`;
+//! - [`decide`]: puts it together into [`decide::Decision`];
+//! - [`conformance`]: the reply of `adlc-next conformance glob` and
+//!   `adlc-next conformance tool-before`, one input line at a time.
+
+// Stubs of the first commit; the next commit removes this line.
+#![allow(unused_variables)]
+
+pub mod config;
+pub mod conformance;
+pub mod decide;
+pub mod glob;
+pub mod normalise;
+pub mod patch;
+pub mod shell;
+pub mod tools;

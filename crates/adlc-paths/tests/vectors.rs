@@ -1,0 +1,190 @@
+//! The conformance vectors of the path rules, run against the library itself.
+//! The binary is checked by `adlc-conformance`; this checks the code that the
+//! binary will call, on every `cargo test`.
+
+use adlc_conformance::vectors::{self, Case};
+use adlc_paths::conformance::{glob_reply, tool_before_reply};
+use serde_json::{Map, Value, json};
+use std::time::{Duration, Instant};
+
+fn cases(file: &str) -> Vec<Case> {
+    vectors::load(file).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The vector's fields minus the ones that only describe it or hold the
+/// expected answer: the input the binary gets.
+fn input_of(case: &Case, drop: &[&str]) -> Value {
+    let mut object: Map<String, Value> = case.value.as_object().cloned().unwrap_or_default();
+    for key in ["section", "issue", "note"].iter().chain(drop) {
+        object.remove(*key);
+    }
+    Value::Object(object)
+}
+
+fn report(failures: Vec<String>, total: usize) {
+    assert!(
+        failures.is_empty(),
+        "{} of {total} vectors failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn glob_vectors_pass() {
+    let cases = cases("path-rules/glob.jsonl");
+    let mut failures = Vec::new();
+    for case in &cases {
+        let reply = glob_reply(&input_of(case, &["match"]));
+        if reply["id"].as_str() != Some(case.id()) {
+            failures.push(format!("{}: wrong id in {reply}", case.at()));
+        } else if reply["match"] != *case.get("match") {
+            failures.push(format!(
+                "{}: match should be {}. Reply: {reply}",
+                case.at(),
+                case.get("match")
+            ));
+        }
+    }
+    report(failures, cases.len());
+}
+
+#[test]
+fn tool_before_vectors_pass() {
+    let cases = cases("path-rules/tool-before.jsonl");
+    let mut failures = Vec::new();
+    for case in &cases {
+        let reply = tool_before_reply(&input_of(case, &["expect"]));
+        let want = case.get("expect")["decision"].as_str().unwrap_or("");
+        if reply["id"].as_str() != Some(case.id()) {
+            failures.push(format!("{}: wrong id in {reply}", case.at()));
+        } else if reply["decision"].as_str() != Some(want) {
+            failures.push(format!(
+                "{}: decision should be {want:?}. Reply: {reply}",
+                case.at()
+            ));
+        } else if want == "deny" {
+            for key in ["reason", "next"] {
+                if reply[key].as_str().is_none_or(str::is_empty) {
+                    failures.push(format!(
+                        "{}: a denial needs a {key}. Reply: {reply}",
+                        case.at()
+                    ));
+                }
+            }
+        }
+    }
+    report(failures, cases.len());
+}
+
+#[test]
+fn many_double_stars_answer_at_once() {
+    let pattern = format!("{}x", "**/".repeat(2_000));
+    let path = format!("{}y", "a/".repeat(9_999) + "a");
+    assert_eq!(path.len(), 20_000);
+    let start = Instant::now();
+    let reply = glob_reply(&json!({"id": "perf", "pattern": pattern, "path": path}));
+    assert_eq!(reply["match"], json!(false));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "took {:?}; the matcher must not backtrack",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn glob_reply_names_the_missing_field() {
+    let reply = glob_reply(&json!({"id": "g1", "pattern": "*"}));
+    assert_eq!(reply["id"], json!("g1"));
+    assert!(reply["error"].as_str().unwrap().contains("path"), "{reply}");
+    assert!(reply.get("match").is_none());
+
+    let reply = glob_reply(&json!({"id": "g2", "path": "a"}));
+    assert!(
+        reply["error"].as_str().unwrap().contains("pattern"),
+        "{reply}"
+    );
+
+    let reply = glob_reply(&json!({"id": "g3", "pattern": 1, "path": "a"}));
+    assert!(
+        reply["error"].as_str().unwrap().contains("pattern"),
+        "{reply}"
+    );
+
+    let reply = glob_reply(&json!({"pattern": "*", "path": "a"}));
+    assert_eq!(reply["id"], Value::Null);
+    assert!(reply["error"].as_str().unwrap().contains("id"), "{reply}");
+}
+
+fn good_input() -> Value {
+    json!({
+        "id": "t1",
+        "context": {
+            "harness": "opencode", "step": "build", "root": "/work/repo",
+            "mayWrite": ["src/**"], "frozen": [], "harnessOwned": []
+        },
+        "request": {"tool": "write", "args": {"filePath": "src/a.rs", "content": ""}}
+    })
+}
+
+#[test]
+fn tool_before_reply_shapes() {
+    let reply = tool_before_reply(&good_input());
+    assert_eq!(reply, json!({"id": "t1", "decision": "allow"}));
+
+    let mut input = good_input();
+    input["request"]["args"]["filePath"] = json!("docs/a.md");
+    let reply = tool_before_reply(&input);
+    assert_eq!(reply["id"], json!("t1"));
+    assert_eq!(reply["decision"], json!("deny"));
+    assert!(
+        reply["reason"].as_str().unwrap().contains("docs/a.md"),
+        "{reply}"
+    );
+    assert!(!reply["next"].as_str().unwrap().is_empty(), "{reply}");
+}
+
+#[test]
+fn tool_before_reply_names_the_missing_field() {
+    let cases: [(&[&str], &str); 8] = [
+        (&["context"], "context"),
+        (&["request"], "request"),
+        (&["context", "harness"], "harness"),
+        (&["context", "step"], "step"),
+        (&["context", "root"], "root"),
+        (&["context", "mayWrite"], "mayWrite"),
+        (&["context", "frozen"], "frozen"),
+        (&["context", "harnessOwned"], "harnessOwned"),
+    ];
+    for (path, name) in cases {
+        let mut input = good_input();
+        if path.len() == 1 {
+            input.as_object_mut().unwrap().remove(path[0]);
+        } else {
+            input[path[0]].as_object_mut().unwrap().remove(path[1]);
+        }
+        let reply = tool_before_reply(&input);
+        assert_eq!(reply["id"], json!("t1"), "{path:?}");
+        let error = reply["error"].as_str().unwrap_or_default();
+        assert!(error.contains(name), "{path:?}: {reply}");
+        assert!(reply.get("decision").is_none(), "{path:?}: {reply}");
+    }
+
+    for (key, name) in [("tool", "tool"), ("args", "args")] {
+        let mut input = good_input();
+        input["request"].as_object_mut().unwrap().remove(key);
+        let error = tool_before_reply(&input)["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(error.contains(name), "{key}: {error}");
+    }
+
+    let mut input = good_input();
+    input["context"]["mayWrite"] = json!("src/**");
+    let error = tool_before_reply(&input)["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(error.contains("mayWrite"), "{error}");
+}
