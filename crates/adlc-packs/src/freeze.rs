@@ -51,8 +51,11 @@ impl Frozen {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(error(format!("Cannot read frozen.json: {e}."))),
         };
+        Self::parse(&text).map(Some)
+    }
+    fn parse(text: &str) -> Result<Self, PackError> {
         let value: Value =
-            serde_json::from_str(&text).map_err(|e| error(format!("Invalid frozen.json: {e}.")))?;
+            serde_json::from_str(text).map_err(|e| error(format!("Invalid frozen.json: {e}.")))?;
         let entries = value["files"]
             .as_array()
             .ok_or_else(|| error("frozen.json needs a files array."))?;
@@ -76,7 +79,44 @@ impl Frozen {
                 sha256: sha256.into(),
             });
         }
-        Ok(Some(Self { files }))
+        Ok(Self { files })
+    }
+}
+
+/// Keep both the hashes and the exact accepted record across command execution.
+pub(crate) struct Record {
+    frozen: Frozen,
+    bytes: Vec<u8>,
+}
+impl Record {
+    pub(crate) fn load(run_dir: &Path) -> Result<Self, PackError> {
+        let bytes = std::fs::read(run_dir.join("frozen.json"))
+            .map_err(|e| error(format!("Cannot read required frozen.json: {e}.")))?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|e| error(format!("Invalid frozen.json: {e}.")))?;
+        let frozen = Frozen::parse(text)?;
+        Ok(Self { frozen, bytes })
+    }
+
+    pub(crate) fn verify(&self, top: &Path, run_dir: &Path) -> Result<(), PackError> {
+        let changed = drift(top, &self.frozen);
+        if !changed.is_empty() {
+            return Err(PackError::new(
+                format!(
+                    "Frozen test or config {} changed after test-first.",
+                    changed
+                        .iter()
+                        .map(|p| format!("`{p}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                "Restore the frozen files (see git diff) and change the code instead, then call done.",
+            ));
+        }
+        if std::fs::read(run_dir.join("frozen.json")).ok().as_ref() != Some(&self.bytes) {
+            return Err(error("frozen.json changed while commands ran."));
+        }
+        Ok(())
     }
 }
 pub fn drift(top: &Path, frozen: &Frozen) -> Vec<String> {

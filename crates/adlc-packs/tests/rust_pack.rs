@@ -17,6 +17,23 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
         run_dir: &run_dir,
         deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
     };
+    let change = top.join(".adlc/changes").join(ctx.run);
+    std::fs::create_dir_all(&change).unwrap();
+    let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = serde_json::json!(ctx.run);
+    ticket["tests"] = serde_json::json!({"required":false,"skipReason":"Format scenario"});
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        r#"{"test":{"command":"cargo test --offline"}}"#,
+    )
+    .unwrap();
+    std::fs::write(change.join("spec.md"), "# Format\n\n## Intent\nCheck Rust.\n\n## Done when\nTests pass.\n\n## Out of scope\n\n## Appendix\nCheck 1: `cargo test --offline`\n").unwrap();
+    assert_eq!(adlc_packs::steps::test_first(&ctx), Verdict::Pass);
+    assert_eq!(adlc_packs::steps::build(&ctx), Verdict::Pass);
     assert_eq!(static_checks(&ctx), Verdict::Pass);
     std::fs::write(&file, formatted + "pub fn extra( )->u32{1}\n").unwrap();
     let Verdict::NotReady { message, next } = static_checks(&ctx) else {

@@ -3,7 +3,7 @@ use crate::{
     PackError, changes,
     command::{self, Exit, Limits},
     config,
-    freeze::{self, Frozen},
+    freeze::{self, Record},
     manifest,
 };
 use adlc_ticket::{program::Lookup, spec, ticket};
@@ -57,24 +57,12 @@ fn problems(problems: Vec<adlc_ticket::Problem>) -> PackError {
             .join("\n"),
     )
 }
-fn drift(ctx: &Ctx) -> Result<(), PackError> {
-    if let Some(frozen) = Frozen::load(ctx.run_dir)? {
-        let drift = freeze::drift(ctx.top, &frozen);
-        if !drift.is_empty() {
-            return Err(PackError::new(
-                format!(
-                    "Frozen test or config {} changed after test-first.",
-                    drift
-                        .iter()
-                        .map(|p| format!("`{p}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                "Restore the frozen files (see git diff) and change the code instead, then call done.",
-            ));
-        }
+fn config_freeze(ctx: &Ctx) -> Vec<String> {
+    if ctx.top.join(".adlc/config.json").exists() {
+        vec![".adlc/config.json".into()]
+    } else {
+        Vec::new()
     }
-    Ok(())
 }
 fn limits(ctx: &Ctx, step: &str, id: &str) -> Limits {
     Limits {
@@ -107,7 +95,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
                 "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
             ));
         }
-        return Ok(());
+        return freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.run_dir);
     }
     let packs = manifest::builtin()?;
     let mut tests: Vec<_> = changed(ctx)?
@@ -121,7 +109,16 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
         ));
     }
     let command = required_command(ctx.top)?;
-    let ran = command::run(ctx.top, &command, &limits(ctx, "test-first", "test"))?;
+    tests.extend(config_freeze(ctx));
+    let frozen = freeze::freeze(ctx.top, &tests)?;
+    let ran = command::run(ctx.top, &command, &limits(ctx, "test-first", "test"));
+    if !freeze::drift(ctx.top, &frozen).is_empty() {
+        return Err(PackError::new(
+            "Test files changed while the test command ran (or its config changed).",
+            "Restore the tests and config, remove the self-editing behaviour, then call done again.",
+        ));
+    }
+    let ran = ran?;
     match ran.exit {
         Exit::Code(0) => {
             return Err(PackError::new(
@@ -140,8 +137,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
             ));
         }
     }
-    tests.push(".adlc/config.json".into());
-    freeze::freeze(ctx.top, &tests)?.save(ctx.run_dir)
+    frozen.save(ctx.run_dir)
 }
 
 fn run_checks(
@@ -180,7 +176,8 @@ pub fn build(ctx: &Ctx) -> Verdict {
     verdict(build_check(ctx))
 }
 fn build_check(ctx: &Ctx) -> Result<(), PackError> {
-    drift(ctx)?;
+    let frozen = Record::load(ctx.run_dir)?;
+    frozen.verify(ctx.top, ctx.run_dir)?;
     let command = required_command(ctx.top)?;
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
         PackError::new(
@@ -201,6 +198,7 @@ fn build_check(ctx: &Ctx) -> Result<(), PackError> {
     // Still run every command when one program is missing. Keep coverage errors
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let result = run_checks(ctx, "build", checks);
+    frozen.verify(ctx.top, ctx.run_dir)?;
     if issues.is_empty() {
         result
     } else {
@@ -216,7 +214,8 @@ pub fn static_checks(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx))
 }
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
-    drift(ctx)?;
+    let frozen = Record::load(ctx.run_dir)?;
+    frozen.verify(ctx.top, ctx.run_dir)?;
     let files = changed(ctx)?;
     let mut checks = Vec::new();
     for pack in manifest::builtin()? {
@@ -233,7 +232,9 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
             }
         }
     }
-    run_checks(ctx, "static-checks", checks)
+    let result = run_checks(ctx, "static-checks", checks);
+    frozen.verify(ctx.top, ctx.run_dir)?;
+    result
 }
 
 /// Runtime manifests become static step globs once, not once per request.

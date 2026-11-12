@@ -249,7 +249,11 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
     ticket["tests"]["skipReason"] = json!("Documentation only");
     std::fs::write(ticket_path, ticket.to_string()).unwrap();
     assert_eq!(s.done()["step"], "build");
-    assert!(!s.state().join("frozen.json").exists());
+    let frozen = adlc_packs::freeze::Frozen::load(&s.state())
+        .unwrap()
+        .expect("skip saves an explicit freeze");
+    assert_eq!(frozen.files.len(), 1);
+    assert_eq!(frozen.files[0].path, ".adlc/config.json");
     s.ask("next", json!({}));
     assert!(!s.state().join("output/build").exists());
     s.spec("test -f FIRST.md", "test -f NOTES.md");
