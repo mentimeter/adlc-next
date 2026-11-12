@@ -9,11 +9,10 @@ impl ApiKey {
     pub const ENV: &str = "AI_GATEWAY_API_KEY";
 
     pub fn new(value: String) -> Option<Self> {
-        let value = value.trim();
-        if value.is_empty() {
+        if value.trim().is_empty() {
             None
         } else {
-            Some(Self(value.into()))
+            Some(Self(value))
         }
     }
 
@@ -41,6 +40,13 @@ impl ApiKey {
 
     pub(crate) fn bearer(&self) -> String {
         format!("Bearer {}", self.0)
+    }
+
+    pub(crate) fn header_is_safe(&self) -> bool {
+        !self
+            .0
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\\'))
     }
 }
 

@@ -49,7 +49,10 @@ pub enum ProviderError {
         status: u16,
         body: String,
     },
-    Transport(String),
+    Transport {
+        message: String,
+        next: &'static str,
+    },
     BadReply {
         message: String,
         usage: Option<Usage>,
@@ -77,10 +80,7 @@ impl fmt::Display for ProviderError {
                 f,
                 "AI Gateway returned HTTP {status}: {body}. Check AI_GATEWAY_API_KEY and the model id, then retry."
             ),
-            Self::Transport(message) => write!(
-                f,
-                "{message} Check the AI Gateway URL and connection, then retry."
-            ),
+            Self::Transport { message, next } => write!(f, "{message} {next}"),
             Self::BadReply { message, .. } => write!(f, "{message} {}", self.next_action()),
         }
     }
@@ -96,7 +96,7 @@ impl ProviderError {
             }
             Self::NoKey => "Set AI_GATEWAY_API_KEY or use the harness route.",
             Self::Http { .. } => "Check AI_GATEWAY_API_KEY and the model id, then retry.",
-            Self::Transport(_) => "Check the AI Gateway URL and connection, then retry.",
+            Self::Transport { next, .. } => next,
             Self::BadReply { next, .. } => next,
         }
     }

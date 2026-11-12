@@ -13,6 +13,7 @@ fn run(repo: &Path, args: &[&str], key: Option<&str>, base: Option<&str>) -> Out
     cmd.current_dir(repo)
         .args(args)
         .env_remove(ApiKey::ENV)
+        .env_remove("ADLC_CURL")
         .env_remove(GatewayProvider::BASE_ENV);
     if let Some(key) = key {
         cmd.env(ApiKey::ENV, key);
@@ -36,6 +37,40 @@ fn secret() -> String {
 
 fn completion(answer: Value) -> Value {
     json!({"model":"acme/small","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":3,"completion_tokens":2}})
+}
+
+#[test]
+fn missing_curl_names_the_install_action() {
+    let repo = scratch_repo("provider-missing-curl");
+    let stub = Stub::start(vec![]);
+    let raw = secret();
+    let out = Command::new(BIN)
+        .current_dir(&repo)
+        .args(["debug", "provider", "--role", "judge", "ping"])
+        .env_remove(ApiKey::ENV)
+        .env_remove(GatewayProvider::BASE_ENV)
+        .env(ApiKey::ENV, &raw)
+        .env(GatewayProvider::BASE_ENV, stub.url())
+        .env("ADLC_CURL", repo.join("missing-curl"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let output: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        output["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Install curl, or use the harness route")
+    );
+    assert!(
+        output["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("Install curl")
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(&raw));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(&raw));
+    assert!(stub.requests().is_empty());
 }
 
 #[test]

@@ -1,4 +1,7 @@
 //! Model roles, routing, spend and the AI Gateway provider of adlc-next.
+//! HTTPS uses system curl: no TLS code or C crypto toolchain in the static musl binary.
+
+mod curl;
 
 pub mod call;
 pub mod config;

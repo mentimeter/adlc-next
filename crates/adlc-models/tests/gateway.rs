@@ -6,6 +6,108 @@ use adlc_models::{
 use serde_json::{Value, json};
 
 #[test]
+fn curl_keeps_key_and_body_in_stdin_not_argv() {
+    let raw = support::secret();
+    let key = ApiKey::new(raw.clone()).unwrap();
+    let request = gateway::build_curl_request(
+        &key,
+        "http://127.0.0.1:12345/v1",
+        &json!({"packet":"private packet"}),
+    )
+    .unwrap();
+    assert!(
+        request
+            .argv()
+            .iter()
+            .all(|arg| !arg.contains(&raw) && !arg.contains("private packet"))
+    );
+    assert!(
+        request
+            .stdin_config()
+            .contains(&format!("header = \"Authorization: Bearer {raw}\""))
+    );
+    assert!(
+        request
+            .argv()
+            .windows(2)
+            .any(|args| args == ["--config", "-"])
+    );
+    assert!(
+        request
+            .argv()
+            .windows(2)
+            .any(|args| args == ["--noproxy", "*"])
+    );
+    assert!(
+        request
+            .argv()
+            .windows(2)
+            .any(|args| args == ["--proto", "=http,https"])
+    );
+    assert!(!request.argv().iter().any(|arg| matches!(
+        arg.as_str(),
+        "-L" | "--location" | "--fail" | "--fail-with-body"
+    )));
+    let command = request.command("curl");
+    assert!(
+        command
+            .get_envs()
+            .any(|(name, value)| name == ApiKey::ENV && value.is_none())
+    );
+    let https = gateway::build_curl_request(&key, "https://example.test/v1", &json!({})).unwrap();
+    assert!(
+        https
+            .argv()
+            .windows(2)
+            .any(|args| args == ["--proto", "=https"])
+    );
+}
+
+#[test]
+fn curl_config_escapes_quotes_backslashes_and_controls_in_body() {
+    let key = ApiKey::new(support::secret()).unwrap();
+    let request = gateway::build_curl_request(
+        &key,
+        "http://127.0.0.1/v1",
+        &json!({"packet":"quote \" and slash \\ \n\t\r"}),
+    )
+    .unwrap();
+    assert!(
+        request
+            .stdin_config()
+            .contains(r#"data-binary = "{\"packet\":\"quote \\\" and slash \\\\ \\n\\t\\r\"}""#)
+    );
+    assert_eq!(request.stdin_config().lines().count(), 2);
+}
+
+#[test]
+fn unsafe_key_characters_are_refused_without_echoing_the_key() {
+    for suffix in ["\"", "\\", "\n", "\r", "\t", " ", "\u{7f}"] {
+        let raw = format!("{}{suffix}", support::secret());
+        let error =
+            match GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), "http://127.0.0.1/v1") {
+                Ok(_) => panic!("unsafe key accepted"),
+                Err(error) => error,
+            };
+        assert!(error.to_string().contains(ApiKey::ENV));
+        assert!(error.to_string().contains("whitespace"));
+        assert!(!format!("{error:?} {error}").contains(&raw));
+    }
+}
+
+#[test]
+fn gateway_packet_survives_curl_config_escaping() {
+    let stub = Stub::start(vec![Response::json(200, support::completion())]);
+    let provider =
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    let mut request = support::request();
+    request.packet = "quote \" backslash \\ newline\n tab\t carriage\r".into();
+    provider.send(&request).unwrap();
+    let sent: Value = serde_json::from_str(&stub.requests()[0].body).unwrap();
+    assert_eq!(sent["messages"][1]["content"], request.packet);
+}
+
+#[test]
 fn bad_reply_next_actions_match_the_failure() {
     let mut no_usage = support::completion();
     no_usage.as_object_mut().unwrap().remove("usage");

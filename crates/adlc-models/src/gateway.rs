@@ -1,60 +1,47 @@
-//! A blocking OpenAI-compatible chat-completions client. No redirects or header logging.
+//! OpenAI-compatible chat completions through system curl. No redirects or header logging.
+//! Curl supplies TLS; static release builds need no C crypto toolchain.
 
+pub use crate::curl::{CurlRequest, build_curl_request};
 use crate::{ApiKey, ModelReply, ModelRequest, Provider, ProviderError, Usage};
 use serde_json::{Value, json};
-use std::net::IpAddr;
-use std::time::Duration;
-use ureq::http::Uri;
+use std::ffi::OsString;
 
 pub struct GatewayProvider {
     key: ApiKey,
     base: String,
-    agent: ureq::Agent,
+    curl: OsString,
 }
 
 impl GatewayProvider {
     pub const BASE_ENV: &str = "ADLC_AI_GATEWAY_URL";
+    pub const CURL_ENV: &str = "ADLC_CURL";
 
     pub fn from_env() -> Result<Self, ProviderError> {
         let key = ApiKey::from_env().ok_or(ProviderError::NoKey)?;
         let base = match std::env::var(Self::BASE_ENV) {
             Ok(value) => value,
             Err(std::env::VarError::NotPresent) => "https://ai-gateway.vercel.sh/v1".into(),
-            Err(_) => return Err(base_error()),
+            Err(_) => {
+                return Err(ProviderError::Transport {
+                    message: "ADLC_AI_GATEWAY_URL is not valid Unicode.".into(),
+                    next: "Set ADLC_AI_GATEWAY_URL to an HTTPS base URL.",
+                });
+            }
         };
-        Self::new(key, &base)
+        let mut provider = Self::new(key, &base)?;
+        if let Some(curl) = std::env::var_os(Self::CURL_ENV) {
+            provider.curl = curl;
+        }
+        Ok(provider)
     }
 
     pub fn new(key: ApiKey, base: &str) -> Result<Self, ProviderError> {
-        let uri: Uri = base.parse().map_err(|_| base_error())?;
-        let host = uri.host().ok_or_else(base_error)?;
-        let loopback = host == "localhost"
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        let allowed_scheme =
-            uri.scheme_str() == Some("https") || (uri.scheme_str() == Some("http") && loopback);
-        if !allowed_scheme
-            || uri.authority().is_some_and(|a| a.as_str().contains('@'))
-            || uri.query().is_some()
-            || base.contains('#')
-        {
-            return Err(base_error());
-        }
-        let mut config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(60)))
-            .http_status_as_error(false)
-            // A redirect must not forward the bearer key to a different destination.
-            .max_redirects(0)
-            .max_redirects_will_error(false);
-        if loopback {
-            config = config.proxy(None);
-        }
+        crate::curl::validate_key(&key)?;
+        crate::curl::validate_base(base)?;
         Ok(Self {
             key,
             base: base.trim_end_matches('/').into(),
-            agent: config.build().into(),
+            curl: "curl".into(),
         })
     }
 
@@ -62,10 +49,6 @@ impl GatewayProvider {
     pub fn scrub_value(&self, value: &Value) -> Value {
         self.key.scrub_value(value)
     }
-}
-
-fn base_error() -> ProviderError {
-    ProviderError::Transport("Set ADLC_AI_GATEWAY_URL to an HTTPS base URL without credentials, query or fragment; plain HTTP is allowed only on loopback.".into())
 }
 
 impl Provider for GatewayProvider {
@@ -78,30 +61,8 @@ impl Provider for GatewayProvider {
         if let Some(effort) = &request.effort {
             body["reasoning_effort"] = json!(effort);
         }
-        // Never include ureq errors: they may contain peer-controlled text or a header.
-        let mut response = self
-            .agent
-            .post(format!("{}/chat/completions", self.base))
-            .header("Authorization", self.key.bearer())
-            .header("Content-Type", "application/json")
-            .send(body.to_string())
-            .map_err(|_| ProviderError::Transport("The AI Gateway request failed.".into()))?;
-        let status = response.status().as_u16();
-        let text = response
-            .body_mut()
-            .with_config()
-            .limit(2 * 1024 * 1024)
-            .read_to_string()
-            .map_err(|_| {
-                if (200..300).contains(&status) {
-                    bad_with_next("Cannot read the AI Gateway reply (limit 2 MiB).", None,
-                        "Check the connection and keep replies within the 2 MiB read limit. Recover billing information before another paid call.")
-                } else {
-                    ProviderError::Transport(
-                        "Cannot read the AI Gateway reply (limit 2 MiB).".into(),
-                    )
-                }
-            })?;
+        let request = build_curl_request(&self.key, &self.base, &body)?;
+        let (status, text) = crate::curl::send(&self.curl, &request, &self.key)?;
         if !(200..300).contains(&status) {
             // Decode error JSON before scrubbing too, so escaped copies cannot survive.
             let body = match serde_json::from_str::<Value>(&text) {
