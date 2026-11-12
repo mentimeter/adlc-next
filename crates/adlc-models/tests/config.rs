@@ -2,6 +2,85 @@ mod support;
 use adlc_models::*;
 
 #[test]
+fn invalid_config_errors_name_the_exact_path() {
+    for (text, path) in [
+        ("[", "$"),
+        ("[]", "$"),
+        (r#"{"models":null}"#, "models"),
+        (r#"{"models":{"strengths":[]}}"#, "models.strengths"),
+        (
+            r#"{"models":{"strengths":{"huge":"acme/a"}}}"#,
+            "models.strengths.huge",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":[]}}}"#,
+            "models.strengths.mid",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":null}}}"#,
+            "models.strengths.mid",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":"missing-family"}}}"#,
+            "models.strengths.mid",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":["acme/a",3]}}}"#,
+            "models.strengths.mid[1]",
+        ),
+        (r#"{"models":{"roles":[]}}"#, "models.roles"),
+        (
+            r#"{"models":{"roles":{"advisor":"mid"}}}"#,
+            "models.roles.advisor",
+        ),
+        (
+            r#"{"models":{"roles":{"reviewer.":"mid"}}}"#,
+            "models.roles.reviewer.",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":"unknown"}}}"#,
+            "models.roles.judge",
+        ),
+        (r#"{"models":{"roles":{"judge":3}}}"#, "models.roles.judge"),
+        (
+            r#"{"models":{"roles":{"judge":{"strength":"huge"}}}}"#,
+            "models.roles.judge.strength",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"strength":3}}}}"#,
+            "models.roles.judge.strength",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"model":"missing-family"}}}}"#,
+            "models.roles.judge.model",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"model":"acme/a","strength":"mid"}}}}"#,
+            "models.roles.judge",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"model":"acme/a","effort":false}}}}"#,
+            "models.roles.judge.effort",
+        ),
+        (r#"{"models":{"effort":[]}}"#, "models.effort"),
+        (
+            r#"{"models":{"effort":{"huge":"high"}}}"#,
+            "models.effort.huge",
+        ),
+        (r#"{"models":{"effort":{"mid":3}}}"#, "models.effort.mid"),
+        (r#"{"models":{"effort":{"mid":" "}}}"#, "models.effort.mid"),
+    ] {
+        let error = ModelsConfig::from_config_json(Some(text))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!(".adlc/config.json: {path}:")),
+            "expected path {path:?} in {error:?}"
+        );
+    }
+}
+
+#[test]
 fn no_config_uses_builtins_and_two_mid_families() {
     let cfg = ModelsConfig::from_config_json(None).unwrap();
     let builder = resolve(&cfg, &Role::Builder);

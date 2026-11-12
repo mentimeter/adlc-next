@@ -15,9 +15,9 @@ impl fmt::Display for ConfigError {
 }
 impl std::error::Error for ConfigError {}
 
-fn error(fix: &str) -> ConfigError {
+fn error(path: &str, fix: &str) -> ConfigError {
     ConfigError(format!(
-        ".adlc/config.json: invalid models settings. Fix the file: {fix}"
+        ".adlc/config.json: {path}: invalid models settings. Fix the file: {fix}"
     ))
 }
 
@@ -75,60 +75,69 @@ impl ModelsConfig {
         let Some(text) = text else {
             return Ok(config);
         };
-        let root: Value = serde_json::from_str(text).map_err(|_| error("use valid JSON."))?;
-        let root = object(&root)?;
+        let root: Value = serde_json::from_str(text).map_err(|_| error("$", "use valid JSON."))?;
+        let root = object(&root, "$")?;
         let Some(models) = root.get("models") else {
             return Ok(config);
         };
-        let models = object(models)?;
+        let models = object(models, "models")?;
         keys(models, "models", &["strengths", "roles", "effort"])?;
         if let Some(strengths) = models.get("strengths") {
-            for (name, value) in object(strengths)? {
+            for (name, value) in object(strengths, "models.strengths")? {
+                let path = format!("models.strengths.{name}");
                 let strength = Strength::parse(name)
-                    .map_err(|_| error("strengths must be cheap, mid or frontier."))?;
-                let items = match value {
-                    Value::String(_) => vec![value],
-                    Value::Array(list) if !list.is_empty() => list.iter().collect(),
+                    .map_err(|_| error(&path, "strengths must be cheap, mid or frontier."))?;
+                let models = match value {
+                    Value::String(_) => vec![model(value, &path)?],
+                    Value::Array(list) if !list.is_empty() => list
+                        .iter()
+                        .enumerate()
+                        .map(|(i, value)| model(value, &format!("{path}[{i}]")))
+                        .collect::<Result<Vec<_>, _>>()?,
                     _ => {
                         return Err(error(
+                            &path,
                             "give each strength a model id or a nonempty list of model ids.",
                         ));
                     }
                 };
-                let models = items
-                    .into_iter()
-                    .map(model)
-                    .collect::<Result<Vec<_>, _>>()?;
                 config.strengths.insert(strength, models);
             }
         }
         if let Some(roles) = models.get("roles") {
-            for (name, value) in object(roles)? {
+            for (name, value) in object(roles, "models.roles")? {
+                let path = format!("models.roles.{name}");
                 if name != "reviewer" {
                     Role::parse(name).map_err(|_| {
-                        error("use a supported role; reviewers need reviewer.<id>. Remove advisor.")
+                        error(
+                            &path,
+                            "use a supported role; reviewers need reviewer.<id>. Remove advisor.",
+                        )
                     })?;
                 }
                 let setting = match value {
                     Value::String(text) => RoleSetting {
-                        choice: choice(text)?,
+                        choice: choice(text, &path)?,
                         effort: None,
                     },
                     Value::Object(obj) => {
-                        keys(
-                            obj,
-                            &format!("models.roles.{name}"),
-                            &["strength", "model", "effort"],
-                        )?;
+                        keys(obj, &path, &["strength", "model", "effort"])?;
                         let choice = match (obj.get("strength"), obj.get("model")) {
                             (Some(v), None) => {
-                                Choice::Strength(Strength::parse(string(v)?).map_err(|_| {
-                                    error("choose cheap, mid or frontier for a role's strength.")
-                                })?)
+                                let path = format!("{path}.strength");
+                                Choice::Strength(Strength::parse(string(v, &path)?).map_err(
+                                    |_| {
+                                        error(
+                                            &path,
+                                            "choose cheap, mid or frontier for a role's strength.",
+                                        )
+                                    },
+                                )?)
                             }
-                            (None, Some(v)) => Choice::Model(model(v)?),
+                            (None, Some(v)) => Choice::Model(model(v, &format!("{path}.model"))?),
                             _ => {
                                 return Err(error(
+                                    &path,
                                     "give a role exactly one of strength or model, plus optional effort.",
                                 ));
                             }
@@ -137,21 +146,27 @@ impl ModelsConfig {
                             choice,
                             effort: obj
                                 .get("effort")
-                                .map(string)
+                                .map(|value| string(value, &format!("{path}.effort")))
                                 .transpose()?
                                 .map(str::to_string),
                         }
                     }
-                    _ => return Err(error("give each role a strength, model id or object.")),
+                    _ => {
+                        return Err(error(
+                            &path,
+                            "give each role a strength, model id or object.",
+                        ));
+                    }
                 };
                 config.roles.insert(name.clone(), setting);
             }
         }
         if let Some(effort) = models.get("effort") {
-            for (name, value) in object(effort)? {
+            for (name, value) in object(effort, "models.effort")? {
+                let path = format!("models.effort.{name}");
                 let strength = Strength::parse(name)
-                    .map_err(|_| error("effort keys must be cheap, mid or frontier."))?;
-                config.effort.insert(strength, string(value)?.into());
+                    .map_err(|_| error(&path, "effort keys must be cheap, mid or frontier."))?;
+                config.effort.insert(strength, string(value, &path)?.into());
             }
         }
         Ok(config)
@@ -170,35 +185,46 @@ impl ModelsConfig {
     }
 }
 
-fn object(value: &Value) -> Result<&Map<String, Value>, ConfigError> {
+fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, ConfigError> {
     value
         .as_object()
-        .ok_or_else(|| error("use JSON objects for the file and models sections."))
+        .ok_or_else(|| error(path, "use JSON objects for the file and models sections."))
 }
 fn keys(object: &Map<String, Value>, path: &str, allowed: &[&str]) -> Result<(), ConfigError> {
     if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(error(&format!(
-            "remove unknown key {path}.{key}; allowed keys are {}.",
-            allowed.join(", ")
-        )));
+        return Err(error(
+            &format!("{path}.{key}"),
+            &format!(
+                "remove unknown key {path}.{key}; allowed keys are {}.",
+                allowed.join(", ")
+            ),
+        ));
     }
     Ok(())
 }
-fn string(value: &Value) -> Result<&str, ConfigError> {
+fn string<'a>(value: &'a Value, path: &str) -> Result<&'a str, ConfigError> {
     value
         .as_str()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| error("use a nonempty string for model ids, strengths and effort."))
+        .ok_or_else(|| {
+            error(
+                path,
+                "use a nonempty string for model ids, strengths and effort.",
+            )
+        })
 }
-fn model(value: &Value) -> Result<ModelId, ConfigError> {
-    ModelId::parse(string(value)?)
-        .map_err(|_| error("use family/name model ids, such as acme/medium."))
+fn model(value: &Value, path: &str) -> Result<ModelId, ConfigError> {
+    ModelId::parse(string(value, path)?)
+        .map_err(|_| error(path, "use family/name model ids, such as acme/medium."))
 }
-fn choice(text: &str) -> Result<Choice, ConfigError> {
+fn choice(text: &str, path: &str) -> Result<Choice, ConfigError> {
     if let Ok(strength) = Strength::parse(text) {
         return Ok(Choice::Strength(strength));
     }
-    ModelId::parse(text)
-        .map(Choice::Model)
-        .map_err(|_| error("choose cheap, mid, frontier or a family/name model id."))
+    ModelId::parse(text).map(Choice::Model).map_err(|_| {
+        error(
+            path,
+            "choose cheap, mid, frontier or a family/name model id.",
+        )
+    })
 }
