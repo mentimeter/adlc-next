@@ -1,0 +1,144 @@
+//! Built-in manifests are data, validated before any step uses them.
+use crate::PackError;
+use adlc_ticket::schema::Schema;
+use serde_json::{Value, json};
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone)]
+pub struct TestSpec {
+    pub command: Option<String>,
+    pub results: Option<String>,
+}
+#[derive(Debug, Clone)]
+pub struct StaticCheck {
+    pub id: String,
+    pub command: String,
+}
+#[derive(Debug, Clone)]
+pub struct Grammar {
+    pub files: Vec<String>,
+    pub wasm: String,
+}
+#[derive(Debug, Clone)]
+pub struct Pack {
+    pub id: String,
+    pub files: Vec<String>,
+    pub test_files: Vec<String>,
+    pub test: TestSpec,
+    pub static_checks: Vec<StaticCheck>,
+    pub syntax_check: Option<String>,
+    pub grammars: Vec<Grammar>,
+    pub rules: Option<String>,
+}
+impl Pack {
+    pub fn owns(&self, path: &str) -> bool {
+        adlc_paths::glob::any_match(&self.files, path)
+    }
+    pub fn is_test(&self, path: &str) -> bool {
+        adlc_paths::glob::any_match(&self.test_files, path)
+    }
+}
+
+pub const PACK_SCHEMA: &str = include_str!("../schema/adlc.pack-1.schema.json");
+const BUILT_IN: &[(&str, &str)] = &[("rust", include_str!("../../../packs/rust/pack.json"))];
+
+/// `source` is the built-in entry's folder name, not a language-specific switch.
+pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
+    let error = |message| {
+        PackError::new(
+            format!("Pack `{source}`: {message}"),
+            "Fix pack.json against adlc.pack/1, then repeat the request.",
+        )
+    };
+    static SCHEMA: OnceLock<Schema> = OnceLock::new();
+    let schema =
+        SCHEMA.get_or_init(|| Schema::parse(PACK_SCHEMA).expect("the pack schema is supported"));
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
+    let violations = schema.validate(&value);
+    if !violations.is_empty() {
+        return Err(error(
+            violations
+                .iter()
+                .map(|v| format!("{}: {}", v.pointer, v.message))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ));
+    }
+    if value["id"].as_str() != Some(source) {
+        return Err(error(format!(
+            "/id must equal the built-in folder name `{source}`."
+        )));
+    }
+    let strings = |v: &Value| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let globs = |field: &str, v: &Value| -> Result<Vec<String>, PackError> {
+        // Apply the same relative-pattern checks as the path rules.
+        let config = json!({"harnessOwned": v}).to_string();
+        adlc_paths::config::harness_owned(Some(&config))
+            .map_err(|e| error(format!("/{field}: {e}")))?;
+        Ok(strings(v))
+    };
+    let mut checks = Vec::<StaticCheck>::new();
+    for check in value["staticChecks"].as_array().unwrap() {
+        let id = check["id"].as_str().unwrap();
+        if checks.iter().any(|c| c.id == id) {
+            return Err(error(format!(
+                "/staticChecks repeats id `{id}`. Give each check its own id."
+            )));
+        }
+        if !safe_id(id) {
+            return Err(error(
+                "/staticChecks/id must be a simple name, with letters, numbers or hyphens.".into(),
+            ));
+        }
+        checks.push(StaticCheck {
+            id: id.into(),
+            command: check["command"].as_str().unwrap().into(),
+        });
+    }
+    if !safe_id(source) {
+        return Err(error(
+            "/id must be a simple name, with letters, numbers or hyphens.".into(),
+        ));
+    }
+    let mut grammars = Vec::new();
+    if let Some(entries) = value["grammars"].as_array() {
+        for entry in entries {
+            grammars.push(Grammar {
+                files: globs("grammars/files", &entry["files"])?,
+                wasm: entry["wasm"].as_str().unwrap().into(),
+            });
+        }
+    }
+    Ok(Pack {
+        id: source.into(),
+        files: globs("files", &value["files"])?,
+        test_files: globs("testFiles", &value["testFiles"])?,
+        test: TestSpec {
+            command: None,
+            results: value["test"]["results"].as_str().map(String::from),
+        },
+        static_checks: checks,
+        syntax_check: value["syntaxCheck"].as_str().map(String::from),
+        grammars,
+        rules: value["rules"].as_str().map(String::from),
+    })
+}
+
+fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn builtin() -> Result<&'static [Pack], PackError> {
+    static PACKS: OnceLock<Result<Vec<Pack>, PackError>> = OnceLock::new();
+    PACKS
+        .get_or_init(|| BUILT_IN.iter().map(|(id, text)| parse(id, text)).collect())
+        .as_deref()
+        .map_err(Clone::clone)
+}

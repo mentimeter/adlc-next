@@ -1,1 +1,26 @@
 //! Language packs and core-driven build checks.
+
+pub mod manifest;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackError {
+    pub message: String,
+    pub next: String,
+}
+
+impl PackError {
+    pub(crate) fn new(message: impl Into<String>, next: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            next: next.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for PackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.message, self.next)
+    }
+}
+
+impl std::error::Error for PackError {}
