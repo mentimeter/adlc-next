@@ -202,3 +202,28 @@ fn text_reading_of_dot_dot_is_checked_too() {
         "write outside, write outside mayWrite, bash cd: {decisions:?}"
     );
 }
+
+#[test]
+fn physical_walk_resumes_after_missing_dot_dot() {
+    let scratch = repo();
+    let root = scratch.path.join("real/repo");
+    fs::create_dir_all(root.join("src/a/b")).unwrap();
+    fs::create_dir_all(scratch.path.join("real/outside")).unwrap();
+    symlink("a/b", root.join("src/l")).unwrap();
+    symlink("../../../outside", root.join("src/a/out")).unwrap();
+    denied(write(&root, "src/l/missing/../../out/x.rs"));
+}
+
+#[test]
+fn physical_walk_finds_frozen_after_missing_dot_dot() {
+    let scratch = repo();
+    let root = scratch.path.join("real/repo");
+    fs::create_dir_all(root.join("src/a/b")).unwrap();
+    fs::write(root.join("src/frozen.rs"), "").unwrap();
+    symlink("a/b", root.join("src/l")).unwrap();
+    symlink("../frozen.rs", root.join("src/a/fz")).unwrap();
+    let mut ctx = context(&root);
+    ctx.frozen.push("src/frozen.rs".into());
+    let decision = decide(&ctx, "write", &json!({"filePath":"src/l/missing/../../fz"}));
+    assert!(denied(decision).contains("frozen"));
+}

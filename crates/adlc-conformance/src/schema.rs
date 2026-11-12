@@ -554,6 +554,37 @@ mod tests {
     }
 
     #[test]
+    fn fixture_link_prefixes_cannot_hide_an_escape() {
+        for symlinks in [
+            json!([{"path":"a/b","target":".."},{"path":"c","target":"a/b/.."}]),
+            json!([{"path":"c","target":"a/b/.."},{"path":"a/b","target":".."}]),
+        ] {
+            let error = check_path_fixture(&json!({"symlinks":symlinks})).unwrap_err();
+            assert!(error.contains("leaves scratch"), "{error}");
+        }
+    }
+
+    #[test]
+    fn fixture_link_prefixes_can_stay_inside_scratch() {
+        check_path_fixture(&json!({"symlinks":[
+            {"path":"a/b","target":".."},
+            {"path":"c","target":"a/b/inside/missing"}
+        ]}))
+        .unwrap();
+    }
+
+    #[test]
+    fn fixture_link_prefix_expansion_has_a_hop_limit() {
+        let error = check_path_fixture(&json!({"symlinks":[
+            {"path":"a","target":"b"},
+            {"path":"b","target":"a"},
+            {"path":"c","target":"a/child"}
+        ]}))
+        .unwrap_err();
+        assert!(error.contains("40"), "{error}");
+    }
+
+    #[test]
     fn accepts_a_good_vector() {
         let v = json!({"id":"glob.a","section":"8","pattern":"*","path":"a","match":true});
         check_vector(glob_spec(), &v).unwrap();

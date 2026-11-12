@@ -211,6 +211,38 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    fn path_fixture_rejects_escape_through_another_link() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({"fixture":{"symlinks":[
+            {"path":"a/b","target":".."},
+            {"path":"c","target":"a/b/.."}
+        ]}});
+        let error = materialise_paths(&base, &mut input)
+            .err()
+            .expect("fixture must not leave scratch");
+        assert!(error.contains("leaves scratch"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn path_fixture_allows_a_safe_link_chain() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({"fixture":{
+            "dirs":["inside"],
+            "symlinks":[
+                {"path":"a/b","target":".."},
+                {"path":"c","target":"a/b/inside"}
+            ]
+        }});
+        let scratch = materialise_paths(&base, &mut input).unwrap().unwrap();
+        assert_eq!(
+            fs::canonicalize(scratch.path.join("c")).unwrap(),
+            fs::canonicalize(scratch.path.join("inside")).unwrap()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn path_fixture_keeps_relative_link_targets() {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
         let mut input = serde_json::json!({
