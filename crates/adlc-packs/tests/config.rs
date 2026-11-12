@@ -62,9 +62,21 @@ fn static_check_overrides_reject_unknown_keys_and_invalid_shapes() {
             "bad-override",
             false,
             "node --test test/passing.test.ts",
-            value,
+            json!({}),
         );
         s.built();
+        // Model a run whose invalid override was frozen by an older version.
+        // Keep checking static-checks even after test-first validates new runs.
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{"command":"node --test test/passing.test.ts"},"staticChecks":value})
+                .to_string(),
+        )
+        .unwrap();
+        adlc_packs::freeze::freeze(&s.top, &[".adlc/config.json".into()])
+            .unwrap()
+            .save(&s.state)
+            .unwrap();
         support::refusal(steps::static_checks(&s.ctx()), expected);
     }
 }
@@ -85,4 +97,91 @@ fn static_check_overrides_are_frozen_after_test_first() {
     assert_eq!(steps::test_first(&s.ctx()), steps::Verdict::Pass);
     std::fs::write(s.top.join(".adlc/config.json"), json!({"test":{"command":"node --test test/passing.test.ts"},"staticChecks":{"rust/format":"node --help"}}).to_string()).unwrap();
     support::refusal(steps::build(&s.ctx()), "Frozen test or config");
+}
+
+#[test]
+fn test_first_refuses_unknown_static_override_before_freezing() {
+    use adlc_packs::steps;
+    use serde_json::json;
+    if !support::needs_node(
+        "test_first_refuses_unknown_static_override_before_freezing",
+        false,
+    ) {
+        return;
+    }
+    for required in [false, true] {
+        let s = support::TypeScriptScenario::new(
+            "unknown-before-freeze",
+            required,
+            "node --test test/failing.test.ts",
+            json!({"typescript/security-lnit":"node --version"}),
+        );
+        let next = support::refusal(steps::test_first(&s.ctx()), "typescript/security-lnit");
+        assert!(next.contains("staticChecks"), "{next}");
+        assert!(!s.state.join("frozen.json").exists());
+    }
+}
+
+fn late_override_scenario() -> support::TypeScriptScenario {
+    use adlc_packs::steps;
+    use serde_json::json;
+    let s = support::TypeScriptScenario::new(
+        "late-config",
+        false,
+        "node --test test/passing.test.ts",
+        json!({}),
+    );
+    std::fs::remove_file(s.top.join(".adlc/config.json")).unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), steps::Verdict::Pass);
+    assert!(
+        adlc_packs::freeze::Frozen::load(&s.state)
+            .unwrap()
+            .unwrap()
+            .files
+            .is_empty()
+    );
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"node --test test/passing.test.ts"},
+            "staticChecks":{"typescript/security-lint":"node --version"}})
+        .to_string(),
+    )
+    .unwrap();
+    s.change_source("\nexport function risky() { return eval('1'); }\n");
+    s
+}
+
+#[test]
+fn build_refuses_config_created_after_skipped_test_first() {
+    if !support::needs_node(
+        "build_refuses_config_created_after_skipped_test_first",
+        false,
+    ) {
+        return;
+    }
+    let s = late_override_scenario();
+    let next = support::refusal(adlc_packs::steps::build(&s.ctx()), ".adlc/config.json");
+    assert!(next.contains("restart"), "{next}");
+    assert!(!s.state.join("built.json").exists());
+    assert!(
+        !s.state.join("output/build").exists(),
+        "refuse before running the new commands"
+    );
+}
+
+#[test]
+fn static_checks_refuse_config_created_after_skipped_test_first() {
+    if !support::needs_node(
+        "static_checks_refuse_config_created_after_skipped_test_first",
+        false,
+    ) {
+        return;
+    }
+    let s = late_override_scenario();
+    let next = support::refusal(
+        adlc_packs::steps::static_checks(&s.ctx()),
+        ".adlc/config.json",
+    );
+    assert!(next.contains("restart"), "{next}");
+    assert!(!s.state.join("output/static-checks").exists());
 }

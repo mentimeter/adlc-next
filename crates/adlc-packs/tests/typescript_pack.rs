@@ -196,3 +196,70 @@ fn core_has_no_typescript_specific_code() {
     names.sort();
     assert_eq!(names, ["LICENSE", "README.md", "pack.json"]);
 }
+
+#[test]
+fn real_security_lint_checks_changed_files_not_unchanged_eval() {
+    if !support::needs_node(
+        "real_security_lint_checks_changed_files_not_unchanged_eval",
+        true,
+    ) {
+        return;
+    }
+    let s = Scenario::new(
+        "real-lint-scope",
+        false,
+        "node --test test/passing.test.ts",
+        json!({}),
+    );
+    let eval = "export function risky() { return eval('1'); }\n";
+    std::fs::write(s.top.join("src/unchanged.ts"), eval).unwrap();
+    support::commit(&s.top);
+    adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
+    s.tools();
+    s.change_source("\n// Clean changed file.\n");
+    s.built();
+    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
+    std::fs::write(s.top.join("src/changed.ts"), eval).unwrap();
+    refusal(steps::static_checks(&s.ctx()), "typescript/security-lint");
+}
+
+#[test]
+fn missing_tools_next_action_locates_the_pack_readme() {
+    if !support::needs_node("missing_tools_next_action_locates_the_pack_readme", false) {
+        return;
+    }
+    let s = Scenario::new(
+        "readme-action",
+        false,
+        "node --test test/passing.test.ts",
+        json!({}),
+    );
+    s.change_source("\n// Changed source.\n");
+    s.built();
+    let next = refusal(steps::static_checks(&s.ctx()), "typescript/typecheck");
+    for text in [
+        "install",
+        "README",
+        "staticChecks",
+        "packs/<id>/README.md",
+        "adlc repository",
+    ] {
+        assert!(next.contains(text), "missing {text}: {next}");
+    }
+}
+
+#[test]
+fn typescript_readme_warns_reviewers_about_inline_lint_disables() {
+    let readme = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/typescript/README.md"),
+    )
+    .unwrap();
+    for text in [
+        "oxlint-disable",
+        "eslint-disable",
+        "reviewers",
+        "lines or file",
+    ] {
+        assert!(readme.contains(text), "README must mention {text}");
+    }
+}
