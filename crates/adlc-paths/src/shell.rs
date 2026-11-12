@@ -778,6 +778,7 @@ pub(crate) fn read_checked(
         let mut backup_transfer = None;
         let mut carried_transfer = None;
         let mut recursive_transfer = None;
+        let mut file_transfer = None;
         let mut restored = Vec::new();
         let mut removal = Removal::default();
         for (kind, file) in &cmd.redirects {
@@ -854,6 +855,13 @@ pub(crate) fn read_checked(
                         raws.extend(transfer.destinations());
                     } else {
                         raws.extend(paths);
+                        if name == "cp"
+                            && !transfer.destination.is_empty()
+                            && !transfer.no_directory
+                            && !transfer.parents
+                        {
+                            file_transfer = Some(transfer.clone());
+                        }
                     }
                     if transfer.recursive && transfer.destination.is_empty() {
                         recursive_transfer = Some(transfer.clone());
@@ -906,6 +914,19 @@ pub(crate) fn read_checked(
                     cwd: cwd.clone(),
                 });
             }
+            if let Some(transfer) = &file_transfer {
+                for raw in transfer.write_destinations(
+                    root,
+                    cwd,
+                    &vec![false; transfer.sources.len()],
+                    !line.commands.is_empty(),
+                )? {
+                    let path = target(&raw, cwd);
+                    if !found.targets.contains(&path) {
+                        found.targets.push(path);
+                    }
+                }
+            }
             if let Some(transfer) = &recursive_transfer {
                 let folders = transfer.source_folders(root, cwd, !line.commands.is_empty())?;
                 found.subtrees.extend(
@@ -920,7 +941,7 @@ pub(crate) fn read_checked(
                         .extend(transfer.sources.iter().map(|raw| target(raw, cwd)));
                     found.targets.extend(
                         transfer
-                            .write_destinations(root, cwd, &folders)?
+                            .write_destinations(root, cwd, &folders, !line.commands.is_empty())?
                             .iter()
                             .map(|raw| target(raw, cwd)),
                     );
@@ -1089,6 +1110,7 @@ impl TransferOperands {
         root: Option<&str>,
         cwd: &Option<String>,
         folders: &[bool],
+        earlier_command: bool,
     ) -> Result<Vec<String>, ReadError> {
         let mut paths = Vec::new();
         for (source, folder) in self.sources.iter().zip(folders) {
@@ -1103,33 +1125,8 @@ impl TransferOperands {
             } else {
                 // Unlike a folder transfer, a file writes one concrete entry,
                 // not every path below the destination folder.
-                let into_folder = if self.folder {
-                    true
-                } else if let Some(root) = root {
-                    match std::fs::metadata(
-                        std::path::Path::new(root)
-                            .join(cwd.as_deref().unwrap_or(""))
-                            .join(&self.destination),
-                    ) {
-                        Ok(metadata) => metadata.is_dir(),
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                            ) =>
-                        {
-                            false
-                        }
-                        Err(error) => {
-                            return Err(ReadError::Link(format!(
-                                "cannot inspect destination `{}`: {error}; use a readable destination",
-                                self.destination
-                            )));
-                        }
-                    }
-                } else {
-                    false
-                };
+                let into_folder = self.folder
+                    || destination_is_folder(root, cwd, &self.destination, earlier_command)?;
                 if into_folder {
                     let name = source
                         .trim_end_matches('/')
@@ -1225,6 +1222,50 @@ impl TransferOperands {
         }
         // No root or no entry on disk: either file or folder form may run.
         self.destinations()
+    }
+}
+
+fn destination_is_folder(
+    root: Option<&str>,
+    cwd: &Option<String>,
+    destination: &str,
+    earlier_command: bool,
+) -> Result<bool, ReadError> {
+    let Some(root) = root else { return Ok(false) };
+    let cannot_inspect = |error| {
+        ReadError::Link(format!(
+            "cannot inspect destination `{destination}`: {error}; use a readable destination"
+        ))
+    };
+    match std::fs::metadata(root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Ok(false),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(cannot_inspect(error)),
+    }
+    match std::fs::metadata(
+        std::path::Path::new(root)
+            .join(cwd.as_deref().unwrap_or(""))
+            .join(destination),
+    ) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            // An earlier command may create this destination as a folder.
+            Ok(earlier_command)
+        }
+        Err(error) => Err(cannot_inspect(error)),
     }
 }
 
