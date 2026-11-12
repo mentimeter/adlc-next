@@ -1,0 +1,16 @@
+{"id":"scrub.plain","section":"9.4","issue":38,"input":["No findings. Unicode: café 🦀\n"],"output":["No findings. Unicode: café 🦀\n"]}
+{"id":"scrub.known","section":"9.4","issue":38,"known":[["synthetic-","private-value"]],"input":["before synthetic-","private-value after"],"output":["before [redacted] after"]}
+{"id":"scrub.known-overlap","section":"9.4","issue":38,"known":[["abc"],["abcdef"]],"input":["abcdef abc"],"output":["[redacted] [redacted]"]}
+{"id":"scrub.private-key","section":"9.4","issue":38,"input":["before\n-----BEGIN ","PRIVATE KEY","-----\nsynthetic-body\n-----END ","PRIVATE KEY","-----\nafter"],"output":["before\n[redacted]\nafter"]}
+{"id":"scrub.unterminated-key","section":"9.4","issue":38,"input":["before\n-----BEGIN ","RSA PRIVATE KEY","-----\nsynthetic-body"],"output":["before\n[redacted]"]}
+{"id":"scrub.authorization","section":"9.4","issue":38,"input":["Authorization",": Basic ","synthetic-value","\nnext"],"output":["Authorization: [redacted]\nnext"]}
+{"id":"scrub.bearer","section":"9.4","issue":38,"input":["before bearer ","synthetic-value"," after"],"output":["before bearer [redacted] after"]}
+{"id":"scrub.github-classic","section":"9.4","issue":38,"input":["before gh","p_","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA after gh","o_","BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"],"output":["before [redacted] after [redacted]"]}
+{"id":"scrub.github-app","section":"9.4","issue":38,"input":["gh","u_","CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC gh","s_","DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD gh","r_","EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"],"output":["[redacted] [redacted] [redacted]"]}
+{"id":"scrub.github-fine","section":"9.4","issue":38,"input":["github_","pat_","11AAAAAAAAAAAAAAAAAAAA_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"],"output":["[redacted]"]}
+{"id":"scrub.aws","section":"9.4","issue":38,"input":["before AK","IA","ABCDEFGHIJKLMNOP after"],"output":["before [redacted] after"]}
+{"id":"scrub.slack","section":"9.4","issue":38,"input":["xox","a-","111111111111-222222222222-abcdefghijklmnopqrstuvwx xox","b-","111111111111-222222222222-abcdefghijklmnopqrstuvwx xox","p-","111111111111-222222222222-abcdefghijklmnopqrstuvwx xox","r-","111111111111-222222222222-abcdefghijklmnopqrstuvwx xox","s-","111111111111-222222222222-abcdefghijklmnopqrstuvwx"],"output":["[redacted] [redacted] [redacted] [redacted] [redacted]"]}
+{"id":"scrub.assignments","section":"9.4","issue":38,"input":["token","=hidden; secret",": hidden, password","='two words' api_key","=\"two words\" end"],"output":["token=[redacted]; secret: [redacted], password='[redacted]' api_key=\"[redacted]\" end"]}
+{"id":"scrub.json-fields","section":"9.4","issue":38,"input":["{\"password\": \"hidden value\", \"api_key\": \"hidden\"}"],"output":["{\"password\": \"[redacted]\", \"api_key\": \"[redacted]\"}"]}
+{"id":"scrub.already-redacted","section":"9.4","issue":38,"input":["token=[redacted] Bearer [redacted]\nAuthorization: [redacted]"],"output":["token=[redacted] Bearer [redacted]\nAuthorization: [redacted]"]}
+{"id":"scrub.false-positives","section":"9.4","issue":38,"input":["tokenizer=visible password_policy: strict secretariat=public bearer_name visible AK","IA","short gh","p_ xox","b-"],"output":["tokenizer=visible password_policy: strict secretariat=public bearer_name visible AK","IA","short gh","p_ xox","b-"]}

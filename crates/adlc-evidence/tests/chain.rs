@@ -4,6 +4,40 @@ use sha2::{Digest as _, Sha256};
 use support::*;
 
 #[test]
+fn vectors_match_check_statements() {
+    for line in include_str!("../../../conformance/vectors/evidence/statements.jsonl").lines() {
+        let vector: serde_json::Value = serde_json::from_str(line).unwrap();
+        let entries: Vec<Vec<u8>> = vector["statements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| format!("{}\n", s.as_str().unwrap()).into_bytes())
+            .collect();
+        let head: Option<Digest> = vector
+            .get("head")
+            .map(|head| serde_json::from_value(head.clone()).unwrap());
+        let result = check_statements(vector["ticket"].as_str().unwrap(), &entries, head.as_ref());
+        let outcome = result
+            .as_ref()
+            .map_or_else(|e| e.message.split(':').next().unwrap(), |_| "valid");
+        assert_eq!(
+            outcome,
+            vector["expect"].as_str().unwrap(),
+            "{}: {result:?}",
+            vector["id"]
+        );
+    }
+}
+
+#[test]
+fn statement_without_final_newline_is_not_canonical() {
+    let repo = Repo::new();
+    let st = statement(&repo.0, "build");
+    let error = check_statements(TICKET, &[serde_json::to_vec(&st).unwrap()], None).unwrap_err();
+    assert!(error.message.starts_with("not-canonical:"), "{error}");
+}
+
+#[test]
 fn three_statements_round_trip() {
     let repo = Repo::new();
     let entries = chain(&repo.0, &Signer::Unsigned);

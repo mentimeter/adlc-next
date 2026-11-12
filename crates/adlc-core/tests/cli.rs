@@ -2,7 +2,7 @@
 
 mod support;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 use support::{BIN, scratch_repo};
 
@@ -306,7 +306,7 @@ fn conformance_usage_errors_exit_2() {
         if args.len() == 2 {
             assert!(
                 error.contains(
-                    "`x` is not a conformance area. Use `glob` or `tool-before` or `signing` or `local-signature` or `signals`."
+                    "`x` is not a conformance area. Use `glob` or `tool-before` or `signing` or `local-signature` or `signals` or `statements` or `scrub`."
                 ),
                 "{error}"
             );
@@ -353,7 +353,9 @@ fn every_conformance_area_has_a_handler() {
             "tool-before",
             "signing",
             "local-signature",
-            "signals"
+            "signals",
+            "statements",
+            "scrub"
         ]
     );
     for area in adlc_core::conformance::AREAS {
@@ -365,6 +367,70 @@ fn every_conformance_area_has_a_handler() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         error.to_string(),
-        "`x` is not a conformance area. Use `glob` or `tool-before` or `signing` or `local-signature` or `signals`."
+        "`x` is not a conformance area. Use `glob` or `tool-before` or `signing` or `local-signature` or `signals` or `statements` or `scrub`."
     );
+}
+
+#[test]
+fn statements_conformance_vectors_run_through_binary() {
+    let text = include_str!("../../../conformance/vectors/evidence/statements.jsonl");
+    let replies = conformance("statements", text);
+    let vectors: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), vectors.len());
+    for (reply, vector) in replies.iter().zip(vectors) {
+        assert_eq!(reply["id"], vector["id"]);
+        assert_eq!(reply["outcome"], vector["expect"], "{}", vector["id"]);
+    }
+}
+
+#[test]
+fn scrub_conformance_vectors_run_through_binary() {
+    let vectors: Vec<Value> = include_str!("../../../conformance/vectors/evidence/scrub.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let inputs = vectors
+        .iter()
+        .map(|vector| {
+            let join = |key: &str| {
+                vector[key]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|part| part.as_str().unwrap())
+                    .collect::<String>()
+            };
+            let known: Vec<String> = vector["known"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|parts| {
+                    parts
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| p.as_str().unwrap())
+                        .collect()
+                })
+                .collect();
+            json!({"id":vector["id"], "text":join("input"), "known":known}).to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let replies = conformance("scrub", &format!("{inputs}\n"));
+    assert_eq!(replies.len(), vectors.len());
+    for (reply, vector) in replies.iter().zip(vectors) {
+        let expected: String = vector["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect();
+        assert_eq!(reply["id"], vector["id"]);
+        assert_eq!(reply["text"], expected, "{}", vector["id"]);
+        assert_eq!(reply["again"], expected, "{}", vector["id"]);
+    }
 }

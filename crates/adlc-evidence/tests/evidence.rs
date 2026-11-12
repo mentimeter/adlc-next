@@ -3,6 +3,168 @@ use adlc_evidence::*;
 use sha2::{Digest as _, Sha256};
 use support::*;
 
+fn stored(repo: &Repo, evidence: &EvidenceRef) -> Vec<u8> {
+    let hex = evidence.digest.strip_prefix("sha256:").unwrap();
+    git_bytes(
+        &repo.0,
+        &[
+            "show",
+            &format!("refs/adlc/evidence/{}/{TICKET}:sha256/{hex}", shard(TICKET)),
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn token_is_scrubbed_before_write() {
+    let repo = Repo::new();
+    let token = ["gh", "p_", &"A".repeat(36)].concat();
+    let input = format!("Synthetic output: {token}\n");
+    let expected = b"Synthetic output: [redacted]\n";
+    let evidence =
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, input.as_bytes()).unwrap();
+    let bytes = stored(&repo, &evidence);
+    assert!(!String::from_utf8_lossy(&bytes).contains(&token));
+    assert_eq!(bytes, expected);
+    assert_eq!(
+        evidence.digest,
+        format!("sha256:{:x}", Sha256::digest(expected))
+    );
+}
+
+#[test]
+fn scrub_is_repeatable() {
+    let known = ["synthetic", "private", "value"].join("-");
+    let input = format!("Before {known}; password=hidden after");
+    let first = scrub(&input, &[&known]);
+    assert_eq!(first, "Before [redacted]; password=[redacted] after");
+    assert_eq!(scrub(&first, &[&known]), first);
+}
+
+#[test]
+fn private_key_block_is_scrubbed() {
+    let repo = Repo::new();
+    for label in [
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+    ] {
+        let input = [
+            "before\n-----BEGIN ",
+            label,
+            "-----\nsynthetic-body\n-----END ",
+            label,
+            "-----\nafter\n",
+        ]
+        .concat();
+        let evidence =
+            put_evidence(&repo.0, TICKET, EvidenceKind::Transcript, input.as_bytes()).unwrap();
+        assert_eq!(stored(&repo, &evidence), b"before\n[redacted]\nafter\n");
+    }
+}
+
+#[test]
+fn plain_text_is_unchanged() {
+    let input = "Synthetic test summary\nNo findings. Unicode: café 🦀\n";
+    assert_eq!(scrub(input, &[]), input);
+    let repo = Repo::new();
+    let evidence = put_evidence(&repo.0, TICKET, EvidenceKind::Lesson, input.as_bytes()).unwrap();
+    assert_eq!(stored(&repo, &evidence), input.as_bytes());
+}
+
+#[test]
+fn text_kinds_refuse_non_utf8_before_writing() {
+    let repo = Repo::new();
+    for kind in [
+        EvidenceKind::ReviewPacket,
+        EvidenceKind::ReviewerAnswer,
+        EvidenceKind::Transcript,
+        EvidenceKind::TestOutput,
+        EvidenceKind::Lesson,
+    ] {
+        let error = put_evidence(&repo.0, TICKET, kind, &[0xff, 0xfe]).unwrap_err();
+        assert!(error.message.contains("UTF-8"), "{error}");
+        assert!(!error.next.is_empty());
+    }
+    assert!(git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty());
+    let evidence = put_evidence(&repo.0, TICKET, EvidenceKind::Screenshot, &[0xff, 0xfe]).unwrap();
+    assert_eq!(stored(&repo, &evidence), [0xff, 0xfe]);
+}
+
+#[test]
+fn known_values_are_scrubbed_and_screenshots_refused() {
+    let name = "known_values_are_scrubbed_and_screenshots_refused";
+    let keys = ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"];
+    let values: Vec<String> = (0..3)
+        .map(|i| format!("synthetic-private-value-{i}"))
+        .collect();
+    if std::env::var("ADLC_SCRUB_TEST").as_deref() != Ok(name) {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", name, "--nocapture"])
+            .env("ADLC_SCRUB_TEST", name);
+        for (key, value) in keys.iter().zip(&values) {
+            command.env(key, value);
+        }
+        let output = run_command(&mut command, &[], COMMAND_TIMEOUT).unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"));
+        return;
+    }
+    let repo = Repo::new();
+    for value in values {
+        let image = [b"\xff\x00".as_slice(), value.as_bytes(), b"\x00\xfe"].concat();
+        let error = put_evidence(&repo.0, TICKET, EvidenceKind::Screenshot, &image).unwrap_err();
+        assert!(!error.message.contains(&value));
+        assert!(!error.next.is_empty());
+        assert!(git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty());
+    }
+    let text = keys
+        .iter()
+        .map(|key| std::env::var(key).unwrap())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let evidence =
+        put_evidence(&repo.0, TICKET, EvidenceKind::ReviewPacket, text.as_bytes()).unwrap();
+    assert_eq!(
+        stored(&repo, &evidence),
+        b"[redacted] / [redacted] / [redacted]"
+    );
+}
+
+#[test]
+fn scrub_vectors_match_the_pure_function() {
+    for line in include_str!("../../../conformance/vectors/evidence/scrub.jsonl").lines() {
+        let vector: serde_json::Value = serde_json::from_str(line).unwrap();
+        let join = |parts: &serde_json::Value| {
+            parts
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_str().unwrap())
+                .collect::<String>()
+        };
+        let input = join(&vector["input"]);
+        let expected = join(&vector["output"]);
+        let known: Vec<String> = vector["known"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(join)
+            .collect();
+        let known: Vec<&str> = known.iter().map(String::as_str).collect();
+        let first = scrub(&input, &known);
+        assert_eq!(first, expected, "{}", vector["id"]);
+        assert_eq!(scrub(&first, &known), first, "{}", vector["id"]);
+    }
+}
+
 #[test]
 fn content_addressed_and_preserves_previous_files() {
     let repo = Repo::new();

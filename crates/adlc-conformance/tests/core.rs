@@ -13,6 +13,56 @@ const QUICK: Duration = Duration::from_secs(60);
 const MUTATION: Duration = Duration::from_secs(900);
 
 #[test]
+fn statements_vectors() {
+    let Some(bin) = core::bin_or_skip("statements_vectors") else {
+        return;
+    };
+    run_area(
+        &bin,
+        "statements",
+        "evidence/statements.jsonl",
+        &["expect"],
+        |case, reply| {
+            (reply["outcome"] != case.value["expect"]).then(|| "statement outcome differs".into())
+        },
+    );
+}
+
+#[test]
+fn scrub_vectors() {
+    let Some(bin) = core::bin_or_skip("scrub_vectors") else {
+        return;
+    };
+    let cases = cases("evidence/scrub.jsonl");
+    let join = |parts: &Value| {
+        parts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect::<String>()
+    };
+    let inputs: Vec<_> = cases
+        .iter()
+        .map(|case| {
+            let known: Vec<String> = case.value["known"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(join)
+                .collect();
+            json!({"id":case.id(), "text":join(&case.value["input"]), "known":known})
+        })
+        .collect();
+    let replies = core::run_jsonl(&bin, &["conformance", "scrub"], None, &inputs, QUICK).unwrap();
+    report(&cases, &replies, |case, reply| {
+        let expected = join(&case.value["output"]);
+        (reply["text"] != expected || reply["again"] != expected)
+            .then(|| "scrubbed text or repeat differs".into())
+    });
+}
+
+#[test]
 fn signals_rules_and_steps() {
     let Some(bin) = core::bin_or_skip("signals_rules_and_steps") else {
         return;
