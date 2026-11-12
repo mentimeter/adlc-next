@@ -146,6 +146,76 @@ fn skip_without_config_freezes_the_ticket() {
     refusal(steps::mutation(&s.ctx()), "Frozen");
 }
 
+#[test]
+fn prepare_without_test_first_seals_ticket_and_skip_rejects_drift() {
+    let s = Scenario::new("prepare-ticket-seal", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let path = format!(".adlc/changes/{RUN}/ticket.json");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("ticket-seal.json")).unwrap()).unwrap();
+    let expected = adlc_packs::freeze::freeze(&s.top, std::slice::from_ref(&path)).unwrap();
+    assert_eq!(record["sha256"], expected.files[0].sha256);
+    assert_eq!(steps::mutation(&s.ctx()), Verdict::Pass);
+    let mut bytes = std::fs::read(s.top.join(&path)).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(s.top.join(&path), bytes).unwrap();
+    let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
+    assert!(
+        next.contains(&format!("Restore {path}"))
+            && next.contains("only the core may change it after test-first"),
+        "{next}"
+    );
+}
+
+#[test]
+fn damaged_ticket_seal_is_not_adopted_by_a_skip_or_preparation() {
+    let s = Scenario::new("damaged-ticket-seal", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let ticket = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
+    let before = std::fs::read(&ticket).unwrap();
+    let frozen = std::fs::read(s.state.join("frozen.json")).unwrap();
+    std::fs::write(s.state.join("ticket-seal.json"), "{").unwrap();
+    for verdict in [
+        steps::mutation(&s.ctx()),
+        steps::prepare_without_test_first(&s.ctx()),
+    ] {
+        let (message, next) = mutation_refusal(verdict);
+        assert!(message.contains("ticket-seal.json"), "{message}");
+        assert!(next.contains("restart"), "{next}");
+    }
+    assert_eq!(std::fs::read(ticket).unwrap(), before);
+    assert_eq!(std::fs::read(s.state.join("frozen.json")).unwrap(), frozen);
+    assert_eq!(
+        std::fs::read(s.state.join("ticket-seal.json")).unwrap(),
+        b"{"
+    );
+}
+
+#[test]
+fn missing_freeze_cannot_unlock_a_sealed_ticket_during_preparation() {
+    let s = Scenario::new("missing-ticket-freeze", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    std::fs::remove_file(s.state.join("frozen.json")).unwrap();
+    let (_, next) = mutation_refusal(steps::prepare_without_test_first(&s.ctx()));
+    assert!(next.contains("restart"), "{next}");
+    assert!(
+        !s.state.join("frozen.json").exists(),
+        "missing freeze state cannot silently be re-created"
+    );
+}
+
+#[test]
+fn skipped_preparation_cannot_rebaseline_config_in_a_later_test_first() {
+    let s = Scenario::new("prepared-config-drift", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"git --help"}}).to_string(),
+    )
+    .unwrap();
+    refusal(steps::test_first(&s.ctx()), "Frozen test or config");
+}
+
 fn mutation_ready(label: &str) -> Scenario {
     let command = format!("./.git/mutation-baseline{}", std::env::consts::EXE_SUFFIX);
     let s = Scenario::new(label, true, &command);

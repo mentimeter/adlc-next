@@ -8,6 +8,29 @@ const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"
 const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
 #[test]
+fn recording_an_owner_answer_records_the_core_ticket_digest() {
+    let mut model = Model::builtin("planning-ticket-seal");
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = started["run"].as_str().unwrap();
+    questions(&mut model, run);
+    answer(&mut model, "D1", "CSV");
+    let path = format!(".adlc/changes/{run}/ticket.json");
+    let frozen = adlc_packs::freeze::freeze(&model.repo, std::slice::from_ref(&path)).unwrap();
+    let record: Value = serde_json::from_slice(
+        &std::fs::read(
+            model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/ticket-seal.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["path"], path);
+    assert_eq!(record["sha256"], frozen.files[0].sha256);
+    assert_eq!(ticket(&model, run)["decisions"][0]["answer"], "CSV");
+}
+
+#[test]
 fn dispatch_names_the_configured_planner_model() {
     let mut model = Model::builtin("planning-configured-model");
     model.replay(vec![Call::write(

@@ -5,7 +5,7 @@
 use adlc_conformance::core;
 use adlc_conformance::fixture::{self, Scratch};
 use adlc_conformance::vectors::{self, Case};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

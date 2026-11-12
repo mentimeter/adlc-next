@@ -125,6 +125,8 @@ impl Run {
         ticket["id"] = json!(id);
         ticket["decisions"] = json!([]);
         ticket["signals"] = json!([]);
+        ticket["tests"] =
+            json!({"required":false,"skipReason":"No behavior requirement in the initial plan"});
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
         std::fs::write(
             dir.join("spec.md"),
@@ -673,6 +675,8 @@ fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
         {"id":"unclear-request","from":"ci","reason":"owner decision","extra":true},
         {"id":"trust-root-change","from":"future-source","reason":"policy","extra":true}
     ]);
+    ticket["tests"] =
+        json!({"required":false,"skipReason":"Risk signals do not require a failing test"});
     std::fs::write(&path, ticket.to_string()).unwrap();
     let repo = adlc_core::git::discover(&r.repo).unwrap();
     let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
@@ -819,6 +823,7 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     let path = dir.join("ticket.json");
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ticket["signals"] = json!([]);
+    ticket["tests"] = json!({"required":false,"skipReason":"No behavior-change signal"});
     std::fs::write(&path, ticket.to_string()).unwrap();
     let approval = r.call(&["done"]);
     assert_eq!(approval["step"], "plan-approval");
@@ -1244,10 +1249,11 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
             "test-first",
             "build",
             "static-checks",
+            "mutation",
             "review"
         ])
     );
-    for step in ["test-first", "build", "static-checks", "review"] {
+    for step in ["test-first", "build", "static-checks", "mutation", "review"] {
         assert!(
             !saved["notRun"]
                 .as_array()
@@ -1318,6 +1324,7 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
     let path = dir.join("ticket.json");
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ticket["signals"] = json!([]);
+    ticket["tests"] = json!({"required":false,"skipReason":"No behavior-change signal"});
     std::fs::write(path, ticket.to_string()).unwrap();
     std::fs::write(
         dir.join("spec.md"),
@@ -1518,7 +1525,7 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
             .iter()
             .any(|s| s["id"] == "behavior-change")
     );
-    for step in ["plan", "test-first", "build", "static-checks"] {
+    for step in ["plan", "test-first", "build", "static-checks", "mutation"] {
         assert!(saved["steps"].as_array().unwrap().contains(&json!(step)));
     }
     assert_eq!(r.call(&["status"])["finished"], false);
@@ -1612,6 +1619,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
             "test-first",
             "build",
             "static-checks",
+            "mutation",
             "review"
         ])
     );
@@ -1644,9 +1652,21 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
         std::fs::read_to_string(&marker).unwrap(),
         "export const value = 1;\n"
     );
-    let reviewed = r.call(&["done", "--step", "static-checks"]);
+    let mutated = r.call(&["done", "--step", "static-checks"]);
+    assert_eq!(mutated["ok"], true, "{mutated}");
+    assert_eq!(mutated["step"], "mutation", "{mutated}");
+    assert_eq!(
+        std::fs::read_to_string(marker).unwrap(),
+        "export const value = 42;\n"
+    );
+    let reviewed = r.call(&["done", "--step", "mutation"]);
     assert_eq!(reviewed["ok"], true, "{reviewed}");
     assert_eq!(reviewed["step"], "review", "{reviewed}");
+    assert!(
+        r.repo
+            .join(format!(".git/adlc-next/runs/{id}/mutation/result.json"))
+            .is_file()
+    );
     r.key.clear(); // This fixture tests static checks, not a live review provider.
     let waiting = r.call(&["done"]);
     assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
@@ -1659,10 +1679,6 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
     let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");
     assert!(finished["step"].is_null(), "{finished}");
-    assert_eq!(
-        std::fs::read_to_string(marker).unwrap(),
-        "export const value = 42;\n"
-    );
     assert_eq!(
         r.chain(id).last().unwrap()["predicate"]["step"],
         "certificate"
@@ -1682,6 +1698,44 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
     ) {
         return;
     }
+    let (mut r, id) = late_sensitive_build_fixture();
+    let id = id.as_str();
+    assert_eq!(
+        signing_fixture::git(&r.repo, &["status", "--porcelain"]),
+        ""
+    );
+    let checked = r.call(&["done"]);
+    assert_eq!(checked["step"], "static-checks", "{checked}");
+    assert_eq!(r.call(&["done"])["step"], "mutation");
+    assert_eq!(r.call(&["done"])["step"], "review");
+    r.key.clear(); // The review is now a real step; skip only with an owner answer.
+    let waiting = r.call(&["done"]);
+    assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
+    assert_eq!(waiting["questions"][0]["id"], "not-run-review");
+    assert_eq!(
+        r.chain(id).last().unwrap()["predicate"]["result"],
+        "not-run"
+    );
+    r.call(&["answer", "not-run-review", "continue"]);
+    let finished = r.call(&["done"]);
+    assert_eq!(finished["ok"], true, "{finished}");
+    assert!(finished["step"].is_null(), "{finished}");
+    assert_eq!(
+        r.chain(id).last().unwrap()["predicate"]["step"],
+        "certificate"
+    );
+    assert_eq!(
+        r.saved(id)["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| **step == "test-first")
+            .count(),
+        1
+    );
+}
+
+fn late_sensitive_build_fixture() -> (Run, String) {
     let mut r = Run::with_judge(
         "signals-late-sensitive",
         json!({"verdicts":[
@@ -1756,6 +1810,7 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
             "plan-approval",
             "build",
             "static-checks",
+            "mutation",
             "review"
         ])
     );
@@ -1793,35 +1848,76 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
         "approve",
     ]);
     assert_eq!(r.call(&["done"])["step"], "build");
+    (r, id.to_owned())
+}
+
+fn assert_current_ticket_seal(r: &Run, id: &str) {
+    let state = r.repo.join(format!(".git/adlc-next/runs/{id}"));
+    let path = format!(".adlc/changes/{id}/ticket.json");
+    let actual = adlc_packs::freeze::freeze(&r.repo, std::slice::from_ref(&path)).unwrap();
+    let frozen = adlc_packs::freeze::Frozen::load(&state).unwrap().unwrap();
+    let sealed = frozen.files.iter().find(|file| file.path == path).unwrap();
     assert_eq!(
-        signing_fixture::git(&r.repo, &["status", "--porcelain"]),
-        ""
+        sealed.sha256, actual.files[0].sha256,
+        "trusted rewrites must re-seal the whole ticket"
     );
-    assert_eq!(r.call(&["done"])["step"], "static-checks");
-    assert_eq!(r.call(&["done"])["step"], "review");
-    r.key.clear(); // The review is now a real step; skip only with an owner answer.
-    let waiting = r.call(&["done"]);
-    assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
-    assert_eq!(waiting["questions"][0]["id"], "not-run-review");
-    assert_eq!(
-        r.chain(id).last().unwrap()["predicate"]["result"],
-        "not-run"
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(state.join("ticket-seal.json")).unwrap()).unwrap();
+    assert_eq!(record["path"], path);
+    assert_eq!(record["sha256"], sealed.sha256);
+}
+
+fn assert_ticket_edit_refused(r: &Run, id: &str) {
+    let before = r.saved(id);
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains(&format!("Restore .adlc/changes/{id}/ticket.json")),
+        "{reply}"
     );
-    r.call(&["answer", "not-run-review", "continue"]);
-    let finished = r.call(&["done"]);
-    assert_eq!(finished["ok"], true, "{finished}");
-    assert!(finished["step"].is_null(), "{finished}");
-    assert_eq!(
-        r.chain(id).last().unwrap()["predicate"]["step"],
-        "certificate"
+    assert!(
+        next.contains("only the core may change it after test-first"),
+        "{reply}"
     );
     assert_eq!(
-        r.saved(id)["steps"]
-            .as_array()
-            .unwrap()
+        r.saved(id),
+        before,
+        "refusal cannot revise scheduled signals or steps"
+    );
+    assert_eq!(r.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn agent_edit_after_core_ticket_reseal_is_refused() {
+    if signing_fixture::isolated("agent_edit_after_core_ticket_reseal_is_refused") {
+        return;
+    }
+    let (r, id) = late_sensitive_build_fixture();
+    assert_current_ticket_seal(&r, &id);
+    let path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ticket["title"] = json!("Edited after re-seal");
+    std::fs::write(path, ticket.to_string()).unwrap();
+    assert_ticket_edit_refused(&r, &id);
+}
+
+#[test]
+fn agent_cannot_remove_signal_after_core_ticket_reseal() {
+    if signing_fixture::isolated("agent_cannot_remove_signal_after_core_ticket_reseal") {
+        return;
+    }
+    let (r, id) = late_sensitive_build_fixture();
+    assert_current_ticket_seal(&r, &id);
+    let path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let signals = ticket["signals"].as_array_mut().unwrap();
+    assert!(
+        signals
             .iter()
-            .filter(|step| **step == "test-first")
-            .count(),
-        1
+            .any(|signal| signal["id"] == "sensitive-code")
     );
+    signals.retain(|signal| signal["id"] != "sensitive-code");
+    std::fs::write(path, ticket.to_string()).unwrap();
+    assert_ticket_edit_refused(&r, &id);
 }
