@@ -359,7 +359,9 @@ fn signed_terminal_approval_passes_planning_and_allowed_host() {
         .summary,
         "certified"
     );
-    assert!(ask(&engine, "done", json!({}))["step"].is_null());
+    let reply = ask(&engine, "done", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "test-first", "{reply}");
 }
 
 #[test]
