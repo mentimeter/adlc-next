@@ -310,7 +310,7 @@ fn newline_insensitive(path: &str) -> bool {
         .map(|(_, ext)| ext.to_ascii_lowercase());
     ext.is_some_and(|ext| {
         [
-            "rs", "c", "h", "cc", "cpp", "hpp", "java", "cs", "json", "css", "scss",
+            "rs", "c", "h", "cc", "cpp", "hpp", "java", "json", "css", "scss",
         ]
         .contains(&ext.as_str())
     })
@@ -360,11 +360,10 @@ fn behavior(file: &FileChange) -> Behavior {
     }
     let sensitive = whitespace_sensitive(&file.path);
     let changed = changed_lines(old, new);
-    let continuation = changed.iter().any(|line| line.trim_end().ends_with('\\'));
-    if (sensitive || continuation) && carriage_returns(old) != carriage_returns(new) {
+    if !newline_insensitive(&file.path) && carriage_returns(old) != carriage_returns(new) {
         return Behavior::Add;
     }
-    if changed_lines(old, new).iter().any(|line| {
+    if changed.iter().any(|line| {
         line.trim_end() != *line && (makefile(&file.path) || line.trim_end().ends_with('\\'))
     }) {
         return Behavior::Add;
