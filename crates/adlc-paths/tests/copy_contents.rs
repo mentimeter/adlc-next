@@ -13,6 +13,72 @@ fn materialise_repo(input: &mut Value) -> Scratch {
 }
 
 #[test]
+fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
+    let mut input = json!({
+        "id": "absolute-operands-from-outside",
+        "fixture": {"dirs": ["repo/src/x"], "files": ["repo/src/b.rs"]},
+        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["src/**"], "frozen": [], "harnessOwned": []},
+        "request": {"tool": "bash", "args": {"command": ""}}
+    });
+    let fixture = materialise_repo(&mut input);
+    let root = input["context"]["root"].as_str().unwrap().to_string();
+    let mut outside_folders = vec![
+        std::env::temp_dir().canonicalize().unwrap(),
+        fixture.path.canonicalize().unwrap(),
+    ];
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        outside_folders.push(std::path::PathBuf::from(home).canonicalize().unwrap());
+    }
+    for outside in outside_folders {
+        for transfer in [
+            format!("cp -r '{root}/src/x' '{root}/src/y'"),
+            format!("cp '{root}/src/b.rs' '{root}/src/x'"),
+            format!("cp -P '{root}/src/b.rs' '{root}/src/x/c.rs'"),
+            format!("ln '{root}/src/b.rs' '{root}/src/x/c.rs'"),
+        ] {
+            let command = format!("cd '{}' && {transfer}", outside.display());
+            input["request"]["args"]["command"] = json!(command);
+            let result = tool_before_reply(&input);
+            assert_eq!(result["decision"], "allow", "{command}: {result}");
+        }
+        input["request"]["args"]["command"] = json!(format!(
+            "cd '{}' && cp '{root}/src/b.rs' escaped.rs",
+            outside.display()
+        ));
+        let result = tool_before_reply(&input);
+        assert_eq!(result["decision"], "deny", "{result}");
+        assert!(
+            result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("outside the repository"),
+            "{result}"
+        );
+        assert!(
+            !result["next"]
+                .as_str()
+                .unwrap()
+                .contains("Spell the cd folder"),
+            "{result}"
+        );
+    }
+    input["request"]["args"]["command"] = json!("CDPATH=elsewhere cd relative");
+    let result = tool_before_reply(&input);
+    assert_eq!(result["decision"], "deny", "{result}");
+    assert!(
+        result["reason"].as_str().unwrap().contains("CDPATH"),
+        "{result}"
+    );
+    assert!(
+        !result["next"]
+            .as_str()
+            .unwrap()
+            .contains("Spell the cd folder"),
+        "{result}"
+    );
+}
+
+#[test]
 fn hard_link_folder_sources_get_transfer_checks() {
     for command in ["cp -rl tests/unit src/u", "cp --link -R tests/unit src/u"] {
         let result = reply(

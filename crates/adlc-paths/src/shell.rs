@@ -2363,7 +2363,7 @@ mod carry_tests {
     fn an_unplaced_logical_cd_never_loses_its_candidate_silently() {
         let mut input = serde_json::json!({"fixture": {
             "dirs": ["repo/src/a/b"],
-            "symlinks": [{"path": "entry", "target": "repo/src/a/b"}]
+            "symlinks": [{"path": "entry", "target": "repo"}]
         }});
         let fixture = adlc_conformance::fixture::materialise_paths(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
@@ -2373,7 +2373,7 @@ mod carry_tests {
         .unwrap();
         let root = fixture.path.canonicalize().unwrap().join("repo");
         let cwd = format!(
-            "{}/entry/../..",
+            "{}/entry/..",
             fixture.path.canonicalize().unwrap().display()
         );
         assert!(matches!(
@@ -2396,6 +2396,10 @@ mod carry_tests {
         match result {
             crate::decide::Decision::Deny { reason, next } => {
                 assert!(reason.contains("logical cd folder"), "{reason}");
+                assert!(
+                    !reason.to_ascii_lowercase().contains("spell the cd folder"),
+                    "{reason}"
+                );
                 assert!(
                     next.contains("Spell the cd folder from the repository root."),
                     "{next}"
@@ -2466,13 +2470,14 @@ mod carry_tests {
     }
 
     #[test]
-    fn restore_file_pattern_coverage_is_limited_to_leading_star_tails() {
+    fn restore_globs_require_coverage_for_literal_folder_descendants_too() {
         for (pathspec, may_write, allowed) in [
-            ("src/*.rs", "src/**/*.rs", true),
-            ("src/**.rs", "src/**/*.rs", true),
-            ("src/**/*.rs", "src/**/*.rs", true),
-            ("src/*", "src/**/*", true),
-            ("*.rs", "**/*.rs", true),
+            ("src/*.rs", "src/**/*.rs", false),
+            ("src/**.rs", "src/**/*.rs", false),
+            ("src/**/*.rs", "src/**/*.rs", false),
+            ("*.rs", "**/*.rs", false),
+            ("src/*.rs", "src/**", true),
+            ("*.rs", "**", true),
             ("src/*.rs", "src/*.rs", false),
             ("src/*.rs", "src/**/*.txt", false),
             ("src/*.rs", "other/**/*.rs", false),

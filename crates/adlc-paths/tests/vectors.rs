@@ -89,6 +89,51 @@ fn tool_before_vectors_pass() {
 }
 
 #[test]
+fn isolated_copy_check_vectors_name_the_frozen_descendant() {
+    let mut matched = 0;
+    for case in cases("path-rules/tool-before.jsonl") {
+        if ![
+            "tool-before.copy-hard-link-folder-frozen-check",
+            "tool-before.copy-hard-link-long-folder-frozen-check",
+            "tool-before.install-file-into-folder-frozen-check",
+            "tool-before.copy-into-folder-logical-cd-check",
+        ]
+        .contains(&case.id())
+        {
+            continue;
+        }
+        matched += 1;
+        if !cfg!(unix) && case.get("fixture").get("symlinks").is_some() {
+            eprintln!("skipped: {} needs Unix symlinks", case.id());
+            continue;
+        }
+        let mut input = input_of(&case, &["expect"]);
+        let fixture = materialise_paths(
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        input["context"]["root"] = json!(root.to_str().unwrap());
+        let result = tool_before_reply(&input);
+        assert_eq!(result["decision"], "deny", "{}: {result}", case.id());
+        let reason = result["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("tests/unit/fee_test.rs"),
+            "{}: {result}",
+            case.id()
+        );
+        if case.id().contains("hard-link") {
+            assert!(reason.contains("may hold frozen"), "{result}");
+        } else {
+            assert!(reason.contains("is frozen"), "{result}");
+        }
+    }
+    assert_eq!(matched, 4);
+}
+
+#[test]
 fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
     let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
