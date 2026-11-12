@@ -69,25 +69,6 @@ impl Model {
         )
         .unwrap();
         // Person approval statements bind to a real, synthetic commit.
-        let keyring = repo.join("no-keyring");
-        let gpg_home = if cfg!(windows) {
-            let slashes = keyring.to_string_lossy().replace('\\', "/");
-            let path = slashes.strip_prefix("//?/").unwrap_or(&slashes);
-            let bytes = path.as_bytes();
-            let posix =
-                if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/" {
-                    format!(
-                        "/{}/{}",
-                        char::from(bytes[0]).to_ascii_lowercase(),
-                        &path[3..]
-                    )
-                } else {
-                    path.into()
-                };
-            std::ffi::OsString::from(posix)
-        } else {
-            keyring.into_os_string()
-        };
         for args in [
             vec!["config", "user.name", "Synthetic"],
             vec!["config", "user.email", "a@example.org"],
@@ -96,7 +77,7 @@ impl Model {
             let output = std::process::Command::new("git")
                 .current_dir(&repo)
                 .env("HOME", &repo)
-                .env("GNUPGHOME", &gpg_home)
+                .env("GNUPGHOME", repo.join("no-keyring"))
                 .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .args(args)

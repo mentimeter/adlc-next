@@ -1,12 +1,11 @@
 #![allow(dead_code)]
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-#[path = "gpg.rs"]
-pub mod gpg;
-pub use gpg::home as gpg_home_path;
+#[path = "command.rs"]
+pub mod command;
+pub use command::{COMMAND_TIMEOUT, output as run_command};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 pub struct Repo(pub PathBuf);
@@ -93,24 +92,19 @@ impl Drop for Repo {
 }
 pub fn output(repo: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
     let keyring = if std::env::var_os("ADLC_SIGNING_TEST").is_some() {
-        PathBuf::from(std::env::var_os("ADLC_SIGNING_KEYRING").expect("native isolated keyring"))
+        PathBuf::from(std::env::var_os("GNUPGHOME").expect("isolated keyring"))
     } else {
         repo.join("isolated-keyring")
     };
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .current_dir(repo)
         .env("HOME", repo)
-        .env("GNUPGHOME", gpg_home_path(&keyring))
+        .env("GNUPGHOME", &keyring)
         .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    child.wait_with_output().unwrap()
+        .args(args);
+    run_command(&mut command, input, COMMAND_TIMEOUT).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// Re-exec a signing test with an isolated environment for library-spawned git
@@ -132,31 +126,44 @@ pub fn isolated(name: &str) -> bool {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    // Use the same absolute spelling for generation, git signing/verification
-    // in the isolated child, and gpgconf cleanup. The short socket path stays put.
-    let gpg_home = gpg_home_path(&keyring);
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    // The outer test's ignore attribute governs normal runs. If explicitly
+    // selected, it must run in the child too, rather than passing by skipping.
+    child
+        .args(["--exact", name, "--nocapture", "--include-ignored"])
         .env("ADLC_SIGNING_TEST", name)
-        .env("ADLC_SIGNING_KEYRING", &keyring)
         .env("HOME", &home.0)
-        .env("GNUPGHOME", &gpg_home)
+        .env("GNUPGHOME", &keyring)
         .env("GIT_CONFIG_GLOBAL", home.0.join("no-global"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("SSH_AUTH_SOCK")
-        .env_remove("GPG_AGENT_INFO")
-        .output()
-        .unwrap();
-    let _ = Command::new("gpgconf")
-        .env("HOME", &home.0)
-        .env("GNUPGHOME", &gpg_home)
-        .args(["--kill", "gpg-agent"])
-        .output();
+        .env_remove("GPG_AGENT_INFO");
+    let result = run_command(&mut child, &[], command::ISOLATED_TIMEOUT);
+    let cleanup = run_command(
+        Command::new("gpgconf")
+            .env("HOME", &home.0)
+            .env("GNUPGHOME", &keyring)
+            .args(["--kill", "gpg-agent"]),
+        &[],
+        COMMAND_TIMEOUT,
+    );
+    let output = result.unwrap_or_else(|error| {
+        let _ = std::fs::remove_dir_all(&keyring);
+        panic!("{error}");
+    });
+    if let Err(error) = cleanup
+        && error.kind() == std::io::ErrorKind::TimedOut
+    {
+        let _ = std::fs::remove_dir_all(&keyring);
+        panic!("{error}");
+    }
     std::fs::remove_dir_all(keyring).unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success() && stdout.contains("running 1 test"),
+        output.status.success()
+            && stdout.contains("running 1 test")
+            && stdout.contains("1 passed;"),
         "isolated signing test {name} failed or ran no test\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     // Keep tool-missing skip messages visible even though stdout is captured.
