@@ -370,6 +370,15 @@ processes from earlier steps. This change does not handle those tools or forms.
   checks each carried link like an `ln -s` link made there. A write through that place in the same call is denied with
   the next action "Run the commands separately: copy or move the link in one command, then write through it in the next,
   so the core can follow the link." Archives stay unknown commands (**decided**, issue #51).
+- `git restore` and `git checkout` may bring back a committed link at each path they name, or below it. A glob pathspec
+  counts from its folder before the first glob segment; leading `:` pathspec magic counts as the whole worktree.
+  `git checkout` with one operand and no `--`, or with `-b`, `-B`, `--orphan` or `--detach`, may switch branches, so its
+  place is the whole worktree, even after `cd`. A write, redirect, move or copy at or below such a place in another
+  command of the same call is denied, in every command order. The restore's own path operands are exempt; its redirects
+  are not. The next action is "Run the commands separately: restore or check out in one command, then write in the next,
+  so the core can follow any link it brings back." Values of `-s`/`--source` and the checkout ref before `--` are not paths.
+  `--pathspec-from-file` makes the command unknown. `git switch` and other worktree-changing git commands stay unknown
+  commands (**decided**, issue #50).
 - A recursive copy (`cp -r`, `-R`, `-a`) of a folder, or a folder move, writes its destination folder and everything below
   it. A folder move also removes everything below its source. The core reads whether each source is a folder. Copy options
   `-L`, `-H` and `--dereference` follow source symlinks for this check; the last dereference option wins, and `-P` keeps

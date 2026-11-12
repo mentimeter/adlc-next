@@ -43,6 +43,10 @@ pub struct CommandWrites {
     pub carried: Vec<Carried>,
     // Redirects are writes through a path, not transfer destinations.
     pub(crate) redirects: Vec<Target>,
+    /// Places where git may restore a committed link, including descendants.
+    pub(crate) restored: Vec<Target>,
+    /// Branch switches and pathspec magic are not narrowed by the working folder.
+    pub(crate) restores_worktree: bool,
     /// Operands that may carry a folder's links to another place.
     pub(crate) sources: Vec<Target>,
     /// Folders whose descendants may be overwritten or removed.
@@ -751,6 +755,7 @@ pub(crate) fn read_checked(
         let mut backup_transfer = None;
         let mut carried_transfer = None;
         let mut recursive_transfer = None;
+        let mut restored = Vec::new();
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -786,6 +791,14 @@ pub(crate) fn read_checked(
                 }
             } else if !is_link_command(words)? {
                 let paths = program_targets(words)?;
+                if program_name(&words[0])? == "git"
+                    && let Some(sub) = words.get(1)
+                    && matches!(sub.text.as_str(), "restore" | "checkout")
+                {
+                    let restore = git_restore(&sub.text, &words[2..])?;
+                    restored = restore.places;
+                    found.restores_worktree = restore.worktree;
+                }
                 if let Some(transfer) = transfer_operands(words, &paths)? {
                     sources.extend(transfer.sources.iter().cloned());
                     if transfer.recursive && !transfer.destination.is_empty() {
@@ -821,6 +834,9 @@ pub(crate) fn read_checked(
             found
                 .redirects
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
+            found
+                .restored
+                .extend(restored.iter().map(|raw| target(raw, cwd)));
             if let Some(transfer) = &carried_transfer {
                 found.carried.extend(transfer.carried(cwd));
             }
@@ -2610,11 +2626,92 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
             return Err(format!("git {sub} with an output file"));
         }
         Ok(Vec::new())
-    } else if matches!(sub, "rm" | "mv" | "checkout" | "restore") {
+    } else if matches!(sub, "checkout" | "restore") {
+        Ok(git_restore(sub, rest)?.targets)
+    } else if matches!(sub, "rm" | "mv") {
         operands(rest, &[])
     } else {
         Err(format!("git {sub}"))
     }
+}
+
+#[derive(Default)]
+struct GitRestore {
+    targets: Vec<String>,
+    places: Vec<String>,
+    worktree: bool,
+}
+
+/// Git pathspecs may restore links absent from disk, not just ordinary files.
+fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
+    let checkout = sub == "checkout";
+    let mut restore = GitRestore::default();
+    let mut args = args.iter();
+    let mut options_end = false;
+    while let Some(word) = args.next() {
+        let text = word.literal()?;
+        if !options_end && text == "--" {
+            options_end = true;
+            if checkout {
+                // The last operand before -- is a ref, never a pathspec.
+                restore.targets.pop();
+            }
+        } else if !options_end && text.starts_with('-') && text != "-" {
+            let (name, attached) = text
+                .split_once('=')
+                .map_or((text, None), |(name, value)| (name, Some(value)));
+            if name == "--pathspec-from-file" {
+                return Err(format!(
+                    "git {sub} --pathspec-from-file has unknown paths; name the paths directly"
+                ));
+            }
+            let short_value = if checkout {
+                ["-b", "-B"].as_slice()
+            } else {
+                ["-s"].as_slice()
+            }
+            .iter()
+            .find_map(|option| text.strip_prefix(option).map(|value| (*option, value)));
+            let (name, value) = match short_value {
+                Some((name, "")) => (name, None),
+                Some((name, value)) => (name, Some(value)),
+                None => (name, attached),
+            };
+            let branch = checkout && matches!(name, "-b" | "-B" | "--orphan" | "--detach");
+            restore.worktree |= branch;
+            if name == "--conflict"
+                || checkout && matches!(name, "-b" | "-B" | "--orphan")
+                || !checkout && matches!(name, "-s" | "--source")
+            {
+                let value = match value {
+                    Some(value) => value,
+                    None => args
+                        .next()
+                        .ok_or_else(|| format!("git {sub} {name} needs a value"))?
+                        .literal()?,
+                };
+                if value.is_empty() || value.starts_with('-') {
+                    return Err(format!("git {sub} {name} needs a plain nonempty value"));
+                }
+            }
+        } else {
+            restore.targets.push(text.into());
+        }
+    }
+    restore.worktree |= checkout && !options_end && restore.targets.len() == 1;
+    for path in &restore.targets {
+        if path.starts_with(':') {
+            restore.worktree = true;
+        } else if let Some(glob) = path.find(['*', '?', '[']) {
+            let folder = path[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
+                if folder.is_empty() { "/" } else { folder }
+            });
+            restore.places.push(folder.into());
+        } else {
+            restore.places.push(path.clone());
+        }
+    }
+    Ok(restore)
 }
 
 /// `find` reads, unless it deletes, runs a command, or prints to a file.
