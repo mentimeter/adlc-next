@@ -503,6 +503,7 @@ fn copy_link_option(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::risk;
+    use adlc_conformance::fixture::Scratch;
 
     #[test]
     fn quoted_braces_and_adjacent_quotes_do_not_hide_paths() {
@@ -523,6 +524,16 @@ mod tests {
 
     #[test]
     fn urls_slash_operators_and_missing_recursive_globs_are_allowed() {
+        let scratch = Scratch::new(&std::env::temp_dir(), "broad-unit").unwrap();
+        let canonical = scratch.path.canonicalize().unwrap();
+        assert!(canonical.is_absolute());
+        // Use shell spelling, without Windows' verbatim-path prefix or escapes.
+        let root = canonical
+            .to_str()
+            .unwrap()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/");
+        assert!(!canonical.join("src").exists());
         for command in [
             "python3 fetch.py https://example.com/a",
             "pip install git+https://github.com/x/y",
@@ -531,8 +542,14 @@ mod tests {
             "awk '{print $1}' a.txt | python3 x.py",
             "{ ls; }",
         ] {
-            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+            assert_eq!(risk(command, None, &root), None, "{command}");
         }
+        std::fs::create_dir_all(canonical.join("src/deep")).unwrap();
+        std::fs::write(canonical.join("src/deep/a.ts"), "").unwrap();
+        assert_eq!(
+            risk("npx prettier --write 'src/**/*.ts'", None, &root),
+            None
+        );
     }
 
     #[test]

@@ -32,6 +32,18 @@ fn braces_quotes_and_shell_prefixes_cannot_hide_risks() {
 
 #[test]
 fn urls_code_slashes_and_shell_braces_stay_allowed() {
+    let scratch =
+        adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "broad-integration")
+            .unwrap();
+    let canonical = scratch.path.canonicalize().unwrap();
+    assert!(canonical.is_absolute());
+    let mut ctx = context();
+    ctx.root = canonical
+        .to_str()
+        .unwrap()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/");
+    assert!(!canonical.join("src").exists());
     let mut failures = Vec::new();
     for command in [
         "python3 fetch.py https://example.com/a",
@@ -46,7 +58,7 @@ fn urls_code_slashes_and_shell_braces_stay_allowed() {
             matches!(targets(command, None), ShellTargets::Unknown { .. }),
             "{command}"
         );
-        let decision = decide(&context(), "bash", &json!({"command":command}));
+        let decision = decide(&ctx, "bash", &json!({"command":command}));
         if decision != Decision::Allow {
             failures.push((command, decision));
         }
@@ -54,6 +66,16 @@ fn urls_code_slashes_and_shell_braces_stay_allowed() {
     assert!(
         failures.is_empty(),
         "denied harmless commands: {failures:?}"
+    );
+    std::fs::create_dir_all(canonical.join("src/deep")).unwrap();
+    std::fs::write(canonical.join("src/deep/a.ts"), "").unwrap();
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"npx prettier --write 'src/**/*.ts'"})
+        ),
+        Decision::Allow,
     );
 }
 
