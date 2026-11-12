@@ -18,6 +18,9 @@ impl Run {
             {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
             {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
         ]});
+        Self::with_judge(label, answer)
+    }
+    fn with_judge(label: &str, answer: Value) -> Self {
         let stub = Stub::start(vec![Response::json(
             200,
             json!({
@@ -1184,5 +1187,138 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
             .unwrap()
             .iter()
             .any(|s| s["id"] == "behavior-change")
+    );
+}
+#[test]
+fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate() {
+    if signing_fixture::isolated(
+        "sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate",
+    ) {
+        return;
+    }
+    let mut r = Run::with_judge(
+        "signals-late-sensitive",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"add","reason":"changes a result"},
+            {"signal":"unclear-request","verdict":"none","reason":"clear"}
+        ]}),
+    );
+    r.table = "builtin";
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::create_dir_all(r.repo.join("src/sensitive")).unwrap();
+    std::fs::write(r.repo.join(".adlc/config.json"), json!({
+        "signals":{"sensitive-code":{"paths":["src/sensitive/**"]}},
+        "test":{"command":"node test-check.cjs"},
+        "staticChecks":{"typescript/typecheck":"git --version","typescript/security-lint":"git --version"}
+    }).to_string()).unwrap();
+    std::fs::write(
+        r.repo.join("src/sensitive/app.ts"),
+        "export const value = 0;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        r.repo.join("test-check.cjs"),
+        "require('./tests/behavior.test.ts');\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["add", "."],
+        vec!["commit", "--quiet", "-m", "Fixture sensitive paths"],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&r.repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let started = r.call(&["start", "Change the result"]);
+    let id = started["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo, id);
+    let spec = r.repo.join(format!(".adlc/changes/{id}/spec.md"));
+    std::fs::write(
+        spec,
+        support::planning::SPEC.replace("cargo test", "git --version"),
+    )
+    .unwrap();
+    let opened = r.call(&["done"]);
+    assert_eq!(opened["step"], "test-first", "{opened}");
+    for question in opened["questions"].as_array().unwrap() {
+        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
+    }
+    std::fs::create_dir_all(r.repo.join("tests")).unwrap();
+    std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/sensitive/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
+    assert_eq!(r.call(&["done"])["step"], "build");
+    std::fs::write(
+        r.repo.join("src/sensitive/app.ts"),
+        "export const value = 42;\n",
+    )
+    .unwrap();
+    let late = r.call(&["done"]);
+    assert_eq!(late["step"], "plan-approval", "{late}");
+    let saved = r.saved(id);
+    assert_eq!(
+        saved["steps"],
+        json!([
+            "plan",
+            "test-first",
+            "build",
+            "plan-approval",
+            "build",
+            "static-checks"
+        ])
+    );
+    assert_eq!(
+        saved["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| **step == "test-first")
+            .count(),
+        1
+    );
+    assert!(
+        saved["notRun"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| step["step"] == "premortem")
+    );
+    assert!(
+        saved["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|signal| signal["id"] == "sensitive-code")
+    );
+    for question in late["questions"].as_array().unwrap() {
+        assert!(question["id"].as_str().unwrap().starts_with("not-run-"));
+        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
+    }
+    let approval = r.call(&["next"]);
+    r.call(&[
+        "answer",
+        approval["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    ]);
+    assert_eq!(r.call(&["done"])["step"], "build");
+    assert_eq!(r.call(&["done"])["step"], "static-checks");
+    let finished = r.call(&["done"]);
+    assert_eq!(finished["ok"], true, "{finished}");
+    assert!(finished["step"].is_null(), "{finished}");
+    assert_eq!(
+        r.chain(id).last().unwrap()["predicate"]["step"],
+        "certificate"
+    );
+    assert_eq!(
+        r.saved(id)["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| **step == "test-first")
+            .count(),
+        1
     );
 }
