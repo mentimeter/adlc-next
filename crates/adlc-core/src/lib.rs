@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod conformance;
 pub mod debug;
+pub mod doctor;
 pub mod engine;
 pub mod git;
 pub mod ids;

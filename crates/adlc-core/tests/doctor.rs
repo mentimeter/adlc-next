@@ -1,0 +1,85 @@
+mod support;
+use std::path::Path;
+use std::process::{Command, Output};
+use support::{BIN, scratch_repo};
+
+fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
+    let mut c = Command::new(BIN);
+    c.arg("doctor")
+        .env("HOME", root)
+        .env("PATH", path)
+        .env_remove("ADLC_NEXT_BIN");
+    if xdg {
+        c.env("XDG_CONFIG_HOME", root.join("config"));
+    } else {
+        c.env_remove("XDG_CONFIG_HOME");
+    }
+    c.output().unwrap()
+}
+fn binary_dir() -> &'static Path {
+    Path::new(BIN).parent().unwrap()
+}
+#[test]
+fn doctor_installs_then_reports_ok() {
+    let root = scratch_repo("doctor-install");
+    let r = doctor(&root, true, binary_dir());
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let plugin = root.join("config/opencode/plugins/adlc-next");
+    assert_eq!(
+        std::fs::read_to_string(plugin.join("index.ts")).unwrap(),
+        adlc_core::doctor::OPENCODE_PLUGIN
+    );
+    let package: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(plugin.join("package.json")).unwrap())
+            .unwrap();
+    assert_eq!(package["exports"]["."], "./index.ts");
+    let r = doctor(&root, true, binary_dir());
+    assert!(r.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&r.stdout).lines().last(),
+        Some("OK")
+    );
+}
+#[test]
+fn doctor_updates_a_stale_plugin() {
+    let root = scratch_repo("doctor-update");
+    let plugin = root.join("config/opencode/plugins/adlc-next");
+    std::fs::create_dir_all(&plugin).unwrap();
+    for name in ["index.ts", "package.json"] {
+        std::fs::write(plugin.join(name), "stale").unwrap();
+    }
+    let r = doctor(&root, true, binary_dir());
+    assert!(r.status.success());
+    assert!(String::from_utf8_lossy(&r.stdout).contains("updated"));
+    assert_eq!(
+        std::fs::read_to_string(plugin.join("index.ts")).unwrap(),
+        adlc_core::doctor::OPENCODE_PLUGIN
+    );
+    assert!(
+        serde_json::from_str::<serde_json::Value>(
+            &std::fs::read_to_string(plugin.join("package.json")).unwrap()
+        )
+        .is_ok()
+    );
+}
+#[test]
+fn doctor_reports_binary_not_on_path() {
+    let root = scratch_repo("doctor-no-path");
+    let r = doctor(&root, true, &root);
+    assert!(!r.status.success());
+    let text = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        text.contains("PATH") && text.contains("adlc-next"),
+        "{text}"
+    );
+}
+#[test]
+fn doctor_falls_back_to_home_config() {
+    let root = scratch_repo("doctor-home");
+    let r = doctor(&root, false, binary_dir());
+    assert!(r.status.success());
+    assert!(
+        root.join(".config/opencode/plugins/adlc-next/index.ts")
+            .is_file()
+    );
+}

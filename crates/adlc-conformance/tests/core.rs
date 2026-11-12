@@ -2,17 +2,15 @@
 //! with a `skipped:` line, when `ADLC_NEXT_BIN` is unset. When it is set, the
 //! tests run, and a binary that is missing or wrong fails them.
 
-use adlc_conformance::core::{self, Serve};
+use adlc_conformance::core;
 use adlc_conformance::fixture::{self, Scratch};
 use adlc_conformance::vectors::{self, Case};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 const QUICK: Duration = Duration::from_secs(60);
 const MUTATION: Duration = Duration::from_secs(900);
-const REPLY: Duration = Duration::from_secs(10);
 
 fn scratch_base() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -250,99 +248,16 @@ fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
     None
 }
 
-fn git_init(dir: &Path) {
-    let status = Command::new("git")
-        .args(["init", "--quiet"])
-        .current_dir(dir)
-        .status()
-        .expect("git is needed for the serve checks");
-    assert!(status.success(), "git init failed in {}", dir.display());
-}
-
 #[test]
 fn adapter_serve() {
     let Some(bin) = core::bin_or_skip("adapter_serve") else {
         return;
     };
-    let mut errors = Vec::new();
-    let cases = cases("adapter/serve.jsonl");
-    for case in &cases {
-        // A fresh repository with no run in it, and a fresh process.
-        let scratch = Scratch::new(&scratch_base(), "serve").expect("cannot make a scratch folder");
-        git_init(&scratch.path);
-        let mut serve = Serve::start(&bin, &scratch.path).unwrap_or_else(|e| panic!("{e}"));
-        for (index, step) in case
-            .get("exchange")
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let line = match (step.get("send"), step.get("raw")) {
-                (Some(send), _) => send.to_string(),
-                (None, Some(raw)) => raw.as_str().unwrap_or("").to_string(),
-                (None, None) => unreachable!("checked by the schema"),
-            };
-            let reply = match serve.ask(&line, REPLY) {
-                Ok(reply) => reply,
-                Err(e) => {
-                    errors.push(format!("{} step {index}: {e}", case.at()));
-                    break;
-                }
-            };
-            if let Some(problem) = check_serve_reply(step, &reply) {
-                errors.push(format!(
-                    "{} step {index}: {problem}. Reply: {reply}",
-                    case.at()
-                ));
-            }
-        }
-    }
-    assert!(
-        errors.is_empty(),
-        "{} problems in {} vectors:\n{}",
-        errors.len(),
-        cases.len(),
-        errors.join("\n")
-    );
-}
-
-fn check_serve_reply(step: &Value, reply: &Value) -> Option<String> {
-    let expect = &step["expect"];
-    if expect["idNull"] == Value::Bool(true) {
-        if !reply["id"].is_null() {
-            return Some("the reply's id should be null".into());
-        }
-    } else if reply["id"] != step["send"]["id"] {
-        return Some(format!("the reply's id should be {}", step["send"]["id"]));
-    }
-    if reply["ok"] != expect["ok"] {
-        return Some(format!("ok should be {}", expect["ok"]));
-    }
-    if let Some(decision) = expect["decision"].as_str()
-        && reply["decision"].as_str() != Some(decision)
-    {
-        return Some(format!("decision should be {decision:?}"));
-    }
-    if expect.get("nudge").is_some() && !reply["nudge"].is_null() {
-        return Some("there should be no nudge".into());
-    }
-    if expect["textNonEmpty"] == Value::Bool(true) && !core::non_empty_str(&reply["text"]) {
-        return Some("text should be a non-empty string".into());
-    }
-    if expect["refusal"] == Value::Bool(true) && !core::is_refusal(reply) {
-        return Some(
-            "a refusal needs ok false and a non-empty refusal.code, .message and .next".into(),
-        );
-    }
-    None
+    core::run_serve_vectors(&bin, &scratch_base());
 }
 
 #[test]
 fn adapter_binary_missing() {
-    // These vectors check the shim, with no binary at all. The shim and its
-    // conformance script come with issue #13; the schema test checks the file now.
-    core::say(
-        "skipped: adapter/binary-missing.jsonl runs in the shim's conformance script (#13), not here.",
-    );
+    let scratch = Scratch::new(&scratch_base(), "binary-missing").unwrap();
+    adlc_conformance::shim::binary_missing(&scratch.path);
 }
