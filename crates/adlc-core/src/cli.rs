@@ -1,6 +1,7 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [step] | serve`.
+//! | answer <qid> <text…> | status | why [step] | serve | conformance <area>`.
+//! `adlc-next -V | --version` prints the version.
 
 use crate::engine::Engine;
 use crate::serve::serve;
@@ -10,6 +11,7 @@ use std::io;
 
 const USAGE: &str = "\
 Usage: adlc-next [--session S] [--run ID] <verb>
+       adlc-next -V | --version
 
 Verbs:
   start <request…>        begin a run on this branch
@@ -19,6 +21,7 @@ Verbs:
   status                  where the run is and who is waiting
   why [step]              why a step applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
+  conformance <area>      JSON Lines for glob or tool-before conformance checks
 
 The session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.";
 
@@ -57,6 +60,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 println!("{USAGE}");
                 return Ok(0);
             }
+            Some("-V" | "--version") => {
+                println!("adlc-next {}", crate::version());
+                return Ok(0);
+            }
             Some(verb) => break verb.to_string(),
             None => return Err(usage("Give a verb.")),
         }
@@ -64,6 +71,28 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let rest: Vec<String> = rest.collect();
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
+        "conformance" => {
+            let [area] = rest.as_slice() else {
+                return Err(usage(&format!(
+                    "conformance needs one area. {}",
+                    crate::conformance::area_hint()
+                )));
+            };
+            if !crate::conformance::AREAS.contains(&area.as_str()) {
+                return Err(usage(&crate::conformance::unknown_area(area)));
+            }
+            return Ok(
+                match crate::conformance::run(area, io::stdin().lock(), io::stdout().lock()) {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        eprintln!(
+                            "adlc-next: conformance stopped: {error}. Check the input and output pipes, then restart `adlc-next conformance {area}`."
+                        );
+                        1
+                    }
+                },
+            );
+        }
         "start" => {
             if rest.is_empty() {
                 return Err(usage("start needs the request text."));

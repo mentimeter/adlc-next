@@ -14,7 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 # The path rules and the `RunLookup` trait. The core depends on this crate, and
-# this crate does not know the core, so there is no cycle.
+# this crate does not know the core, so there is no cycle. Also the replies of
+# `adlc-next conformance glob|tool-before`.
 adlc-paths = { path = "../adlc-paths" }
 # Run state and replies are JSON. `derive` is for the state file only.
 serde = { version = "1", features = ["derive"] }

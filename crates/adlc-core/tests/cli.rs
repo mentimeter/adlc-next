@@ -81,3 +81,123 @@ fn usage_errors_exit_2() {
         );
     }
 }
+
+#[test]
+fn version_flag_prints_the_crate_version() {
+    for flag in ["-V", "--version"] {
+        let out = Command::new(BIN)
+            .arg(flag)
+            .current_dir(env!("CARGO_TARGET_TMPDIR"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("adlc-next {}\n", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(out.stderr.is_empty());
+    }
+}
+
+fn conformance(area: &str, input: &str) -> Vec<Value> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(BIN)
+        .args(["conformance", area])
+        .current_dir(env!("CARGO_TARGET_TMPDIR"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn conformance_glob_answers_each_line() {
+    let replies = conformance(
+        "glob",
+        concat!(
+            "{\"id\":\"first\",\"pattern\":\"src/**\",\"path\":\"src/main.rs\"}\n",
+            "\nnot JSON\n   \n",
+            "{\"id\":\"last\",\"pattern\":\"src/*\",\"path\":\"tests/main.rs\"}\n"
+        ),
+    );
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[0], serde_json::json!({"id":"first", "match":true}));
+    assert_eq!(replies[1]["id"], Value::Null);
+    assert!(replies[1]["error"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(replies[2], serde_json::json!({"id":"last", "match":false}));
+}
+
+#[test]
+fn conformance_tool_before_answers() {
+    let line = include_str!("../../../conformance/vectors/path-rules/tool-before.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let mut input: Value = serde_json::from_str(line).unwrap();
+    let expected = input["expect"].clone();
+    for key in ["section", "issue", "note", "expect"] {
+        input.as_object_mut().unwrap().remove(key);
+    }
+    let replies = conformance("tool-before", &format!("{input}\n"));
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["id"], input["id"]);
+    assert_eq!(replies[0]["decision"], expected["decision"]);
+}
+
+#[test]
+fn conformance_usage_errors_exit_2() {
+    for args in [&["conformance"][..], &["conformance", "x"]] {
+        let out = Command::new(BIN)
+            .args(args)
+            .current_dir(env!("CARGO_TARGET_TMPDIR"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("glob") && error.contains("tool-before"),
+            "{error}"
+        );
+        if args.len() == 2 {
+            assert!(
+                error.contains("`x` is not a conformance area. Use `glob` or `tool-before`."),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_conformance_area_has_a_handler() {
+    assert_eq!(adlc_core::conformance::AREAS, &["glob", "tool-before"]);
+    for area in adlc_core::conformance::AREAS {
+        let replies = conformance(area, "{\"id\":\"probe\"}\n");
+        assert_eq!(replies.len(), 1, "{area}");
+        assert_eq!(replies[0]["id"], "probe", "{area}");
+    }
+    let error = adlc_core::conformance::run("x", &b""[..], Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "`x` is not a conformance area. Use `glob` or `tool-before`."
+    );
+}
