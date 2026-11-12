@@ -634,3 +634,53 @@ fn link_option_values_are_not_flags_or_operands() {
         unknown(command);
     }
 }
+
+#[test]
+fn reserved_signing_checks_wrappers_options_and_parse_failures() {
+    for command in [
+        "env -i adlc-next approve",
+        "env -u NAME adlc-next approve",
+        "env --unset NAME --chdir /repo X=1 adlc-next approve",
+        "command -p adlc-next approve",
+        "exec -a x adlc-next approve",
+        "nice adlc-next approve",
+        "nice -n 5 adlc-next approve",
+        "timeout 5 adlc-next approve",
+        "timeout -k 2 5 adlc-next approve",
+        "nohup adlc-next approve",
+        "xargs -n 1 adlc-next approve",
+        "xargs -I X adlc-next approve",
+        "script -q -c 'adlc-next approve' /dev/null",
+        "script -q /dev/null adlc-next approve",
+        "bash -lc 'adlc-next approve'",
+        "bash -ec 'adlc-next approve'",
+        "git -c alias.u=update-ref u refs/adlc/cert/T-x HEAD",
+        "git -calias.u=update-ref u refs/adlc/cert/T-x HEAD",
+        "git push . HEAD:refs/adlc/cert/T-x",
+        "git fetch . HEAD:refs/adlc/cert/T-x",
+        "echo $(adlc-next approve)",
+        "echo $(git commit-tree tree)",
+        "echo $(git update-ref refs/heads/synthetic HEAD)",
+        "echo $(cat refs/adlc/cert/T-x)",
+        "adlc-next approve >",
+    ] {
+        assert!(adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}
+
+#[test]
+fn reserved_signing_leaves_unrelated_commands_and_parse_errors_alone() {
+    for command in [
+        "git push origin HEAD",
+        "git fetch origin HEAD",
+        "echo $(date)",
+        "echo 'unfinished",
+        "echo >",
+        "env -i cat spec.md",
+        "timeout 5 cat spec.md",
+        "script -q /dev/null cat spec.md",
+        "printf 'adlc-next approve'",
+    ] {
+        assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}

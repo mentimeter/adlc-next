@@ -641,6 +641,24 @@ fn edited_answer_after_questions_is_refused_at_approval() {
         "approve",
     );
     assert_refusal(&refused, "person-approval-required");
+    struct Yes;
+    impl adlc_core::approve::Confirm for Yes {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            true
+        }
+    }
+    let result = adlc_core::approve::approve(
+        &adlc_core::git::discover(&model.repo).unwrap(),
+        &run,
+        &mut Yes,
+    );
+    assert!(result.is_err(), "an edited decision must not be approved");
+    assert!(
+        adlc_evidence::read_chain(&model.repo, &run)
+            .unwrap()
+            .is_empty(),
+        "a refused approval must write no statement"
+    );
     let reply = model.one(Call::send("done"));
     assert_refusal(&reply, "not-ready");
     assert!(reply["refusal"]["message"].as_str().unwrap().contains("D1"));

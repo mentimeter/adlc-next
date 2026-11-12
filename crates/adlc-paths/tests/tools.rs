@@ -23,6 +23,55 @@ fn is_read(tool: &str, args: Value) -> bool {
 }
 
 #[test]
+fn planning_shell_requires_read_only_programs_in_every_command() {
+    for step in ["questions", "plan-approval"] {
+        let ctx = StepContext {
+            harness: "opencode".into(),
+            root: "/repo".into(),
+            step: step.into(),
+            may_write: vec![".adlc/changes/T-x/**".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        for command in [
+            "pytest .adlc/changes/T-x/t.py",
+            "cargo run --manifest-path .adlc/changes/T-x/Cargo.toml",
+            "cargo test",
+            "npm run x",
+            "npm test",
+            "go test ./...",
+            "cargo run -- approve",
+            ".adlc/changes/T-x/runner",
+            "./cat .adlc/changes/T-x/spec.md",
+            "cat .adlc/changes/T-x/spec.md && cargo test",
+            "git diff | pytest",
+            "sh -c 'cat spec.md'",
+        ] {
+            assert!(
+                matches!(
+                    decide(&ctx, "bash", &json!({"command":command})),
+                    Decision::Deny { .. }
+                ),
+                "{step}: {command}"
+            );
+        }
+        for command in [
+            "cat .adlc/changes/T-x/spec.md",
+            "git diff",
+            "cat .adlc/changes/T-x/spec.md && git diff",
+            "/usr/bin/cat .adlc/changes/T-x/spec.md",
+            "printf 'pytest cargo npm go'",
+        ] {
+            assert_eq!(
+                decide(&ctx, "shell", &json!({"command":command})),
+                Decision::Allow,
+                "{step}: {command}"
+            );
+        }
+    }
+}
+
+#[test]
 fn read_tools_never_write() {
     assert!(is_read("read", json!({"filePath": "tests/fee_test.rs"})));
     assert!(is_read(

@@ -83,6 +83,20 @@ impl Confirm for Yes {
 }
 
 #[test]
+fn plan_approval_tool_before_denies_pytest_runner() {
+    let (engine, _, run, packet) = setup();
+    assert_eq!(packet["step"], "plan-approval");
+    let reply = ask(
+        &engine,
+        "tool-before",
+        json!({"tool":"bash", "args":{"command":format!("pytest .adlc/changes/{run}/t.py")}}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(!reply["next"].as_str().unwrap().is_empty());
+}
+
+#[test]
 fn agent_answer_cannot_approve_and_names_terminal_command() {
     let (engine, _, _, reply) = setup();
     let reply = ask(

@@ -5,6 +5,35 @@ use adlc_evidence::*;
 use evidence_support::*;
 use std::process::Command;
 #[test]
+fn warn_verify_invalid_config_fails_with_next_action() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    std::fs::write(repo.0.join(".adlc/config.json"), "not JSON").unwrap();
+    let output = Command::new(support::BIN)
+        .current_dir(&repo.0)
+        .env_remove("ADLC_NEXT_BIN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .args([
+            "verify",
+            "--chain",
+            "T-00000000000000000000000001",
+            "--mode",
+            "warn",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains(".adlc/config.json"), "{error}");
+    assert!(error.contains("Set signing"), "{error}");
+    assert!(
+        output.stdout.is_empty(),
+        "a setup error must not emit a certification report"
+    );
+}
+
+#[test]
 fn unsigned_verify_warn_succeeds_enforce_fails_without_token() {
     let repo = Repo::new();
     let ticket = "T-00000000000000000000000001";
