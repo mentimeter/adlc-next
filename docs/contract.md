@@ -350,10 +350,14 @@ processes from earlier steps. This change does not handle those tools or forms.
   the next action "Run the commands separately: copy or move the link in one command, then write through it in the next,
   so the core can follow the link." Archives stay unknown commands (**decided**, issue #51).
 - A recursive copy (`cp -r`, `-R`, `-a`) of a folder, or a folder move, writes its destination folder and everything below
-  it. A folder move also removes everything below its source. The core reads whether each source is a real folder, without
-  following a source symlink. A source ending in `/.` or `/` also counts as a folder. Files, symlinks and missing sources
-  without that ending get plain path checks, not subtree checks. A file transfer writes the destination entry, inside
-  an existing destination folder when applicable. An unreadable source is denied. Without a real
+  it. A folder move also removes everything below its source. The core reads whether each source is a folder. Copy options
+  `-L`, `-H` and `--dereference` follow source symlinks for this check; the last dereference option wins, and `-P` keeps
+  the link instead. A move renames the link without following it. A source ending in `/.` or `/` also counts as a folder.
+  Known files and links not followed get plain path checks. A missing source without a folder ending stays a file only
+  when no earlier command is in the line; otherwise it stays a possible folder, since an earlier command could create
+  it. This can deny a safe move into a folder beside frozen files; run the commands separately.
+  A file transfer writes the destination entry, inside an existing destination folder when applicable. An unreadable
+  source is denied. Without a real
   repository root, sources not known to be files keep the conservative folder checks.
   The core denies a folder transfer when a frozen pattern could match the folder or a path below it, or when `mayWrite`
   does not cover every path below it. A single folder source counts as copied to the destination itself and into it.

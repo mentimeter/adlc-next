@@ -837,7 +837,7 @@ pub(crate) fn read_checked(
                 });
             }
             if let Some(transfer) = &recursive_transfer {
-                let folders = transfer.source_folders(root, cwd)?;
+                let folders = transfer.source_folders(root, cwd, !line.commands.is_empty())?;
                 found.subtrees.extend(
                     transfer
                         .subtrees(&folders)
@@ -880,7 +880,8 @@ pub(crate) fn read_checked(
                             .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
                     if let Some(transfer) = transfer_operands(words, &program_targets(words)?)? {
-                        let folders = transfer.source_folders(root, cwd)?;
+                        let folders =
+                            transfer.source_folders(root, cwd, !line.commands.is_empty())?;
                         found.subtrees.extend(
                             transfer
                                 .subtrees(&folders)
@@ -915,6 +916,14 @@ struct TransferOperands {
     recursive: bool,
     moving: bool,
     target_directory: bool,
+    follows_source_links: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Dereference {
+    Keep,
+    Sources,
+    All,
 }
 
 impl TransferOperands {
@@ -922,6 +931,7 @@ impl TransferOperands {
         &self,
         root: Option<&str>,
         cwd: &Option<String>,
+        earlier_command: bool,
     ) -> Result<Vec<bool>, ReadError> {
         self.sources
             .iter()
@@ -929,7 +939,13 @@ impl TransferOperands {
                 if !self.recursive || self.destination.is_empty() {
                     return Ok(true);
                 }
-                source_is_folder(root, cwd, source)
+                source_is_folder(
+                    root,
+                    cwd,
+                    source,
+                    self.follows_source_links,
+                    earlier_command,
+                )
             })
             .collect()
     }
@@ -1128,6 +1144,8 @@ fn source_is_folder(
     root: Option<&str>,
     cwd: &Option<String>,
     source: &str,
+    follows_source_links: bool,
+    earlier_command: bool,
 ) -> Result<bool, ReadError> {
     if source.ends_with('/') || source.ends_with("/.") {
         return Ok(true);
@@ -1152,11 +1170,15 @@ fn source_is_folder(
             )));
         }
     }
-    match std::fs::symlink_metadata(
-        std::path::Path::new(root)
-            .join(cwd.as_deref().unwrap_or(""))
-            .join(source),
-    ) {
+    let path = std::path::Path::new(root)
+        .join(cwd.as_deref().unwrap_or(""))
+        .join(source);
+    let metadata = if follows_source_links {
+        std::fs::metadata(&path)
+    } else {
+        std::fs::symlink_metadata(&path)
+    };
+    match metadata {
         Ok(metadata) => Ok(metadata.is_dir()),
         Err(error)
             if matches!(
@@ -1164,7 +1186,9 @@ fn source_is_folder(
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
-            Ok(false)
+            // An earlier command may create this source as a folder before
+            // the transfer runs. A single-command missing source stays a file.
+            Ok(earlier_command)
         }
         Err(error) => Err(ReadError::Link(format!(
             "cannot inspect source `{source}`: {error}; use a readable source"
@@ -1349,6 +1373,7 @@ fn conservative_transfer(program: &str, args: &[Word], paths: &[String]) -> Tran
         recursive: matches!(program, "cp" | "mv" | "git"),
         moving: matches!(program, "mv" | "git"),
         target_directory: false,
+        follows_source_links: false,
     }
 }
 
@@ -1376,7 +1401,7 @@ fn transfer_operands(
     let mut keeps_links = matches!(program, "mv" | "git");
     let mut recursive = matches!(program, "mv" | "git");
     let mut hard_links = false;
-    let mut follows_links = None;
+    let mut dereference = None;
     while let Some(word) = args.next() {
         let text = word.text.as_str();
         if options_end || !text.starts_with('-') || text == "-" {
@@ -1419,8 +1444,8 @@ fn transfer_operands(
             if program == "cp" {
                 recursive |= matches!(name, "--archive" | "--recursive");
                 match name {
-                    "--archive" | "--no-dereference" => follows_links = Some(false),
-                    "--dereference" => follows_links = Some(true),
+                    "--archive" | "--no-dereference" => dereference = Some(Dereference::Keep),
+                    "--dereference" => dereference = Some(Dereference::All),
                     "--recursive" => keeps_links = true,
                     "--link" => hard_links = true,
                     _ => {}
@@ -1465,8 +1490,9 @@ fn transfer_operands(
                 if program == "cp" {
                     recursive |= matches!(flag, 'a' | 'r' | 'R');
                     match flag {
-                        'P' | 'H' | 'a' | 'd' => follows_links = Some(false),
-                        'L' => follows_links = Some(true),
+                        'P' | 'a' | 'd' => dereference = Some(Dereference::Keep),
+                        'H' => dereference = Some(Dereference::Sources),
+                        'L' => dereference = Some(Dereference::All),
                         'R' | 'r' => keeps_links = true,
                         'l' => hard_links = true,
                         _ => {}
@@ -1549,11 +1575,14 @@ fn transfer_operands(
         backup_suffix,
         // BSD hard-link copies can keep symlinks even with -L. Checking the
         // carried links also guards GNU copies that hard-link their targets.
-        keeps_links: hard_links || follows_links.map_or(keeps_links, |follows| !follows),
+        // -H follows operand links, but links inside a copied folder stay links.
+        keeps_links: hard_links
+            || dereference.map_or(keeps_links, |mode| !matches!(mode, Dereference::All)),
         parents,
         recursive,
         moving: matches!(program, "mv" | "git"),
         target_directory,
+        follows_source_links: matches!(dereference, Some(Dereference::Sources | Dereference::All)),
     }))
 }
 
