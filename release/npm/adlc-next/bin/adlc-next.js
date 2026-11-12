@@ -2,6 +2,7 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const { constants } = require('node:os');
 const supported = {
   'darwin-arm64': '@mentimeter/adlc-next-darwin-arm64',
   'darwin-x64': '@mentimeter/adlc-next-darwin-x64',
@@ -39,6 +40,7 @@ child.on('exit', (code, signal) => {
   removeHandlers();
   if (signal) {
     process.kill(process.pid, signal);
+    process.exit(128 + constants.signals[signal]);
   } else {
     process.exit(code ?? 1);
   }

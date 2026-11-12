@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, chmodSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
@@ -18,6 +18,7 @@ for (const platform of ['darwin', 'linux']) {
       let spawned;
       const child = new EventEmitter();
       const require = Object.assign((name) => {
+        if (name === 'node:os') return { constants };
         assert.equal(name, 'node:child_process');
         return { spawn: (...args) => { spawned = args; return child; } };
       }, { resolve: (name) => { resolved = name; return '/fake/adlc-next'; } });
