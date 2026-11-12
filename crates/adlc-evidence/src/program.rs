@@ -12,11 +12,28 @@ fn repository_top(path: &Path) -> Result<PathBuf, Error> {
             "Run verify from an existing clone directory, then retry.",
         )
     })?;
-    Ok(path
-        .ancestors()
+    path.ancestors()
         .find(|p| p.join(".git").exists() || p.join("HEAD").is_file() && p.join("objects").is_dir())
-        .unwrap_or(&path)
-        .into())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            Error::new(
+                "The working directory is not inside a git clone.",
+                "Run from the clone, or from a directory inside it, then retry.",
+            )
+        })
+}
+
+fn trusted_permissions(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|metadata| metadata.permissions().mode() & 0o022 == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.exists()
+    }
 }
 
 fn executable(path: &Path) -> bool {
@@ -37,33 +54,59 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// Clean git command for object inspection. Clone-local config is still read,
-/// but executable hooks, filters and diff programs are not invoked by readers.
-/// User/system config and environment overrides are disabled.
+/// Git command for object inspection. User/system config and environment overrides
+/// are disabled. Clone config is still read, but readers do not run hooks,
+/// fsmonitor, filters, external diff or signature programs. The safe.directory
+/// setting names only the canonical clone.
 pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
     let top = repository_top(repo)?;
-    let cwd_top = std::env::current_dir()
-        .ok()
-        .and_then(|p| repository_top(&p).ok());
-    let outside =
-        |p: &Path| !p.starts_with(&top) && cwd_top.as_ref().is_none_or(|root| !p.starts_with(root));
+    let cwd = std::env::current_dir().map_err(|_| {
+        Error::new(
+            "Cannot locate the working directory.",
+            "Run from the clone, or from a directory inside it, then retry.",
+        )
+    })?;
+    let cwd_top = repository_top(&cwd)?;
+    let outside = |p: &Path| !p.starts_with(&top) && !p.starts_with(&cwd_top);
+    let mut skipped = None;
     let paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute() && outside(p))
         .filter_map(|p| p.canonicalize().ok())
         .filter(|p| outside(p))
+        .filter(|p| {
+            if trusted_permissions(p) {
+                true
+            } else {
+                skipped = Some(p.clone());
+                false
+            }
+        })
         .collect();
     let git = paths
         .iter()
-        .filter_map(|p| {
-            p.join(if cfg!(windows) { "git.exe" } else { "git" })
+        .filter_map(|folder| {
+            let git = folder
+                .join(if cfg!(windows) { "git.exe" } else { "git" })
                 .canonicalize()
-                .ok()
+                .ok()?;
+            if trusted_permissions(&git) {
+                Some(git)
+            } else {
+                skipped = Some(folder.clone());
+                None
+            }
         })
         .find(|p| outside(p) && executable(p))
         .ok_or_else(|| {
             Error::new(
-                "Cannot find a trusted git executable.",
-                "Install git or put its directory on PATH outside the repository, then retry.",
+                match skipped {
+                    Some(folder) => format!(
+                        "Cannot find a trusted git executable. Skipped untrusted PATH directory: {}.",
+                        folder.display()
+                    ),
+                    None => "Cannot find a trusted git executable.".into(),
+                },
+                "Install git or put git and its directory on PATH outside the repository without group or other write permission, then retry.",
             )
         })?;
     let path = std::env::join_paths(paths).map_err(|_| {
@@ -97,6 +140,8 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
             "core.attributesFile=/dev/null",
             "-c",
             "diff.external=",
+            "-c",
+            "log.showSignature=false",
             "-c",
             "maintenance.auto=false",
             "-c",
