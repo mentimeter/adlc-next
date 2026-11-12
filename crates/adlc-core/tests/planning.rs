@@ -702,7 +702,19 @@ fn edited_answer_after_questions_is_refused_at_approval() {
     );
     let reply = model.one(Call::send("done"));
     assert_refusal(&reply, "not-ready");
-    assert!(reply["refusal"]["message"].as_str().unwrap().contains("D1"));
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ticket.json")
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Restore .adlc/changes/{run}/ticket.json")),
+        "{reply}"
+    );
     assert_eq!(model.one(Call::send("status"))["step"], "plan-approval");
 }
 #[test]

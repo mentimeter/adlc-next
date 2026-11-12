@@ -12,19 +12,17 @@ struct Fake {
     last: SystemTime,
     result: RunResult,
     panic: bool,
-    delay: bool,
+    timeouts: Vec<Duration>,
 }
 impl Runner for Fake {
-    fn run(&mut self, _: Duration) -> Result<RunResult, MutatorError> {
+    fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+        self.timeouts.push(timeout);
         assert_eq!(std::fs::read(&self.file).unwrap(), self.expected[self.seen]);
         let modified = std::fs::metadata(&self.file).unwrap().modified().unwrap();
         assert!(modified > self.last);
         self.last = modified;
         self.seen += 1;
         assert!(!self.panic, "synthetic runner panic");
-        if self.delay {
-            std::thread::sleep(Duration::from_millis(30));
-        }
         Ok(self.result)
     }
 }
@@ -43,34 +41,37 @@ fn setup(label: &str) -> (Scratch, Vec<adlc_mutator::Mutant>, Vec<u8>, Fake) {
         last: SystemTime::UNIX_EPOCH,
         result: RunResult::Failed,
         panic: false,
-        delay: false,
+        timeouts: Vec::new(),
     };
     (scratch, mutants, source, runner)
 }
 #[test]
 fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     let (s, mut mutants, source, mut runner) = setup("run-loop");
-    runner.delay = true;
     adlc_mutator::run(
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_millis(20),
+        Instant::now(),
         Duration::from_secs(1),
         &mut runner,
     )
     .unwrap();
     assert_eq!(runner.seen, 1);
+    assert_eq!(
+        runner.timeouts,
+        [Duration::from_secs(1)],
+        "the first pending mutant gets its full timeout even after the deadline"
+    );
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
     assert_eq!(mutants[0].outcome, "killed");
     assert!(mutants[1..].iter().all(|m| m.outcome == "pending"));
-    runner.delay = false;
     runner.result = RunResult::TimedOut;
     adlc_mutator::run(
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_secs(20),
+        Instant::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut runner,
     )
@@ -90,7 +91,7 @@ fn panic_restores_and_crash_journal_recovers() {
             &s.path,
             &s.path.join("state"),
             &mut mutants,
-            Instant::now() + Duration::from_secs(20),
+            Instant::now(),
             Duration::from_secs(1),
             &mut runner
         )))
@@ -115,7 +116,7 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
     impl Runner for NeedsTime {
         fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
             self.calls += 1;
-            Ok(if self.calls > 1 && timeout < Duration::from_secs(3) {
+            Ok(if self.calls > 1 && timeout < Duration::from_secs(7200) {
                 RunResult::TimedOut
             } else {
                 RunResult::Passed
@@ -131,8 +132,8 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(2),
-        Duration::from_secs(5),
+        Instant::now() + Duration::from_secs(3600),
+        Duration::from_secs(7200),
         &mut needs_time,
     )
     .unwrap();
@@ -162,8 +163,8 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(10),
-        Duration::from_secs(5),
+        Instant::now() + Duration::from_secs(10800),
+        Duration::from_secs(7200),
         &mut needs_time,
     )
     .unwrap();
@@ -183,7 +184,7 @@ fn first_hanging_mutant_times_out_and_each_fresh_call_makes_progress() {
     impl Runner for Hanging {
         fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
             self.calls += 1;
-            std::thread::sleep(timeout);
+            assert_eq!(timeout, Duration::from_secs(5));
             Ok(RunResult::TimedOut)
         }
     }
@@ -197,7 +198,7 @@ fn first_hanging_mutant_times_out_and_each_fresh_call_makes_progress() {
             &s.path,
             &state,
             &mut mutants,
-            Instant::now() + Duration::from_secs(2),
+            Instant::now(),
             Duration::from_secs(5),
             &mut hanging,
         )
@@ -220,7 +221,7 @@ fn first_hanging_mutant_times_out_and_each_fresh_call_makes_progress() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(10),
+        Instant::now(),
         Duration::from_secs(5),
         &mut passing,
     )
@@ -231,4 +232,25 @@ fn first_hanging_mutant_times_out_and_each_fresh_call_makes_progress() {
     );
     assert_eq!(mutants[2].outcome, "survived");
     assert_eq!(std::fs::read(&passing.file).unwrap(), source);
+}
+
+#[test]
+fn expired_budget_does_not_falsely_time_out_a_first_mutant_that_can_survive() {
+    let (s, mut mutants, source, mut runner) = setup("expired-budget-survivor");
+    mutants.truncate(2);
+    runner.result = RunResult::Passed;
+    adlc_mutator::run(
+        &s.path,
+        &s.path.join("state"),
+        &mut mutants,
+        Instant::now(),
+        Duration::from_secs(5),
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(runner.seen, 1);
+    assert_eq!(runner.timeouts, [Duration::from_secs(5)]);
+    assert_eq!(mutants[0].outcome, "survived");
+    assert_eq!(mutants[1].outcome, "pending");
+    assert_eq!(std::fs::read(&runner.file).unwrap(), source);
 }

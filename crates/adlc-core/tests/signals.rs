@@ -125,8 +125,6 @@ impl Run {
         ticket["id"] = json!(id);
         ticket["decisions"] = json!([]);
         ticket["signals"] = json!([]);
-        ticket["tests"] =
-            json!({"required":false,"skipReason":"No behavior requirement in the initial plan"});
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
         std::fs::write(
             dir.join("spec.md"),
@@ -675,8 +673,6 @@ fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
         {"id":"unclear-request","from":"ci","reason":"owner decision","extra":true},
         {"id":"trust-root-change","from":"future-source","reason":"policy","extra":true}
     ]);
-    ticket["tests"] =
-        json!({"required":false,"skipReason":"Risk signals do not require a failing test"});
     std::fs::write(&path, ticket.to_string()).unwrap();
     let repo = adlc_core::git::discover(&r.repo).unwrap();
     let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
@@ -823,7 +819,6 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     let path = dir.join("ticket.json");
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ticket["signals"] = json!([]);
-    ticket["tests"] = json!({"required":false,"skipReason":"No behavior-change signal"});
     std::fs::write(&path, ticket.to_string()).unwrap();
     let approval = r.call(&["done"]);
     assert_eq!(approval["step"], "plan-approval");
@@ -1324,7 +1319,6 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
     let path = dir.join("ticket.json");
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ticket["signals"] = json!([]);
-    ticket["tests"] = json!({"required":false,"skipReason":"No behavior-change signal"});
     std::fs::write(path, ticket.to_string()).unwrap();
     std::fs::write(
         dir.join("spec.md"),
@@ -1465,7 +1459,14 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("No test file changed"),
+            .contains("ticket.json"),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Restore .adlc/changes/{id}/ticket.json")),
         "{reply}"
     );
     assert_eq!(r.call(&["next"])["step"], "test-first");
@@ -1736,6 +1737,9 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
 }
 
 fn late_sensitive_build_fixture() -> (Run, String) {
+    late_sensitive_fixture(true)
+}
+fn late_sensitive_fixture(approve: bool) -> (Run, String) {
     let mut r = Run::with_judge(
         "signals-late-sensitive",
         json!({"verdicts":[
@@ -1842,6 +1846,9 @@ fn late_sensitive_build_fixture() -> (Run, String) {
         r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
     }
     let approval = r.call(&["next"]);
+    if !approve {
+        return (r, id.to_owned());
+    }
     r.call(&[
         "answer",
         approval["questions"][0]["id"].as_str().unwrap(),
@@ -1849,6 +1856,68 @@ fn late_sensitive_build_fixture() -> (Run, String) {
     ]);
     assert_eq!(r.call(&["done"])["step"], "build");
     (r, id.to_owned())
+}
+
+#[test]
+fn only_an_active_planner_change_can_write_a_previously_frozen_ticket() {
+    if signing_fixture::isolated(
+        "only_an_active_planner_change_can_write_a_previously_frozen_ticket",
+    ) {
+        return;
+    }
+    let (r, id) = late_sensitive_fixture(false);
+    let engine = adlc_core::engine::Engine::new(r.repo.clone(), adlc_core::steps::builtin());
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let session = adlc_core::state::load(&repo.common_dir, &id)
+        .unwrap()
+        .session;
+    let may_write = |path: &str| {
+        engine.handle(&json!({"session":session,"op":"tool-before","tool":"write","args":{"filePath":r.repo.join(path),"content":"proposed"}}))
+    };
+    let ticket = format!(".adlc/changes/{id}/ticket.json");
+    assert_eq!(may_write(&ticket)["decision"], "deny");
+    let approval = r.call(&["next"]);
+    let followup = r.call(&[
+        "answer",
+        approval["questions"][0]["id"].as_str().unwrap(),
+        "change",
+    ]);
+    let writing = r.call(&[
+        "answer",
+        followup["questions"][0]["id"].as_str().unwrap(),
+        "Clarify the outcome",
+    ]);
+    assert_eq!(writing["dispatch"]["role"], "planner", "{writing}");
+    assert_eq!(may_write(&ticket)["decision"], "allow");
+    for path in [".adlc/config.json", "tests/behavior.test.ts"] {
+        assert_eq!(
+            may_write(path)["decision"],
+            "deny",
+            "do not unfreeze {path}"
+        );
+    }
+    let spec = r.repo.join(format!(".adlc/changes/{id}/spec.md"));
+    let text = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(spec, text.replace("Rows are exported.", "Rows are saved.")).unwrap();
+    let mut value: Value =
+        serde_json::from_slice(&std::fs::read(r.repo.join(&ticket)).unwrap()).unwrap();
+    value["scope"] = json!(["revised/**"]);
+    std::fs::write(r.repo.join(&ticket), value.to_string()).unwrap();
+    let requested = r.call(&["done"]);
+    assert_eq!(requested["ok"], true, "{requested}");
+    assert!(
+        requested["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["id"].as_str().unwrap().starts_with("approval-")),
+        "{requested}"
+    );
+    assert_eq!(
+        may_write(&ticket)["decision"],
+        "deny",
+        "a fresh approval request closes the change waiver"
+    );
 }
 
 fn assert_current_ticket_seal(r: &Run, id: &str) {
@@ -1886,6 +1955,108 @@ fn assert_ticket_edit_refused(r: &Run, id: &str) {
         "refusal cannot revise scheduled signals or steps"
     );
     assert_eq!(r.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn planner_run_fields_are_normalized_against_core_state_not_the_draft() {
+    if signing_fixture::isolated(
+        "planner_run_fields_are_normalized_against_core_state_not_the_draft",
+    ) {
+        return;
+    }
+    let r = Run::new("signals-draft-normalization");
+    let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let id = started["run"].as_str().unwrap();
+    for q in started["questions"].as_array().unwrap() {
+        r.call(&["answer", q["id"].as_str().unwrap(), "continue"]);
+    }
+    support::planning::write_plan(&r.repo, id);
+    let path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let mut draft: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        draft["tests"]["required"], true,
+        "exercise the original planner fixture"
+    );
+    draft["steps"] = json!(["plan", "test-first", "mutation", "extra-draft-step"]);
+    draft["signals"] =
+        json!([{"id":"unknown-draft-signal","from":"request","reason":"draft only"}]);
+    std::fs::write(&path, draft.to_string()).unwrap();
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    let normalized: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(normalized["steps"], r.saved(id)["steps"]);
+    assert_eq!(normalized["signals"], r.saved(id)["signals"]);
+    assert_eq!(normalized["tests"]["required"], false);
+    assert_eq!(normalized["title"], draft["title"]);
+}
+
+#[test]
+fn scope_edit_after_approval_is_refused_before_test_first_can_freeze_it() {
+    if signing_fixture::isolated(
+        "scope_edit_after_approval_is_refused_before_test_first_can_freeze_it",
+    ) {
+        return;
+    }
+    let mut r = Run::new("signals-approved-scope");
+    r.table = "builtin";
+    r.key.clear();
+    let config_path = r.repo.join(".adlc/config.json");
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    let mut config = json!({});
+    config["test"] = json!({"command":support::file_check(".git/green")});
+    std::fs::write(config_path, config.to_string()).unwrap();
+    for args in [
+        vec!["add", "."],
+        vec!["commit", "--quiet", "-m", "Fixture test command"],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&r.repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let started = r.call(&["start", "Improve it"]);
+    let id = started["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo, id);
+    assert_eq!(r.call(&["done"])["step"], "questions");
+    let approval = r.call(&["done"]);
+    r.call(&[
+        "answer",
+        approval["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    ]);
+    let opened = r.call(&["done"]);
+    assert_eq!(opened["step"], "test-first", "{opened}");
+    for q in opened["questions"].as_array().unwrap() {
+        r.call(&["answer", q["id"].as_str().unwrap(), "continue"]);
+    }
+    std::fs::create_dir_all(r.repo.join("tests")).unwrap();
+    std::fs::write(
+        r.repo.join("tests/new.rs"),
+        "// Synthetic red-test marker.\n",
+    )
+    .unwrap();
+    let path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let mut draft: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    draft["scope"] = json!(["unapproved/**"]);
+    std::fs::write(path, draft.to_string()).unwrap();
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Restore .adlc/changes/{id}/ticket.json")),
+        "{refused}"
+    );
+    assert!(
+        !r.repo
+            .join(format!(".git/adlc-next/runs/{id}/frozen.json"))
+            .exists()
+    );
 }
 
 #[test]

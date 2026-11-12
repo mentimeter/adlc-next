@@ -205,6 +205,23 @@ fn missing_freeze_cannot_unlock_a_sealed_ticket_during_preparation() {
 }
 
 #[test]
+fn deleting_both_ticket_seal_and_freeze_cannot_create_an_unfrozen_seal() {
+    let s = Scenario::new("lost-ticket-seal-state", false, "git --version");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::remove_file(s.state.join("frozen.json")).unwrap();
+    std::fs::remove_file(s.state.join("ticket-seal.json")).unwrap();
+    let error = adlc_packs::freeze::verify_ticket(&s.top, RUN, &s.state).unwrap_err();
+    assert!(error.next.contains("restart"), "{error}");
+    let path = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
+    let written = adlc_ticket::ticket::record_answer(&path, "D2", "Keep this boundary?", "Yes")
+        .unwrap()
+        .unwrap();
+    assert!(adlc_packs::freeze::seal_ticket(&s.top, RUN, &s.state, &written).is_err());
+    assert!(!s.state.join("frozen.json").exists());
+    assert!(!s.state.join("ticket-seal.json").exists());
+}
+
+#[test]
 fn skipped_preparation_cannot_rebaseline_config_in_a_later_test_first() {
     let s = Scenario::new("prepared-config-drift", false, "git --version");
     assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);

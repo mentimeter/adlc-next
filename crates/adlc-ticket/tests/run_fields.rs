@@ -27,15 +27,35 @@ fn strings(value: &Value) -> Vec<String> {
         .map(|v| v.as_str().unwrap().into())
         .collect()
 }
+fn core_baseline(path: &std::path::Path) -> Value {
+    let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let state = path.parent().unwrap().join("core-run-fields.json");
+    std::fs::write(
+        &state,
+        json!({"signals":value["signals"],"steps":value["steps"],"tests":value["tests"]})
+            .to_string(),
+    )
+    .unwrap();
+    serde_json::from_slice(&std::fs::read(state).unwrap()).unwrap()
+}
 
 #[test]
 fn core_rewrite_cannot_drop_scheduled_mutation() {
     let path = ticket();
-    let before = std::fs::read(&path).unwrap();
-    let value: Value = serde_json::from_slice(&before).unwrap();
+    let core = core_baseline(&path);
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let steps = ["plan", "test-first", "build", "static-checks"].map(String::from);
-    let error = adlc_ticket::set_run_fields(&path, &value["signals"], &steps, "standard", true)
-        .unwrap_err();
+    value["steps"] = json!(steps);
+    std::fs::write(&path, value.to_string()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert!(
+        core["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mutation"))
+    );
+    let error =
+        adlc_ticket::set_run_fields(&path, &core["signals"], &steps, "standard", true).unwrap_err();
     assert!(
         error.to_string().contains("mutation") && error.to_string().contains("Restore"),
         "{error}"
@@ -47,17 +67,24 @@ fn core_rewrite_cannot_drop_scheduled_mutation() {
 fn core_rewrite_cannot_drop_a_signal_or_disable_required_tests() {
     for drop_signal in [true, false] {
         let path = ticket();
+        let core = core_baseline(&path);
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        if drop_signal {
+            value["signals"] = json!([]);
+        } else {
+            value["tests"]["required"] = json!(false);
+        }
+        std::fs::write(&path, value.to_string()).unwrap();
         let before = std::fs::read(&path).unwrap();
-        let value: Value = serde_json::from_slice(&before).unwrap();
         let signals = if drop_signal {
             json!([])
         } else {
-            value["signals"].clone()
+            core["signals"].clone()
         };
         let error = adlc_ticket::set_run_fields(
             &path,
             &signals,
-            &strings(&value["steps"]),
+            &strings(&core["steps"]),
             "standard",
             drop_signal,
         )
@@ -88,10 +115,19 @@ fn core_rewrite_cannot_drop_a_repeated_scheduled_build() {
         "mutation"
     ]);
     std::fs::write(&path, value.to_string()).unwrap();
+    let core = core_baseline(&path);
+    value["steps"] = json!([
+        "plan",
+        "plan-approval",
+        "build",
+        "static-checks",
+        "mutation"
+    ]);
+    std::fs::write(&path, value.to_string()).unwrap();
     let before = std::fs::read(&path).unwrap();
     let error = adlc_ticket::set_run_fields(
         &path,
-        &value["signals"],
+        &core["signals"],
         &[
             "plan",
             "plan-approval",
