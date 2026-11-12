@@ -153,11 +153,14 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
 fn run_checks(
     ctx: &Ctx,
     step: &str,
-    checks: Vec<(String, String, String)>,
+    checks: Vec<(String, String, String, Option<Vec<String>>)>,
 ) -> Result<(), PackError> {
     let mut failures = Vec::new();
-    for (id, label, command) in checks {
-        match limits(ctx, step, &id).and_then(|limits| command::run(ctx.top, &command, &limits)) {
+    for (id, label, command, files) in checks {
+        match limits(ctx, step, &id).and_then(|limits| match files {
+            Some(files) => command::run_args(ctx.top, &command, &files, &limits),
+            None => command::run(ctx.top, &command, &limits),
+        }) {
             Ok(ran) if ran.passed() => {}
             Ok(ran) => {
                 let exit = match ran.exit {
@@ -178,7 +181,11 @@ fn run_checks(
     } else {
         Err(PackError::new(
             failures.join("\n"),
-            "Dispatch the builder to fix every failed check, then call done. The core runs every check itself.",
+            if step == "static-checks" {
+                "Dispatch the builder to fix every failed check. For missing tools, install them as the pack README says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
+            } else {
+                "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
+            },
         ))
     }
 }
@@ -201,12 +208,13 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     })?;
     let spec = spec::parse(&text).map_err(problems)?;
     let issues = spec.check(&Lookup::from_env(ctx.top));
-    let mut checks = vec![("test".into(), "Test command".into(), command)];
+    let mut checks = vec![("test".into(), "Test command".into(), command, None)];
     checks.extend(spec.checks().into_iter().map(|c| {
         (
             format!("check-{}", c.number),
             format!("Check {}", c.number),
             c.command,
+            None,
         )
     }));
     // Still run every command when one program is missing. Keep coverage errors
@@ -259,16 +267,22 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     }
     let files = changed(ctx)?;
     let mut checks = Vec::new();
-    for pack in manifest::builtin()? {
-        if files
+    let packs = manifest::builtin()?;
+    let overrides = config::static_checks(ctx.top, packs)?;
+    for pack in packs {
+        let owned: Vec<_> = files
             .iter()
-            .any(|file| ctx.top.join(file).is_file() && pack.owns(file))
-        {
+            .filter(|file| ctx.top.join(file).is_file() && pack.owns(file))
+            .cloned()
+            .collect();
+        if !owned.is_empty() {
             for check in &pack.static_checks {
+                let key = format!("{}/{}", pack.id, check.id);
                 checks.push((
                     format!("{}-{}", pack.id, check.id),
-                    format!("Static check `{}/{}`", pack.id, check.id),
-                    check.command.clone(),
+                    format!("Static check `{key}`"),
+                    overrides.get(&key).unwrap_or(&check.command).clone(),
+                    Some(owned.clone()),
                 ));
             }
         }

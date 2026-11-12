@@ -121,6 +121,26 @@ fn kill(child: &mut Child) -> std::io::Result<()> {
 }
 
 pub fn run(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError> {
+    run_command(top, command, None, limits)
+}
+
+/// Expand standalone file placeholders only after splitting the command. Paths
+/// are literal arguments, never reparsed as command text or shell syntax.
+pub fn run_args(
+    top: &Path,
+    command: &str,
+    files: &[String],
+    limits: &Limits,
+) -> Result<Ran, PackError> {
+    run_command(top, command, Some(files), limits)
+}
+
+fn run_command(
+    top: &Path,
+    command: &str,
+    files: Option<&[String]>,
+    limits: &Limits,
+) -> Result<Ran, PackError> {
     if let Some(character) = command
         .chars()
         .find(|c| "|&;<>()$`'\"\\*?~\n\r".contains(*c))
@@ -140,8 +160,16 @@ pub fn run(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError>
         words.next();
     }
     words.next(); // The resolved program, not an argument.
+    for word in words {
+        if word == "{files}"
+            && let Some(files) = files
+        {
+            child.args(files);
+            continue;
+        }
+        child.arg(word);
+    }
     child
-        .args(words)
         .current_dir(top)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

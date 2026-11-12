@@ -1,0 +1,12 @@
+{
+  "schema": "adlc.pack/1",
+  "id": "typescript",
+  "files": ["**/*.ts", "**/*.tsx"],
+  "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/__tests__/**"],
+  "test": { "command": null, "results": null },
+  "staticChecks": [
+    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit" },
+    { "id": "security-lint", "command": "node node_modules/oxlint/bin/oxlint -A all -D no-eval -D no-new-func -- {files}" }
+  ],
+  "syntaxCheck": "node node_modules/typescript/bin/tsc --noEmit --noCheck"
+}

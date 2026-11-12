@@ -3,3 +3,6 @@
 This project is inspired by, and in parts derived from, [ADLC](https://github.com/voodootikigod/adlc) by Chris Williams,
 which is released under the MIT License. Where code or text from that project is used, its copyright and licence notice
 are kept with it.
+
+The TypeScript pack preserves the tree-sitter TypeScript grammar's MIT notice in
+[`packs/typescript/LICENSE`](packs/typescript/LICENSE).

@@ -179,11 +179,6 @@ fn core_has_no_typescript_specific_code() {
             files.push(crate_dir.join("build.rs"));
         }
         for file in files {
-            // The OpenCode adapter is deliberately embedded by the core. Its
-            // package installer is harness-specific, not language-pack logic.
-            if file.ends_with("adlc-core/src/adapter.rs") {
-                continue;
-            }
             let text = std::fs::read_to_string(&file).unwrap().to_lowercase();
             for name in ["typescript", "tsc", "node_modules", "oxlint"] {
                 assert!(!text.contains(name), "{} contains {name}", file.display());

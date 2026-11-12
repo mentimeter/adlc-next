@@ -55,6 +55,14 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Install TypeScript fixture tools
+        working-directory: conformance/packs/typescript/test-repo
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       - name: cargo test
         run: cargo test --locked --workspace
 
