@@ -13,9 +13,6 @@
 //! - [`conformance`]: the reply of `adlc-next conformance glob` and
 //!   `adlc-next conformance tool-before`, one input line at a time.
 
-// Stubs of the first commit; the next commit removes this line.
-#![allow(unused_variables)]
-
 pub mod config;
 pub mod conformance;
 pub mod decide;

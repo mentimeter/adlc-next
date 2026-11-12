@@ -1,4 +1,8 @@
 //! Turns the path of a tool call into a path relative to the repository root.
+//!
+//! This is text work only. It never asks the file system and never uses
+//! `std::path`, which reads `/work/repo` as a relative path on Windows. So a
+//! path means the same on every platform. It does not follow symlinks.
 
 use std::fmt;
 
@@ -13,7 +17,14 @@ pub enum PathError {
 
 impl fmt::Display for PathError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("issue #3")
+        match self {
+            PathError::OutsideRoot { raw } => {
+                write!(f, "`{raw}` is outside the repository")
+            }
+            PathError::Home { raw } => {
+                write!(f, "`{raw}` starts with `~`, which is not expanded")
+            }
+        }
     }
 }
 
@@ -23,5 +34,81 @@ impl std::error::Error for PathError {}
 /// `None`), as a path relative to `root` with `/` separators and no `.` or
 /// `..` parts. The root itself is the empty string.
 pub fn normalise(root: &str, cwd: Option<&str>, raw: &str) -> Result<String, PathError> {
-    todo!("issue #3")
+    let windows = looks_like_windows(root);
+    let unify = |text: &str| {
+        if windows {
+            text.replace('\\', "/")
+        } else {
+            text.to_string()
+        }
+    };
+
+    let own = unify(raw);
+    let joined = match cwd.filter(|c| !c.is_empty()) {
+        Some(cwd) if !is_absolute(&own) && !own.starts_with('~') => {
+            format!("{}/{own}", unify(cwd))
+        }
+        _ => own,
+    };
+    if joined.starts_with('~') {
+        return Err(PathError::Home {
+            raw: raw.to_string(),
+        });
+    }
+
+    let outside = || PathError::OutsideRoot {
+        raw: raw.to_string(),
+    };
+    let rest = if is_absolute(&joined) {
+        let root = fold_drive(unify(root).trim_end_matches('/'), windows);
+        let absolute = fold_drive(&joined, windows);
+        match absolute.strip_prefix(&root) {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.to_string(),
+            _ => return Err(outside()),
+        }
+    } else {
+        joined
+    };
+
+    let mut parts: Vec<&str> = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop().ok_or_else(outside)?;
+            }
+            name => parts.push(name),
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// True for a root such as `C:\work` or `\\server\share`, where `\` also
+/// separates folders.
+fn looks_like_windows(root: &str) -> bool {
+    root.starts_with("\\\\") || has_drive(root)
+}
+
+/// True when the text starts with a drive letter and a colon, as in `C:`.
+fn has_drive(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// True for `/…` and for `C:` followed by `/` or the end.
+fn is_absolute(text: &str) -> bool {
+    text.starts_with('/')
+        || (has_drive(text) && matches!(text.as_bytes().get(2), None | Some(b'/')))
+}
+
+/// Drive letters are not case sensitive; the rest of a Windows path is left
+/// as it is.
+fn fold_drive(text: &str, windows: bool) -> String {
+    if windows && has_drive(text) {
+        let mut out = text.to_string();
+        out[..1].make_ascii_lowercase();
+        out
+    } else {
+        text.to_string()
+    }
 }
