@@ -24,6 +24,11 @@ impl Run {
     fn open(test_first: bool) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
+        if test_first {
+            std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+            repo.commit("tests/expected.rs", "fn expected() {}\n");
+            repo.commit("actual.txt", "Missing result\n");
+        }
         std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
         let base = repo.commit(
             ".adlc/config.json",
@@ -111,7 +116,7 @@ impl Run {
             std::fs::write(path, signals.to_string()).unwrap();
             let path = folder.join("ticket.json");
             let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            ticket["tests"] = json!({"required":true});
+            ticket["tests"] = json!({"required":true,"skipReason":""});
             std::fs::write(path, ticket.to_string()).unwrap();
             return run;
         }
@@ -521,9 +526,13 @@ fn committed_test_first_passes_verify() {
             "{packet}"
         );
     }
-    std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
-    std::fs::write(run.repo.0.join("tests/expected.rs"), "// Expected result\n").unwrap();
-    std::fs::write(run.repo.0.join("actual.txt"), "// Missing result\n").unwrap();
+    // A formatting-only test edit keeps this focused on step statements rather
+    // than the unavailable behavior-change reviews.
+    std::fs::write(
+        run.repo.0.join("tests/expected.rs"),
+        "    fn expected() {}\n",
+    )
+    .unwrap();
     run.commit_all();
     let test_commit = git(&run.repo.0, &["rev-parse", "HEAD"]);
     let packet = run.call(&["done"]);
@@ -545,7 +554,7 @@ fn committed_test_first_passes_verify() {
     assert_eq!(statement.predicate.step, "test-first");
     assert_eq!(statement.predicate.result, StepResult::Pass);
     assert_eq!(statement.subject[0].digest.git_commit, test_commit);
-    std::fs::write(run.repo.0.join("actual.txt"), "// Expected result\n").unwrap();
+    std::fs::write(run.repo.0.join("actual.txt"), "    fn expected() {}\n").unwrap();
     run.commit_all();
     run.finish();
     let output = run.verify();

@@ -387,15 +387,24 @@ impl Engine {
                 Err(self.flail(st, open.id, "not-ready", message, next))
             }
             Outcome::Pass => {
-                if self.table.signal_driven() {
-                    crate::statements::record(repo, st, open.id)?;
-                }
+                let notice = if self.table.signal_driven() {
+                    crate::statements::record(repo, st, open.id)?
+                } else {
+                    None
+                };
                 crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
+                let packet = |st: &RunState| -> Result<Value, Refusal> {
+                    let mut packet = self.packet(st, repo)?;
+                    if let Some(notice) = &notice {
+                        packet["notice"] = json!(notice);
+                    }
+                    Ok(packet)
+                };
                 st.flail.remove(open.id);
                 if st.waiting_for == WaitingFor::Owner
                     && st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len()
                 {
-                    return self.packet(st, repo);
+                    return packet(st);
                 }
                 if st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len() {
                     let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
@@ -405,10 +414,7 @@ impl Engine {
                         signals: &crate::signals::signal_ids(&dir)?,
                         signer: &crate::signing::load_for_approval(&repo.top)?.signer,
                     });
-                    if self.table.signal_driven()
-                        && report.event == "certificate-failed"
-                        && !crate::statements::closed(repo, st)?
-                    {
+                    if self.table.signal_driven() && report.event == "certificate-failed" {
                         return Err(Refusal::new("evidence", report.message, report.next));
                     }
                     let mut certificate = json!(report);
@@ -420,7 +426,7 @@ impl Engine {
                 }
                 st.open += 1;
                 self.probe(st, repo);
-                self.packet(st, repo)
+                packet(st)
             }
         }
     }
