@@ -302,24 +302,7 @@ pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Ref
     let present = run
         .as_ref()
         .and_then(|r| r.signals.iter().find(|s| s.id == signal));
-    let mut set = SignalSet::default();
-    set.merge([Signal {
-        id: signal,
-        from: Source::Request,
-        reason: String::new(),
-    }]);
-    let derived = adlc_signals::steps::derive(&set, &table.ids());
-    let mut steps: Vec<Value> = derived
-        .steps
-        .iter()
-        .map(|step| json!({"step":step,"state":"in-run"}))
-        .collect();
-    steps.extend(
-        derived
-            .not_run
-            .iter()
-            .map(|n| json!({"step":n.step,"state":"not-run","reason":n.reason})),
-    );
+    let steps=adlc_signals::steps::explain(signal,present.is_some(),run.as_ref().map_or(&[],|r|r.derived.steps.as_slice()),run.as_ref().map_or(&[],|r|r.derived.not_run.as_slice()),&table.ids());
     Ok(Some(
         json!({"ok":true,"signal":id,"present":present.is_some(),"from":present.map(|s|s.from),"reason":present.map(|s|s.reason.as_str()),"steps":steps}),
     ))

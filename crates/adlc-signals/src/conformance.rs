@@ -115,7 +115,12 @@ pub fn steps_reply(v: &Value) -> Value {
     reply
 }
 pub fn reply(v: &Value) -> Value {
-    if v.get("phase").is_some() {
+    if v["kind"]=="why" {
+        let id=SignalId::parse(v["signal"].as_str().unwrap_or("")).unwrap_or(SignalId::BehaviorChange);
+        let not_run:Vec<steps::NotRun>=serde_json::from_value(v["notRun"].clone()).unwrap_or_default();
+        let available=strings(&v["available"]);let available:Vec<_>=available.iter().map(String::as_str).collect();
+        json!({"id":v["id"],"steps":steps::explain(id,v["present"]==true,&strings(&v["steps"]),&not_run,&available)})
+    } else if v.get("phase").is_some() {
         rules_reply(v)
     } else {
         steps_reply(v)

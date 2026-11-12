@@ -33,6 +33,16 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::UnclearRequest => &["questions", "plan-approval"],
     }
 }
+/// Explains recorded requirements without replacing the run's decisions with current defaults.
+pub fn explain(id: SignalId, present: bool, recorded: &[String], not_run: &[NotRun], available: &[&str]) -> Vec<serde_json::Value> {
+    ORDER.iter().filter(|step| ["plan", "build"].contains(step) || added_by(id).contains(step)
+        || (**step == "static-checks" && (available.contains(step) || recorded.iter().any(|s|s==*step))))
+        .filter_map(|step| {
+            if !present {return Some(serde_json::json!({"step":step,"state":"would-add"}));}
+            if let Some(n)=not_run.iter().find(|n|n.step==*step) {return Some(serde_json::json!({"step":step,"state":"not-run","reason":n.reason}));}
+            recorded.iter().any(|s|s==*step).then(||serde_json::json!({"step":step,"state":"in-run"}))
+        }).collect()
+}
 pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     let mut wanted = vec![];
     let mut reviewers = vec![];
