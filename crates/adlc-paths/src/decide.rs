@@ -166,6 +166,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
 }
 
 const SEPARATE_LINK_COMMANDS: &str = "Run the commands separately: make the link in one command, then write through it in the next, so the core can follow the link.";
+const SEPARATE_CARRY_COMMANDS: &str = "Run the commands separately: copy or move the link in one command, then write through it in the next, so the core can follow the link.";
 
 fn unreadable_link(why: &str) -> Decision {
     deny(
@@ -190,18 +191,44 @@ fn at_or_below(path: &str, ancestor: &str) -> bool {
 
 /// Check all orders: pipes and background commands may run at the same time.
 fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
+    #[cfg(unix)]
+    let carried_links = {
+        let mut budget = crate::broad::MAX_DISK_WORK;
+        let mut links = Vec::new();
+        for (command, cmd) in line.commands.iter().enumerate() {
+            for carried in &cmd.carried {
+                match crate::carry::carried_links(&ctx.root, carried, &mut budget) {
+                    Ok(found) => links.extend(found.into_iter().map(|link| (command, link))),
+                    Err(why) => return Some(deny(
+                        format!("Cannot check the links that `{}` carries: {why}.", carried.source.raw),
+                        "Use a smaller source with readable UTF-8 paths and link targets, or run the commands separately so the core can check each path.".into(),
+                    )),
+                }
+            }
+        }
+        links
+    };
     let links: Vec<_> = line
         .commands
         .iter()
         .enumerate()
-        .flat_map(|(command, cmd)| cmd.links.iter().map(move |link| (command, link)))
+        .flat_map(|(command, cmd)| cmd.links.iter().map(move |link| (command, link, false)))
+        .collect();
+    #[cfg(unix)]
+    let links: Vec<_> = links
+        .into_iter()
+        .chain(
+            carried_links
+                .iter()
+                .map(|(command, link)| (*command, link, true)),
+        )
         .collect();
     if links.is_empty() {
         return None;
     }
     let mut paths = Vec::new();
     let mut new_links = Vec::new();
-    for (owner, (command, link)) in links.iter().enumerate() {
+    for (owner, (command, link, carried)) in links.iter().enumerate() {
         for place in &link.places {
             let directory_target = link.symbolic
                 && matches!(place.target.raw.rsplit('/').next(), Some("" | "." | ".."));
@@ -209,7 +236,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                 if let Some(denial) = check_target_kind(ctx, target, directory) {
                     return Some(denial);
                 }
-                paths.push((Some(owner), target));
+                paths.push((Some(owner), None, target));
             }
             if link.symbolic {
                 let resolved = match resolve(&ctx.root, place.path.cwd.as_deref(), &place.path.raw)
@@ -218,17 +245,24 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                     Err(_) => return Some(unresolved_link_path(&place.path.raw)),
                 };
                 for path in resolved.text.into_iter().chain(resolved.written) {
-                    new_links.push((owner, *command, path));
+                    new_links.push((owner, *command, path, *carried));
                 }
             }
         }
     }
+    paths.extend(line.commands.iter().enumerate().flat_map(|(command, cmd)| {
+        cmd.targets
+            .iter()
+            .map(move |path| (None, Some(command), path))
+    }));
+    // Redirects in the transfer's own simple command are not its destination
+    // operand; they must not inherit the own-command exemption.
     paths.extend(
         line.commands
             .iter()
-            .flat_map(|cmd| cmd.targets.iter().map(|path| (None, path))),
+            .flat_map(|cmd| cmd.redirects.iter().map(|path| (None, None, path))),
     );
-    for (owner, target) in paths {
+    for (owner, command, target) in paths {
         let resolved = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
             Ok(paths) => paths,
             Err(_) => {
@@ -243,8 +277,8 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
             .chain(&resolved.written)
             .chain(resolved.text.iter())
         {
-            for (maker, _, link) in &new_links {
-                if owner == Some(*maker) {
+            for (maker, maker_command, link, carried) in &new_links {
+                if owner == Some(*maker) || (*carried && command == Some(*maker_command)) {
                     continue;
                 }
                 if at_or_below(path, link) {
@@ -253,7 +287,12 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                             "`{}` goes through the link `{link}`, which this command makes. The core checks paths before the command runs, so it can't see where the link leads.",
                             target.raw
                         ),
-                        SEPARATE_LINK_COMMANDS.into(),
+                        if *carried {
+                            SEPARATE_CARRY_COMMANDS
+                        } else {
+                            SEPARATE_LINK_COMMANDS
+                        }
+                        .into(),
                     ));
                 }
             }
@@ -270,9 +309,9 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
             Err(_) => return Some(unresolved_link_path(&source.raw)),
         };
         for path in resolved.text.iter().chain(&resolved.written) {
-            if let Some((_, _, link)) = new_links
+            if let Some((_, _, link, _)) = new_links
                 .iter()
-                .find(|(_, maker, link)| *maker != command && at_or_below(link, path))
+                .find(|(_, maker, link, _)| *maker != command && at_or_below(link, path))
             {
                 return Some(deny(
                     format!(
