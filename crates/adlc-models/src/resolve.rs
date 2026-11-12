@@ -57,18 +57,29 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
             .into_iter()
             .filter(|s| *s != strength),
     );
-    let mut candidates =
-        strengths
-            .flat_map(|s| cfg.strengths[&s].iter())
-            .chain(
-                cfg.roles
-                    .values()
-                    .filter_map(|setting| match &setting.choice {
-                        Choice::Model(model) => Some(model),
-                        Choice::Strength(_) => None,
-                    }),
-            );
-    if let Some(model) = candidates.find(|m| m.family() != builder.family) {
+    let original_strength = reviewer.strength;
+    let original_effort = reviewer.effort.clone();
+    let mut candidates = strengths
+        .flat_map(|s| {
+            let effort = if Some(s) == original_strength {
+                original_effort.clone()
+            } else {
+                cfg.effort.get(&s).cloned()
+            };
+            cfg.strengths[&s]
+                .iter()
+                .map(move |model| (model, Some(s), effort.clone()))
+        })
+        .chain(
+            cfg.roles
+                .values()
+                .filter_map(|setting| match &setting.choice {
+                    Choice::Model(model) => Some((model, None, setting.effort.clone())),
+                    Choice::Strength(_) => None,
+                }),
+        );
+    if let Some((model, strength, effort)) = candidates.find(|(m, ..)| m.family() != builder.family)
+    {
         reviewer.note = Some(format!(
             "Replaced {} with {} to review from another model family.",
             reviewer.model.as_str(),
@@ -76,6 +87,8 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
         ));
         reviewer.model = model.clone();
         reviewer.family = model.family().into();
+        reviewer.strength = strength;
+        reviewer.effort = effort;
     } else {
         reviewer.same_family = cfg
             .families()

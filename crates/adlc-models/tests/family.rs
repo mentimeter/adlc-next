@@ -2,6 +2,72 @@ mod support;
 use adlc_models::*;
 
 #[test]
+fn reviewer_replacement_uses_source_strength_and_effort() {
+    for (source, pinned, expected_model, expected_strength, expected_effort) in [
+        (
+            "frontier",
+            None,
+            "globex/f",
+            Some(Strength::Frontier),
+            Some("high"),
+        ),
+        (
+            "cheap",
+            None,
+            "globex/c",
+            Some(Strength::Cheap),
+            Some("low"),
+        ),
+        ("pinned", Some("high"), "globex/p", None, Some("high")),
+        ("pinned", None, "globex/p", None, None),
+    ] {
+        let mut root = serde_json::json!({"models":{"strengths":{"mid":"acme/m","frontier":"acme/f","cheap":"acme/c"},"roles":{"reviewer":{"strength":"mid","effort":"stale"}},"effort":{"mid":"medium","frontier":"high","cheap":"low"}}});
+        if source == "pinned" {
+            root["models"]["roles"]["judge"] = serde_json::json!({"model":expected_model});
+            if let Some(effort) = pinned {
+                root["models"]["roles"]["judge"]["effort"] = serde_json::json!(effort);
+            }
+        } else {
+            root["models"]["strengths"][source] = serde_json::json!(expected_model);
+        }
+        let cfg = ModelsConfig::from_config_json(Some(&root.to_string())).unwrap();
+        let reviewer = resolve_reviewer(
+            &cfg,
+            &Role::Reviewer("tests".into()),
+            &resolve(&cfg, &Role::Builder),
+        );
+        assert_eq!(reviewer.model.as_str(), expected_model);
+        assert_eq!(reviewer.strength, expected_strength);
+        assert_eq!(reviewer.effort.as_deref(), expected_effort);
+    }
+}
+
+#[test]
+fn pinned_reviewer_replaced_by_strength_uses_that_strengths_effort() {
+    let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"mid":["acme/m","globex/m"]},"roles":{"builder":"acme/b","reviewer":{"model":"acme/r","effort":"stale"}},"effort":{"mid":"medium"}}}"#)).unwrap();
+    let reviewer = resolve_reviewer(
+        &cfg,
+        &Role::Reviewer("tests".into()),
+        &resolve(&cfg, &Role::Builder),
+    );
+    assert_eq!(reviewer.model.as_str(), "globex/m");
+    assert_eq!(reviewer.strength, Some(Strength::Mid));
+    assert_eq!(reviewer.effort.as_deref(), Some("medium"));
+}
+
+#[test]
+fn same_strength_replacement_keeps_role_effort_override() {
+    let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"mid":["acme/m","globex/m"]},"roles":{"reviewer":{"strength":"mid","effort":"high"}},"effort":{"mid":"medium"}}}"#)).unwrap();
+    let reviewer = resolve_reviewer(
+        &cfg,
+        &Role::Reviewer("tests".into()),
+        &resolve(&cfg, &Role::Builder),
+    );
+    assert_eq!(reviewer.strength, Some(Strength::Mid));
+    assert_eq!(reviewer.effort.as_deref(), Some("high"));
+}
+
+#[test]
 fn reviewer_searches_its_own_strength_before_mid() {
     let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":["acme/c","initech/c"],"mid":["acme/m","globex/m"]},"roles":{"reviewer":"cheap"}}}"#)).unwrap();
     let reviewer = resolve_reviewer(
