@@ -14,6 +14,181 @@ fn git(top: &Path, args: &[&str]) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+#[test]
+fn submodule_ignore_settings_do_not_hide_a_committed_bump() {
+    for setting in ["local", "diff", "gitmodules"] {
+        let source = repo("signals-module-source");
+        commit(&source);
+        let top = repo("signals-module-ignore");
+        git(
+            &top,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                source.to_str().unwrap(),
+                "module",
+            ],
+        );
+        commit(&top);
+        let base = oid(&top);
+        std::fs::write(top.join("module/change.rs"), "fn changed() {}\n").unwrap();
+        commit(&top.join("module"));
+        commit(&top);
+        match setting {
+            "local" => git(&top, &["config", "submodule.module.ignore", "all"]),
+            "diff" => git(&top, &["config", "diff.ignoreSubmodules", "all"]),
+            _ => git(
+                &top,
+                &[
+                    "config",
+                    "-f",
+                    ".gitmodules",
+                    "submodule.module.ignore",
+                    "all",
+                ],
+            ),
+        }
+        let diff = read_diff(&top, Some(&base)).unwrap();
+        assert!(diff.files.iter().any(|f| f.path == "module" && f.binary));
+        assert!(
+            diff_rules(&diff, &RepoRules::default())
+                .raised
+                .iter()
+                .any(|s| s.id == SignalId::BehaviorChange),
+            "{setting}"
+        );
+    }
+}
+
+fn index_flag_refuses_instead_of_hiding_committed_changes(flag: &str) {
+    let top = repo("signals-index-flags");
+    std::fs::write(top.join("change.rs"), "fn before() {}\n").unwrap();
+    commit(&top);
+    let base = oid(&top);
+    std::fs::write(top.join("change.rs"), "fn after() {}\n").unwrap();
+    commit(&top);
+    git(&top, &["update-index", flag, "change.rs"]);
+    // Make the index's cached stat hide the worktree from a base diff.
+    std::fs::write(top.join("change.rs"), "fn before() {}\n").unwrap();
+    let error = read_diff(&top, Some(&base)).unwrap_err().to_string();
+    assert!(error.contains("change.rs"), "{flag}: {error}");
+    assert!(
+        error.contains("git update-index --no-assume-unchanged --no-skip-worktree"),
+        "{flag}: {error}"
+    );
+}
+
+#[test]
+fn assume_unchanged_refuses_instead_of_hiding_committed_changes() {
+    index_flag_refuses_instead_of_hiding_committed_changes("--assume-unchanged");
+}
+
+#[test]
+fn skip_worktree_refuses_instead_of_hiding_committed_changes() {
+    index_flag_refuses_instead_of_hiding_committed_changes("--skip-worktree");
+}
+
+#[test]
+fn sparse_checkout_allows_absent_skip_worktree_files() {
+    let top = repo("signals-sparse");
+    std::fs::create_dir_all(top.join("kept")).unwrap();
+    std::fs::create_dir_all(top.join("omitted")).unwrap();
+    std::fs::write(top.join("kept/change.rs"), "fn before() {}\n").unwrap();
+    std::fs::write(top.join("omitted/change.rs"), "fn omitted() {}\n").unwrap();
+    commit(&top);
+    git(&top, &["sparse-checkout", "set", "kept"]);
+    assert!(!top.join("omitted/change.rs").exists());
+    std::fs::write(top.join("kept/change.rs"), "fn after() {}\n").unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "kept/change.rs");
+}
+
+#[test]
+fn local_clean_filters_are_disabled_even_when_required() {
+    for attribute_file in [".gitattributes", ".git/info/attributes"] {
+        let top = repo("signals-clean-filter");
+        std::fs::write(top.join("change.rs"), "fn before() {}\n").unwrap();
+        commit(&top);
+        std::fs::write(top.join(attribute_file), "change.rs filter=fixture\n").unwrap();
+        git(
+            &top,
+            &[
+                "config",
+                "filter.fixture.clean",
+                "echo ran > .git/filter-ran; cat",
+            ],
+        );
+        git(&top, &["config", "filter.fixture.required", "true"]);
+        std::fs::write(top.join("change.rs"), "fn after() {}\n").unwrap();
+        // First prove this fixture really invokes the filter with ordinary git.
+        git(&top, &["diff", "HEAD", "--", "change.rs"]);
+        assert!(top.join(".git/filter-ran").exists());
+        std::fs::remove_file(top.join(".git/filter-ran")).unwrap();
+        let diff = read_diff(&top, Some("HEAD")).unwrap();
+        assert!(!top.join(".git/filter-ran").exists(), "{attribute_file}");
+        let file = diff.files.iter().find(|f| f.path == "change.rs").unwrap();
+        assert_eq!(file.old.as_deref(), Some("fn before() {}\n"));
+        assert_eq!(file.new.as_deref(), Some("fn after() {}\n"));
+    }
+}
+
+#[test]
+fn diff_attributes_and_textconv_do_not_change_file_list_or_bytes() {
+    let top = repo("signals-diff-attributes");
+    for name in ["plain.rs", "binary.rs", "driver.rs"] {
+        std::fs::write(top.join(name), "fn before() {}\n").unwrap();
+    }
+    commit(&top);
+    std::fs::write(
+        top.join(".git/info/attributes"),
+        "plain.rs -diff\nbinary.rs binary\ndriver.rs diff=fixture\n",
+    )
+    .unwrap();
+    git(
+        &top,
+        &[
+            "config",
+            "diff.fixture.textconv",
+            "echo ran > .git/textconv-ran; cat",
+        ],
+    );
+    for name in ["plain.rs", "binary.rs", "driver.rs"] {
+        std::fs::write(top.join(name), "fn after() {}\n").unwrap();
+    }
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 3);
+    for file in diff.files {
+        assert_eq!(file.old.as_deref(), Some("fn before() {}\n"));
+        assert_eq!(file.new.as_deref(), Some("fn after() {}\n"));
+    }
+    assert!(!top.join(".git/textconv-ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn local_filemode_false_does_not_hide_executable_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let top = repo("signals-ignore-filemode");
+    std::fs::write(top.join("README.md"), "synthetic\n").unwrap();
+    std::fs::set_permissions(
+        top.join("README.md"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    commit(&top);
+    git(&top, &["config", "core.fileMode", "false"]);
+    std::fs::set_permissions(
+        top.join("README.md"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].status, Status::ModeOnly);
+}
 fn repo(label: &str) -> std::path::PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "{label}-{}-{}",
