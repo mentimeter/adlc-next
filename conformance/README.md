@@ -27,6 +27,11 @@ The early return is used instead of `#[ignore]` because `#[ignore]` cannot read 
 off even with the binary present, until someone also passed `--ignored`. With the early return, setting the variable is
 the one switch, in CI and on a laptop.
 
+The binary-missing adapter check always runs against the [OpenCode shim](../adapters/opencode/index.ts), with a fake
+plugin context and a binary path that does not exist. It does not use `ADLC_NEXT_BIN`. Node is required for shim tests:
+without it, local tests print `skipped: node not found (<test>)`; when `CI` is set, missing Node fails the test.
+The core's adapter integration tests use Cargo's built binary and run with `ADLC_NEXT_BIN` unset.
+
 ## How the runner calls the binary
 
 **Proposed.** The contract does not define these yet. The first core pull request settles them, with the contract.

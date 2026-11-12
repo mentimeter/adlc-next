@@ -44,7 +44,12 @@ pub fn say(line: &str) {
     let _ = writeln!(err, "{line}");
 }
 
-fn spawn(bin: &Path, args: &[&str], cwd: Option<&Path>) -> Result<Child, String> {
+fn spawn(
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: Option<(&str, &OsStr)>,
+) -> Result<Child, String> {
     let mut command = Command::new(bin);
     command
         .args(args.iter().map(OsStr::new))
@@ -53,6 +58,9 @@ fn spawn(bin: &Path, args: &[&str], cwd: Option<&Path>) -> Result<Child, String>
         .stderr(Stdio::piped());
     if let Some(dir) = cwd {
         command.current_dir(dir);
+    }
+    if let Some((key, value)) = env {
+        command.env(key, value);
     }
     command.spawn().map_err(|e| {
         format!(
@@ -82,7 +90,19 @@ pub fn run_jsonl(
     inputs: &[Value],
     timeout: Duration,
 ) -> Result<Vec<Value>, String> {
-    let mut child = spawn(bin, args, cwd)?;
+    run_jsonl_env(bin, args, cwd, inputs, timeout, None)
+}
+
+pub fn run_jsonl_env(
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    inputs: &[Value],
+    timeout: Duration,
+    env: Option<(&str, &OsStr)>,
+) -> Result<Vec<Value>, String> {
+    // Pass test-only overrides to the child, never mutate the test process environment.
+    let mut child = spawn(bin, args, cwd, env)?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = drain(child.stdout.take().ok_or("no stdout")?);
     let stderr = drain(child.stderr.take().ok_or("no stderr")?);
@@ -150,7 +170,7 @@ pub struct Serve {
 impl Serve {
     /// Starts `bin serve` in `cwd`.
     pub fn start(bin: &Path, cwd: &Path) -> Result<Self, String> {
-        let child = spawn(bin, &["serve"], Some(cwd))?;
+        let child = spawn(bin, &["serve"], Some(cwd), None)?;
         Self::from_owned_child(child)
     }
 
@@ -234,4 +254,89 @@ pub fn is_refusal(reply: &Value) -> bool {
 /// True when `value` is a string with more than white space.
 pub fn non_empty_str(value: &Value) -> bool {
     value.as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn git_init(dir: &Path) {
+    let status = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(dir)
+        .status()
+        .expect("git is needed for the serve checks");
+    assert!(status.success(), "git init failed in {}", dir.display());
+}
+
+pub fn run_serve_vectors(bin: &Path, scratch_base: &Path) {
+    use crate::{fixture::Scratch, vectors};
+    const REPLY: Duration = Duration::from_secs(10);
+    let mut errors = Vec::new();
+    let cases = vectors::load("adapter/serve.jsonl").unwrap();
+    for case in &cases {
+        let scratch = Scratch::new(scratch_base, "serve").expect("cannot make a scratch folder");
+        git_init(&scratch.path);
+        let mut serve = Serve::start(bin, &scratch.path).unwrap_or_else(|e| panic!("{e}"));
+        for (index, step) in case
+            .get("exchange")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let line = match (step.get("send"), step.get("raw")) {
+                (Some(send), _) => send.to_string(),
+                (None, Some(raw)) => raw.as_str().unwrap_or("").to_string(),
+                (None, None) => unreachable!("checked by the schema"),
+            };
+            let reply = match serve.ask(&line, REPLY) {
+                Ok(reply) => reply,
+                Err(e) => {
+                    errors.push(format!("{} step {index}: {e}", case.at()));
+                    break;
+                }
+            };
+            if let Some(problem) = check_serve_reply(step, &reply) {
+                errors.push(format!(
+                    "{} step {index}: {problem}. Reply: {reply}",
+                    case.at()
+                ));
+            }
+        }
+    }
+    assert!(
+        errors.is_empty(),
+        "{} problems in {} vectors:\n{}",
+        errors.len(),
+        cases.len(),
+        errors.join("\n")
+    );
+}
+
+fn check_serve_reply(step: &Value, reply: &Value) -> Option<String> {
+    let expect = &step["expect"];
+    if expect["idNull"] == Value::Bool(true) {
+        if !reply["id"].is_null() {
+            return Some("the reply's id should be null".into());
+        }
+    } else if reply["id"] != step["send"]["id"] {
+        return Some(format!("the reply's id should be {}", step["send"]["id"]));
+    }
+    if reply["ok"] != expect["ok"] {
+        return Some(format!("ok should be {}", expect["ok"]));
+    }
+    if let Some(decision) = expect["decision"].as_str()
+        && reply["decision"].as_str() != Some(decision)
+    {
+        return Some(format!("decision should be {decision:?}"));
+    }
+    if expect.get("nudge").is_some() && !reply["nudge"].is_null() {
+        return Some("there should be no nudge".into());
+    }
+    if expect["textNonEmpty"] == Value::Bool(true) && !non_empty_str(&reply["text"]) {
+        return Some("text should be a non-empty string".into());
+    }
+    if expect["refusal"] == Value::Bool(true) && !is_refusal(reply) {
+        return Some(
+            "a refusal needs ok false and a non-empty refusal.code, .message and .next".into(),
+        );
+    }
+    None
 }

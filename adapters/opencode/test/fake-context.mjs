@@ -1,0 +1,92 @@
+// The Promise plugin API: hooks use input, events use data.sessionID.
+const nativeTimeout = setTimeout;
+const delay = ms => new Promise(resolve => nativeTimeout(resolve, ms));
+export function fakeContext(directory, options = {}) {
+  const tools = new Map(), commands = new Map(), hooks = new Map(), prompts = [], parents = new Map();
+  let wake, stopped = false;
+  const events = [];
+  const registration = { dispose: async () => {} };
+  const controller = new AbortController();
+  const gates = new Map();
+  const ctx = {
+    location: { directory },
+    tool: {
+      hook: async (name, callback) => { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); return registration; },
+      transform: async callback => { callback({ add: tool => tools.set(tool.name, tool) }); return registration; },
+    },
+    command: { transform: async callback => { callback({ add: command => commands.set(command.name, command) }); return registration; } },
+    session: {
+      get: async ({ sessionID }) => ({ id: sessionID, parentID: parents.get(sessionID) }),
+      prompt: async input => { prompts.push({ kind: "prompt", ...input }); },
+      synthetic: async input => { if (options.syntheticFails) throw new Error("synthetic delivery failed"); prompts.push({ kind: "synthetic", ...input }); },
+    },
+    event: { subscribe: ({ signal, types }) => {
+      signal.addEventListener("abort", () => { stopped = true; wake?.(); });
+      return { async *[Symbol.asyncIterator]() {
+        while (!stopped) {
+          if (!events.length) await new Promise(resolve => { wake = resolve; });
+          while (events.length) { const { event, handled } = events.shift(); if (types.includes(event.type)) yield event; handled(); }
+        }
+      } };
+    } },
+  };
+  let serial = 0;
+  async function call(action, outer) {
+    const sessionID = action.session ?? outer?.sessionID ?? "s-1", tool = action.tool ?? "adlc_next";
+    if (tool === "adlc_next" && !tools.has(tool)) throw new Error("adlc_next tool was not registered");
+    if (action.parentSession) parents.set(sessionID, action.parentSession);
+    const event = { tool, sessionID, agent: "build", messageID: action.messageID ?? outer?.messageID ?? "m-1", id: outer?.id ?? `call-${++serial}`, input: action.args ?? {} };
+    for (const hook of hooks.get("execute.before") ?? []) await hook(event);
+    let result;
+    try {
+      if (action.hold) { const gate = gates.get(action.hold); gate.started(); await gate.released; }
+      if (action.delay) await delay(action.delay);
+      if (action.write) {
+        const { mkdir, writeFile } = await import("node:fs/promises");
+        const { dirname } = await import("node:path");
+        await mkdir(dirname(action.write), { recursive: true }); await writeFile(action.write, action.content ?? "done\n");
+      }
+      result = action.nested ? { content: JSON.stringify(await call(action.nested, event)) } : tools.has(tool) ? await tools.get(tool).execute(event.input, { ...event, signal: controller.signal }) : { content: "read" };
+      return { decision: "allow", result: typeof result?.content === "string" ? JSON.parse(tool === "adlc_next" || action.nested ? result.content : "null") : result };
+    } finally { for (const hook of hooks.get("execute.after") ?? []) await hook({ ...event, status: "completed", result }); }
+  }
+  const turn = sessionID => new Promise(handled => { events.push({ event: { type: "session.execution.succeeded", data: { sessionID } }, handled }); wake?.(); });
+  return { ctx, stop: () => controller.abort(), installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }), async drive(action) {
+    if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
+    if (action.kind === "tool-options") return tools.get("adlc_next").options ?? {};
+    if (action.kind === "parallel") return Promise.all(action.actions.map(a => call(a).catch(error => ({ decision: "deny", message: error.message }))));
+    if (action.kind === "command") { await commands.get("adlc-next").execute({ sessionID: action.session ?? "s-1", prompt: { text: action.text ?? "" }, delivery: "queue" }); return prompts.splice(0); }
+    if (action.kind === "turn") {
+      await turn(action.session ?? "s-1"); return prompts.splice(0);
+    }
+    if (action.kind === "pause") { await turn("unrelated-barrier-session"); return null; }
+    if (action.kind === "isolated-done") {
+      let started, release;
+      const admitted = new Promise(resolve => { started = resolve; });
+      const released = new Promise(resolve => { release = resolve; });
+      gates.set("slow", { started, released });
+      const slow = call({ tool: "read", args: {}, ...action.slow, hold: "slow" });
+      try { await admitted; return await call({ args: { action: "done" } }); }
+      finally { release(); await slow; gates.delete("slow"); }
+    }
+    if (action.kind === "slow-admitted-write") {
+      let started, release;
+      const admitted = new Promise(resolve => { started = resolve; });
+      const released = new Promise(resolve => { release = resolve; });
+      gates.set("slow", { started, released });
+      const order = [];
+      const slow = call({ tool: "write", args: { filePath: "note.md", content: "done" }, hold: "slow", delay: action.delay })
+        .then(result => { order.push("write"); return result; });
+      try {
+        await admitted;
+        const start = Date.now(); release();
+        const done = await call({ args: { action: "done" } });
+        order.push("done");
+        const elapsed = Date.now() - start;
+        return { done, elapsed, order, write: await slow };
+      } finally { release(); await slow; gates.delete("slow"); }
+    }
+    if (action.kind === "nested") return call({ tool: "execute", nested: { args: { action: "done" } } });
+    return call(action);
+  } };
+}

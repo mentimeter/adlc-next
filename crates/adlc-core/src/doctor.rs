@@ -1,0 +1,338 @@
+//! Install the user-level adapter.
+pub const OPENCODE_PLUGIN: &str = include_str!("../../../adapters/opencode/index.ts");
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+#[derive(Debug, PartialEq)]
+pub enum BinaryCheck {
+    Found(PathBuf),
+    Missing,
+    Different(PathBuf),
+}
+pub fn opencode_config_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    env("XDG_CONFIG_HOME")
+        .filter(|s| Path::new(s).is_absolute())
+        .map(|s| PathBuf::from(s).join("opencode"))
+        .or_else(|| {
+            let home = env("HOME").filter(|s| !s.is_empty());
+            #[cfg(windows)]
+            let home = home.or_else(|| env("USERPROFILE").filter(|s| !s.is_empty()));
+            home.map(|s| PathBuf::from(s).join(".config/opencode"))
+        })
+        .filter(|path| safe_config(path))
+}
+
+fn safe_config(path: &Path) -> bool {
+    path.is_absolute() && !path.components().any(|c| c == Component::ParentDir)
+}
+
+const CONFIG_ACTION: &str = "Set HOME (or USERPROFILE on Windows) or XDG_CONFIG_HOME to an absolute folder without .. components, then run adlc-next doctor again";
+pub fn check_binary(path: Option<OsString>, running: &Path) -> BinaryCheck {
+    if let Some(path) = path {
+        for dir in std::env::split_paths(&path) {
+            let binary = dir.join(format!("adlc-next{}", std::env::consts::EXE_SUFFIX));
+            if !executable(&binary) {
+                continue;
+            }
+            return if binary.canonicalize().ok() == running.canonicalize().ok() {
+                BinaryCheck::Found(binary)
+            } else {
+                BinaryCheck::Different(binary)
+            };
+        }
+    }
+    BinaryCheck::Missing
+}
+
+fn executable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+const PACKAGE: &str = include_str!("../../../adapters/opencode/package.json");
+
+#[derive(Debug, PartialEq)]
+pub enum PluginState {
+    Installed,
+    Updated,
+    UpToDate,
+}
+
+pub fn plugin_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("plugins/adlc-next")
+}
+
+pub fn install_plugin(config_dir: &Path) -> io::Result<PluginState> {
+    install_plugin_with_temp_names(config_dir, temp_name)
+}
+
+fn install_plugin_with_temp_names(
+    config_dir: &Path,
+    temp_name: impl Fn(&Path) -> PathBuf,
+) -> io::Result<PluginState> {
+    if !safe_config(config_dir) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
+    }
+    let dir = plugin_path(config_dir);
+    let existed = dir.join("index.ts").exists() || dir.join("package.json").exists();
+    std::fs::create_dir_all(&dir)?;
+    let mut changed = false;
+    for (name, content) in [("index.ts", OPENCODE_PLUGIN), ("package.json", PACKAGE)] {
+        let target = dir.join(name);
+        if std::fs::read(&target).is_ok_and(|bytes| bytes == content.as_bytes()) {
+            continue;
+        }
+        write_plugin_file(&target, content, &temp_name(&target))?;
+        changed = true;
+    }
+    Ok(if !changed {
+        PluginState::UpToDate
+    } else if existed {
+        PluginState::Updated
+    } else {
+        PluginState::Installed
+    })
+}
+
+fn temp_name(target: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let nonce = COUNTER.fetch_add(1, Ordering::Relaxed);
+    target.with_file_name(format!(
+        ".{}.{}.{nanos:x}.{nonce:x}.tmp",
+        target.file_name().unwrap().to_string_lossy(),
+        std::process::id()
+    ))
+}
+
+fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()> {
+    // Never follow or truncate a file planted at the temporary path.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)?;
+    let written = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file); // Windows requires the handle closed before rename or cleanup.
+    let result = written.and_then(|()| std::fs::rename(tmp, target));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+pub fn run(out: &mut impl Write) -> i32 {
+    match checks(out) {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(
+                out,
+                "doctor: {error}. Fix this check, then run adlc-next doctor again."
+            );
+            1
+        }
+    }
+}
+
+fn checks(out: &mut impl Write) -> io::Result<()> {
+    let config = opencode_config_dir(|name| std::env::var_os(name))
+        .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
+    let state = install_plugin(&config).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot install the plugin in {}: {e}. Check that the folder is writable",
+            config.display()
+        ))
+    })?;
+    let label = match state {
+        PluginState::Installed => "installed",
+        PluginState::Updated => "updated",
+        PluginState::UpToDate => "up to date",
+    };
+    writeln!(out, "plugin: {label} ({})", plugin_path(&config).display())?;
+    let running = std::env::current_exe()?;
+    match check_binary(std::env::var_os("PATH"), &running) {
+        BinaryCheck::Found(path) => writeln!(
+            out,
+            "binary: {} (doctor PATH; OpenCode uses its own PATH or ADLC_NEXT_BIN)",
+            path.display()
+        )?,
+        BinaryCheck::Missing => {
+            return Err(io::Error::other(
+                "adlc-next is not on PATH. Install it or add its folder to PATH",
+            ));
+        }
+        BinaryCheck::Different(path) => {
+            return Err(io::Error::other(format!(
+                "PATH selects {}, not {}. Put the running binary's folder first on PATH",
+                path.display(),
+                running.display()
+            )));
+        }
+    }
+    if state == PluginState::UpToDate {
+        writeln!(out, "OK")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn config_folder_uses_xdg_then_home() {
+        let root = crate::testutil::temp_dir("doctor-config");
+        let xdg = root.join("config");
+        let home = root.join("home");
+        assert_eq!(
+            opencode_config_dir(|key| match key {
+                "XDG_CONFIG_HOME" => Some(xdg.clone().into_os_string()),
+                "HOME" => Some(home.clone().into_os_string()),
+                _ => None,
+            }),
+            Some(xdg.join("opencode"))
+        );
+        assert_eq!(
+            opencode_config_dir(|key| (key == "HOME").then(|| home.clone().into_os_string())),
+            Some(home.join(".config/opencode"))
+        );
+        assert_eq!(opencode_config_dir(|_| None), None);
+    }
+    #[test]
+    fn binary_check_requires_the_running_binary_on_path() {
+        let running = std::env::current_exe().unwrap();
+        let dir = crate::testutil::temp_dir("doctor-binary");
+        let binary = dir.join(format!("adlc-next{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(&running, &binary).unwrap();
+        assert_eq!(
+            check_binary(Some(dir.clone().into_os_string()), &binary),
+            BinaryCheck::Found(binary.clone())
+        );
+        assert_eq!(
+            check_binary(Some(dir.into_os_string()), &running),
+            BinaryCheck::Different(binary)
+        );
+        assert_eq!(check_binary(None, &running), BinaryCheck::Missing);
+    }
+
+    #[test]
+    fn config_folder_ignores_relative_xdg_and_rejects_unsafe_home() {
+        let home = crate::testutil::temp_dir("doctor-safe-home");
+        assert_eq!(
+            opencode_config_dir(|key| match key {
+                "XDG_CONFIG_HOME" => Some("relative-config".into()),
+                "HOME" => Some(home.clone().into_os_string()),
+                _ => None,
+            }),
+            Some(home.join(".config/opencode"))
+        );
+        assert_eq!(
+            opencode_config_dir(|key| (key == "HOME").then(|| "relative-home".into())),
+            None
+        );
+        let unsafe_path = home.join("child/../config");
+        for variable in ["XDG_CONFIG_HOME", "HOME"] {
+            assert_eq!(
+                opencode_config_dir(
+                    |key| (key == variable).then(|| unsafe_path.clone().into_os_string())
+                ),
+                None
+            );
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn config_folder_uses_userprofile_without_home() {
+        let home = crate::testutil::temp_dir("doctor-userprofile");
+        for empty_home in [false, true] {
+            assert_eq!(
+                opencode_config_dir(|key| match key {
+                    "HOME" if empty_home => Some(OsString::new()),
+                    "USERPROFILE" => Some(home.clone().into_os_string()),
+                    _ => None,
+                }),
+                Some(home.join(".config/opencode"))
+            );
+        }
+    }
+    #[test]
+    fn install_rejects_relative_and_parent_components_before_writing() {
+        let root = crate::testutil::temp_dir("doctor-invalid-config");
+        for path in [
+            PathBuf::from("relative-config"),
+            root.join("nested/../config"),
+        ] {
+            let error = install_plugin(&path).expect_err("unsafe config path must be refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            let message = error.to_string();
+            assert!(
+                message.contains("absolute") && message.contains("..") && message.contains("Set"),
+                "{message}"
+            );
+        }
+        assert!(!root.join("nested").exists());
+    }
+    #[test]
+    fn install_does_not_overwrite_an_existing_temp_file() {
+        let root = crate::testutil::temp_dir("doctor-exclusive-temp");
+        let dir = plugin_path(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join(format!(".index.ts.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, "leave this file alone").unwrap();
+        install_plugin(&root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp).unwrap(),
+            "leave this file alone"
+        );
+    }
+    #[test]
+    fn install_refuses_the_exact_planted_temp_name_without_truncating_it() {
+        let root = crate::testutil::temp_dir("doctor-planted-temp");
+        let dir = plugin_path(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("index.ts");
+        let temp_name = |target: &Path| target.with_extension("collision.tmp");
+        let tmp = temp_name(&target);
+        std::fs::write(&tmp, "leave this file alone").unwrap();
+        std::fs::write(&target, "old plugin").unwrap();
+        let result = install_plugin_with_temp_names(&root, temp_name);
+        assert_eq!(
+            std::fs::read_to_string(&tmp).unwrap(),
+            "leave this file alone"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old plugin");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(!dir.join("package.json").exists());
+    }
+    #[test]
+    fn install_removes_temp_files_after_a_failed_rename() {
+        let root = crate::testutil::temp_dir("doctor-temp-cleanup");
+        let dir = plugin_path(&root);
+        std::fs::create_dir_all(dir.join("index.ts")).unwrap();
+        assert!(install_plugin(&root).is_err());
+        let names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![OsString::from("index.ts")]);
+    }
+}

@@ -1,0 +1,100 @@
+//! Adapter requests and capability names (contract 8).
+use super::*;
+
+pub const ADAPTER_OPS: [&str; 2] = ["command", "turn-ended"];
+pub const NUDGE_LIMIT: u32 = 3;
+pub const CAPABILITIES: [&str; 7] = [
+    "toolHook",
+    "subagents",
+    "modelPerDispatch",
+    "turnEnded",
+    "questions",
+    "notifications",
+    "commandExpansion",
+];
+
+pub fn command_text(arguments: &str) -> String {
+    match arguments.trim() {
+        "" => "Call adlc_next with action next to resume the run of this branch. Follow each packet and relay questions word for word.".into(),
+        "settings" | "bug-report" => "This command is not built yet. Tell the owner it is not available.".into(),
+        _ => format!("Call adlc_next with action start and the following request, word for word. Then follow each packet and relay questions word for word.\n\n{arguments}"),
+    }
+}
+
+pub fn parse_capabilities(value: Option<&Value>) -> Result<BTreeMap<String, bool>, Refusal> {
+    let Some(value) = value else {
+        return Ok(BTreeMap::new());
+    };
+    let invalid = || {
+        bad_request(
+            "`capabilities` must be an object of known boolean capabilities.",
+            format!(
+                "Pass booleans for these names only: {}.",
+                CAPABILITIES.join(", ")
+            ),
+        )
+    };
+    let object = value.as_object().ok_or_else(invalid)?;
+    object
+        .iter()
+        .map(|(name, value)| {
+            if !CAPABILITIES.contains(&name.as_str()) {
+                return Err(invalid());
+            }
+            Ok((name.clone(), value.as_bool().ok_or_else(invalid)?))
+        })
+        .collect()
+}
+
+impl Engine {
+    pub(super) fn adapter_handle(
+        &self,
+        op: &str,
+        obj: &Map<String, Value>,
+        session: &str,
+    ) -> Option<Result<Value, Refusal>> {
+        match op {
+            "command" => Some(match obj.get("arguments") {
+                None => Ok(json!({"ok":true,"text":command_text("")})),
+                Some(Value::String(args)) => Ok(json!({"ok":true,"text":command_text(args)})),
+                _ => Err(bad_request(
+                    "`arguments` must be text.",
+                    "Pass the command's arguments as a string, or leave them out to resume.",
+                )),
+            }),
+            "turn-ended" => Some(self.turn_ended(session, obj)),
+            _ => None,
+        }
+    }
+
+    fn turn_ended(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+        let silent = json!({"ok":true,"nudge":null});
+        let repo = match git::discover(&self.cwd) {
+            Ok(repo) => repo,
+            Err(_) => return Ok(silent),
+        };
+        let Some(mut st) = state::find_open_run_of(&repo.common_dir, session) else {
+            return Ok(silent);
+        };
+        if st.waiting_for != WaitingFor::Agent {
+            return Ok(silent);
+        }
+        let Some(step) = self.open_step(&st) else {
+            return Ok(silent);
+        };
+        let count = st.nudges.entry(step.id.to_string()).or_default();
+        if *count >= NUDGE_LIMIT {
+            return Ok(silent);
+        }
+        *count += 1;
+        let reply = json!({"ok":true,"nudge":format!("The open step is `{}`. {} Call adlc_next with action done when its work is ready, or next to see the packet again.",step.id,step.instruction_for(&st.run))});
+        persist(
+            &state::run_dir(&repo.common_dir, &st.run),
+            &st,
+            &Value::Object(obj.clone()),
+            &reply,
+            None,
+        )?;
+        Ok(reply)
+    }
+}

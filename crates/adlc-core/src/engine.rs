@@ -17,6 +17,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod adapter;
+
 /// How many refused `done` calls on one step before the run hands over to the owner.
 pub const FLAIL_LIMIT: u32 = 3;
 
@@ -76,11 +78,18 @@ impl Engine {
                 ));
             }
         };
+        if let Some(reply) = self.adapter_handle(op, obj, &session) {
+            return reply;
+        }
         if !OPS.contains(&op) {
             return Err(Refusal::new(
                 "unknown-op",
                 format!("`{op}` is not an op."),
-                format!("Use one of: {}.", OPS.join(", ")),
+                format!(
+                    "Use one of: {}, {}.",
+                    OPS.join(", "),
+                    adapter::ADAPTER_OPS.join(", ")
+                ),
             ));
         }
         let repo = git::discover(&self.cwd)?;
@@ -192,6 +201,7 @@ impl Engine {
         obj: &Map<String, Value>,
         session: &str,
     ) -> Result<Value, Refusal> {
+        let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
         let request = match obj.get("request").and_then(Value::as_str) {
             Some(r) if !r.trim().is_empty() => r.to_string(),
             _ => {
@@ -232,6 +242,8 @@ impl Engine {
             waiting_for: WaitingFor::Agent,
             questions: Vec::new(),
             answers: Vec::new(),
+            capabilities,
+            nudges: BTreeMap::new(),
         };
         if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
             let path = dir.join("request.txt");
