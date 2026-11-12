@@ -301,7 +301,7 @@ pub(crate) fn send(
         if error.kind() == io::ErrorKind::NotFound {
             transport(
                 "Cannot find curl.",
-                "Install curl, or use the harness route. Use curl 7.54.0 or newer, or set ADLC_CURL to its path.",
+                "Install curl, or use the harness route.",
             )
         } else {
             transport(
