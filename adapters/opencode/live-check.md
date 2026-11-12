@@ -13,7 +13,7 @@ planner/builder handoff: the probe supplied synthetic planner artifacts directly
 
 Paths below use `$TMP` for the disposable check folder and `$WORKTREE` for the
 checkout. `$SESSION`, `$RUN` and `$PORT` are runtime values, not saved identifiers.
-The temporary parent was the pre-approved OpenCode temp folder's `live41/`.
+`$LIVE41` is a fresh disposable parent folder.
 `HOME` was unchanged; existing provider credentials were used without copying them.
 
 ```sh
@@ -79,7 +79,8 @@ in its own process group, with stdout and stderr redirected to `$TMP/server.log`
 ```sh
 python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1],end="")' > "$TMP/port"
 PORT="$(cat "$TMP/port")"
-opencode serve --hostname 127.0.0.1 --port "$PORT"
+set -m
+opencode serve --hostname 127.0.0.1 --port "$PORT" > "$TMP/server.log" 2>&1 &
 ```
 
 This explicit server is separate from the shared background service. Its startup
