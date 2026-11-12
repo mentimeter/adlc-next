@@ -116,3 +116,15 @@ fn blank_lines_do_not_hide_significant_trailing_space_changes() {
     deterministic_behavior("deploy.sh", "deploy \\\nnext", "\ndeploy \\ \nnext");
     deterministic_behavior("x.rs", "deploy \\\nnext", "\ndeploy \\ \nnext");
 }
+#[test]
+fn only_known_newline_insensitive_types_allow_token_rewraps() {
+    for path in ["Dockerfile", ".env", "app.properties", "x.ini", "x.bat", "x.ps1", "x.fish", ".bashrc", "x.erl", "x.tex", "x.el", "x.f90", "build.gradle.kts", "x.groovy", "x.ex", "x.jl", "x.dart", "x.toml"] {
+        deterministic_behavior(path,"first\nsecond","first second");
+    }
+    for shebang in ["#!/usr/bin/env node", "#!/bin/ksh", "#!/bin/sh"] {
+        for path in ["bin/tool", "bin/tool.cmdx", "README.md"] {
+            deterministic_behavior(path,&format!("{shebang}\nfirst"),&format!("{shebang}\n first"));
+        }
+    }
+    deterministic_behavior("x.c", "/* note\nexecute()", "/* note execute()");
+}
