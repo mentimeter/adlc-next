@@ -22,15 +22,26 @@ const TRUST: &[&str] = &[
     "**/install*.ps1",
 ];
 pub fn ignored(path: &str) -> bool {
-    let Some(rest)=path.strip_prefix(".adlc/changes/") else {return false;};
-    let Some((run,file))=rest.split_once('/') else {return false;};
-    !run.is_empty() && run!="." && run!=".." && !file.contains('/') && (file.ends_with(".json") || file.ends_with(".md"))
+    let Some(rest) = path.strip_prefix(".adlc/changes/") else {
+        return false;
+    };
+    let Some((run, file)) = rest.split_once('/') else {
+        return false;
+    };
+    !run.is_empty()
+        && run != "."
+        && run != ".."
+        && !file.contains('/')
+        && (file.ends_with(".json") || file.ends_with(".md"))
 }
 fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))
 }
 fn built_in(path: &str) -> bool {
-    TRUST.iter().any(|p| matches(p, path)) || ["**/install*.sh", "**/install*.ps1"].iter().any(|p|matches(p,&path.to_ascii_lowercase()))
+    TRUST.iter().any(|p| matches(p, path))
+        || ["**/install*.sh", "**/install*.ps1"]
+            .iter()
+            .any(|p| matches(p, &path.to_ascii_lowercase()))
 }
 fn signal(id: SignalId, from: Source, reason: impl Into<String>) -> Signal {
     Signal {
@@ -116,31 +127,79 @@ pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
 }
 /// Planner entries are hints by id, not statements with an authoritative source.
 pub fn planner_signals(entries: &serde_json::Value) -> Vec<Signal> {
-    entries.as_array().into_iter().flatten().filter_map(|entry| {
-        let id=SignalId::parse(entry.get("id")?.as_str()?)?;
-        let reason=entry["reason"].as_str().unwrap_or("reported by the planner");
-        Some(signal(id,Source::Request,format!("planner: {}",reason.chars().filter(|c|!c.is_control()).take(191).collect::<String>())))
-    }).collect()
+    entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = SignalId::parse(entry.get("id")?.as_str()?)?;
+            let reason = entry["reason"]
+                .as_str()
+                .unwrap_or("reported by the planner");
+            Some(signal(
+                id,
+                Source::Request,
+                format!(
+                    "planner: {}",
+                    reason
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(191)
+                        .collect::<String>()
+                ),
+            ))
+        })
+        .collect()
 }
 fn docs(path: &str) -> bool {
     docs_type(path) && !fixture_path(path)
 }
 fn fixture_path(path: &str) -> bool {
-    path.split('/').any(|part| ["tests", "test", "testdata", "fixtures", "__snapshots__", "golden"].contains(&part))
+    path.split('/').any(|part| {
+        [
+            "tests",
+            "test",
+            "testdata",
+            "fixtures",
+            "__snapshots__",
+            "golden",
+        ]
+        .contains(&part)
+    })
 }
 fn docs_type(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    if name == "CMakeLists.txt" || (name.ends_with(".txt") && ["requirements", "constraints"].iter().any(|prefix| name.starts_with(prefix))) {
+    if name == "CMakeLists.txt"
+        || (name.ends_with(".txt")
+            && ["requirements", "constraints"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix)))
+    {
         return false;
     }
     ["md", "markdown", "rst", "adoc", "txt"].contains(&path.rsplit('.').next().unwrap_or(""))
-        || ["LICENSE", "CHANGELOG"].iter().any(|prefix| name.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || (rest.starts_with('-') && !rest.contains('.'))))
+        || ["LICENSE", "CHANGELOG"].iter().any(|prefix| {
+            name.strip_prefix(prefix).is_some_and(|rest| {
+                rest.is_empty() || (rest.starts_with('-') && !rest.contains('.'))
+            })
+        })
         || ["AUTHORS", "NOTICE"].contains(&name)
 }
 fn whitespace_sensitive(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    ["makefile", "gnumakefile", "build", "build.bazel", "workspace"].contains(&name.as_str())
-        || ["py", "yaml", "yml", "mk", "hs", "pug", "sass", "bzl", "star", "coffee", "pyw", "sh", "bash", "zsh"].contains(&name.rsplit('.').next().unwrap_or(""))
+    [
+        "makefile",
+        "gnumakefile",
+        "build",
+        "build.bazel",
+        "workspace",
+    ]
+    .contains(&name.as_str())
+        || [
+            "py", "yaml", "yml", "mk", "hs", "pug", "sass", "bzl", "star", "coffee", "pyw", "sh",
+            "bash", "zsh",
+        ]
+        .contains(&name.rsplit('.').next().unwrap_or(""))
 }
 fn makefile(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
@@ -185,7 +244,9 @@ enum Behavior {
     Judge,
 }
 fn changed_quotes(old: &str, new: &str) -> bool {
-    changed_lines(old, new).iter().any(|line| line.contains(['"', '\'', '`']))
+    changed_lines(old, new)
+        .iter()
+        .any(|line| line.contains(['"', '\'', '`']))
 }
 fn changed_lines<'a>(old: &'a str, new: &'a str) -> Vec<&'a str> {
     let old: Vec<_> = old.lines().collect();
@@ -200,21 +261,37 @@ fn changed_lines<'a>(old: &'a str, new: &'a str) -> Vec<&'a str> {
     old[prefix..old.len() - suffix]
         .iter()
         .chain(new[prefix..new.len() - suffix].iter())
-        .copied().collect()
+        .copied()
+        .collect()
 }
 fn newline_significant(path: &str, old: &str, new: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
     if let Some(ext) = ext {
-        return ["sh", "bash", "zsh", "js", "mjs", "cjs", "jsx", "ts", "tsx", "rb", "go", "swift", "kt", "scala", "lua", "r"].contains(&ext.as_str());
+        return [
+            "sh", "bash", "zsh", "js", "mjs", "cjs", "jsx", "ts", "tsx", "rb", "go", "swift", "kt",
+            "scala", "lua", "r",
+        ]
+        .contains(&ext.as_str());
     }
-    [old, new].iter().any(|text| text.lines().next().is_some_and(|line| {
-        line.starts_with("#!") && line.split(['/', ' ']).any(|part| ["sh", "bash", "zsh"].contains(&part))
-    }))
+    [old, new].iter().any(|text| {
+        text.lines().next().is_some_and(|line| {
+            line.starts_with("#!")
+                && line
+                    .split(['/', ' '])
+                    .any(|part| ["sh", "bash", "zsh"].contains(&part))
+        })
+    })
 }
 fn behavior(file: &FileChange) -> Behavior {
-    if file.binary { return Behavior::Add; }
-    if fixture_path(&file.path) && docs_type(&file.path) { return Behavior::Add; }
+    if file.binary {
+        return Behavior::Add;
+    }
+    if fixture_path(&file.path) && docs_type(&file.path) {
+        return Behavior::Add;
+    }
     if docs(&file.path) && !matches!(&file.status,Status::Renamed{from} if !docs(from)) {
         return Behavior::None;
     }
@@ -231,8 +308,9 @@ fn behavior(file: &FileChange) -> Behavior {
         return Behavior::Add;
     }
     let sensitive = whitespace_sensitive(&file.path);
-    if changed_lines(old,new).iter().any(|line| line.trim_end()!=*line
-        && (makefile(&file.path) || line.trim_end().ends_with('\\'))) {
+    if changed_lines(old, new).iter().any(|line| {
+        line.trim_end() != *line && (makefile(&file.path) || line.trim_end().ends_with('\\'))
+    }) {
         return Behavior::Add;
     }
     if lines(old, sensitive) == lines(new, sensitive) {
@@ -242,7 +320,13 @@ fn behavior(file: &FileChange) -> Behavior {
         return Behavior::Add;
     }
     if old.split_whitespace().eq(new.split_whitespace()) && !sensitive {
-        if newline_significant(&file.path, old, new) || changed_lines(old, new).iter().any(|line| ["//", "#", "--", ";;"].iter().any(|marker| line.contains(marker))) {
+        if newline_significant(&file.path, old, new)
+            || changed_lines(old, new).iter().any(|line| {
+                ["//", "#", "--", ";;"]
+                    .iter()
+                    .any(|marker| line.contains(marker))
+            })
+        {
             return Behavior::Add;
         }
         return if changed_quotes(old, new) {

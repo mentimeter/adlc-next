@@ -29,7 +29,11 @@ fn failure(error: impl std::fmt::Display) -> Refusal {
     )
 }
 fn diff_failure(error: impl std::fmt::Display) -> Refusal {
-    Refusal::new("signals-diff", error.to_string(), "Check the named git command, repository path and run base, then retry done.")
+    Refusal::new(
+        "signals-diff",
+        error.to_string(),
+        "Check the named git command, repository path and run base, then retry done.",
+    )
 }
 pub fn load(dir: &Path) -> Result<Option<RunSignals>, Refusal> {
     match std::fs::read(dir.join("signals.json")) {
@@ -89,9 +93,19 @@ fn head(top: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().into())
 }
 fn run_base(top: &Path) -> Option<String> {
-    let head=head(top)?;
-    let base=Command::new("git").args(["merge-base","refs/remotes/origin/HEAD",&head]).current_dir(top).output().ok();
-    Some(base.filter(|out|out.status.success()).and_then(|out|String::from_utf8(out.stdout).ok()).map(|text|text.trim().to_string()).filter(|text|!text.is_empty()).unwrap_or(head))
+    let head = head(top)?;
+    let base = Command::new("git")
+        .args(["merge-base", "refs/remotes/origin/HEAD", &head])
+        .current_dir(top)
+        .output()
+        .ok();
+    Some(
+        base.filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .unwrap_or(head),
+    )
 }
 fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let Some(base) = base else {
@@ -302,7 +316,13 @@ pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Ref
     let present = run
         .as_ref()
         .and_then(|r| r.signals.iter().find(|s| s.id == signal));
-    let steps=adlc_signals::steps::explain(signal,present.is_some(),run.as_ref().map_or(&[],|r|r.derived.steps.as_slice()),run.as_ref().map_or(&[],|r|r.derived.not_run.as_slice()),&table.ids());
+    let steps = adlc_signals::steps::explain(
+        signal,
+        present.is_some(),
+        run.as_ref().map_or(&[], |r| r.derived.steps.as_slice()),
+        run.as_ref().map_or(&[], |r| r.derived.not_run.as_slice()),
+        &table.ids(),
+    );
     Ok(Some(
         json!({"ok":true,"signal":id,"present":present.is_some(),"from":present.map(|s|s.from),"reason":present.map(|s|s.reason.as_str()),"steps":steps}),
     ))

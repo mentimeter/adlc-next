@@ -312,71 +312,150 @@ fn not_run_stop_does_not_close_the_run() {
 }
 #[test]
 fn minimal_checks_scripts_under_the_run_directory() {
-    let r=Run::new("signals-run-script");
-    let p=r.call(&["start","Edit README.md"]);
-    assert_eq!(p["step"],"minimal");
-    let dir=r.repo.join(".adlc/changes/x");std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("hook.sh"),"execute\n").unwrap();
-    let p=r.call(&["done"]);
-    assert_eq!(p["ok"],true,"{p}");assert_eq!(p["step"],"plan");
-    let s=r.saved(p["run"].as_str().unwrap());
-    assert!(s["signals"].as_array().unwrap().iter().any(|s|s["id"]=="trust-root-change"));
+    let r = Run::new("signals-run-script");
+    let p = r.call(&["start", "Edit README.md"]);
+    assert_eq!(p["step"], "minimal");
+    let dir = r.repo.join(".adlc/changes/x");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hook.sh"), "execute\n").unwrap();
+    let p = r.call(&["done"]);
+    assert_eq!(p["ok"], true, "{p}");
+    assert_eq!(p["step"], "plan");
+    let s = r.saved(p["run"].as_str().unwrap());
+    assert!(
+        s["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "trust-root-change")
+    );
 }
 #[test]
 fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
-    let r=Run::new("signals-planner-ids");
-    let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
-    support::planning::write_plan(&r.repo,id);
-    let path=r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
-    let mut ticket:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    ticket["signals"]=json!([
+    let r = Run::new("signals-planner-ids");
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo, id);
+    let path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ticket["signals"] = json!([
         {"id":"sensitive-code","from":"ci","reason":format!("\n{}", "risk".repeat(100)),"extra":true},
         {"id":"unclear-request","from":"ci","reason":"owner decision","extra":true},
         {"id":"trust-root-change","from":"future-source","reason":"policy","extra":true}
     ]);
-    std::fs::write(&path,ticket.to_string()).unwrap();
-    let repo=adlc_core::git::discover(&r.repo).unwrap();
-    let mut state=adlc_core::state::load(&repo.common_dir,id).unwrap();
-    adlc_core::signals::after(&repo,&mut state,&adlc_core::steps::builtin(),"plan",false).unwrap();
-    let ticket:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    for id in ["sensitive-code","unclear-request","trust-root-change"] {
-        let signal=ticket["signals"].as_array().unwrap().iter().find(|s|s["id"]==id).unwrap();
-        assert_eq!(signal["from"],"request");
-        let reason=signal["reason"].as_str().unwrap();
-        assert!(reason.starts_with("planner: "));assert!(reason.chars().count()<=200);
-        assert!(!reason.chars().any(char::is_control));assert!(signal.get("extra").is_none());
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    adlc_core::signals::after(
+        &repo,
+        &mut state,
+        &adlc_core::steps::builtin(),
+        "plan",
+        false,
+    )
+    .unwrap();
+    let ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for id in ["sensitive-code", "unclear-request", "trust-root-change"] {
+        let signal = ticket["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap();
+        assert_eq!(signal["from"], "request");
+        let reason = signal["reason"].as_str().unwrap();
+        assert!(reason.starts_with("planner: "));
+        assert!(reason.chars().count() <= 200);
+        assert!(!reason.chars().any(char::is_control));
+        assert!(signal.get("extra").is_none());
     }
 }
 #[test]
 fn committed_branch_changes_before_start_are_classified_from_merge_base() {
-    let r=Run::new("signals-branch-base");
-    let git=|args:&[&str]| {
-        let out=Command::new("git").args(args).current_dir(&r.repo).output().unwrap();
-        assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+    let r = Run::new("signals-branch-base");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     };
-    let base=git(&["rev-parse","HEAD"]);
-    git(&["update-ref","refs/remotes/origin/main",&base]);
-    git(&["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    git(&["update-ref", "refs/remotes/origin/main", &base]);
+    git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
     std::fs::create_dir_all(r.repo.join(".github/workflows")).unwrap();
-    std::fs::write(r.repo.join(".github/workflows/ci.yml"),"run: true\n").unwrap();
-    git(&["add","."]);
-    git(&["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","-m","Workflow fixture"]);
-    let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
-    assert_eq!(p["step"],"minimal");assert_eq!(r.saved(id)["base"],base);
-    let done=r.call(&["done"]);assert_eq!(done["step"],"plan","{done}");
-    assert!(r.saved(id)["signals"].as_array().unwrap().iter().any(|s|s["id"]=="trust-root-change" && s["from"]=="diff"));
+    std::fs::write(r.repo.join(".github/workflows/ci.yml"), "run: true\n").unwrap();
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "Workflow fixture",
+    ]);
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    assert_eq!(p["step"], "minimal");
+    assert_eq!(r.saved(id)["base"], base);
+    let done = r.call(&["done"]);
+    assert_eq!(done["step"], "plan", "{done}");
+    assert!(
+        r.saved(id)["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "trust-root-change" && s["from"] == "diff")
+    );
 }
 #[test]
 fn why_uses_saved_step_states_and_marks_absent_signals_would_add() {
-    let r=Run::new("signals-why-saved");let p=r.call(&["start","Edit .github/workflows/ci.yml"]);
-    let id=p["run"].as_str().unwrap();let mut saved=r.saved(id);
-    let not_run=saved["notRun"].as_array_mut().unwrap().iter_mut().find(|n|n["step"]=="second-opinion").unwrap();
-    not_run["reason"]=json!("saved review limitation");
-    std::fs::write(r.repo.join(format!(".git/adlc-next/runs/{id}/signals.json")),saved.to_string()).unwrap();
-    let present=r.call(&["why","trust-root-change"]);
-    let step=present["steps"].as_array().unwrap().iter().find(|s|s["step"]=="second-opinion").unwrap();
-    assert_eq!(step["state"],"not-run");assert_eq!(step["reason"],"saved review limitation");
-    let absent=r.call(&["why","behavior-change"]);assert_eq!(absent["present"],false);
-    assert!(absent["steps"].as_array().unwrap().iter().all(|s|s["state"]=="would-add"));
+    let r = Run::new("signals-why-saved");
+    let p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let id = p["run"].as_str().unwrap();
+    let mut saved = r.saved(id);
+    let not_run = saved["notRun"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["step"] == "second-opinion")
+        .unwrap();
+    not_run["reason"] = json!("saved review limitation");
+    std::fs::write(
+        r.repo
+            .join(format!(".git/adlc-next/runs/{id}/signals.json")),
+        saved.to_string(),
+    )
+    .unwrap();
+    let present = r.call(&["why", "trust-root-change"]);
+    let step = present["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["step"] == "second-opinion")
+        .unwrap();
+    assert_eq!(step["state"], "not-run");
+    assert_eq!(step["reason"], "saved review limitation");
+    let absent = r.call(&["why", "behavior-change"]);
+    assert_eq!(absent["present"], false);
+    assert!(
+        absent["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["state"] == "would-add")
+    );
 }

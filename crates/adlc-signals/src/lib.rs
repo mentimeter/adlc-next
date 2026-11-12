@@ -6,7 +6,9 @@ mod rules;
 pub mod steps;
 pub use adlc_paths::config::ConfigError;
 pub use diff::read_diff;
-pub use rules::{config_unavailable, diff_rules, ignored, plan_rules, planner_signals, request_rules};
+pub use rules::{
+    config_unavailable, diff_rules, ignored, plan_rules, planner_signals, request_rules,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

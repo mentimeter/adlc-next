@@ -1,8 +1,18 @@
 use crate::{Diff, FileChange, Status};
 use std::{io, path::Path, process::Command};
 fn git(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-    let context = |error: &dyn std::fmt::Display| io::Error::other(format!("git {} in {} failed: {error}. Check the repository, changed paths and run base, then retry the diff.",args.join(" "),top.display()));
-    let out = Command::new("git").args(args).current_dir(top).output().map_err(|e|context(&e))?;
+    let context = |error: &dyn std::fmt::Display| {
+        io::Error::other(format!(
+            "git {} in {} failed: {error}. Check the repository, changed paths and run base, then retry the diff.",
+            args.join(" "),
+            top.display()
+        ))
+    };
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(top)
+        .output()
+        .map_err(|e| context(&e))?;
     if !out.status.success() {
         return Err(context(&String::from_utf8_lossy(&out.stderr)));
     }
@@ -19,7 +29,19 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
     };
     let raw = git(
         top,
-        &["-c", "core.fileMode=true", "diff", "--no-ext-diff", "--ignore-submodules=none", "--raw", "--no-abbrev", "-M", "-z", base, "--"],
+        &[
+            "-c",
+            "core.fileMode=true",
+            "diff",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "--raw",
+            "--no-abbrev",
+            "-M",
+            "-z",
+            base,
+            "--",
+        ],
     )?;
     let mut fields = raw.split(|b| *b == 0).filter(|b| !b.is_empty());
     let mut files = vec![];
@@ -63,11 +85,24 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
             ),
         };
         if parts[0].trim_start_matches(':') == "160000" || parts[1] == "160000" {
-            let new = if status == Status::Deleted {None} else {
-                Some(git(&top.join(&path), &["rev-parse", "--verify", "HEAD"]).ok()
-                    .and_then(|bytes|String::from_utf8(bytes).ok()).map(|s|s.trim().into()).unwrap_or_else(||parts[3].into()))
+            let new = if status == Status::Deleted {
+                None
+            } else {
+                Some(
+                    git(&top.join(&path), &["rev-parse", "--verify", "HEAD"])
+                        .ok()
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                        .map(|s| s.trim().into())
+                        .unwrap_or_else(|| parts[3].into()),
+                )
             };
-            files.push(FileChange {path,status:status.clone(),old:(status!=Status::Added).then(||parts[2].into()),new,binary:true});
+            files.push(FileChange {
+                path,
+                status: status.clone(),
+                old: (status != Status::Added).then(|| parts[2].into()),
+                new,
+                binary: true,
+            });
             continue;
         }
         let old_bytes = if status == Status::Added {
@@ -102,9 +137,18 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
     for bytes in untracked.split(|b| *b == 0).filter(|b| !b.is_empty()) {
         let path = String::from_utf8(bytes.to_vec()).map_err(io::Error::other)?;
         if path.ends_with('/') {
-            let path=path.trim_end_matches('/').to_string();
-            let new=git(&top.join(&path), &["rev-parse", "--verify", "HEAD"]).ok().and_then(|bytes|String::from_utf8(bytes).ok()).map(|s|s.trim().into());
-            files.push(FileChange {path,status:Status::Added,old:None,new,binary:true});
+            let path = path.trim_end_matches('/').to_string();
+            let new = git(&top.join(&path), &["rev-parse", "--verify", "HEAD"])
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .map(|s| s.trim().into());
+            files.push(FileChange {
+                path,
+                status: Status::Added,
+                old: None,
+                new,
+                binary: true,
+            });
             continue;
         }
         let data = read_working(top, &path)?;

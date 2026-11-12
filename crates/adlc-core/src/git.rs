@@ -24,7 +24,10 @@ pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
     };
     // The shared git folder may be relative to where git ran.
     // Capture a stable path before a step can move the caller's directory.
-    let common_dir = cwd.join(common).canonicalize().map_err(|e|no_repo(cwd,&format!("cannot resolve the shared git folder: {e}")))?;
+    let common_dir = cwd
+        .join(common)
+        .canonicalize()
+        .map_err(|e| no_repo(cwd, &format!("cannot resolve the shared git folder: {e}")))?;
     // `symbolic-ref` works before the first commit; it fails on a detached HEAD.
     let branch = git(cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
         .ok()

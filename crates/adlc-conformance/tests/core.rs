@@ -17,7 +17,11 @@ fn signals_rules_and_steps() {
     let Some(bin) = core::bin_or_skip("signals_rules_and_steps") else {
         return;
     };
-    for file in ["signals/rules.jsonl", "signals/steps.jsonl", "signals/why.jsonl"] {
+    for file in [
+        "signals/rules.jsonl",
+        "signals/steps.jsonl",
+        "signals/why.jsonl",
+    ] {
         run_area(&bin, "signals", file, &["expect"], |case, reply| {
             for (key, want) in case.get("expect").as_object().unwrap() {
                 if key == "reasonHas" {
