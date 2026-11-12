@@ -10,6 +10,7 @@
 pub mod core;
 pub mod fixture;
 pub mod glob;
+pub mod mutator;
 pub mod schema;
 pub mod shim;
 pub mod vectors;

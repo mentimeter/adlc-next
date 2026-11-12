@@ -1,0 +1,113 @@
+use adlc_conformance::core::Serve;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub struct Scenario {
+    pub top: PathBuf,
+    pub run: String,
+    serve: Serve,
+    sent: u32,
+}
+impl Scenario {
+    pub fn new(label: &str, required: bool, reason: &str) -> Self {
+        let top = super::scratch_repo(label);
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/rust/test-repo");
+        for file in ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/passing.rs"] {
+            let target = top.join(file);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            // Checkout may use CRLF. Keep scratch edits and rustfmt on LF.
+            let text = std::fs::read_to_string(source.join(file))
+                .unwrap()
+                .replace("\r\n", "\n");
+            std::fs::write(target, text).unwrap();
+        }
+        std::fs::write(top.join(".gitignore"), "/target\n").unwrap();
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            r#"{"test":{"command":"cargo test --offline"}}"#,
+        )
+        .unwrap();
+        for args in [
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "fixture",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&top)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        // Share artifacts across this scenario's commands, not across different
+        // fixture roots with the same package name and different source text.
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("build-step-target")
+            .join(top.file_name().unwrap());
+        let serve = Serve::start_with_env(
+            Path::new(super::BIN),
+            &top,
+            &[
+                ("ADLC_NEXT_STEP_TABLE", "build-steps"),
+                ("CARGO_TARGET_DIR", target.to_str().unwrap()),
+            ],
+        )
+        .unwrap();
+        let mut scenario = Self {
+            top,
+            run: String::new(),
+            serve,
+            sent: 0,
+        };
+        let reply = scenario.ask("start", json!({"request":"Make zero-weight shipping free"}));
+        assert_eq!(reply["step"], "test-first", "{reply}");
+        assert_eq!(reply["dispatch"]["role"], "builder");
+        scenario.run = reply["run"].as_str().unwrap().into();
+        let mut ticket: Value = serde_json::from_str(include_str!(
+            "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(scenario.run);
+        ticket["tests"] = json!({"required":required,"skipReason":reason});
+        let dir = scenario.top.join(format!(".adlc/changes/{}", scenario.run));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+        scenario.spec("cargo test --offline", &super::file_check("NOTES.md"));
+        scenario
+    }
+    pub fn ask(&mut self, op: &str, extra: Value) -> Value {
+        self.sent += 1;
+        let mut request = extra;
+        request["id"] = json!(self.sent.to_string());
+        request["session"] = json!("builder-scenario");
+        request["op"] = json!(op);
+        self.serve
+            .ask(&request.to_string(), Duration::from_secs(90))
+            .unwrap()
+    }
+    pub fn done(&mut self) -> Value {
+        self.ask("done", json!({}))
+    }
+    pub fn state(&self) -> PathBuf {
+        self.top.join(".git/adlc-next/runs").join(&self.run)
+    }
+    pub fn spec(&self, first: &str, second: &str) {
+        std::fs::write(self.top.join(format!(".adlc/changes/{}/spec.md", self.run)),
+            format!("# Shipping\n\n## Intent\nKeep checks core-driven.\n\n## Done when\nTests pass.\nNotes exist.\n\n## Out of scope\n\n## Appendix\nCheck 1: `{first}`\nCheck 2: `{second}`\n")).unwrap();
+    }
+}

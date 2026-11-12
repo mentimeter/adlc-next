@@ -1,0 +1,22 @@
+[package]
+name = "adlc-mutator"
+description = "Data-only mutation rules over sandboxed grammars."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+adlc-paths = { path = "../adlc-paths" }
+tree-sitter = { version = "=0.25.10", features = ["wasm"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+adlc-conformance = { path = "../adlc-conformance" }
+
+[lints]
+workspace = true

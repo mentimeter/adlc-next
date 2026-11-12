@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 const RUST: &str = include_str!("../../../packs/rust/pack.json");
 
 #[test]
-fn rust_pack_is_glob_only_and_mutator_fields_are_optional() {
+fn rust_pack_globs_grammar_and_rules() {
     let packs = builtin().unwrap();
     let rust = packs.iter().find(|p| p.id == "rust").unwrap();
     assert!(rust.owns("src/lib.rs"));
@@ -15,8 +15,10 @@ fn rust_pack_is_glob_only_and_mutator_fields_are_optional() {
     assert!(!rust.is_test("src/lib.rs"));
     assert!(rust.test.command.is_none());
     assert!(rust.test.results.is_none());
-    assert!(rust.grammars.is_empty());
-    assert!(rust.rules.is_none());
+    assert_eq!(rust.grammars.len(), 1);
+    assert_eq!(rust.grammars[0].files, ["**/*.rs"]);
+    assert_eq!(rust.grammars[0].wasm, "rust.wasm");
+    assert_eq!(rust.rules.as_deref(), Some("rules.json"));
     assert!(rust.syntax_check.as_ref().unwrap().contains("cargo check"));
     let expected: std::collections::BTreeSet<_> = packs
         .iter()
@@ -44,6 +46,12 @@ fn synthetic_non_rust_manifest_uses_the_same_loader() {
     assert!(pack.is_test("ui/view.test.ts"));
     assert_eq!(pack.grammars[0].wasm, "tsx.wasm");
     assert_eq!(pack.rules.as_deref(), Some("rules.json"));
+    let mut optional = text;
+    optional.as_object_mut().unwrap().remove("grammars");
+    optional.as_object_mut().unwrap().remove("rules");
+    let pack = parse("synthetic", &optional.to_string()).unwrap();
+    assert!(pack.grammars.is_empty());
+    assert!(pack.rules.is_none());
 }
 
 #[test]

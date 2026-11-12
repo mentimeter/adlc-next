@@ -41,6 +41,9 @@ impl Pack {
 
 pub const PACK_SCHEMA: &str = include_str!("../schema/adlc.pack-1.schema.json");
 include!(concat!(env!("OUT_DIR"), "/built_in.rs"));
+pub fn builtin_file(_: &str, _: &str) -> Option<&'static [u8]> {
+    None
+}
 
 /// `source` is the built-in entry's folder name, not a language-specific switch.
 pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {

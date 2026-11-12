@@ -5,12 +5,11 @@
 use adlc_conformance::core;
 use adlc_conformance::fixture::{self, Scratch};
 use adlc_conformance::vectors::{self, Case};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const QUICK: Duration = Duration::from_secs(60);
-const MUTATION: Duration = Duration::from_secs(900);
 
 #[test]
 fn statements_vectors() {
@@ -262,41 +261,7 @@ fn mutator_substitute() {
     let Some(bin) = core::bin_or_skip("mutator_substitute") else {
         return;
     };
-    run_area(
-        &bin,
-        "substitute",
-        "mutator/substitute.jsonl",
-        &["expect"],
-        |case, reply| {
-            let want = case.get("expect");
-            (reply["mutants"] != *want).then(|| format!("mutants should be {want}, in this order"))
-        },
-    );
-}
-
-/// Each case gets its own copy of the test repository, so a binary that
-/// leaves a mutant behind cannot spoil the next case.
-fn run_test_repo_cases(bin: &Path, op: &str, check: impl Fn(&Case, &Value) -> Option<String>) {
-    let cases: Vec<Case> = cases("mutator/rust-test-repo.jsonl")
-        .into_iter()
-        .filter(|c| c.str("op") == op)
-        .collect();
-    let mut replies = Vec::new();
-    for case in &cases {
-        let scratch = Scratch::new(&scratch_base(), op).expect("cannot make a scratch folder");
-        let repo = scratch.path.join("repo");
-        fixture::copy_tree(&vectors::repo_root().join(case.str("repo")), &repo)
-            .expect("cannot copy the test repository");
-        let mut input = input_of(case, &["expect", "op"]);
-        input["repo"] = json!(repo.to_string_lossy());
-        if op == "mutate" {
-            input["pack"] = json!("rust");
-        }
-        let reply = core::run_jsonl(bin, &["conformance", op], None, &[input], MUTATION)
-            .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
-        replies.extend(reply);
-    }
-    report(&cases, &replies, check);
+    adlc_conformance::mutator::run_substitute_vectors(&bin);
 }
 
 #[test]
@@ -304,10 +269,7 @@ fn mutator_run_tests() {
     let Some(bin) = core::bin_or_skip("mutator_run_tests") else {
         return;
     };
-    run_test_repo_cases(&bin, "run-tests", |case, reply| {
-        let want = &case.get("expect")["passed"];
-        (reply["passed"] != *want).then(|| format!("passed should be {want}"))
-    });
+    adlc_conformance::mutator::run_test_repo_vectors(&bin, "run-tests", &scratch_base());
 }
 
 #[test]
@@ -315,63 +277,7 @@ fn mutator_rust_test_repo() {
     let Some(bin) = core::bin_or_skip("mutator_rust_test_repo") else {
         return;
     };
-    run_test_repo_cases(&bin, "mutate", check_mutation);
-}
-
-fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
-    let Some(mutants) = reply["mutants"].as_array() else {
-        return Some("the reply needs a mutants list".into());
-    };
-    let outcome = |m: &Value| m["outcome"].as_str().unwrap_or("").to_string();
-    let survivors = mutants.iter().filter(|m| outcome(m) == "survived").count();
-    let invalid = mutants.iter().filter(|m| outcome(m) == "invalid").count();
-    let total = mutants.len();
-    let expect = case.get("expect");
-    let count = |key: &str| expect[key].as_u64().map(|n| n as usize);
-    if let Some(min) = count("mutantsMin")
-        && total < min
-    {
-        return Some(format!("{total} mutants; at least {min} expected"));
-    }
-    if let Some(max) = count("mutantsMax")
-        && total > max
-    {
-        return Some(format!("{total} mutants; at most {max} expected"));
-    }
-    if let Some(min) = count("survivorsMin")
-        && survivors < min
-    {
-        return Some(format!("{survivors} survivors; at least {min} expected"));
-    }
-    if let Some(max) = count("survivorsMax")
-        && survivors > max
-    {
-        return Some(format!("{survivors} survivors; at most {max} expected"));
-    }
-    if let Some(limit) = count("invalidBelowPercent")
-        && total > 0
-        && invalid * 100 >= limit * total
-    {
-        return Some(format!(
-            "{invalid} of {total} mutants are invalid; fewer than {limit}% expected"
-        ));
-    }
-    if expect["linesWithinChanged"] == Value::Bool(true) {
-        let changed = case.get("changed").as_array().cloned().unwrap_or_default();
-        for m in mutants {
-            let inside = changed.iter().any(|c| {
-                c["file"] == m["file"]
-                    && (c["lines"].is_null()
-                        || c["lines"]
-                            .as_array()
-                            .is_some_and(|l| l.contains(&m["line"])))
-            });
-            if !inside {
-                return Some(format!("mutant {m} is outside the changed lines"));
-            }
-        }
-    }
-    None
+    adlc_conformance::mutator::run_test_repo_vectors(&bin, "mutate", &scratch_base());
 }
 
 #[test]

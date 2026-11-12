@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+adlc-mutator = { path = "../adlc-mutator" }
 # Reuse the path matcher and ticket/schema/check-command readers.
 adlc-paths = { path = "../adlc-paths" }
 adlc-ticket = { path = "../adlc-ticket" }

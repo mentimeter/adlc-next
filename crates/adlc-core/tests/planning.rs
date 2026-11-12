@@ -70,7 +70,7 @@ fn broken_models_config_does_not_consume_an_answer() {
     assert_eq!(log.last().unwrap()["reply"]["refusal"]["code"], "config");
     model.replay(vec![Call::write(".adlc/config.json", "{}")]);
     let reply = answer(&mut model, "D1", "CSV");
-    assert_packet(&reply, "questions", [2, 6]);
+    assert_packet(&reply, "questions", [2, 7]);
     assert!(reply["questions"].is_null(), "{reply}");
     assert_eq!(ticket(&model, &run)["decisions"][0]["answer"], "CSV");
 }
@@ -114,7 +114,7 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         "done",
         json!({"step":"plan", "session":"s-retry"}),
     ));
-    assert_packet(&reply, "questions", [2, 6]);
+    assert_packet(&reply, "questions", [2, 7]);
     assert_eq!(reply["questions"][0]["id"], "D1");
     assert_eq!(model.one(Call::send("status"))["flail"]["count"], 0);
 }
@@ -188,9 +188,9 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     );
     model.replay(vec![Call::write(".adlc/config.json", "{")]);
     let reply = model.one(Call::send("done"));
-    assert_packet(&reply, "plan-approval", [3, 6]);
+    assert_packet(&reply, "plan-approval", [3, 7]);
     assert!(reply["dispatch"].is_null());
-    assert_packet(&model.one(Call::send("next")), "plan-approval", [3, 6]);
+    assert_packet(&model.one(Call::send("next")), "plan-approval", [3, 7]);
     let refused = answer(
         &mut model,
         reply["questions"][0]["id"].as_str().unwrap(),
@@ -200,7 +200,7 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     approve(&mut model, &reply);
     let reply = model.one(Call::send("next"));
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_packet(&reply, "plan-approval", [3, 6]);
+    assert_packet(&reply, "plan-approval", [3, 7]);
     assert!(reply["dispatch"].is_null(), "{reply}");
 
     // Approval needs no dispatch, but advancing now needs the builder's model.
@@ -218,7 +218,7 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     assert_eq!(log.last().unwrap()["reply"]["refusal"]["code"], "config");
 
     model.replay(vec![Call::write(".adlc/config.json", r#"{"test":{"command":"git --version"},"models":{"roles":{"builder":{"model":"acme/builder","effort":"high"}}}}"#)]);
-    for (step, position) in [("test-first", [4, 6]), ("build", [5, 6])] {
+    for (step, position) in [("test-first", [4, 7]), ("build", [5, 7])] {
         let reply = model.one(Call::send("done"));
         assert_packet(&reply, step, position);
         assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
@@ -226,8 +226,9 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
         assert_eq!(reply["dispatch"]["effort"], "high", "{reply}");
     }
     let reply = model.one(Call::send("done"));
-    assert_packet(&reply, "static-checks", [6, 6]);
+    assert_packet(&reply, "static-checks", [6, 7]);
     assert!(reply["dispatch"].is_null(), "{reply}");
+    assert_packet(&model.one(Call::send("done")), "mutation", [7, 7]);
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
@@ -285,7 +286,7 @@ fn broken_models_config_is_not_needed_without_model_per_dispatch() {
         "start",
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":false}}),
     ));
-    assert_packet(&reply, "plan", [1, 6]);
+    assert_packet(&reply, "plan", [1, 7]);
     let run = reply["run"].as_str().unwrap().to_owned();
     questions(&mut model, &run);
     assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
@@ -423,7 +424,7 @@ fn approve(model: &mut Model, reply: &Value) {
 fn start_dispatches_the_planner() {
     let (mut model, run) = start("planning-dispatch");
     let reply = model.one(Call::send("next"));
-    assert_packet(&reply, "plan", [1, 6]);
+    assert_packet(&reply, "plan", [1, 7]);
     assert_eq!(reply["dispatch"]["role"], "planner");
     assert!(reply["dispatch"]["model"].is_null());
     assert!(reply["dispatch"]["effort"].is_null());

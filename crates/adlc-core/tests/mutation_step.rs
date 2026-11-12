@@ -1,0 +1,110 @@
+mod support;
+use serde_json::{Value, json};
+use support::model::assert_refusal;
+use support::scenario::Scenario;
+fn prepared(label: &str) -> Scenario {
+    let mut s = Scenario::new(label, true, "");
+    std::fs::write(s.top.join("tests/free.rs"),"use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_free() {\n    assert!(shipping_fee(0, false) < 100);\n}\n").unwrap();
+    s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
+    assert_eq!(s.done()["step"], "build");
+    let file = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&file).unwrap().replace(
+        "    if weight_kg > 30 {",
+        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+    );
+    std::fs::write(file, source).unwrap();
+    assert_eq!(s.done()["step"], "static-checks");
+    assert_eq!(s.done()["step"], "mutation");
+    s
+}
+#[test]
+fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() {
+    let mut s = prepared("mutation-explain");
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("integer-plus-one"),
+        "{reply}"
+    );
+    let next = s.ask("next", json!({}));
+    assert_eq!(next["dispatch"]["role"], "builder");
+    assert!(
+        next["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("integer-plus-one"),
+        "{next}"
+    );
+    let result = s.state().join("mutation/result.json");
+    let report: Value = serde_json::from_slice(&std::fs::read(&result).unwrap()).unwrap();
+    let survivors = report["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["outcome"] == "survived")
+        .collect::<Vec<_>>();
+    assert!(survivors.iter().any(|m| m["rule"] == "integer-plus-one"
+        && m["original"] == "0"
+        && m["replacement"] == "1"));
+    let notes = s.top.join(format!(".adlc/changes/{}/mutation.json", s.run));
+    let explanations = |reason: &str| json!({"schema":"adlc.mutation-notes/1","explanations":survivors.iter().map(|m|json!({"mutant":m["id"],"reason":reason})).collect::<Vec<_>>()});
+    std::fs::write(&notes, explanations("  ").to_string()).unwrap();
+    assert_refusal(&s.done(), "not-ready");
+    let before = std::fs::read(&result).unwrap();
+    std::fs::write(
+        &notes,
+        explanations("Any fee below 100 is acceptable for this synthetic case.").to_string(),
+    )
+    .unwrap();
+    let done = s.done();
+    assert!(done["step"].is_null(), "{done}");
+    assert_eq!(
+        std::fs::read(result).unwrap(),
+        before,
+        "notes alone reuse outcomes"
+    );
+}
+#[test]
+fn new_exact_test_kills_survivors_and_is_frozen() {
+    let mut s = prepared("mutation-strengthen");
+    assert_refusal(&s.done(), "not-ready");
+    let file = s.top.join("tests/free_exact.rs");
+    std::fs::write(&file,"use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_exactly_free() {\n    assert_eq!(shipping_fee(0, false), 0);\n}\n").unwrap();
+    let done = s.done();
+    assert!(done["step"].is_null(), "{done}");
+    assert!(
+        adlc_packs::freeze::frozen_paths(&s.state())
+            .unwrap()
+            .contains(&"tests/free_exact.rs".into())
+    );
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state().join("mutation/result.json")).unwrap())
+            .unwrap();
+    assert!(
+        report["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["outcome"] != "survived")
+    );
+}
+#[test]
+fn implementation_edit_is_refused() {
+    let mut s = prepared("mutation-no-code-edits");
+    let file = s.top.join("src/lib.rs");
+    let mut source = std::fs::read_to_string(&file).unwrap();
+    source.push_str("// changed\n");
+    std::fs::write(file, source).unwrap();
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Restore the implementation"),
+        "{reply}"
+    );
+}

@@ -152,3 +152,6 @@ pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
     }
     Ok(paths.into_iter().collect())
 }
+pub fn changed_lines(_: &Path, _: &str, _: &str) -> Result<Option<BTreeSet<usize>>, PackError> {
+    Err(error("not implemented".into()))
+}
