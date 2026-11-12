@@ -137,11 +137,16 @@ fn git_recursive_parent_operands_do_not_depend_on_disk_prefixes() {
     }
     for path in ["nope/../src/gen", "src/a.rs/../gen"] {
         let command = format!("rm -r {path}");
-        assert_eq!(
-            decide(&ctx, "bash", &json!({"command": command})),
-            Decision::Allow,
-            "{command}"
-        );
+        let decision = decide(&ctx, "bash", &json!({"command": command}));
+        if cfg!(windows) {
+            // Windows folds .. before checking missing or file prefixes.
+            assert!(
+                matches!(decision, Decision::Deny { reason, .. } if reason.contains("recursive removal")),
+                "{command}"
+            );
+        } else {
+            assert_eq!(decision, Decision::Allow, "{command}");
+        }
     }
 }
 
