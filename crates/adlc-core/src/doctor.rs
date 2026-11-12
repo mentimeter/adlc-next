@@ -79,6 +79,13 @@ pub fn plugin_path(config_dir: &Path) -> PathBuf {
 }
 
 pub fn install_plugin(config_dir: &Path) -> io::Result<PluginState> {
+    install_plugin_with_temp_names(config_dir, temp_name)
+}
+
+fn install_plugin_with_temp_names(
+    config_dir: &Path,
+    temp_name: impl Fn(&Path) -> PathBuf,
+) -> io::Result<PluginState> {
     if !safe_config(config_dir) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
     }
@@ -91,7 +98,7 @@ pub fn install_plugin(config_dir: &Path) -> io::Result<PluginState> {
         if std::fs::read(&target).is_ok_and(|bytes| bytes == content.as_bytes()) {
             continue;
         }
-        write_plugin_file(&target, content)?;
+        write_plugin_file(&target, content, &temp_name(&target))?;
         changed = true;
     }
     Ok(if !changed {
@@ -103,41 +110,35 @@ pub fn install_plugin(config_dir: &Path) -> io::Result<PluginState> {
     })
 }
 
-fn write_plugin_file(target: &Path, content: &str) -> io::Result<()> {
+fn temp_name(target: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let nonce = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = target.with_file_name(format!(
+    target.with_file_name(format!(
         ".{}.{}.{nanos:x}.{nonce:x}.tmp",
         target.file_name().unwrap().to_string_lossy(),
         std::process::id()
-    ));
+    ))
+}
+
+fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()> {
     // Never follow or truncate a file planted at the temporary path.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&tmp)?;
+        .open(tmp)?;
     let written = file
         .write_all(content.as_bytes())
         .and_then(|()| file.sync_all());
     drop(file); // Windows requires the handle closed before rename or cleanup.
-    let result = written.and_then(|()| std::fs::rename(&tmp, target));
+    let result = written.and_then(|()| std::fs::rename(tmp, target));
     if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp);
     }
     result
-}
-
-// Test-first seam: the next change routes the actual writer through this generator.
-#[cfg(test)]
-fn install_plugin_with_temp_names(
-    config_dir: &Path,
-    _temp_name: impl Fn(&Path) -> PathBuf,
-) -> io::Result<PluginState> {
-    install_plugin(config_dir)
 }
 
 pub fn run(out: &mut impl Write) -> i32 {

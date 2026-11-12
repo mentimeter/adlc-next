@@ -21,12 +21,15 @@ The plugin asks the core before every tool call, including child sessions. It re
 `session.execution.succeeded` as a turn ending. Nudges use `session.synthetic` with `resume: true`;
 if delivery fails, the plugin queues a prompt in the same session. Cleanup aborts the event stream and stops the core.
 `adlc_next` is a direct tool, outside Code Mode. `done` waits for other calls from the same session and message,
-up to 120 seconds. It does not wait for the outer Code Mode `execute` wrapper. Bookkeeping entries expire after
-10 seconds because a later hook can reject a call without an after-hook. The core still checks the files and
-returns `not-ready` if work has not reached disk.
+up to 120 seconds. It does not wait for the outer Code Mode `execute` wrapper. Only entries whose before-hook
+has not allowed the call expire after 10 seconds. Admitted calls stay tracked until they finish or the 120-second
+`done` wait ends. A later hook can reject an admitted call without an after-hook, so such an orphan may delay one
+`done` up to that cap. The wait clears the message's entries even when cancelled. The core still checks the files
+and returns `not-ready` if work has not reached disk.
 
 If the core cannot start, exits, sends junk or an unknown reply id, or stops answering, known reads
-(`read`, `glob`, `grep`, `list`) pass. All other calls are blocked with installation instructions.
+(`read`, `glob`, `grep`, `list`) pass. All other calls are blocked. A failed spawn gives installation instructions;
+a core that started but failed tells you to run `adlc-next doctor` and restart OpenCode.
 Requests time out after 10 seconds; `done` gets 10 minutes for the core's step check.
 
 The shim resolves `adlc-next` through **OpenCode's own `PATH`**. A GUI launch can have a different `PATH` from
