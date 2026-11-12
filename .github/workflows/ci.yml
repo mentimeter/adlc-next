@@ -49,7 +49,7 @@ jobs:
         run: cargo test --locked --workspace --doc
 
   # Windows runners take about 25 minutes for the whole suite, close to the limit,
-  # so the Windows checks run as four parallel jobs: lint and three test slices.
+  # so the Windows checks run as five parallel jobs: lint and four test slices.
   # rust (windows-latest) below passes only when all of them pass.
   windows-lint:
     name: rust (windows-latest, lint)
@@ -73,11 +73,11 @@ jobs:
         run: cargo test --locked --workspace --doc
 
   windows-tests:
-    name: rust (windows-latest, tests ${{ matrix.slice }}/3)
+    name: rust (windows-latest, tests ${{ matrix.slice }}/4)
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3]
+        slice: [1, 2, 3, 4]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -87,9 +87,9 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
 
-      # Each slice runs every third test, so together the slices run the whole suite.
+      # Each slice runs every fourth test, so together the slices run the whole suite.
       - name: cargo nextest
-        run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.slice }}/3
+        run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.slice }}/4
 
   windows:
     name: rust (windows-latest)
