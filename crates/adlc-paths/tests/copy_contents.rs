@@ -1,6 +1,16 @@
-use adlc_conformance::fixture::materialise_paths;
+use adlc_conformance::fixture::{Scratch, materialise_paths};
 use adlc_paths::conformance::tool_before_reply;
 use serde_json::{Value, json};
+
+fn materialise_repo(input: &mut Value) -> Scratch {
+    let fixture = materialise_paths(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")), input)
+        .unwrap()
+        .unwrap();
+    // Verbatim Windows paths need native joins, not a string suffix of /repo.
+    let root = fixture.path.canonicalize().unwrap().join("repo");
+    input["context"]["root"] = json!(root.to_str().unwrap());
+    fixture
+}
 
 fn reply(command: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> Value {
     let mut input = json!({
@@ -9,16 +19,12 @@ fn reply(command: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> 
             "dirs": ["repo/src/a", "repo/src/b", "repo/tests/unit"]
         },
         "context": {
-            "harness": "opencode", "step": "build", "root": "{fixture}/repo",
+            "harness": "opencode", "step": "build", "root": "",
             "mayWrite": may_write, "frozen": frozen, "harnessOwned": owned
         },
         "request": {"tool": "bash", "args": {"command": command}}
     });
-    let _fixture = materialise_paths(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &mut input,
-    )
-    .unwrap();
+    let _fixture = materialise_repo(&mut input);
     tool_before_reply(&input)
 }
 
@@ -82,17 +88,13 @@ fn subtree_checks_follow_existing_destination_links() {
             "symlinks": [{"path": "repo/src/alias", "target": "../tests/unit"}]
         },
         "context": {
-            "harness": "opencode", "step": "build", "root": "{fixture}/repo",
+            "harness": "opencode", "step": "build", "root": "",
             "mayWrite": ["src/**", "tests/**"],
             "frozen": ["tests/unit/held.rs"], "harnessOwned": []
         },
         "request": {"tool": "bash", "args": {"command": "cp -r src/a src/alias"}}
     });
-    let _fixture = materialise_paths(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &mut input,
-    )
-    .unwrap();
+    let _fixture = materialise_repo(&mut input);
     let reply = tool_before_reply(&input);
     assert_eq!(reply["decision"], "deny", "{reply}");
     assert!(
@@ -113,16 +115,12 @@ fn file_moves_keep_narrow_and_frozen_glob_allowances() {
             "files": ["repo/src/file.rs", "repo/src/a/x", "repo/src/new.rs"]
         },
         "context": {
-            "harness": "opencode", "step": "build", "root": "{fixture}/repo",
+            "harness": "opencode", "step": "build", "root": "",
             "mayWrite": [], "frozen": [], "harnessOwned": []
         },
         "request": {"tool": "bash", "args": {"command": ""}}
     });
-    let _fixture = materialise_paths(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &mut input,
-    )
-    .unwrap();
+    let _fixture = materialise_repo(&mut input);
     for program in ["mv", "git mv", "cp -r"] {
         input["request"]["args"]["command"] = json!(format!("{program} src/file.rs src/new.rs"));
         for (may_write, frozen) in [
@@ -151,17 +149,13 @@ fn a_moved_symlink_is_not_a_folder_but_unreadable_sources_still_deny() {
             ]
         },
         "context": {
-            "harness": "opencode", "step": "build", "root": "{fixture}/repo",
+            "harness": "opencode", "step": "build", "root": "",
             "mayWrite": ["src/**", "tests/**"],
             "frozen": ["tests/unit/fee_test.rs"], "harnessOwned": []
         },
         "request": {"tool": "bash", "args": {"command": "mv src/ua src/x"}}
     });
-    let _fixture = materialise_paths(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &mut input,
-    )
-    .unwrap();
+    let _fixture = materialise_repo(&mut input);
     let reply = tool_before_reply(&input);
     assert_eq!(reply["decision"], "allow", "{reply}");
     for command in [
@@ -216,16 +210,12 @@ fn source_dereference_flags_choose_folder_checks_in_command_order() {
             ]
         },
         "context": {
-            "harness": "opencode", "step": "build", "root": "{fixture}/repo",
+            "harness": "opencode", "step": "build", "root": "",
             "mayWrite": ["**"], "frozen": ["**/*_test.rs"], "harnessOwned": []
         },
         "request": {"tool": "bash", "args": {"command": ""}}
     });
-    let _fixture = materialise_paths(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &mut input,
-    )
-    .unwrap();
+    let _fixture = materialise_repo(&mut input);
     for (options, expected) in [
         ("-rL", "deny"),
         ("-rH", "deny"),

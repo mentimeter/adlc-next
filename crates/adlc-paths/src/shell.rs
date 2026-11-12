@@ -2101,15 +2101,16 @@ mod carry_tests {
             "fixture": {
                 "dirs": ["repo/src/a", "repo/src/b", "repo/src/folder.rs"],
                 "files": ["repo/src/file.rs", "repo/src/a/x"]
-            },
-            "context": {"root": "{fixture}/repo"}
+            }
         });
-        let _fixture = adlc_conformance::fixture::materialise_paths(
+        let fixture = adlc_conformance::fixture::materialise_paths(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
             &mut input,
         )
+        .unwrap()
         .unwrap();
-        let root = input["context"]["root"].as_str().unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let root = root.to_str().unwrap();
         for (command, source, destination) in [
             ("mv src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
             ("git mv src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
@@ -2153,15 +2154,16 @@ mod carry_tests {
     #[test]
     fn only_missing_sources_need_conservative_checks_after_an_earlier_command() {
         let mut input = serde_json::json!({
-            "fixture": {"dirs": ["repo/src"], "files": ["repo/src/file.rs"]},
-            "context": {"root": "{fixture}/repo"}
+            "fixture": {"dirs": ["repo/src"], "files": ["repo/src/file.rs"]}
         });
-        let _fixture = adlc_conformance::fixture::materialise_paths(
+        let fixture = adlc_conformance::fixture::materialise_paths(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
             &mut input,
         )
+        .unwrap()
         .unwrap();
-        let root = input["context"]["root"].as_str().unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let root = root.to_str().unwrap();
         for (command, has_subtrees) in [
             ("mv src/missing src/new", false),
             ("true && mv src/missing src/new", true),
