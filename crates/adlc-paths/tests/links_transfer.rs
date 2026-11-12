@@ -458,3 +458,193 @@ fn sources_stay_order_insensitive_and_refusal_names_a_working_order() {
         );
     }
 }
+fn option_escape(option: &str, program: &str, broad: bool) -> Decision {
+    let scratch = repo();
+    let mut ctx = context(&scratch, false);
+    if broad {
+        ctx.may_write = vec!["**".into()];
+    }
+    let command = format!(
+        "mkdir -p src/p/q/b && ln -s ../../../tests/unit src/p/q/b/t && {program} {option} src/p/q && echo x > tests/q/b/t/fee_test.rs"
+    );
+    decide(&ctx, "bash", &json!({"command":command}))
+}
+
+#[test]
+fn abbreviated_copy_target_options_keep_every_possible_source() {
+    for option in ["-r --targ=tests", "-r --target tests", "-r --t tests"] {
+        let (_, next) = denied(option_escape(option, "cp", false));
+        assert!(
+            next.contains("Make the link after the move or copy"),
+            "{option}: {next}"
+        );
+    }
+}
+
+#[test]
+fn abbreviated_move_target_options_keep_every_possible_source() {
+    for option in ["--t tests", "--targ=tests", "--target tests"] {
+        let (_, next) = denied(option_escape(option, "mv", true));
+        assert!(
+            next.contains("Make the link after the move or copy"),
+            "{option}: {next}"
+        );
+    }
+}
+
+#[test]
+fn copy_suffix_is_not_a_target_directory_flag() {
+    let scratch = repo();
+    let mut ctx = context(&scratch, false);
+    ctx.may_write = vec!["**".into()];
+    for suffix in ["-Sxt", "-S xt", "--suffix xt", "--suffix=xt"] {
+        let command = format!(
+            "mkdir -p src/p/q/b && ln -s ../../../tests/unit src/p/q/b/t && cp -r {suffix} src/p/q tests && echo x > tests/q/b/t/fee_test.rs"
+        );
+        let (_, next) = denied(decide(&ctx, "bash", &json!({"command":command})));
+        assert!(
+            next.contains("Make the link after the move or copy"),
+            "{suffix}: {next}"
+        );
+    }
+}
+
+#[test]
+fn move_suffix_is_not_a_target_directory_flag() {
+    let scratch = repo();
+    let mut ctx = context(&scratch, false);
+    ctx.may_write = vec!["**".into()];
+    for suffix in ["-Sxt", "-S xt", "--suffix xt", "--suffix=xt"] {
+        let command = format!(
+            "mkdir -p src/p/q/b && ln -s ../../../tests/unit src/p/q/b/t && mv {suffix} src/p/q tests && echo x > tests/q/b/t/fee_test.rs"
+        );
+        let (_, next) = denied(decide(&ctx, "bash", &json!({"command":command})));
+        assert!(
+            next.contains("Make the link after the move or copy"),
+            "{suffix}: {next}"
+        );
+    }
+}
+
+#[test]
+fn install_suffix_is_not_a_directory_creation_flag() {
+    let scratch = transfer_repo();
+    let ctx = context(&scratch, false);
+    for suffix in ["-Sd", "-S d", "--suffix d", "--suffix=d"] {
+        let command = format!("ln -s lib.rs src/a/l && install {suffix} src/a src/m");
+        let (_, next) = denied(decide(&ctx, "bash", &json!({"command":command})));
+        assert!(
+            next.contains("Make the link after the move or copy"),
+            "{suffix}: {next}"
+        );
+    }
+}
+
+#[test]
+fn unknown_transfer_options_never_drop_the_last_operand() {
+    let scratch = repo();
+    let ctx = context(&scratch, false);
+    for transfer in [
+        "cp --targ=tests src/p/q",
+        "mv --target tests src/p/q",
+        "cp -y src/other src/p/q",
+        "mv -y src/other src/p/q",
+        "install -y src/other src/p/q",
+        "git mv --mystery src/other src/p/q",
+        "git mv -y src/other src/p/q",
+    ] {
+        let command =
+            format!("mkdir -p src/p/q/b && ln -s ../../../tests/unit src/p/q/b/t && {transfer}");
+        let (_, next) = denied(decide(&ctx, "bash", &json!({"command":command})));
+        assert!(
+            next.contains("Make the link after the move or copy"),
+            "{transfer}: {next}"
+        );
+    }
+}
+
+#[test]
+fn suffix_arguments_are_not_link_flags_or_sources() {
+    let scratch = transfer_repo();
+    let ctx = context(&scratch, false);
+    for transfer in [
+        "cp -Sls src/a.rs src/m.rs",
+        "cp -S -s src/a.rs src/m.rs",
+        "cp --suffix -s src/a.rs src/m.rs",
+        "mv -Sxt src/a.rs src/m.rs",
+        "install -Sdt src/a.rs src/m.rs",
+    ] {
+        let command = format!("{transfer} && ln -s lib.rs src/alias.rs");
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{transfer}"
+        );
+    }
+    for transfer in [
+        "cp --suffix src/a src/a.rs src/m.rs",
+        "mv -Ssrc/a src/a.rs src/m.rs",
+        "install -m755 -osrc/a -gstaff -Sdt src/a.rs src/m.rs",
+        "install --mode 755 --owner src/a --group staff --suffix src/a src/a.rs src/m.rs",
+    ] {
+        let command = format!("{transfer} && ln -s lib.rs src/a/alias.rs");
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{transfer}"
+        );
+    }
+}
+
+#[test]
+fn malformed_and_unicode_commands_never_panic_in_public_apis() {
+    use adlc_paths::shell::targets;
+    let scratch = repo();
+    let ctx = context(&scratch, false);
+    let mut commands: Vec<String> = [
+        "mv -é a b",
+        "cp -é a b",
+        "install -é a b",
+        "git mv -é a b",
+        "mv -aé a b",
+        "mv -é",
+        "mv -é -t",
+        "cp -Ré src/a src/b",
+        "ln -sét a b",
+        "ln -é a b",
+        "sed -é -i 's/a/b/' src/a",
+        "sed -é 'w src/a' src/a",
+        "install -méo src/a src/b",
+        "cp -Séo src/a src/b",
+        "mv -S",
+        "cp --suffix",
+        "install -t",
+        "git mv -",
+        "ln -s -t",
+        "ln -s ''",
+        "ln -s --target-directory= a",
+        "cp -s --target-directory= a",
+        "mv '\0' src/a",
+        "mv \"unterminated",
+        "cp –é src/a src/b",
+        "'' a b",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    for program in ["cp", "mv", "install", "git mv", "ln", "sed", "perl"] {
+        for prefix in ["", "a", "rt", "S", "m", "t", "é"] {
+            for unicode in ["é", "Ä", "K", "ẞ", "e\u{301}", "😀"] {
+                commands.push(format!("{program} -{prefix}{unicode} src/a src/b"));
+            }
+        }
+    }
+    for command in commands {
+        let result = std::panic::catch_unwind(|| {
+            let _ = read(&command, None);
+            let _ = targets(&command, None);
+            let _ = decide(&ctx, "bash", &json!({"command":command}));
+        });
+        assert!(result.is_ok(), "public APIs panicked for {command:?}");
+    }
+}
