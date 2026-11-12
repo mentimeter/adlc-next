@@ -28,6 +28,9 @@ fn failure(error: impl std::fmt::Display) -> Refusal {
         "Restore signals.json or make the run folder writable, then retry.",
     )
 }
+fn diff_failure(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new("signals-diff", error.to_string(), "Check the named git command, repository path and run base, then retry done.")
+}
 pub fn load(dir: &Path) -> Result<Option<RunSignals>, Refusal> {
     match std::fs::read(dir.join("signals.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(failure),
@@ -244,7 +247,7 @@ pub fn after(
         if current.is_none() {
             added.push(adlc_signals::config_unavailable());
         }
-        let diff = adlc_signals::read_diff(&repo.top, run.base.as_deref()).map_err(failure)?;
+        let diff = adlc_signals::read_diff(&repo.top, run.base.as_deref()).map_err(diff_failure)?;
         let mut outcome = adlc_signals::diff_rules(&diff, &rules);
         outcome.undecided.retain(|u| !run.signals.contains(u.id));
         added.extend(judge(
@@ -336,7 +339,7 @@ pub fn step_signals(dir: &Path, id: &str) -> Result<Vec<String>, Refusal> {
 pub fn minimal(ctx: &CheckCtx) -> Outcome {
     let result = load(ctx.state_dir).and_then(|r| {
         adlc_signals::read_diff(ctx.top, r.as_ref().and_then(|r| r.base.as_deref()))
-            .map_err(failure)
+            .map_err(diff_failure)
     });
     match result {
         Ok(diff)

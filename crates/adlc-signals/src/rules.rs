@@ -199,6 +199,7 @@ fn newline_significant(path: &str, old: &str, new: &str) -> bool {
     }))
 }
 fn behavior(file: &FileChange) -> Behavior {
+    if file.binary { return Behavior::Add; }
     if fixture_path(&file.path) && docs_type(&file.path) { return Behavior::Add; }
     if docs(&file.path) && !matches!(&file.status,Status::Renamed{from} if !docs(from)) {
         return Behavior::None;

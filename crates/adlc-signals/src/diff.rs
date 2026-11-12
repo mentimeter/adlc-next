@@ -1,13 +1,10 @@
 use crate::{Diff, FileChange, Status};
 use std::{io, path::Path, process::Command};
 fn git(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-    let out = Command::new("git").args(args).current_dir(top).output()?;
+    let context = |error: &dyn std::fmt::Display| io::Error::other(format!("git {} in {} failed: {error}. Check the repository, changed paths and run base, then retry the diff.",args.join(" "),top.display()));
+    let out = Command::new("git").args(args).current_dir(top).output().map_err(|e|context(&e))?;
     if !out.status.success() {
-        return Err(io::Error::other(format!(
-            "git {} failed: {}. Check the run base and retry.",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr)
-        )));
+        return Err(context(&String::from_utf8_lossy(&out.stderr)));
     }
     Ok(out.stdout)
 }
@@ -22,7 +19,7 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
     };
     let raw = git(
         top,
-        &["diff", "--raw", "--no-abbrev", "-M", "-z", base, "--"],
+        &["-c", "core.fileMode=true", "diff", "--no-ext-diff", "--ignore-submodules=none", "--raw", "--no-abbrev", "-M", "-z", base, "--"],
     )?;
     let mut fields = raw.split(|b| *b == 0).filter(|b| !b.is_empty());
     let mut files = vec![];
@@ -65,6 +62,14 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
                 },
             ),
         };
+        if parts[0].trim_start_matches(':') == "160000" || parts[1] == "160000" {
+            let new = if status == Status::Deleted {None} else {
+                Some(git(&top.join(&path), &["rev-parse", "--verify", "HEAD"]).ok()
+                    .and_then(|bytes|String::from_utf8(bytes).ok()).map(|s|s.trim().into()).unwrap_or_else(||parts[3].into()))
+            };
+            files.push(FileChange {path,status:status.clone(),old:(status!=Status::Added).then(||parts[2].into()),new,binary:true});
+            continue;
+        }
         let old_bytes = if status == Status::Added {
             None
         } else {
@@ -96,6 +101,12 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
     let untracked = git(top, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     for bytes in untracked.split(|b| *b == 0).filter(|b| !b.is_empty()) {
         let path = String::from_utf8(bytes.to_vec()).map_err(io::Error::other)?;
+        if path.ends_with('/') {
+            let path=path.trim_end_matches('/').to_string();
+            let new=git(&top.join(&path), &["rev-parse", "--verify", "HEAD"]).ok().and_then(|bytes|String::from_utf8(bytes).ok()).map(|s|s.trim().into());
+            files.push(FileChange {path,status:Status::Added,old:None,new,binary:true});
+            continue;
+        }
         let data = read_working(top, &path)?;
         let binary = data.contains(&0) || std::str::from_utf8(&data).is_err();
         files.push(FileChange {
@@ -109,6 +120,9 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
     Ok(Diff { files })
 }
 fn read_working(top: &Path, path: &str) -> io::Result<Vec<u8>> {
+    read_path(top, path).map_err(|e|io::Error::other(format!("Cannot read {} while collecting git diff in {}: {e}. Check this changed path and its permissions, then retry the diff.",path,top.display())))
+}
+fn read_path(top: &Path, path: &str) -> io::Result<Vec<u8>> {
     let path = top.join(path);
     if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
         Ok(std::fs::read_link(path)?
