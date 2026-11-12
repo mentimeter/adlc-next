@@ -34,9 +34,11 @@ A clone without that remote can use a local
 
 The status comment uses a hidden marker and the authenticated author. The next run
 edits the last matching comment. When GitHub denies `/user` with HTTP 403, the gate
-edits the last marker comment whose author has type `Bot` and a login ending in
-`[bot]`, or creates one if none matches. It never uses that fallback to edit a
-human's comment, even if the login looks like a bot's. The check status is the
+prefers the last marker comment from exactly `github-actions[bot]` with type `Bot`.
+Otherwise it edits the last marker comment whose author has type `Bot` and a login
+ending in `[bot]`. It creates a comment if none matches or that edit fails.
+It never uses that fallback to edit a human's comment, even if the login looks
+like a bot's. The check status is the
 signal, not the comment: any workflow with the job token can edit the comment.
 Every output and comment passes through `Secret::scrub`.
 
@@ -45,17 +47,23 @@ git objects only. Code-state checks use the last statement for each step;
 signature and identity checks cover every statement. Frozen tests come from the
 last `test-first` subject commit; later edits, including edits restored before
 head, fail. Frozen-file checks compare modes and object ids in one batched
-`git diff-tree --stdin` call over the ancestry-path commits, limited to literal
-frozen pathspecs. Unrelated paths are not scanned by that check.
+`git diff-tree --stdin` call over the ancestry-path commits. Raw NUL-delimited
+paths are filtered in Rust against the frozen set, without passing that set in
+argv. A child path under a frozen file replaced by a directory counts as a change
+to that frozen file. Unrelated paths are ignored.
 
 For a subject that still exists in head's ancestry, the recorded tree and patch id
 must match; a subject in base history fails, except for plan approval. Only if the
 subject is missing or no longer an ancestor does the gate search
 `rev-list --reverse --topo-order head ^base` for the first commit with the recorded
-patch id from base. This rule applies to every step. The signed patch id is the
-binding after a clean rebase; the old commit and tree are not compared. No recorded
-patch id or no match gives `Wrong subject`. Frozen checks start at the equivalent
-`test-first` commit. Hand-resolved conflicts are outside this rule.
+stable patch id. If the old subject still resolves, the candidate must also match
+its whitespace-exact `git patch-id --verbatim`. Each diff uses that commit's own
+merge base with base. The search takes the first candidate satisfying both checks.
+This rule applies to every step. A pruned subject is bound only by the
+whitespace-insensitive patch id: accepting a whitespace-only rewrite in that case
+is a known limit. No recorded patch id or no match gives `Wrong subject`. Frozen
+checks start at the equivalent `test-first` commit. Hand-resolved conflicts are
+outside this rule.
 
 The CI-only statement-removal
 store in contract 9.5 is reported as `not-checked`. Inline threads, fork pull

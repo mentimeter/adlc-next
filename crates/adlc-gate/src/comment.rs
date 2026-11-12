@@ -17,14 +17,23 @@ pub trait Comments {
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
     let entries = comments.list(pr)?;
-    if let Some(comment) = entries.iter().rev().find(|c| {
+    let mut eligible = entries.iter().rev().filter(|c| {
         let matches_author = match &author {
             Some(author) => c.author == *author,
             None => c.bot && c.author.ends_with("[bot]"),
         };
         matches_author && c.body.lines().any(|line| line == MARKER)
-    }) {
-        comments.edit(comment.id, body)
+    });
+    let preferred = if author.is_none() {
+        eligible.clone().find(|c| c.author == "github-actions[bot]")
+    } else {
+        None
+    };
+    if let Some(comment) = preferred.or_else(|| eligible.next()) {
+        match comments.edit(comment.id, body) {
+            Err(_) if author.is_none() => comments.create(pr, body),
+            result => result,
+        }
     } else {
         comments.create(pr, body)
     }

@@ -233,24 +233,29 @@ fn matching_subject(
     allow_base: bool,
 ) -> Result<Option<String>, Error> {
     // Resolve before invoking merge-base so a subject can never become an option.
-    if let Ok(subject) = git::resolve(top, &digest.git_commit)
-        && git::is_ancestor(top, &subject, head)?
+    let recorded = git::resolve(top, &digest.git_commit).ok();
+    if let Some(subject) = recorded.as_deref()
+        && git::is_ancestor(top, subject, head)?
     {
         // A clean merge advances the merge base past earlier PR subjects. Reject
         // base history instead of requiring subjects to descend from that tip.
-        if digest.git_commit != subject || !allow_base && git::is_ancestor(top, &subject, base)? {
+        if digest.git_commit != subject || !allow_base && git::is_ancestor(top, subject, base)? {
             return Ok(None);
         }
-        let actual = adlc_evidence::subject(top, &subject, Some(base))?;
+        let actual = adlc_evidence::subject(top, subject, Some(base))?;
         return Ok((actual.git_tree == digest.git_tree
             && (digest.patch_id.is_none() || actual.patch_id == digest.patch_id))
-            .then_some(subject));
+            .then(|| subject.into()));
     }
-    // Rebase may discard the old objects. Only the signed patch id binds a
-    // replacement; its commit and tree naturally differ on the new base.
+    // Rebase changes commit and tree ids. When old objects remain, also require
+    // their whitespace-exact diff; a pruned subject has only the signed stable id.
     let Some(patch_id) = &digest.patch_id else {
         return Ok(None);
     };
+    let verbatim = recorded
+        .as_deref()
+        .map(|subject| git::verbatim_patch_id(top, subject, base))
+        .transpose()?;
     let candidates = git::text(
         top,
         &[
@@ -264,6 +269,11 @@ fn matching_subject(
     for candidate in candidates.lines() {
         let actual = adlc_evidence::subject(top, candidate, Some(base))?;
         if actual.patch_id.as_ref() == Some(patch_id) {
+            if let Some(expected) = &verbatim
+                && git::verbatim_patch_id(top, candidate, base)? != *expected
+            {
+                continue;
+            }
             return Ok(Some(candidate.into()));
         }
     }

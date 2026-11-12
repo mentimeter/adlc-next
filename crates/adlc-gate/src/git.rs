@@ -1,7 +1,7 @@
 //! Git object reads run in a disposable bare view, without repository config.
 use adlc_evidence::Error;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -115,6 +115,42 @@ pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Resul
     }
 }
 
+pub(crate) fn verbatim_patch_id(top: &Path, commit: &str, base: &str) -> Result<String, Error> {
+    let merge_base = text(top, &["merge-base", base, commit])?;
+    // Match adlc_evidence::subject's diff exactly, but retain whitespace in the id.
+    let diff = run(
+        top,
+        &[
+            "-c",
+            "core.quotePath=true",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--binary",
+            "--text",
+            "--submodule=short",
+            "--ignore-submodules=none",
+            "--full-index",
+            "--diff-algorithm=myers",
+            "--unified=3",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--inter-hunk-context=0",
+            "--indent-heuristic",
+            &merge_base,
+            commit,
+            "--",
+        ],
+        &[],
+    )?;
+    let id = run(top, &["patch-id", "--verbatim"], &diff)?;
+    let id = std::str::from_utf8(&id).map_err(|_| error("Git returned non-UTF-8 data."))?;
+    // An empty diff has no patch id and cannot equal a non-empty candidate diff.
+    Ok(id.split_whitespace().next().unwrap_or_default().into())
+}
+
 pub(crate) fn changed_frozen_paths(
     top: &Path,
     first: &str,
@@ -131,7 +167,7 @@ pub(crate) fn changed_frozen_paths(
         .lines()
         .map(|commit| format!("{first} {commit}\n"))
         .collect();
-    let mut args = vec![
+    let args = [
         "diff-tree",
         "--stdin",
         "-z",
@@ -141,8 +177,8 @@ pub(crate) fn changed_frozen_paths(
         "--no-commit-id",
         "--",
     ];
-    // command() supplies --literal-pathspecs; names from the tree are not globs.
-    args.extend(paths.iter().map(String::as_str));
+    // Filter raw paths here so the frozen set cannot exceed the OS argv limit.
+    let frozen: BTreeMap<_, _> = paths.iter().map(|p| (p.as_bytes(), p)).collect();
     let raw = run(top, &args, input.as_bytes())?;
     let mut fields = raw.split(|b| *b == 0);
     let mut changed = BTreeSet::new();
@@ -153,11 +189,19 @@ pub(crate) fn changed_frozen_paths(
         let path = fields.next().filter(|_| header.starts_with(b":")).ok_or_else(|| {
             error("Invalid frozen-file diff; check git and fetch the full head history, then retry.")
         })?;
-        let path = paths
-            .iter()
-            .find(|p| p.as_bytes() == path)
-            .ok_or_else(|| error("Unexpected frozen-file path; check git and retry verify."))?;
-        changed.insert(path.clone());
+        let mut ancestor = path;
+        loop {
+            if let Some(path) = frozen.get(ancestor) {
+                changed.insert((*path).clone());
+                break;
+            }
+            // A frozen file replaced by a directory is still that frozen path's
+            // change. Compare whole components, never a textual prefix or glob.
+            let Some(slash) = ancestor.iter().rposition(|b| *b == b'/') else {
+                break;
+            };
+            ancestor = &ancestor[..slash];
+        }
     }
     Ok(changed)
 }
