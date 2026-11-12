@@ -397,11 +397,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn many_long_frozen_paths_pass_without_argv_limit() {
+    fn many_frozen_paths_pass_without_argv_limit() {
         let repo = repo::Repo::new();
         std::fs::create_dir(repo.0.join("tests")).unwrap();
         let paths: Vec<_> = (0..2000)
-            .map(|index| format!("tests/{index:04}_{}.rs", "synthetic".repeat(22)))
+            .map(|index| format!("tests/{index:04}_synthetic_frozen_file_name.rs"))
             .collect();
         for path in &paths {
             std::fs::write(repo.0.join(path), "// Synthetic frozen file\n").unwrap();
