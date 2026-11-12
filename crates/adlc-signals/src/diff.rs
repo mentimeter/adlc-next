@@ -87,7 +87,8 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
         let mode_changed = if status == Status::Added {
             parts[1] == "100755"
         } else {
-            parts[0].trim_start_matches(':') != parts[1]
+            let old_mode = parts[0].trim_start_matches(':');
+            old_mode != "000000" && parts[1] != "000000" && old_mode != parts[1]
         };
         if parts[0].trim_start_matches(':') == "160000" || parts[1] == "160000" {
             let new = if status == Status::Deleted {
