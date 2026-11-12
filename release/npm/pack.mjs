@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const targets = {
@@ -18,17 +19,28 @@ function main(args) {
     if (args.length !== 3) throw new Error('Use: node release/npm/pack.mjs publish <version> <tarballs-folder>.');
     const names = Object.keys(targets).map((platform) => `@mentimeter/adlc-next-${platform}`).concat('@mentimeter/adlc-next');
     for (const name of names) {
-      const existing = spawnSync('npm', ['view', `${name}@${version}`, 'version'], { encoding: 'utf8' });
-      if (existing.error) throw existing.error;
-      if (existing.status === 0 && existing.stdout.trim() === version) {
-        console.log(`Already published ${name}@${version}; skipping.`);
-        continue;
-      }
       const tarball = join(resolve(folder), `${name.slice(1).replace('/', '-')}-${version}.tgz`);
-      execFileSync('npm', [
-        'publish', tarball, '--provenance', '--access', 'public',
-        ...(version.includes('-') ? ['--tag', 'next'] : []),
-      ], { stdio: 'inherit' });
+      try {
+        const existing = spawnSync('npm', ['view', `${name}@${version}`, 'version'], { encoding: 'utf8' });
+        if (existing.error) throw existing.error;
+        if (existing.status === 0 && existing.stdout.trim() === version) {
+          const published = execFileSync('npm', ['view', `${name}@${version}`, 'dist.integrity'], { encoding: 'utf8' }).trim();
+          const local = `sha512-${createHash('sha512').update(readFileSync(tarball)).digest('base64')}`;
+          if (published !== local) {
+            const error = new Error(`${name}@${version} came from another build; its integrity differs from the local tarball`);
+            error.nextAction = 'Re-run failed jobs rather than all jobs to keep the original build, or release a new version.';
+            throw error;
+          }
+          console.log(`Already published ${name}@${version} with matching integrity; skipping.`);
+          continue;
+        }
+        execFileSync('npm', [
+          'publish', tarball, '--provenance', '--access', 'public',
+          ...(version.includes('-') ? ['--tag', 'next'] : []),
+        ], { stdio: 'inherit' });
+      } catch (error) {
+        throw new Error(`${error.message}. ${error.nextAction ?? `Check npm trusted publishing for ${name}, then re-run the failed job.`}`);
+      }
     }
     return;
   }
@@ -83,6 +95,7 @@ function main(args) {
 try {
   main(process.argv.slice(2));
 } catch (error) {
-  console.error(`adlc-next pack: ${error.message}. Check the arguments and input binaries, then retry.`);
+  const nextAction = process.argv[2] === 'publish' ? '' : '. Check the arguments and input binaries, then retry.';
+  console.error(`adlc-next pack: ${error.message}${nextAction}`);
   process.exitCode = 1;
 }
