@@ -342,6 +342,7 @@ impl Engine {
                 None => {
                     return Err(self.flail(
                         st,
+                        open.id,
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
@@ -354,6 +355,7 @@ impl Engine {
                 Some(index) if index > st.open => {
                     return Err(self.flail(
                         st,
+                        open.id,
                         "wrong-step",
                         format!("`{id}` is not the open step; `{}` is.", open.id),
                         format!("Finish `{}` first, then call done.", open.id),
@@ -374,7 +376,7 @@ impl Engine {
                 self.apply_questions(st, questions);
                 self.packet(st, repo)
             }
-            Outcome::NotReady { message, next } => Err(self.flail(st, "not-ready", message, next)),
+            Outcome::NotReady { message, next } => Err(self.flail(st, open.id, "not-ready", message, next)),
             Outcome::Pass => {
                 crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
                 st.flail.remove(open.id);
@@ -410,18 +412,11 @@ impl Engine {
     fn flail(
         &self,
         st: &mut RunState,
+        step: &str,
         code: &'static str,
         message: String,
         next: String,
     ) -> Refusal {
-        let repo = git::discover(&self.cwd).expect("a run has a repository");
-        let step = crate::signals::step_at(
-            &state::run_dir(&repo.common_dir, &st.run),
-            &self.table,
-            st.open,
-        )
-        .expect("done checked the open step")
-        .id;
         let count = st.flail.entry(step.to_string()).or_insert(0);
         *count += 1;
         if *count < FLAIL_LIMIT {
