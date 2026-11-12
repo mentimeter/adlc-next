@@ -186,7 +186,11 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                 }
             }
             if let Some(line) = &line {
-                for subtree in line.commands.iter().flat_map(|cmd| &cmd.subtrees) {
+                for subtree in line
+                    .commands
+                    .iter()
+                    .flat_map(|cmd| cmd.subtrees.iter().chain(&cmd.bsd_subtrees))
+                {
                     if let Some(denial) = check_subtree(ctx, subtree, SubtreeAction::Transfer) {
                         return denial;
                     }

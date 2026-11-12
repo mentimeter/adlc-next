@@ -432,15 +432,22 @@ processes from earlier steps. This change does not handle those tools or forms.
   the link instead. A move renames the link without following it. A source ending in `/.` or `/` also counts as a folder.
   Known files and links not followed get plain path checks. A missing source without a folder ending stays a file only
   when no earlier command is in the line; otherwise it stays a possible folder, since an earlier command could create
-  it. This can deny a safe move into a folder beside frozen files; run the commands separately.
-  A file transfer writes the destination entry, inside an existing destination folder when applicable. An unreadable
-  source is denied. Without a real
-  repository root, sources not known to be files keep the conservative folder checks.
+  it. This can deny a safe move into a folder beside frozen files, or a copy or move to a new name after an earlier
+  command; run the commands separately.
+  A file copy or move writes the destination entry. When the destination is a folder on disk, following links, and `-T`
+  is not given, it also writes `<destination>/<source name>` for each source, and that path gets the ordinary checks.
+  A missing destination counts as a possible folder when an earlier command other than `cd` is in the line.
+  `cd` does not count for the destination rule, but still counts for the source rule.
+  A destination that is a file, or a missing destination in a line with no earlier command, keeps the plain check,
+  as does a call without a real root. An unreadable destination is denied. An unreadable source is denied. Without a
+  real repository root, sources not known to be files keep the conservative folder checks.
+  Any word starting with `-` after the first operand, including `--`, is read both as an option and as an operand,
+  and makes a copy or move conservative, since some hosts stop reading options at the first operand.
   The core denies a folder transfer when a frozen pattern could match the folder or a path below it, or when `mayWrite`
   does not cover every path below it. A single folder source counts as copied to the destination itself and into it.
   A source ending in `/.` or `/`, and `-T`, put the contents in the destination itself. To copy a folder next to frozen
   files, name the new folder in full, such as
-  `cp -r src/a tests/unit/a` (**decided**, issue #55).
+  `cp -r src/a tests/unit/a` (**decided**, issues #55 and #74).
 - A recursive removal (`rm` with `-r`, `-R` in any short-option cluster, or a prefix of `--recursive`; `git rm -r`)
   removes the folder and everything below it. The core denies it when a frozen pattern could match the folder or a
   path below it, or when `mayWrite` does not cover every path below it. The core reads whether each operand is a folder,

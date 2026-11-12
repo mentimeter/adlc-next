@@ -51,6 +51,8 @@ pub struct CommandWrites {
     pub(crate) sources: Vec<Target>,
     /// Folders whose descendants may be overwritten or removed.
     pub(crate) subtrees: Vec<Target>,
+    /// Possible operands on hosts that stop options at the first file.
+    pub(crate) bsd_subtrees: Vec<Target>,
     /// Folders and git pathspec places whose descendants may be removed.
     pub(crate) removed: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
@@ -762,6 +764,7 @@ pub(crate) fn read_checked(
     let mut line = Line::default();
     let mut mkdirs = Vec::new();
     let mut unknown = None;
+    let mut destination_may_have_changed = false;
 
     for cmd in &commands {
         if cmd.before != Some(Sep::And) {
@@ -774,10 +777,12 @@ pub(crate) fn read_checked(
         let mut found = CommandWrites::default();
         let mut raws = Vec::new();
         let mut sources = Vec::new();
+        let mut bsd_operands = Vec::new();
         let mut flat_raws = None;
         let mut backup_transfer = None;
         let mut carried_transfer = None;
         let mut recursive_transfer = None;
+        let mut file_transfer = None;
         let mut restored = Vec::new();
         let mut removal = Removal::default();
         for (kind, file) in &cmd.redirects {
@@ -795,6 +800,11 @@ pub(crate) fn read_checked(
 
         let redirect_raws = raws.clone();
         let words = skip_assignments(&cmd.words);
+        let earlier_destination_command = destination_may_have_changed;
+        destination_may_have_changed |= !matches!(
+            words.first().and_then(|word| program_name(word).ok()),
+            Some("cd")
+        );
         if let Some(program) = words.first() {
             let name = match program_name(program) {
                 Ok(name) => name,
@@ -841,6 +851,8 @@ pub(crate) fn read_checked(
                 }
                 if let Some(transfer) = transfer_operands(words, &paths)? {
                     sources.extend(transfer.sources.iter().cloned());
+                    sources.extend(transfer.bsd_operands.iter().cloned());
+                    bsd_operands.extend(transfer.bsd_operands.iter().cloned());
                     if transfer.recursive && !transfer.destination.is_empty() {
                         let mut flat = raws.clone();
                         flat.extend(paths);
@@ -854,6 +866,13 @@ pub(crate) fn read_checked(
                         raws.extend(transfer.destinations());
                     } else {
                         raws.extend(paths);
+                        if name == "cp"
+                            && !transfer.destination.is_empty()
+                            && !transfer.no_directory
+                            && !transfer.parents
+                        {
+                            file_transfer = Some(transfer.clone());
+                        }
                     }
                     if transfer.recursive && transfer.destination.is_empty() {
                         recursive_transfer = Some(transfer.clone());
@@ -873,6 +892,9 @@ pub(crate) fn read_checked(
         // Only cd changes `now` above. Its writes are redirects, opened by
         // the shell before the directory change. Other commands keep their cwd.
         for cwd in &before {
+            found
+                .bsd_subtrees
+                .extend(bsd_operands.iter().map(|raw| target(raw, cwd)));
             found
                 .redirects
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
@@ -906,6 +928,19 @@ pub(crate) fn read_checked(
                     cwd: cwd.clone(),
                 });
             }
+            if let Some(transfer) = &file_transfer {
+                for raw in transfer.write_destinations(
+                    root,
+                    cwd,
+                    &vec![false; transfer.sources.len()],
+                    earlier_destination_command,
+                )? {
+                    let path = target(&raw, cwd);
+                    if !found.targets.contains(&path) {
+                        found.targets.push(path);
+                    }
+                }
+            }
             if let Some(transfer) = &recursive_transfer {
                 let folders = transfer.source_folders(root, cwd, !line.commands.is_empty())?;
                 found.subtrees.extend(
@@ -920,7 +955,7 @@ pub(crate) fn read_checked(
                         .extend(transfer.sources.iter().map(|raw| target(raw, cwd)));
                     found.targets.extend(
                         transfer
-                            .write_destinations(root, cwd, &folders)?
+                            .write_destinations(root, cwd, &folders, earlier_destination_command)?
                             .iter()
                             .map(|raw| target(raw, cwd)),
                     );
@@ -995,6 +1030,7 @@ pub(crate) fn read_checked(
 #[derive(Clone)]
 struct TransferOperands {
     sources: Vec<String>,
+    bsd_operands: Vec<String>,
     destination: String,
     folder: bool,
     no_directory: bool,
@@ -1089,6 +1125,7 @@ impl TransferOperands {
         root: Option<&str>,
         cwd: &Option<String>,
         folders: &[bool],
+        earlier_command: bool,
     ) -> Result<Vec<String>, ReadError> {
         let mut paths = Vec::new();
         for (source, folder) in self.sources.iter().zip(folders) {
@@ -1103,33 +1140,8 @@ impl TransferOperands {
             } else {
                 // Unlike a folder transfer, a file writes one concrete entry,
                 // not every path below the destination folder.
-                let into_folder = if self.folder {
-                    true
-                } else if let Some(root) = root {
-                    match std::fs::metadata(
-                        std::path::Path::new(root)
-                            .join(cwd.as_deref().unwrap_or(""))
-                            .join(&self.destination),
-                    ) {
-                        Ok(metadata) => metadata.is_dir(),
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                            ) =>
-                        {
-                            false
-                        }
-                        Err(error) => {
-                            return Err(ReadError::Link(format!(
-                                "cannot inspect destination `{}`: {error}; use a readable destination",
-                                self.destination
-                            )));
-                        }
-                    }
-                } else {
-                    false
-                };
+                let into_folder = self.folder
+                    || destination_is_folder(root, cwd, &self.destination, earlier_command)?;
                 if into_folder {
                     let name = source
                         .trim_end_matches('/')
@@ -1225,6 +1237,47 @@ impl TransferOperands {
         }
         // No root or no entry on disk: either file or folder form may run.
         self.destinations()
+    }
+}
+
+fn destination_is_folder(
+    root: Option<&str>,
+    cwd: &Option<String>,
+    destination: &str,
+    earlier_command: bool,
+) -> Result<bool, ReadError> {
+    let Some(root) = root else { return Ok(false) };
+    match std::fs::metadata(root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Ok(false),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(_) => return Ok(true),
+    }
+    match std::fs::metadata(
+        std::path::Path::new(root)
+            .join(cwd.as_deref().unwrap_or(""))
+            .join(destination),
+    ) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            // An earlier command may create this destination as a folder.
+            Ok(earlier_command)
+        }
+        // Keep the possible child target and let path resolution explain the
+        // unreadable path, rather than calling the copy a link command.
+        Err(_) => Ok(true),
     }
 }
 
@@ -1481,6 +1534,7 @@ fn conservative_transfer(program: &str, args: &[Word], paths: &[String]) -> Tran
     }
     TransferOperands {
         sources,
+        bsd_operands: Vec::new(),
         destination: String::new(),
         folder: false,
         no_directory: false,
@@ -1508,6 +1562,8 @@ fn transfer_operands(
     let operands = args;
     let mut args = args.iter();
     let mut files = Vec::new();
+    let mut first_file = None;
+    let mut late_dash = false;
     let mut directory = None;
     let mut mkdir = false;
     let mut options_end = false;
@@ -1521,9 +1577,13 @@ fn transfer_operands(
     let mut dereference = None;
     while let Some(word) = args.next() {
         let text = word.text.as_str();
+        late_dash |= matches!(program, "cp" | "mv") && !files.is_empty() && text.starts_with('-');
         if options_end || !text.starts_with('-') || text == "-" {
             match word.literal() {
-                Ok(path) => files.push(path.to_string()),
+                Ok(path) => {
+                    first_file.get_or_insert(operands.len() - args.len() - 1);
+                    files.push(path.to_string());
+                }
                 Err(_) => uncertain = true,
             }
         } else if text == "--" {
@@ -1532,6 +1592,15 @@ fn transfer_operands(
             let (name, value) = text
                 .split_once('=')
                 .map_or((text, None), |(name, value)| (name, Some(value)));
+            if program != "git"
+                && !files.is_empty()
+                && ["--target-directory", "--no-target-directory"]
+                    .iter()
+                    .any(|option| option.starts_with(name))
+            {
+                // Some hosts stop reading options at the first operand.
+                uncertain = true;
+            }
             let Some(kind) = long_transfer_option(program, name) else {
                 if program != "git"
                     && ["--backup", "--suffix"]
@@ -1598,6 +1667,7 @@ fn transfer_operands(
             for (at, flag) in cluster.char_indices() {
                 let rest = &cluster[at + flag.len_utf8()..];
                 if program != "git" {
+                    uncertain |= !files.is_empty() && matches!(flag, 't' | 'T');
                     match flag {
                         'b' => backups.control(None)?,
                         'T' => no_directory = true,
@@ -1656,8 +1726,20 @@ fn transfer_operands(
     if backup_suffix.is_some() && (uncertain || parents) {
         return Err("the backup destinations are not known; use plain copy or move options with an explicit simple suffix".into());
     }
+    // BSD stops reading options at the first file. Keep these possible operands
+    // alongside the GNU reading, including option values and a later `--`.
+    let bsd_operands = if late_dash {
+        operands[first_file.unwrap()..]
+            .iter()
+            .map(|word| word.literal().map(str::to_string))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
     if uncertain {
-        return Ok(Some(conservative_transfer(program, operands, paths)));
+        let mut transfer = conservative_transfer(program, operands, paths);
+        transfer.bsd_operands = bsd_operands;
+        return Ok(Some(transfer));
     }
     if mkdir {
         return Ok(None);
@@ -1686,6 +1768,7 @@ fn transfer_operands(
     let folder = !no_directory && (folder || parents);
     Ok(Some(TransferOperands {
         sources: files,
+        bsd_operands,
         destination,
         folder,
         no_directory,
@@ -2484,6 +2567,200 @@ mod carry_tests {
                 .iter()
                 .all(|path| path.cwd.as_deref() == Some("src"))
         );
+    }
+
+    #[test]
+    fn plain_file_copies_check_the_entry_inside_a_destination_folder() {
+        let mut input = serde_json::json!({
+            "fixture": {
+                "dirs": ["repo/src/b"],
+                "files": ["repo/src/file.rs", "repo/src/existing.rs"]
+            }
+        });
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let root = root.to_str().unwrap();
+        for (command, destinations) in [
+            ("cp src/file.rs src/b", vec!["src/b", "src/b/file.rs"]),
+            ("cp src/file.rs src/new.rs", vec!["src/new.rs"]),
+            ("cp src/file.rs src/existing.rs", vec!["src/existing.rs"]),
+            ("cp -T src/file.rs src/b", vec!["src/b"]),
+            ("cp --no-target-directory src/file.rs src/b", vec!["src/b"]),
+            (
+                "mkdir -p src/m && cp src/file.rs src/m",
+                vec!["src/m", "src/m/file.rs"],
+            ),
+            (
+                "true && cp src/file.rs src/existing.rs",
+                vec!["src/existing.rs"],
+            ),
+        ] {
+            let line = read_checked(command, None, Some(root)).unwrap();
+            let writes = line.commands.last().unwrap();
+            let mut actual = writes.targets.clone();
+            actual.dedup();
+            let expected: Vec<_> = std::iter::once("src/file.rs")
+                .chain(destinations)
+                .map(|raw| target(raw, &None))
+                .collect();
+            assert_eq!(actual, expected, "{command}");
+            assert!(writes.subtrees.is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn plain_file_copies_without_a_real_root_keep_plain_targets() {
+        for root in [None, Some("/missing-copy-repository")] {
+            for command in ["cp a b", "true && cp a b"] {
+                let line = read_checked(command, None, root).unwrap();
+                assert_eq!(
+                    line.commands.last().unwrap().targets,
+                    vec![target("a", &None), target("b", &None)],
+                    "{command}: {root:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn target_folder_options_after_a_source_keep_conservative_operands() {
+        for program in ["cp", "mv"] {
+            for option in [
+                "-T",
+                "-fT",
+                "--no-target-directory",
+                "--no-target-dir",
+                "-t tests/x",
+                "-fttests/x",
+                "--target-directory=tests/x",
+                "--target-dir=tests/x",
+            ] {
+                let command = format!("{program} src/a/fee_test.rs {option} tests/unit");
+                let transfer = transfer(&command);
+                assert!(transfer.destination.is_empty(), "{command}");
+                assert!(
+                    transfer.sources.iter().any(|path| path == "tests/unit"),
+                    "{command}"
+                );
+                assert!(transfer.recursive, "{command}");
+            }
+        }
+    }
+
+    #[test]
+    fn target_folder_letters_in_option_values_do_not_make_transfers_uncertain() {
+        for command in [
+            "cp -ST src/a/other.rs tests/unit",
+            "cp -St src/a/other.rs tests/unit",
+            "cp -S -T src/a/other.rs tests/unit",
+            "cp --suffix=-T src/a/other.rs tests/unit",
+            "cp --suffix -t src/a/other.rs tests/unit",
+            "mv -ST src/a/other.rs tests/unit",
+            "git mv src/a/other.rs -f tests/unit",
+        ] {
+            assert_eq!(transfer(command).destination, "tests/unit", "{command}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_copy_destination_does_not_claim_to_be_a_link_command() {
+        use std::os::unix::fs::PermissionsExt;
+        struct RestorePermissions(std::path::PathBuf, std::fs::Permissions);
+        impl Drop for RestorePermissions {
+            fn drop(&mut self) {
+                std::fs::set_permissions(&self.0, self.1.clone()).unwrap();
+            }
+        }
+        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+        assert!(uid.status.success());
+        if uid.stdout == b"0\n" {
+            eprintln!("skipped: unreadable copy destination needs a non-root user");
+            return;
+        }
+        let mut input = serde_json::json!({
+            "id": "unreadable-copy-destination",
+            "fixture": {
+                "dirs": ["repo/src/a", "repo/tests/locked/unit"],
+                "files": ["repo/src/a/fee_test.rs"]
+            },
+            "context": {
+                "harness": "opencode", "step": "build", "root": "",
+                "mayWrite": ["src/**", "tests/**"],
+                "frozen": [], "harnessOwned": []
+            },
+            "request": {"tool": "bash", "args": {
+                "command": "cp src/a/fee_test.rs tests/locked/unit"
+            }}
+        });
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        input["context"]["root"] = serde_json::json!(root.to_str().unwrap());
+        let locked = root.join("tests/locked");
+        let permissions = std::fs::metadata(&locked).unwrap().permissions();
+        let _restore = RestorePermissions(locked.clone(), permissions);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let reply = crate::conformance::tool_before_reply(&input);
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        let reason = reply["reason"].as_str().unwrap();
+        assert!(reason.contains("tests/locked"), "{reply}");
+        assert!(!reason.contains("link command"), "{reply}");
+        assert!(!reply["next"].as_str().unwrap().is_empty(), "{reply}");
+    }
+
+    #[test]
+    fn late_dash_words_are_possible_transfer_operands() {
+        for program in ["cp", "mv"] {
+            for word in ["-T", "-v", "-f", "--no-target-directory", "--", "-ST"] {
+                let command = format!("{program} src/a/other.rs src/a/fee_test.rs {word}");
+                let transfer = transfer(&command);
+                assert_eq!(
+                    transfer.bsd_operands,
+                    vec!["src/a/other.rs", "src/a/fee_test.rs", word],
+                    "{command}"
+                );
+                let line = read(&command, None).unwrap();
+                assert!(
+                    line.commands[0].sources.iter().any(|path| path.raw == word),
+                    "{command}"
+                );
+                assert!(
+                    line.commands[0]
+                        .bsd_subtrees
+                        .iter()
+                        .any(|path| path.raw == word),
+                    "{command}"
+                );
+            }
+        }
+        for command in [
+            "cp src/a/other.rs -S -T tests/unit",
+            "cp src/a/other.rs --suffix -T tests/unit",
+            "cp -S -T src/a/other.rs -v",
+        ] {
+            let transfer = transfer(command);
+            let operand = if command.ends_with("-v") { "-v" } else { "-T" };
+            assert!(
+                transfer.bsd_operands.iter().any(|path| path == operand),
+                "{command}"
+            );
+            if command.starts_with("cp -S") {
+                assert!(
+                    !transfer.bsd_operands.iter().any(|path| path == "-T"),
+                    "{command}"
+                );
+            }
+        }
     }
 
     #[test]
