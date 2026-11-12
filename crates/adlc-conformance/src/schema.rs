@@ -1,0 +1,479 @@
+//! The shape of each vector file. A vector file with no entry in [`SPECS`]
+//! fails the suite, so every file is checked.
+//!
+//! Unknown fields are errors, so a typo in a field name cannot turn a check
+//! off without notice.
+
+use serde_json::{Map, Value};
+
+/// The type a field must have.
+#[derive(Debug, Clone, Copy)]
+pub enum Ty {
+    Str,
+    NonEmptyStr,
+    Bool,
+    /// A whole number, zero or more.
+    Count,
+    Obj,
+    StrList,
+    List,
+    /// A string from a fixed set.
+    OneOf(&'static [&'static str]),
+    /// Only `null`.
+    Null,
+}
+
+/// One field of an object.
+#[derive(Debug, Clone, Copy)]
+pub struct Field {
+    pub name: &'static str,
+    pub ty: Ty,
+    pub required: bool,
+}
+
+const fn req(name: &'static str, ty: Ty) -> Field {
+    Field {
+        name,
+        ty,
+        required: true,
+    }
+}
+
+const fn opt(name: &'static str, ty: Ty) -> Field {
+    Field {
+        name,
+        ty,
+        required: false,
+    }
+}
+
+/// Fields every vector has.
+pub const COMMON: &[Field] = &[
+    req("id", Ty::NonEmptyStr),
+    // The contract section the vector checks, such as "8" or "11.1".
+    req("section", Ty::NonEmptyStr),
+    // The issue that plans the code under test.
+    opt("issue", Ty::Count),
+    opt("note", Ty::NonEmptyStr),
+];
+
+/// One vector file and its shape.
+pub struct Spec {
+    /// The file, relative to `conformance/vectors/`.
+    pub file: &'static str,
+    /// Every id in the file starts with this.
+    pub id_prefix: &'static str,
+    /// The fields besides [`COMMON`].
+    pub fields: &'static [Field],
+    /// Checks of nested objects and of rules across fields.
+    pub check: fn(&Value) -> Result<(), String>,
+}
+
+const DECISION: Ty = Ty::OneOf(&["allow", "deny"]);
+const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
+
+/// Every vector file of the suite.
+pub const SPECS: &[Spec] = &[
+    Spec {
+        file: "path-rules/glob.jsonl",
+        id_prefix: "glob.",
+        fields: &[
+            req("pattern", Ty::Str),
+            req("path", Ty::Str),
+            req("match", Ty::Bool),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
+        file: "path-rules/tool-before.jsonl",
+        id_prefix: "tool-before.",
+        fields: &[
+            req("context", Ty::Obj),
+            req("request", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: check_tool_before,
+    },
+    Spec {
+        file: "mutator/substitute.jsonl",
+        id_prefix: "substitute.",
+        fields: &[
+            req("text", Ty::Str),
+            req("substitute", Ty::Obj),
+            req("expect", Ty::StrList),
+        ],
+        check: |v| {
+            check_fields(
+                &v["substitute"],
+                &[
+                    req("pattern", Ty::NonEmptyStr),
+                    req("replacement", Ty::Str),
+                    opt("all", Ty::Bool),
+                ],
+                "substitute",
+            )
+        },
+    },
+    Spec {
+        file: "mutator/rust-test-repo.jsonl",
+        id_prefix: "rust-test-repo.",
+        fields: &[
+            req("repo", Ty::NonEmptyStr),
+            req("op", Ty::OneOf(&["run-tests", "mutate"])),
+            req("testCommand", Ty::NonEmptyStr),
+            opt("changed", Ty::List),
+            req("expect", Ty::Obj),
+        ],
+        check: check_test_repo,
+    },
+    Spec {
+        file: "mutator/rust-fixture-mutants.jsonl",
+        id_prefix: "rust-fixture-mutant.",
+        fields: &[
+            req("file", Ty::NonEmptyStr),
+            req("line", Ty::Count),
+            req("from", Ty::NonEmptyStr),
+            req("to", Ty::Str),
+            req("hollow", OUTCOME),
+            req("strong", OUTCOME),
+        ],
+        check: |v| {
+            if v["line"].as_u64() == Some(0) {
+                return Err("line counts from 1".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "adapter/serve.jsonl",
+        id_prefix: "serve.",
+        fields: &[req("exchange", Ty::List)],
+        check: check_serve,
+    },
+    Spec {
+        file: "adapter/binary-missing.jsonl",
+        id_prefix: "binary-missing.",
+        fields: &[
+            req("target", Ty::OneOf(&["shim"])),
+            req("request", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_request(&v["request"])?;
+            check_fields(
+                &v["expect"],
+                &[
+                    req("decision", DECISION),
+                    opt("messageIncludes", Ty::StrList),
+                ],
+                "expect",
+            )
+        },
+    },
+];
+
+/// The spec of a vector file, if it has one.
+pub fn spec_for(file: &str) -> Option<&'static Spec> {
+    SPECS.iter().find(|spec| spec.file == file)
+}
+
+/// Checks one vector against its file's spec.
+pub fn check_vector(spec: &Spec, value: &Value) -> Result<(), String> {
+    let mut fields = COMMON.to_vec();
+    fields.extend_from_slice(spec.fields);
+    check_fields(value, &fields, "vector")?;
+    let id = value["id"].as_str().unwrap_or("");
+    if !id.starts_with(spec.id_prefix) || id.len() == spec.id_prefix.len() {
+        return Err(format!(
+            "id {id:?} must start with {:?} and name the case",
+            spec.id_prefix
+        ));
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+    {
+        return Err(format!("id {id:?} may hold only a-z, 0-9, '.' and '-'"));
+    }
+    let section = value["section"].as_str().unwrap_or("");
+    if !crate::vectors::is_section_number(section) {
+        return Err(format!(
+            "section {section:?} must be a contract section number, such as \"8\" or \"11.1\""
+        ));
+    }
+    (spec.check)(value)
+}
+
+/// Checks that `value` is an object with exactly the given fields.
+pub fn check_fields(value: &Value, fields: &[Field], what: &str) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Err(format!("{what} must be an object"));
+    };
+    for key in object.keys() {
+        if !fields.iter().any(|f| f.name == key) {
+            let known: Vec<_> = fields.iter().map(|f| f.name).collect();
+            return Err(format!(
+                "{what}: unknown field {key:?}; known fields: {}",
+                known.join(", ")
+            ));
+        }
+    }
+    for field in fields {
+        match object.get(field.name) {
+            None if field.required => {
+                return Err(format!("{what}: missing field {:?}", field.name));
+            }
+            None => {}
+            Some(v) => {
+                check_type(v, field.ty).map_err(|e| format!("{what}.{}: {e}", field.name))?
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_type(value: &Value, ty: Ty) -> Result<(), String> {
+    let ok = match ty {
+        Ty::Str => value.is_string(),
+        Ty::NonEmptyStr => value.as_str().is_some_and(|s| !s.is_empty()),
+        Ty::Bool => value.is_boolean(),
+        Ty::Count => value.as_u64().is_some(),
+        Ty::Obj => value.is_object(),
+        Ty::List => value.is_array(),
+        Ty::StrList => value
+            .as_array()
+            .is_some_and(|a| a.iter().all(Value::is_string)),
+        Ty::Null => value.is_null(),
+        Ty::OneOf(options) => {
+            return match value.as_str() {
+                Some(s) if options.contains(&s) => Ok(()),
+                _ => Err(format!("must be one of {options:?}, not {value}")),
+            };
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("must be {ty:?}, not {value}"))
+    }
+}
+
+/// True for a non-empty string.
+fn is_text(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+}
+
+fn check_request(request: &Value) -> Result<(), String> {
+    check_fields(
+        request,
+        &[req("tool", Ty::NonEmptyStr), req("args", Ty::Obj)],
+        "request",
+    )
+}
+
+fn check_tool_before(v: &Value) -> Result<(), String> {
+    check_fields(
+        &v["context"],
+        &[
+            req("harness", Ty::NonEmptyStr),
+            req("step", Ty::NonEmptyStr),
+            req("root", Ty::NonEmptyStr),
+            req("mayWrite", Ty::StrList),
+            req("frozen", Ty::StrList),
+            req("harnessOwned", Ty::StrList),
+        ],
+        "context",
+    )?;
+    check_request(&v["request"])?;
+    check_fields(&v["expect"], &[req("decision", DECISION)], "expect")
+}
+
+fn check_test_repo(v: &Value) -> Result<(), String> {
+    match v["op"].as_str() {
+        Some("run-tests") => {
+            if v.get("changed").is_some() {
+                return Err("changed is only for op \"mutate\"".into());
+            }
+            check_fields(&v["expect"], &[req("passed", Ty::Bool)], "expect")
+        }
+        _ => {
+            let Some(changed) = v.get("changed").and_then(Value::as_array) else {
+                return Err("op \"mutate\" needs changed: a list of { file, lines }".into());
+            };
+            if changed.is_empty() {
+                return Err("changed must name at least one file".into());
+            }
+            for entry in changed {
+                check_changed_lines(entry)?;
+            }
+            let expect = &v["expect"];
+            check_fields(
+                expect,
+                &[
+                    opt("mutantsMin", Ty::Count),
+                    opt("mutantsMax", Ty::Count),
+                    opt("survivorsMin", Ty::Count),
+                    opt("survivorsMax", Ty::Count),
+                    opt("invalidBelowPercent", Ty::Count),
+                    opt("linesWithinChanged", Ty::Bool),
+                ],
+                "expect",
+            )?;
+            if expect.as_object().is_some_and(Map::is_empty) {
+                return Err("expect must hold at least one check".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// `lines` is `null` (the whole file) or a list of line numbers from 1.
+fn check_changed_lines(entry: &Value) -> Result<(), String> {
+    let Some(object) = entry.as_object() else {
+        return Err("changed[] must be an object".into());
+    };
+    if object.keys().any(|k| k != "file" && k != "lines") {
+        return Err("changed[] holds only file and lines".into());
+    }
+    if !is_text(object.get("file")) {
+        return Err("changed[].file must be a path".into());
+    }
+    match object.get("lines") {
+        Some(Value::Null) => Ok(()),
+        Some(Value::Array(lines)) if lines.iter().all(|l| l.as_u64().is_some_and(|n| n > 0)) => {
+            Ok(())
+        }
+        _ => Err(
+            "changed[].lines must be null (the whole file) or a list of line numbers from 1".into(),
+        ),
+    }
+}
+
+fn check_serve(v: &Value) -> Result<(), String> {
+    let exchange = v["exchange"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if exchange.is_empty() {
+        return Err("exchange must hold at least one step".into());
+    }
+    for (index, step) in exchange.iter().enumerate() {
+        let what = format!("exchange[{index}]");
+        check_fields(
+            step,
+            &[
+                opt("send", Ty::Obj),
+                opt("raw", Ty::Str),
+                req("expect", Ty::Obj),
+            ],
+            &what,
+        )?;
+        match (step.get("send"), step.get("raw")) {
+            (Some(send), None) => {
+                let Some(object) = send.as_object() else {
+                    return Err(format!("{what}.send must be an object"));
+                };
+                for key in ["id", "session", "op"] {
+                    if !is_text(object.get(key)) {
+                        return Err(format!("{what}.send needs a string {key:?}"));
+                    }
+                }
+            }
+            (None, Some(_)) => {}
+            _ => return Err(format!("{what} needs exactly one of send and raw")),
+        }
+        check_fields(
+            &step["expect"],
+            &[
+                req("ok", Ty::Bool),
+                opt("decision", DECISION),
+                // `"nudge": null` means the reply must hold no nudge.
+                opt("nudge", Ty::Null),
+                opt("textNonEmpty", Ty::Bool),
+                opt("refusal", Ty::Bool),
+                opt("idNull", Ty::Bool),
+            ],
+            &format!("{what}.expect"),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn glob_spec() -> &'static Spec {
+        spec_for("path-rules/glob.jsonl").unwrap()
+    }
+
+    #[test]
+    fn accepts_a_good_vector() {
+        let v = json!({"id":"glob.a","section":"8","pattern":"*","path":"a","match":true});
+        check_vector(glob_spec(), &v).unwrap();
+    }
+
+    #[test]
+    fn rejects_bad_vectors() {
+        let cases = [
+            (
+                json!({"id":"glob.a","section":"8","pattern":"*","path":"a"}),
+                "missing field",
+            ),
+            (
+                json!({"id":"glob.a","section":"8","pattern":"*","path":"a","match":true,"mach":1}),
+                "unknown field",
+            ),
+            (
+                json!({"id":"glob.a","section":"8","pattern":"*","path":"a","match":"yes"}),
+                "match",
+            ),
+            (
+                json!({"id":"other.a","section":"8","pattern":"*","path":"a","match":true}),
+                "must start with",
+            ),
+            (
+                json!({"id":"glob.","section":"8","pattern":"*","path":"a","match":true}),
+                "must start with",
+            ),
+            (
+                json!({"id":"glob.A b","section":"8","pattern":"*","path":"a","match":true}),
+                "may hold only",
+            ),
+            (
+                json!({"id":"glob.a","section":"eight","pattern":"*","path":"a","match":true}),
+                "section",
+            ),
+        ];
+        for (v, want) in cases {
+            let err = check_vector(glob_spec(), &v).unwrap_err();
+            assert!(err.contains(want), "{v}: {err}");
+        }
+    }
+
+    #[test]
+    fn mutate_vectors_need_changed_lines() {
+        let spec = spec_for("mutator/rust-test-repo.jsonl").unwrap();
+        let base = json!({"id":"rust-test-repo.a","section":"11.1","repo":"r","op":"mutate","testCommand":"t","expect":{"survivorsMax":0}});
+        assert!(check_vector(spec, &base).unwrap_err().contains("changed"));
+        let mut good = base.clone();
+        good["changed"] = json!([{"file":"src/lib.rs","lines":null}]);
+        check_vector(spec, &good).unwrap();
+        let mut bad = base.clone();
+        bad["changed"] = json!([{"file":"src/lib.rs","lines":[0]}]);
+        assert!(check_vector(spec, &bad).is_err());
+    }
+
+    #[test]
+    fn serve_nudge_may_only_be_null() {
+        let spec = spec_for("adapter/serve.jsonl").unwrap();
+        let mut v = json!({"id":"serve.a","section":"8","exchange":[{"send":{"id":"1","session":"s","op":"turn-ended"},"expect":{"ok":true,"nudge":null}}]});
+        check_vector(spec, &v).unwrap();
+        v["exchange"][0]["expect"]["nudge"] = json!("go on");
+        assert!(check_vector(spec, &v).is_err());
+        v["exchange"][0]["expect"]["nudge"] = json!(null);
+        v["exchange"][0]["raw"] = json!("x");
+        assert!(check_vector(spec, &v).unwrap_err().contains("exactly one"));
+    }
+}

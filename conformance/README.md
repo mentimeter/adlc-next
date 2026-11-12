@@ -1,0 +1,56 @@
+# Conformance suite
+
+The executable form of [`docs/contract.md`](../docs/contract.md): data that states what the `adlc-next` binary must do,
+and a runner, [`crates/adlc-conformance`](../crates/adlc-conformance), that checks the binary against it. The suite is
+written before the core, so a core change can be checked against it from the first line of code.
+
+| Folder | What it holds |
+|---|---|
+| [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
+| [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
+| [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |
+| [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's test repository: a failing, a passing, a hollow and a strong test (contract 11.1) |
+
+## Run it
+
+```sh
+cargo test -p adlc-conformance                                  # the data only
+ADLC_NEXT_BIN=target/debug/adlc-next cargo test -p adlc-conformance   # the data and the binary
+```
+
+Without `ADLC_NEXT_BIN`, the checks of the binary return at once and print `skipped: ADLC_NEXT_BIN not set (<test>)`.
+The checks of the data always run: every file parses, matches its schema, and has unique ids; the glob vectors agree with
+a reference matcher; the test repository's tests do what their vectors say. With `ADLC_NEXT_BIN` set to a path that is
+not a working binary, the checks fail and say so.
+
+The early return is used instead of `#[ignore]` because `#[ignore]` cannot read the environment: the tests would stay
+off even with the binary present, until someone also passed `--ignored`. With the early return, setting the variable is
+the one switch, in CI and on a laptop.
+
+## How the runner calls the binary
+
+**Proposed.** The contract does not define these yet. The first core pull request settles them, with the contract.
+
+- `adlc-next conformance <area>`, for `glob`, `tool-before`, `substitute`, `run-tests` and `mutate`. JSON Lines on
+  stdin; one reply line per input line, in order, each with the input's `id`. An input is the vector without `section`,
+  `issue`, `note` and its expected answer. For `run-tests` and `mutate`, `repo` is an absolute path to a fresh copy of
+  the test repository, and `mutate` also gets `"pack": "rust"`.
+- `adlc-next serve` (contract 7.3), in a new git repository with no run, one request and one reply at a time. Requests
+  are `{ "id", "session", "op", … }`, as in the adapter spike.
+
+The expected reply fields are in the checks in [`tests/core.rs`](../crates/adlc-conformance/tests/core.rs).
+
+## Add a vector
+
+1. Add one line to the matching `.jsonl` file. Give it an `id` that says what it checks, and the contract `section` it
+   checks. Add `issue` for the issue that plans the code, and `note` when the reason is not plain.
+2. A new file, or a new field, needs an entry in [`schema.rs`](../crates/adlc-conformance/src/schema.rs).
+3. Run `cargo test -p adlc-conformance`.
+
+A vector states the contract, so never change an expected answer to make a build pass. If a vector is wrong, say so in
+the pull request.
+
+## The rule
+
+**A change to the contract ships with its vector change, in the same pull request** (contract 15). A change to a vector
+that the contract does not back needs a contract change too.

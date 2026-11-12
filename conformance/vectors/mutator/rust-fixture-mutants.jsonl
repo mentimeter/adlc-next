@@ -1,0 +1,16 @@
+{"id":"rust-fixture-mutant.freight-threshold-gte","section":"11.1","issue":8,"file":"src/lib.rs","line":13,"from":"> 30","to":">= 30","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.freight-threshold-plus-one","section":"11.1","issue":8,"file":"src/lib.rs","line":13,"from":"30","to":"31","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.freight-threshold-minus-one","section":"11.1","issue":8,"file":"src/lib.rs","line":13,"from":"30","to":"29","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.freight-fee-plus-one","section":"11.1","issue":8,"file":"src/lib.rs","line":14,"from":"9900","to":"9901","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.freight-early-return-removed","section":"11.1","issue":8,"file":"src/lib.rs","line":14,"from":"return 9900;","to":"","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.heavy-threshold-gte","section":"11.1","issue":8,"file":"src/lib.rs","line":16,"from":"> 2","to":">= 2","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.heavy-threshold-lt","section":"11.1","issue":8,"file":"src/lib.rs","line":16,"from":"> 2","to":"< 2","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.heavy-fee-plus-one","section":"11.1","issue":8,"file":"src/lib.rs","line":16,"from":"800","to":"801","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.light-fee-minus-one","section":"11.1","issue":8,"file":"src/lib.rs","line":16,"from":"500","to":"499","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.light-fee-zero","section":"11.1","issue":8,"note":"The hollow test checks only that a fee is charged, so this one mutant it kills.","file":"src/lib.rs","line":16,"from":"{ 500 }","to":"{ 0 }","hollow":"killed","strong":"killed"}
+{"id":"rust-fixture-mutant.express-multiply-to-add","section":"11.1","issue":8,"file":"src/lib.rs","line":17,"from":"base * 2","to":"base + 2","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.express-negated","section":"11.1","issue":8,"file":"src/lib.rs","line":17,"from":"if express","to":"if !express","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.signature-not-removed","section":"11.1","issue":8,"file":"src/lib.rs","line":23,"from":"!trusted","to":"trusted","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.signature-and-to-or","section":"11.1","issue":8,"file":"src/lib.rs","line":23,"from":"&&","to":"||","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.signature-gte-to-gt","section":"11.1","issue":8,"file":"src/lib.rs","line":23,"from":">=","to":">","hollow":"survives","strong":"killed"}
+{"id":"rust-fixture-mutant.signature-threshold-minus-one","section":"11.1","issue":8,"file":"src/lib.rs","line":23,"from":"20000","to":"19999","hollow":"survives","strong":"killed"}
