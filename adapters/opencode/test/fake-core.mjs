@@ -1,9 +1,11 @@
 // A real child process with deliberately broken protocol replies. No model or shell wrapper.
 import { createInterface } from "node:readline";
 const mode = process.argv[2];
+let first = true;
 process.send?.("ready");
 for await (const line of createInterface({ input: process.stdin })) {
   const r = JSON.parse(line);
+  if (mode === "skip-oldest" && first) { first = false; continue; }
   if (mode === "exit") process.exit(0);
   if (mode === "junk") { console.log("not JSON"); continue; }
   if (mode === `silent-${r.op}` || mode === "silent") continue;

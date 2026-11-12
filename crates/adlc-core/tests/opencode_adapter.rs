@@ -253,6 +253,27 @@ fn opencode_silent_core_times_out_and_blocks_writes() {
     broken_core("silent");
 }
 #[test]
+fn opencode_non_head_replies_do_not_extend_the_oldest_deadline() {
+    let Some(r) = fake_scaled(
+        "skip-oldest",
+        0.2,
+        &[
+            json!({"kind":"non-head-replies","deadline":6000}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["reply"]["decision"], "deny", "{r:?}");
+    assert_recovery_message(&r[0]["reply"]);
+    for reply in r[0]["later"].as_array().unwrap() {
+        assert_eq!(reply["decision"], "allow", "{r:?}");
+    }
+    let elapsed = r[0]["elapsed"].as_u64().unwrap();
+    assert!((9900..14000).contains(&elapsed), "{r:?}");
+    assert_eq!(r[1], json!([10000]), "{r:?}");
+}
+#[test]
 fn opencode_requires_an_explicit_allow() {
     for mode in [
         "missing-decision",

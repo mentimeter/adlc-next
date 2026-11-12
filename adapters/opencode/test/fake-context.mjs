@@ -60,6 +60,18 @@ export function fakeContext(directory, options = {}) {
       await turn(action.session ?? "s-1"); return prompts.splice(0);
     }
     if (action.kind === "pause") { await turn("unrelated-barrier-session"); return null; }
+    if (action.kind === "non-head-replies") {
+      const start = Date.now();
+      const oldest = call({ tool: "write", args: { filePath: "note.md" } })
+        .catch(error => ({ decision: "deny", message: error.message }))
+        .then(reply => ({ reply, elapsed: Date.now() - start }));
+      const later = [];
+      for (let i = 0; i < 3; i++) {
+        await delay(500);
+        later.push(await call({ tool: "read", args: {} }));
+      }
+      return { ...await oldest, later };
+    }
     if (action.kind === "queued-behind-done") {
       const done = call({ args: { action: "done" } }).catch(error => ({ decision: "deny", message: error.message }));
       await options.waitSlowDone();
