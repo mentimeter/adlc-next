@@ -69,6 +69,7 @@ pub(crate) enum ReadError {
     Unknown(String),
     Link(String),
     Directory(String),
+    GitEnvironment,
 }
 
 impl From<String> for ReadError {
@@ -720,6 +721,9 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
     read_checked(command, workdir, None).map_err(|error| match error {
         ReadError::Unknown(why) | ReadError::Link(why) | ReadError::Directory(why) => why,
+        ReadError::GitEnvironment => {
+            "git environment assignments may redirect the checked repository".into()
+        }
     })
 }
 
@@ -737,6 +741,9 @@ pub(crate) fn read_checked(
             ReadError::Unknown(why)
         }
     })?;
+    if git_environment_redirect(&commands) {
+        return Err(ReadError::GitEnvironment);
+    }
     if commands.iter().any(sets_backup_environment) {
         return Err("backup naming depends on an environment assignment; use explicit simple backup options in a separate command".into());
     }
@@ -2464,6 +2471,69 @@ mod carry_tests {
 fn skip_assignments(words: &[Word]) -> &[Word] {
     let skip = words.iter().take_while(|w| w.assignment).count();
     &words[skip..]
+}
+
+fn git_assignment(word: &Word) -> bool {
+    word.text
+        .split_once('=')
+        .is_some_and(|(name, _)| name.starts_with("GIT_"))
+}
+
+/// Explicit git environment settings can move the repository being checked.
+/// Assignments on a command stay local; exports and assignment-only commands
+/// remain possible settings for later commands, regardless of separators.
+fn git_environment_redirect(commands: &[Command]) -> bool {
+    let mut inherited = false;
+    for cmd in commands {
+        let program = skip_assignments(&cmd.words);
+        if program.is_empty() {
+            inherited |= cmd.words.iter().any(git_assignment);
+        } else if program_name(&program[0]) == Ok("export") {
+            inherited |= program[1..].iter().any(|word| {
+                word.text
+                    .split('=')
+                    .next()
+                    .is_some_and(|name| name.starts_with("GIT_"))
+            });
+        }
+        let mut words = cmd.words.as_slice();
+        let mut configured = inherited;
+        loop {
+            let program = skip_assignments(words);
+            configured |= words[..words.len() - program.len()]
+                .iter()
+                .any(git_assignment);
+            let Some(first) = program.first() else { break };
+            let Ok(name) = program_name(first) else { break };
+            if matches!(name, "git" | "git.exe") {
+                if configured {
+                    return true;
+                }
+                break;
+            }
+            if !matches!(
+                name,
+                "env"
+                    | "command"
+                    | "exec"
+                    | "sudo"
+                    | "nice"
+                    | "timeout"
+                    | "nohup"
+                    | "stdbuf"
+                    | "arch"
+                    | "caffeinate"
+            ) {
+                break;
+            }
+            let args = &program[1..];
+            words = wrapped_program(name, args);
+            if name == "env" {
+                configured |= args[..args.len() - words.len()].iter().any(git_assignment);
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

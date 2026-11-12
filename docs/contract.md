@@ -429,7 +429,8 @@ processes from earlier steps. This change does not handle those tools or forms.
   counts it, may overwrite every path below it. The core denies it when a frozen pattern could match at or below the
   place. For the whole worktree, it also denies when `mayWrite` does not match every path. Index-only forms (`--staged`,
   `--cached`) get the same checks. Removal and restore subtree checks ignore redundant frozen ancestors; restores also
-  ignore frozen `.git` paths, without changing plain target checks (**decided**, issue #89).
+  ignore frozen `.git` paths, without changing plain target checks. Git commands with `GIT_*` assignments, including
+  through `env` or an earlier export or assignment in the same line, are denied (**decided**, issue #89).
 - On Windows, a name with trailing dots or spaces is the same file as the name without them. On every host, the core
   checks each path part with its trailing dots and spaces removed, as well as the part as written. A frozen pattern or a
   link made in the same call that matches either spelling denies the write. Both spellings must be allowed for the step.

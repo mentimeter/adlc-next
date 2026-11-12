@@ -105,6 +105,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                 match error {
                     shell::ReadError::Link(why) => return unreadable_link(&why),
                     shell::ReadError::Directory(why) => return uncertain_directory(&why),
+                    shell::ReadError::GitEnvironment => return git_environment_denial(),
                     shell::ReadError::Unknown(_) => {}
                 }
             }
@@ -135,6 +136,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                     Ok(line) => Some(line),
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
                     Err(shell::ReadError::Directory(why)) => return uncertain_directory(&why),
+                    Err(shell::ReadError::GitEnvironment) => return git_environment_denial(),
                     Err(shell::ReadError::Unknown(why)) => {
                         return decide_unknown(ctx, tool, &why, args);
                     }
@@ -242,6 +244,14 @@ fn uncertain_directory(why: &str) -> Decision {
     deny(
         format!("Cannot establish the cd folder: {why}."),
         "Write the cd target as ./folder, using the actual folder name, or run the commands separately so the core can check the folder.".into(),
+    )
+}
+
+fn git_environment_denial() -> Decision {
+    deny(
+        "Git environment assignments can change which repository or worktree this command writes."
+            .into(),
+        "Run git without GIT_WORK_TREE or GIT_DIR.".into(),
     )
 }
 
