@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+// adapters/opencode/index.ts kills `done` at 600 s. Leave room for output
+// draining, state checks and the refusal, rather than giving each command 600 s.
 pub const STEP_BUDGET: Duration = Duration::from_secs(540);
 pub struct Ctx<'a> {
     pub top: &'a Path,
@@ -64,8 +66,16 @@ fn config_freeze(ctx: &Ctx) -> Vec<String> {
         Vec::new()
     }
 }
-fn limits(ctx: &Ctx, step: &str, id: &str) -> Limits {
-    Limits {
+fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
+    let remaining = ctx.deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(PackError::new(
+            "The step time budget ran out; this command was not run.",
+            "Reduce the check's runtime or split the change, then call done to retry the checks.",
+        ));
+    }
+    Ok(Limits {
+        timeout: remaining.min(Limits::default().timeout),
         log: Some(
             ctx.run_dir
                 .join("output")
@@ -73,7 +83,7 @@ fn limits(ctx: &Ctx, step: &str, id: &str) -> Limits {
                 .join(format!("{id}.log")),
         ),
         ..Limits::default()
-    }
+    })
 }
 fn required_command(top: &Path) -> Result<String, PackError> {
     config::test_command(top)?.ok_or_else(|| PackError::new("The repository has no test.command.",
@@ -111,7 +121,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     let command = required_command(ctx.top)?;
     tests.extend(config_freeze(ctx));
     let frozen = freeze::freeze(ctx.top, &tests)?;
-    let ran = command::run(ctx.top, &command, &limits(ctx, "test-first", "test"));
+    let ran = command::run(ctx.top, &command, &limits(ctx, "test-first", "test")?);
     if !freeze::drift(ctx.top, &frozen).is_empty() {
         return Err(PackError::new(
             "Test files changed while the test command ran (or its config changed).",
@@ -147,7 +157,7 @@ fn run_checks(
 ) -> Result<(), PackError> {
     let mut failures = Vec::new();
     for (id, label, command) in checks {
-        match command::run(ctx.top, &command, &limits(ctx, step, &id)) {
+        match limits(ctx, step, &id).and_then(|limits| command::run(ctx.top, &command, &limits)) {
             Ok(ran) if ran.passed() => {}
             Ok(ran) => {
                 let exit = match ran.exit {
