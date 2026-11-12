@@ -119,10 +119,21 @@ pub fn run(
             armed: true,
         };
         write(&restore.file, &mutant.apply(&restore.original))?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            restore.restore()?;
+            break;
+        }
         let start = Instant::now();
         let ran = runner.run(timeout.min(left));
         restore.restore()?;
-        mutant.outcome = match ran? {
+        let ran = ran?;
+        // An interrupted run says nothing about this mutant's test outcome.
+        // Keep it pending so the caller can resume it with a fresh step budget.
+        if ran == RunResult::TimedOut && left < timeout {
+            break;
+        }
+        mutant.outcome = match ran {
             RunResult::Passed => "survived",
             RunResult::Failed => "killed",
             RunResult::TimedOut => "timeout",

@@ -126,6 +126,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     }
     let command = required_command(ctx.top)?;
     tests.extend(config_freeze(ctx));
+    tests.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
     let frozen = freeze::freeze(ctx.top, &tests)?;
     let ran = command::run(ctx.top, &command, &limits(ctx, "test-first", "test")?);
     if !freeze::drift(ctx.top, &frozen).is_empty() {
@@ -166,7 +167,9 @@ fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), Pac
             "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
         ));
     }
-    freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.run_dir)
+    let mut frozen_metadata = config_freeze(ctx);
+    frozen_metadata.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
+    freeze::freeze(ctx.top, &frozen_metadata)?.save(ctx.run_dir)
 }
 
 /// Prepare the config freeze when the run does not require a test-first step.

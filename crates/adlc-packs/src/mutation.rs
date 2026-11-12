@@ -117,11 +117,15 @@ impl Runner for CommandRunner<'_> {
     }
 }
 fn baseline(top: &Path, command: &str, deadline: Instant) -> Result<Duration, PackError> {
+    let budget_cut = || {
+        PackError::new(
+            "The mutation step budget ran out before the baseline could finish.",
+            "Call done to continue the baseline and mutation checks.",
+        )
+    };
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
-        return Err(error(
-            "The mutation time budget ran out; call done to continue.",
-        ));
+        return Err(budget_cut());
     }
     let started = Instant::now();
     let mut runner = CommandRunner {
@@ -129,11 +133,15 @@ fn baseline(top: &Path, command: &str, deadline: Instant) -> Result<Duration, Pa
         command,
         log: None,
     };
-    if runner.run(left).map_err(engine_error)? != RunResult::Passed {
-        return Err(PackError::new(
-            "The test command fails without mutants; fix it, then call done.",
-            "Fix the test command and implementation before running mutation again.",
-        ));
+    match runner.run(left).map_err(engine_error)? {
+        RunResult::Passed => {}
+        RunResult::TimedOut => return Err(budget_cut()),
+        RunResult::Failed => {
+            return Err(PackError::new(
+                "The test command fails without mutants.",
+                "Fix or remove the new test files, then call done. If it fails with no new tests, restore the implementation from build, then retry.",
+            ));
+        }
     }
     Ok(started.elapsed())
 }
@@ -265,22 +273,40 @@ fn notes_path(ctx: &Ctx) -> PathBuf {
         .join(format!(".adlc/changes/{}/mutation.json", ctx.run))
 }
 fn explanations(ctx: &Ctx) -> Result<Vec<(String, String)>, PackError> {
+    let invalid = |message: String| {
+        PackError::new(
+            message,
+            format!(
+                "Fix .adlc/changes/{}/mutation.json to schema adlc.mutation-notes/1 with {{mutant, reason}} entries.",
+                ctx.run
+            ),
+        )
+    };
     let text = match fs::read(notes_path(ctx)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(error(e.to_string())),
     };
-    let value: Value =
-        serde_json::from_slice(&text).map_err(|e| error(format!("Invalid mutation.json: {e}.")))?;
+    let value: Value = serde_json::from_slice(&text)
+        .map_err(|e| invalid(format!("Invalid mutation.json: {e}.")))?;
     if value["schema"] != "adlc.mutation-notes/1" {
-        return Err(error("mutation.json needs schema adlc.mutation-notes/1."));
+        return Err(invalid(
+            "mutation.json needs schema adlc.mutation-notes/1.".into(),
+        ));
     }
     value["explanations"]
         .as_array()
-        .ok_or_else(|| error("mutation.json needs explanations."))?
+        .ok_or_else(|| invalid("mutation.json needs explanations.".into()))?
         .iter()
-        .map(|v| Ok((field(v, "mutant")?.into(), field(v, "reason")?.into())))
+        .map(|v| {
+            let mutant = field(v, "mutant").map_err(|e| invalid(e.message))?;
+            let reason = field(v, "reason").map_err(|e| invalid(e.message))?;
+            Ok((mutant.into(), reason.into()))
+        })
         .collect()
+}
+fn valid_reason(reason: &str) -> bool {
+    !reason.trim().is_empty() && reason.chars().count() <= 2000
 }
 fn unexplained(ctx: &Ctx, result: &Value) -> Result<Vec<Value>, PackError> {
     let notes = explanations(ctx)?;
@@ -290,9 +316,9 @@ fn unexplained(ctx: &Ctx, result: &Value) -> Result<Vec<Value>, PackError> {
         .flatten()
         .filter(|m| {
             m["outcome"] == "survived"
-                && !notes.iter().any(|(id, reason)| {
-                    m["id"] == *id && !reason.trim().is_empty() && reason.chars().count() <= 2000
-                })
+                && !notes
+                    .iter()
+                    .any(|(id, reason)| m["id"] == *id && valid_reason(reason))
         })
         .cloned()
         .collect())
@@ -343,6 +369,8 @@ fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
     Ok(())
 }
 fn check_inner(ctx: &Ctx) -> Result<(), PackError> {
+    let frozen = Record::load(ctx.run_dir)?;
+    frozen.verify(ctx.top, ctx.run_dir)?;
     let ticket = ticket::load(
         &ctx.top
             .join(format!(".adlc/changes/{}/ticket.json", ctx.run)),
@@ -360,8 +388,6 @@ fn check_inner(ctx: &Ctx) -> Result<(), PackError> {
     if ticket["tests"]["required"] == false {
         return summary(ctx, "Mutation skipped: ticket.tests.required is false.");
     }
-    let frozen = Record::load(ctx.run_dir)?;
-    frozen.verify(ctx.top, ctx.run_dir)?;
     let state = ctx.run_dir.join("mutation");
     // Recover before comparing snapshots: an interrupted mutant is not an agent edit.
     adlc_mutator::recover(ctx.top, &state).map_err(engine_error)?;
@@ -529,9 +555,14 @@ fn check_inner(ctx: &Ctx) -> Result<(), PackError> {
                 state.join("result.json").display()
             ));
         }
+        for (id, reason) in explanations(ctx)? {
+            if !valid_reason(&reason) && survivors.iter().any(|m| m["id"] == id) {
+                message.push_str(&format!("\nRejected explanation for `{id}`: reason must be non-blank and at most 2000 characters."));
+            }
+        }
         return Err(PackError::new(
             format!("Surviving mutants need tests or explanations:\n{message}"),
-            "Dispatch the builder to add tests in new test files that kill the survivors, or write a reason for each in mutation.json, then call done again.",
+            "Dispatch the builder to add tests in new test files that kill the survivors, or write a reason for each in mutation.json. Reasons must be non-blank and at most 2000 characters. Then call done again.",
         ));
     }
     let mut paths = freeze::frozen_paths(ctx.run_dir)?;

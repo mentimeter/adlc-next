@@ -5,7 +5,7 @@ const BUILD_PROTOCOL_TOKENS: &[&str] = &[
     "cargo:rerun-if-changed",
     "CARGO_MANIFEST_DIR",
     "OUT_DIR",
-    "builtin_packs.rs",
+    "built_in.rs",
 ];
 fn without_build_protocol(source: &str) -> String {
     BUILD_PROTOCOL_TOKENS
