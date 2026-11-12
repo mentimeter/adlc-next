@@ -211,11 +211,15 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     }));
     // Still run every command when one program is missing. Keep coverage errors
     // too, so removing a Check cannot turn a broken Appendix into a pass.
+    let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let result = run_checks(ctx, "build", checks);
     frozen.verify(ctx.top, ctx.run_dir)?;
     if issues.is_empty() {
         result?;
-        changes::snapshot(ctx.top, ctx.run_dir)
+        if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+            return Err(code_changed("The test command or a done-when check"));
+        }
+        Ok(before)
     } else {
         let mut error = problems(issues);
         if let Err(failed) = result {
@@ -224,6 +228,12 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
         }
         Err(error)
     }
+}
+fn code_changed(what: &str) -> PackError {
+    PackError::new(
+        format!("{what} changed the code while it ran, so the result is not for the code on disk."),
+        "Remove whatever edits files during the checks (see git diff), then call done again.",
+    )
 }
 pub fn static_checks(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx))
@@ -255,9 +265,7 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     let result = run_checks(ctx, "static-checks", checks);
     frozen.verify(ctx.top, ctx.run_dir)?;
     if changes::snapshot(ctx.top, ctx.run_dir)? != built {
-        let built = build_checked(ctx)?;
-        changes::save_built(ctx.run_dir, &built)?;
-        frozen.verify(ctx.top, ctx.run_dir)?;
+        return Err(code_changed("A static check"));
     }
     result
 }
