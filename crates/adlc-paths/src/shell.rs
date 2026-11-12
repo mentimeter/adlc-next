@@ -3060,6 +3060,58 @@ const READ_ONLY: &[&str] = &[
     "cat", "grep", "ls", "head", "tail", "wc", "echo", "printf", "pwd", "true", "test", "[", "diff",
 ];
 
+#[cfg(test)]
+mod runner_tests {
+    use super::read_checked;
+
+    #[test]
+    fn runner_commands_record_words_and_folders() {
+        let line = read_checked(
+            "cd src && CARGO_TARGET_DIR=target/x cargo run -- ../x",
+            Some("sub"),
+            None,
+        )
+        .unwrap();
+        assert!(line.commands[0].runner.is_none());
+        let runner = line.commands[1].runner.as_ref().unwrap();
+        assert_eq!(
+            runner.words,
+            ["CARGO_TARGET_DIR=target/x", "cargo", "run", "--", "../x"]
+        );
+        assert_eq!(runner.folders, [Some("sub/src".into())]);
+
+        let line = read_checked("cd src; cargo build", None, None).unwrap();
+        let runner = line.commands[1].runner.as_ref().unwrap();
+        assert_eq!(runner.folders, [None, Some("src".into())]);
+        for command in [
+            "cargo build",
+            "cargo +stable test",
+            "npm test",
+            "pnpm run build",
+            "yarn test",
+            "go test ./...",
+            "pytest -q",
+        ] {
+            let line = read_checked(command, None, None).unwrap();
+            let runner = line.commands[0].runner.as_ref().unwrap();
+            assert_eq!(runner.words.join(" "), command);
+            assert_eq!(runner.folders, [None]);
+        }
+        for command in ["touch src/x", "cat ../x", "git status"] {
+            let line = read_checked(command, None, None).unwrap();
+            assert!(line.commands.iter().all(|cmd| cmd.runner.is_none()));
+        }
+        for command in [
+            "cargo install x",
+            "npm install x",
+            "go build",
+            "env cargo build",
+        ] {
+            assert!(read_checked(command, None, None).is_err(), "{command}");
+        }
+    }
+}
+
 /// Git commands that only read.
 const GIT_READ_ONLY: &[&str] = &[
     "status",

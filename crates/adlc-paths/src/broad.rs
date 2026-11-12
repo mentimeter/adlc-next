@@ -542,6 +542,72 @@ mod tests {
     use super::risk;
     use adlc_conformance::fixture::Scratch;
 
+    #[test]
+    fn runner_words_check_paths_not_link_names() {
+        let (_scratch, root) = scratch_root();
+        for word in [
+            "../x",
+            "--manifest-path=../x/Cargo.toml",
+            "/outside/t",
+            "--basetemp=/tmp/t",
+            "-o/outside/x",
+            "-o../x",
+            "~/t",
+            "$HOME",
+            "${HOME}",
+            "$TMPDIR/t",
+            "${OUT}/t",
+            "CARGO_TARGET_DIR=/outside/t",
+            "--out:../x",
+            "{/outside,target}/x",
+            "{.,.}./x",
+        ] {
+            let words = vec!["cargo".into(), "build".into(), word.into()];
+            assert!(super::runner_risk(&words, None, &root).is_some(), "{word}");
+        }
+        for word in [
+            "--nocapture",
+            "--mode=production",
+            "Test/a..b",
+            "HEAD..main",
+            "https://registry.example.com",
+            "target/x",
+            "./...",
+            "symlink",
+            "ln",
+            "link",
+            "CDPATH",
+            "CDPATH=sub",
+            "/dev/null",
+        ] {
+            let words = vec!["cargo".into(), "test".into(), word.into()];
+            assert_eq!(super::runner_risk(&words, None, &root), None, "{word}");
+        }
+        let words = vec!["cargo".into(), "build".into(), format!("{root}/target")];
+        assert_eq!(super::runner_risk(&words, None, &root), None);
+        for cwd in ["/outside", "../outside", "$HOME", "~/work"] {
+            assert!(super::runner_risk(&words, Some(cwd), &root).is_some());
+        }
+        for cwd in ["", ".", "target"] {
+            assert_eq!(super::runner_risk(&words, Some(cwd), &root), None);
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("..", _scratch.path.join("up")).unwrap();
+            let words = vec!["cargo".into(), "build".into(), "up/t".into()];
+            assert!(super::runner_risk(&words, None, &root).is_some());
+            assert!(super::runner_risk(&[], Some("up"), &root).is_some());
+        }
+    }
+
+    #[test]
+    fn runner_words_share_the_expansion_budget() {
+        let words = vec!["{a,b}".repeat(9); 3];
+        let why = super::runner_risk(&words, None, "/work/repo")
+            .expect("runner words must share the scan budget");
+        assert!(why.contains("limit"), "{why}");
+    }
+
     fn scratch_root() -> (Scratch, String) {
         let scratch = Scratch::new(&std::env::temp_dir(), "broad-unit").unwrap();
         let canonical = scratch.path.canonicalize().unwrap();
