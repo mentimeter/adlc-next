@@ -139,6 +139,10 @@ impl Engine {
                 ));
             }
         };
+        if let Some(parent) = parent {
+            state::record_parent(&repo.common_dir, session, parent)
+                .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
+        }
         let runs = StoreLookup::new(repo, &self.table, session, parent);
         let mut reply = decide_for_session(&runs, session, tool, args).to_json();
         reply["ok"] = Value::Bool(true);

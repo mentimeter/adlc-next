@@ -16,9 +16,9 @@ const HARNESS: &str = "opencode";
 
 /// Looks runs up in the store of `repo`, for one call.
 ///
-/// The harness names the parent of the calling session on the request, and
-/// nothing is stored between calls, so the chain it follows has one link: the
-/// calling session and its parent.
+/// The harness names the parent of the calling session on the request. The
+/// core also reads the links it recorded on earlier calls, so a subagent of a
+/// subagent is followed up to the session that holds the run.
 pub struct StoreLookup<'a> {
     repo: &'a Repo,
     table: &'a StepTable,
@@ -44,11 +44,12 @@ impl<'a> StoreLookup<'a> {
 
 impl RunLookup for StoreLookup<'_> {
     fn parent_of(&self, session: &str) -> Option<String> {
-        if session == self.session {
-            self.parent.map(str::to_string)
-        } else {
-            None
+        if session == self.session
+            && let Some(parent) = self.parent
+        {
+            return Some(parent.to_string());
         }
+        state::parent_of(&self.repo.common_dir, session)
     }
 
     fn step_of(&self, session: &str) -> Option<StepContext> {
