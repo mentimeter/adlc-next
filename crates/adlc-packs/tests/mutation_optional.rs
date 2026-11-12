@@ -108,6 +108,7 @@ fn built_change(mixed: bool) -> (PathBuf, PathBuf) {
         "// Synthetic failing-test marker.\n",
     )
     .unwrap();
+    adlc_packs::freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
     assert_eq!(steps::test_first(&ctx(&top, &state)), Verdict::Pass);
     std::fs::write(top.join(".git/green"), "pass").unwrap();
     std::fs::write(top.join("src/value.ts"), "export const value = 1;\n").unwrap();

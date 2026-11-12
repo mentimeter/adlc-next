@@ -18,6 +18,7 @@ pub struct Decision {
 pub struct Write {
     previous_sha256: String,
     sha256: String,
+    run_fields: Option<Value>,
 }
 impl Write {
     pub fn previous_sha256(&self) -> &str {
@@ -25,6 +26,13 @@ impl Write {
     }
     pub fn sha256(&self) -> &str {
         &self.sha256
+    }
+    pub fn run_fields(&self) -> Option<&Value> {
+        self.run_fields.as_ref()
+    }
+    pub(crate) fn with_run_fields(mut self, fields: Value) -> Self {
+        self.run_fields = Some(fields);
+        self
     }
 }
 
@@ -104,6 +112,7 @@ pub(crate) fn write_ticket(path: &Path, value: &Value, previous: &str) -> io::Re
     Ok(Write {
         previous_sha256,
         sha256,
+        run_fields: None,
     })
 }
 

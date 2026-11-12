@@ -95,7 +95,7 @@ pub fn run(
             continue;
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if made_progress && left.is_zero() {
             break;
         }
         let mutant = &mut mutants[index];
@@ -121,12 +121,17 @@ pub fn run(
         };
         write(&restore.file, &mutant.apply(&restore.original))?;
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if made_progress && left.is_zero() {
             restore.restore()?;
             break;
         }
         let start = Instant::now();
-        let ran = runner.run(timeout.min(left));
+        let allowed = if made_progress {
+            timeout.min(left)
+        } else {
+            timeout
+        };
+        let ran = runner.run(allowed);
         restore.restore()?;
         let ran = ran?;
         // Defer a budget cut only after this call has made progress. Otherwise

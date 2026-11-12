@@ -18,12 +18,15 @@ pub struct Problem {
     pub next: String,
 }
 /// Updates only the run-owned ticket fields. Planning prose and decisions stay intact.
+/// `last_core_fields` comes from protected run state, never the planner's draft.
+/// `None` initializes fields before the core has recorded a baseline.
 pub fn set_run_fields(
     path: &std::path::Path,
     signals: &serde_json::Value,
     steps: &[String],
     size: &str,
     behavior: bool,
+    last_core_fields: Option<&serde_json::Value>,
 ) -> std::io::Result<Option<ticket::Write>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -39,19 +42,20 @@ pub fn set_run_fields(
     }
     let reject = |requirement: String| {
         std::io::Error::other(format!(
-            "Core rewrite would remove {requirement}. Restore ticket.json and keep all scheduled steps, signals and required tests; restart the run to remove a requirement."
+            "Core rewrite would remove {requirement}. Restore the last core-sealed run fields; keep all scheduled steps, signals and required tests."
         ))
     };
     let next_signals = signals
         .as_array()
         .ok_or_else(|| reject("the signals array".into()))?;
-    for signal in ticket["signals"].as_array().into_iter().flatten() {
+    let baseline = last_core_fields.unwrap_or(&serde_json::Value::Null);
+    for signal in baseline["signals"].as_array().into_iter().flatten() {
         if !next_signals.iter().any(|next| next["id"] == signal["id"]) {
             return Err(reject(format!("signal {}", signal["id"])));
         }
     }
     let mut remaining = steps.iter().collect::<Vec<_>>();
-    for step in ticket["steps"].as_array().into_iter().flatten() {
+    for step in baseline["steps"].as_array().into_iter().flatten() {
         let Some(index) = remaining
             .iter()
             .position(|next| step.as_str() == Some(next.as_str()))
@@ -60,7 +64,7 @@ pub fn set_run_fields(
         };
         remaining.remove(index);
     }
-    if ticket["tests"]["required"] == true && !behavior {
+    if baseline["tests"]["required"] == true && !behavior {
         return Err(reject("tests.required = true".into()));
     }
     ticket["signals"] = signals.clone();
@@ -71,5 +75,6 @@ pub fn set_run_fields(
     } else {
         serde_json::json!({"required":false,"skipReason":"No behavior-change signal"})
     };
-    ticket::write_ticket(path, &ticket, &text).map(Some)
+    let fields = serde_json::json!({"signals":ticket["signals"],"steps":ticket["steps"],"tests":{"required":behavior}});
+    ticket::write_ticket(path, &ticket, &text).map(|written| Some(written.with_run_fields(fields)))
 }

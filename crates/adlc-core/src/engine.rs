@@ -396,7 +396,12 @@ impl Engine {
             answers: &st.answers,
             on_done: true,
         };
-        let outcome = match adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir) {
+        let verified = if crate::planning::ticket_is_editable(&ctx, open.id) {
+            adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+        } else {
+            adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+        };
+        let outcome = match verified {
             Ok(()) => (open.check)(&ctx),
             Err(error) => Outcome::NotReady {
                 message: error.message,
@@ -658,7 +663,12 @@ impl Engine {
             answers: &st.answers,
             on_done: false,
         };
-        if adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir).is_err() {
+        let verified = if crate::planning::ticket_is_editable(&ctx, step.id) {
+            adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+        } else {
+            adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+        };
+        if verified.is_err() {
             return;
         }
         if let Outcome::Ask { questions } = (step.check)(&ctx) {

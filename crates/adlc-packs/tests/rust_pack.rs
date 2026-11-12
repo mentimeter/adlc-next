@@ -37,6 +37,7 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
     )
     .unwrap();
     std::fs::write(change.join("spec.md"), "# Format\n\n## Intent\nCheck Rust.\n\n## Done when\nTests pass.\n\n## Out of scope\n\n## Appendix\nCheck 1: `cargo test --offline`\n").unwrap();
+    adlc_packs::freeze::accept_planner_ticket(&top, ctx.run, &run_dir).unwrap();
     assert_eq!(adlc_packs::steps::test_first(&ctx), Verdict::Pass);
     assert_eq!(adlc_packs::steps::build(&ctx), Verdict::Pass);
     assert_eq!(static_checks(&ctx), Verdict::Pass);

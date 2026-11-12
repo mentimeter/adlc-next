@@ -88,6 +88,8 @@ impl Scenario {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
         scenario.spec("cargo test --offline", &super::file_check("NOTES.md"));
+        adlc_packs::freeze::accept_planner_ticket(&scenario.top, &scenario.run, &scenario.state())
+            .unwrap();
         scenario
     }
     pub fn ask(&mut self, op: &str, extra: Value) -> Value {

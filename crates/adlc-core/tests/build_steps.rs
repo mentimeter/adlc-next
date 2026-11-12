@@ -185,6 +185,8 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
         serde_json::from_str(&std::fs::read_to_string(&ticket_path).unwrap()).unwrap();
     ticket["tests"]["skipReason"] = json!("Documentation only");
     std::fs::write(ticket_path, ticket.to_string()).unwrap();
+    // This isolated build table starts after approval; approve the repaired plan.
+    adlc_packs::freeze::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
     assert_eq!(s.done()["step"], "build");
     let frozen = adlc_packs::freeze::Frozen::load(&s.state())
         .unwrap()

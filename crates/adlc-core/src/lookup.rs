@@ -94,6 +94,18 @@ impl RunLookup for StoreLookup<'_> {
                     .unwrap_or_else(|_| vec!["**".into()]),
             );
         }
+        let state_dir = state::run_dir(&self.repo.common_dir, &run.run);
+        let ctx = crate::steps::CheckCtx {
+            top: &self.repo.top,
+            run: &run.run,
+            state_dir: &state_dir,
+            answers: &run.answers,
+            on_done: false,
+        };
+        if crate::planning::ticket_is_editable(&ctx, step.id) {
+            let ticket = format!(".adlc/changes/{}/ticket.json", run.run);
+            frozen.retain(|path| path != &ticket);
+        }
         // The core owns its state. A shared git dir outside top is already
         // outside the writable repository; protect an in-repo one explicitly.
         let common = self

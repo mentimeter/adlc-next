@@ -78,14 +78,21 @@ published JSON Schema.
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
-After `test-first` accepts the run, the **whole** `.adlc/changes/{run}/ticket.json` is frozen with the tests and
-repository config. Skip preparation freezes the ticket too, including a run that goes to `build` without
-`test-first`. Planning edits remain allowed before that freeze. After it, only the core may change the ticket.
-Every step check verifies the whole-file digest. A mismatch refuses the step, whoever edited the file, with the
-next action to restore the ticket; it is not adopted as a new baseline.
+The **whole** `.adlc/changes/{run}/ticket.json` is sealed, including before `test-first`. Every non-planning step check
+requires its bytes to match the last core seal. An edit to scope, title, request, decisions or run fields after approval
+is refused with the next action to restore the ticket; `test-first` cannot adopt that edit as its initial freeze.
+
+Planner writing is allowed only in `plan`, `questions`, and a `plan-approval` change dispatched by the core after the
+owner supplied the requested change. The core re-seals those drafts. A new approval request or terminal approval
+closes that change-writing permission. Invalid drafts get normal schema or planning feedback, not a request to
+restart the run. No other step may change the ticket directly.
+
+After `test-first` accepts the run, the ticket is also in the whole-file freeze with the tests and repository config.
+Skip preparation freezes it too, including a run that goes to `build` without `test-first`. A planner-writing exception
+does not unfreeze tests or config, and never makes the draft's proposed run fields authoritative.
 
 The core records a ticket digest in run state after each of its own writes, including owner-answer recording and
-run-field updates. Before a core rewrite it verifies the existing freeze. After a successful rewrite it re-seals the
+run-field updates. Outside an authorized planner-writing phase, a core rewrite verifies the previous seal. After a successful rewrite it re-seals the
 whole ticket with the new digest. A core rewrite never blesses an intervening agent edit (**decided**, re-seal policy).
 
 ## 4. The spec
@@ -138,7 +145,10 @@ Rules (**decided**):
 - Signals are computed from the request at the start, from the diff after the build, and by CI on the trusted base.
   During a run a signal can be added, never dropped.
   Signals from the checked statement chain are merged into the run before its steps are derived.
-- Core ticket rewrites are monotonic: they may add signal ids and scheduled steps, including repeat checks, but cannot
+- Core ticket rewrites compare against the last **core-owned** run fields: the signals and derived steps in run state,
+  and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
+  including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
+  Against the core-owned baseline, rewrites may add signal ids and scheduled steps, including repeat checks, but cannot
   remove an existing signal or a scheduled occurrence of a step. `tests.required` may change from `false` to `true`,
   never from `true` to `false`. A rejected rewrite leaves the ticket unchanged and names the next action. Late signals
   can therefore add requirements and trigger re-approval without invalidating the ticket freeze: the core verifies
@@ -208,6 +218,12 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | The pull request exists; the tool never merges unless a setting allows it | Unless the owner holds it |
+
+The mutation step's batch budget is a soft deadline. A call with pending mutants runs its first pending mutant with
+the **full per-mutant timeout**, even if the batch deadline has already expired, and then stops when the budget is
+spent. It may overrun the batch budget by at most one mutant timeout. Later mutants use only the remaining budget;
+a budget-cut later mutant stays pending for the next call. This guarantees progress without falsely timing out the
+first mutant because of time spent in the baseline or setup.
 
 Smaller steps named in the signal table (`consumer-list`, `rollback-note`, `removal-check`, `advisory-check`,
 `visual-check`, `split-offer`, `consent`) follow the same shape.
@@ -1056,10 +1072,17 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
 
 - Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
   (**decided**). The log holds every request and its answer.
-- `ticket-seal.json` (`adlc.ticket-seal/1`) records the ticket's relative `path`, whole-file `sha256` and `frozen` flag
-  after each core write. Once frozen, its digest must agree with the ticket entry in `frozen.json` and the bytes on disk
-  before any step check or trusted rewrite. Missing or inconsistent seal state refuses the check; it never silently re-seals the
-  current file. Core writes re-seal only the ticket, leaving frozen tests and config unchanged.
+- `ticket-seal.json` (`adlc.ticket-seal/1`) records the relative `path`, whole-file `sha256`, `frozen` flag and last
+  core-owned `runFields`. Owner-answer recording and draft acceptance preserve that core-owned baseline. Only a core
+  run-field update replaces it. The digest is enforced before every non-planning check, not only after the freeze.
+  Once frozen it must also agree with the ticket entry in `frozen.json`.
+- `ticket-lock.json` independently records that the ticket crossed the freeze boundary. Missing or inconsistent seal
+  state after that point refuses the check and requires restoring run state or starting a new run; deleting both
+  `frozen.json` and `ticket-seal.json` cannot create a new unfrozen seal. Before that boundary, an authorized planning
+  step may initialize a seal; a non-planning step with an unsealed ticket must first finish planning and approval.
+  Core writes re-seal only the ticket, leaving frozen tests and config unchanged.
+- `current-approval.json` records the approval request and phase. Its change phase permits the dispatched planner to
+  write the draft until the next approval request or terminal approval; ordinary approval waiting does not.
 - Copied to `refs/adlc/runs/<ticket id>` on push.
 - A new session resumes with `/adlc-next` and no other text (**decided**, spike 6).
 - Heavy steps (builds, test suites, mutation) take a machine-wide lock. A waiting run says what it waits for.

@@ -59,6 +59,27 @@ pub fn planner_change(state_dir: &Path, now: &Covered, answers: &[(&str, &str)])
         file,
     })
 }
+fn current(state_dir: &Path, id: &str, status: &str) -> io::Result<()> {
+    ticket::write_json(
+        &state_dir.join("current-approval.json"),
+        &json!({"schema":"adlc.approval-current/1","id":id,"status":status}),
+    )
+}
+/// A change remains authorized while its draft is being edited, even if the
+/// draft no longer parses or no longer hashes to the rejected covered plan.
+pub fn active_planner_change(state_dir: &Path, answers: &[(&str, &str)]) -> Option<Change> {
+    let value: Value =
+        serde_json::from_slice(&std::fs::read(state_dir.join("current-approval.json")).ok()?)
+            .ok()?;
+    if value["schema"] != "adlc.approval-current/1" || value["status"] != "change" {
+        return None;
+    }
+    let covered = request(state_dir, value["id"].as_str()?).ok()?;
+    planner_change(state_dir, &covered, answers)
+}
+pub fn record_terminal_approval(state_dir: &Path, now: &Covered) -> io::Result<()> {
+    current(state_dir, &id(now), "approved")
+}
 
 pub(crate) fn canonical(text: &str) -> String {
     let text = text.replace("\r\n", "\n");
@@ -184,6 +205,7 @@ pub fn holds(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> bool 
 
 pub fn decide(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> io::Result<State> {
     if holds(state_dir, now, answers) {
+        current(state_dir, &id(now), "approved")?;
         return Ok(State::Approved);
     }
     let id = id(now);
@@ -193,6 +215,7 @@ pub fn decide(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> io::
         .find(|(q, _)| *q == id)
         .is_some_and(|(_, a)| a.trim().eq_ignore_ascii_case("change"))
     {
+        current(state_dir, &id, "change")?;
         return Ok(State::ChangeAsked);
     }
     let previous = ["approve", "change"].into_iter().find_map(|choice| {
@@ -229,6 +252,7 @@ pub fn decide(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> io::
         }
         Err(e) => return Err(e),
     }
+    current(state_dir, &id, "ask")?;
     Ok(State::Ask {
         id,
         text: format!("Approve this plan, or choose change.\n\n{text}"),

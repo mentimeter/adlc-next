@@ -127,5 +127,12 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
             "Make the approval folder writable, then call next.",
         )
     })?;
+    approval::record_terminal_approval(&dir, &covered).map_err(|_| {
+        Refusal::new(
+            "state-io",
+            "Cannot close the planner's ticket-writing phase.",
+            "Make the approval folder writable, then call next.",
+        )
+    })?;
     Ok(commit)
 }

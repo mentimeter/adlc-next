@@ -35,13 +35,7 @@ fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
         .iter()
         .map(|a| (a.question.as_str(), a.text.as_str()))
         .collect();
-    let change = plan::planner_change(
-        ctx.top,
-        ctx.run,
-        ctx.state_dir,
-        &answers,
-        &Lookup::from_env(ctx.top),
-    )?;
+    let change = adlc_ticket::approval::active_planner_change(ctx.state_dir, &answers)?;
     Some(Dispatch {
         role: "planner",
         model: None,
@@ -54,6 +48,10 @@ fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
         }),
     })
 }
+pub(crate) fn ticket_is_editable(ctx: &CheckCtx, step: &str) -> bool {
+    matches!(step, "plan" | "questions")
+        || (step == "plan-approval" && approval_planner(ctx).is_some())
+}
 fn check_plan(ctx: &CheckCtx) -> Outcome {
     check(ctx, Stage::Plan)
 }
@@ -64,7 +62,18 @@ pub fn check_approval(ctx: &CheckCtx) -> Outcome {
     check(ctx, Stage::Approval)
 }
 fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
-    if let Err(error) = adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir) {
+    let step = match stage {
+        Stage::Plan => "plan",
+        Stage::Questions => "questions",
+        Stage::Approval => "plan-approval",
+    };
+    let editable = ticket_is_editable(ctx, step);
+    let verified = if editable {
+        adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+    } else {
+        adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+    };
+    if let Err(error) = verified {
         return Outcome::NotReady {
             message: error.message,
             next: error.next,
@@ -97,7 +106,7 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
             }
         }
     }
-    match plan::check_step(
+    let checked = plan::check_step(
         ctx.top,
         ctx.run,
         ctx.state_dir,
@@ -107,7 +116,11 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         &mut |write| {
             match write {
                 plan::TicketWrite::Before => {
-                    adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+                    if editable {
+                        adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+                    } else {
+                        adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+                    }
                 }
                 plan::TicketWrite::After(digest) => {
                     adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &digest)
@@ -115,7 +128,17 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
             }
             .map_err(std::io::Error::other)
         },
-    ) {
+    );
+    if editable
+        && let Err(error) =
+            adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+    {
+        return Outcome::NotReady {
+            message: error.message,
+            next: error.next,
+        };
+    }
+    match checked {
         Ok(Progress::Pass) => Outcome::Pass,
         Ok(Progress::Ask(questions)) => Outcome::Ask {
             questions: questions

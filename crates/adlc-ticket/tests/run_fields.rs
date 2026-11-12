@@ -54,8 +54,15 @@ fn core_rewrite_cannot_drop_scheduled_mutation() {
             .unwrap()
             .contains(&json!("mutation"))
     );
-    let error =
-        adlc_ticket::set_run_fields(&path, &core["signals"], &steps, "standard", true).unwrap_err();
+    let error = adlc_ticket::set_run_fields(
+        &path,
+        &core["signals"],
+        &steps,
+        "standard",
+        true,
+        Some(&core),
+    )
+    .unwrap_err();
     assert!(
         error.to_string().contains("mutation") && error.to_string().contains("Restore"),
         "{error}"
@@ -87,6 +94,7 @@ fn core_rewrite_cannot_drop_a_signal_or_disable_required_tests() {
             &strings(&core["steps"]),
             "standard",
             drop_signal,
+            Some(&core),
         )
         .unwrap_err();
         let expected = if drop_signal {
@@ -138,6 +146,7 @@ fn core_rewrite_cannot_drop_a_repeated_scheduled_build() {
         .map(String::from),
         "deep",
         true,
+        Some(&core),
     )
     .unwrap_err();
     assert!(error.to_string().contains("build"), "{error}");
@@ -154,7 +163,7 @@ fn core_rewrite_can_add_requirements_and_preserves_planning_prose() {
     std::fs::write(&path, value.to_string()).unwrap();
     let signals = json!([{"id":"behavior-change","from":"diff","reason":"Changed result"}]);
     let steps = ["plan", "test-first", "build", "static-checks", "mutation"].map(String::from);
-    adlc_ticket::set_run_fields(&path, &signals, &steps, "standard", true).unwrap();
+    adlc_ticket::set_run_fields(&path, &signals, &steps, "standard", true, None).unwrap();
     let after: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(after["signals"], signals);
     assert_eq!(after["steps"], json!(steps));

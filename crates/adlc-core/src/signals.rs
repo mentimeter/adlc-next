@@ -399,8 +399,53 @@ pub fn after(
         return Ok(());
     };
     let base = checked_base(&dir, st, &run)?.base.clone();
-    adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
-        .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+    let ctx = CheckCtx {
+        top: &repo.top,
+        run: &st.run,
+        state_dir: &dir,
+        answers: &st.answers,
+        on_done: true,
+    };
+    let editable = crate::planning::ticket_is_editable(&ctx, step);
+    let verified = if editable {
+        adlc_packs::freeze::verify_planning_ticket(&repo.top, &st.run, &dir)
+    } else {
+        adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
+    };
+    verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+    let sealed = adlc_packs::freeze::core_run_fields(&dir)
+        .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
+    let mut baseline = json!({"signals":run.signals,"steps":run.derived.steps,"tests":{"required":run.signals.contains(SignalId::BehaviorChange)}});
+    if let Some(fields) = &sealed {
+        baseline["tests"] = fields["tests"].clone();
+        // These are trusted core records, never fields read from a planner draft.
+        for signal in fields["signals"].as_array().into_iter().flatten() {
+            if !baseline["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|old| old["id"] == signal["id"])
+            {
+                baseline["signals"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(signal.clone());
+            }
+        }
+        let sealed_steps = fields["steps"].as_array().unwrap();
+        for step in sealed_steps {
+            let needed = sealed_steps.iter().filter(|s| *s == step).count();
+            let present = baseline["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| *s == step)
+                .count();
+            if present < needed {
+                baseline["steps"].as_array_mut().unwrap().push(step.clone());
+            }
+        }
+    }
     let mut added = vec![];
     let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
     let questions: Value = std::fs::read(changes.join("questions.json"))
@@ -473,6 +518,12 @@ pub fn after(
             .take(st.open)
             .any(|step| crate::statements::checked(step) || step == "minimal");
     if matches!(step, "plan" | "questions") || initial_approval {
+        let verified = if editable {
+            adlc_packs::freeze::accept_planner_ticket(&repo.top, &st.run, &dir)
+        } else {
+            adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
+        };
+        verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         let written = adlc_ticket::set_run_fields(
             &repo
                 .top
@@ -480,7 +531,8 @@ pub fn after(
             &json!(run.signals),
             &run.derived.steps,
             &run.derived.size,
-            run.signals.contains(SignalId::BehaviorChange),
+            run.signals.contains(SignalId::BehaviorChange) || baseline["tests"]["required"] == true,
+            Some(&baseline),
         )
         .map_err(failure)?;
         if let Some(written) = written {

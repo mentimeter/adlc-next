@@ -41,6 +41,7 @@ impl Scenario {
             &support::file_check("Cargo.toml"),
             &support::file_check("Cargo.lock"),
         );
+        adlc_packs::freeze::accept_planner_ticket(&scenario.top, RUN, &scenario.state).unwrap();
         scenario
     }
     fn ctx(&self) -> Ctx<'_> {

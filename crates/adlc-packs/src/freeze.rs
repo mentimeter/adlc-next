@@ -43,6 +43,9 @@ pub fn freeze(top: &Path, paths: &[String]) -> Result<Frozen, PackError> {
 }
 impl Frozen {
     pub fn save(&self, run_dir: &Path) -> Result<(), PackError> {
+        self.save_with_fields(run_dir, None)
+    }
+    fn save_with_fields(&self, run_dir: &Path, fields: Option<&Value>) -> Result<(), PackError> {
         let value = json!({"files":self.files.iter().map(|f| json!({"path":f.path,"sha256":f.sha256})).collect::<Vec<_>>()});
         let temp = run_dir.join("frozen.json.tmp");
         std::fs::write(&temp, format!("{value}\n"))
@@ -50,7 +53,7 @@ impl Frozen {
             .map_err(|e| error(format!("Cannot save frozen.json: {e}.")))?;
         for file in &self.files {
             if is_ticket(&file.path) {
-                save_ticket_seal(run_dir, &file.path, &file.sha256, true)?;
+                save_ticket_seal(run_dir, &file.path, &file.sha256, true, fields)?;
             }
         }
         Ok(())
@@ -150,25 +153,95 @@ fn ticket_changed(path: &str) -> PackError {
     PackError::new(
         format!("Frozen ticket `{path}` changed after test-first."),
         format!(
-            "Restore {path}; only the core may change it after test-first. Then call done again."
+            "Restore {path}; only the core may change it after test-first outside an authorized planner-writing step. Then call done again."
         ),
     )
 }
-/// Planning remains editable until the ticket appears in the accepted freeze.
+/// Every non-planner check requires the latest seal, including before test-first.
 pub fn verify_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
     let path = ticket_path(run);
+    let locked = ticket_locked(run_dir, &path)?;
     if let Some(file) = Frozen::load(run_dir)?
         .into_iter()
         .flat_map(|f| f.files)
         .find(|file| file.path == path)
     {
         verify_ticket_file(top, run_dir, &file)?;
-    } else if load_ticket_seal(run_dir)?.is_some_and(|seal| seal["frozen"] == true) {
+    } else if let Some(seal) = load_ticket_seal(run_dir)? {
+        if locked || seal["frozen"] == true {
+            return Err(error(
+                "The frozen ticket entry is missing from frozen.json.",
+            ));
+        }
+        if seal["path"] != path || !hash(top, &path).is_ok_and(|digest| seal["sha256"] == digest) {
+            return Err(sealed_ticket_changed(&path));
+        }
+    } else if locked {
         return Err(error(
-            "The frozen ticket entry is missing from frozen.json.",
+            "Frozen ticket seal state is missing; restore frozen.json and ticket-seal.json.",
+        ));
+    } else if top.join(&path).exists() {
+        return Err(PackError::new(
+            "The ticket has no core seal.",
+            format!("Finish planning and approval for {path} before running this step."),
         ));
     }
     Ok(())
+}
+fn sealed_ticket_changed(path: &str) -> PackError {
+    PackError::new(
+        format!("Sealed ticket `{path}` changed outside a planner-writing step."),
+        format!(
+            "Restore {path}; only the core may change it outside planner-writing steps. Then call done again."
+        ),
+    )
+}
+fn ticket_locked(run_dir: &Path, path: &str) -> Result<bool, PackError> {
+    let bytes = match std::fs::read(run_dir.join("ticket-lock.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(error(format!("Cannot read ticket-lock.json: {e}."))),
+    };
+    let marker: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| error(format!("Invalid ticket-lock.json: {e}.")))?;
+    if marker["schema"] != "adlc.ticket-lock/1" || marker["path"] != path {
+        return Err(error("Invalid ticket-lock.json fields."));
+    }
+    Ok(true)
+}
+/// The planner may change the draft only in explicitly selected writing steps.
+pub fn verify_planning_ticket(_top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
+    let path = ticket_path(run);
+    let locked = ticket_locked(run_dir, &path)?;
+    if let Some(file) = Frozen::load(run_dir)?
+        .into_iter()
+        .flat_map(|f| f.files)
+        .find(|f| f.path == path)
+    {
+        verify_seal_state(run_dir, &file)?;
+    } else if locked || load_ticket_seal(run_dir)?.is_some_and(|seal| seal["frozen"] == true) {
+        return Err(error("Frozen ticket seal state is missing."));
+    }
+    Ok(())
+}
+/// Accept a planner draft without making its proposed run fields authoritative.
+pub fn accept_planner_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
+    verify_planning_ticket(top, run, run_dir)?;
+    let path = ticket_path(run);
+    if !top.join(&path).is_file() {
+        return Ok(());
+    }
+    let digest = hash(top, &path)?;
+    if let Some(mut frozen) = Frozen::load(run_dir)?
+        && let Some(file) = frozen.files.iter_mut().find(|f| f.path == path)
+    {
+        file.sha256 = digest;
+        return frozen.save(run_dir);
+    }
+    save_ticket_seal(run_dir, &path, &digest, false, None)
+}
+pub fn core_run_fields(run_dir: &Path) -> Result<Option<Value>, PackError> {
+    Ok(load_ticket_seal(run_dir)?.and_then(|seal| seal.get("runFields").cloned()))
 }
 fn verify_ticket_file(top: &Path, run_dir: &Path, file: &FrozenFile) -> Result<(), PackError> {
     verify_seal_state(run_dir, file)?;
@@ -204,6 +277,15 @@ fn load_ticket_seal(run_dir: &Path) -> Result<Option<Value>, PackError> {
     {
         return Err(error("Invalid ticket-seal.json fields."));
     }
+    if let Some(fields) = seal.get("runFields")
+        && (!fields["signals"].is_array()
+            || !fields["steps"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().all(Value::is_string))
+            || !fields["tests"]["required"].is_boolean())
+    {
+        return Err(error("Invalid core run fields in ticket-seal.json."));
+    }
     Ok(Some(seal))
 }
 fn save_ticket_seal(
@@ -211,17 +293,28 @@ fn save_ticket_seal(
     path: &str,
     digest: &str,
     frozen: bool,
+    fields: Option<&Value>,
 ) -> Result<(), PackError> {
+    let previous_fields = core_run_fields(run_dir)?;
+    let fields = fields.or(previous_fields.as_ref());
+    if frozen {
+        let marker = run_dir.join("ticket-lock.json.tmp");
+        std::fs::write(
+            &marker,
+            json!({"schema":"adlc.ticket-lock/1","path":path}).to_string(),
+        )
+        .and_then(|()| std::fs::rename(marker, run_dir.join("ticket-lock.json")))
+        .map_err(|e| error(format!("Cannot record ticket freeze boundary: {e}.")))?;
+    }
+    let mut seal =
+        json!({"schema":"adlc.ticket-seal/1","path":path,"sha256":digest,"frozen":frozen});
+    if let Some(fields) = fields {
+        seal["runFields"] = fields.clone();
+    }
     let temp = run_dir.join("ticket-seal.json.tmp");
-    std::fs::write(
-        &temp,
-        format!(
-            "{}\n",
-            json!({"schema":"adlc.ticket-seal/1","path":path,"sha256":digest,"frozen":frozen})
-        ),
-    )
-    .and_then(|()| std::fs::rename(temp, run_dir.join("ticket-seal.json")))
-    .map_err(|e| error(format!("Cannot record the core's ticket digest: {e}.")))
+    std::fs::write(&temp, format!("{}\n", seal))
+        .and_then(|()| std::fs::rename(temp, run_dir.join("ticket-seal.json")))
+        .map_err(|e| error(format!("Cannot record the core's ticket digest: {e}.")))
 }
 /// Call only after a trusted write, with the old seal verified before that write.
 /// The digest is recorded even during planning; a frozen ticket is re-sealed too.
@@ -232,6 +325,7 @@ pub fn seal_ticket(
     written: &adlc_ticket::ticket::Write,
 ) -> Result<(), PackError> {
     let path = ticket_path(run);
+    let locked = ticket_locked(run_dir, &path)?;
     if !hash(top, &path).is_ok_and(|digest| digest == written.sha256()) {
         return Err(ticket_changed(&path));
     }
@@ -243,14 +337,27 @@ pub fn seal_ticket(
             return Err(ticket_changed(&path));
         }
         file.sha256 = written.sha256().into();
-        return frozen.save(run_dir);
+        return frozen.save_with_fields(run_dir, written.run_fields());
     }
-    if load_ticket_seal(run_dir)?.is_some_and(|seal| seal["frozen"] == true) {
+    let previous = load_ticket_seal(run_dir)?;
+    if locked || previous.as_ref().is_some_and(|seal| seal["frozen"] == true) {
         return Err(error(
             "The frozen ticket entry is missing from frozen.json.",
         ));
     }
-    save_ticket_seal(run_dir, &path, written.sha256(), false)
+    if previous
+        .as_ref()
+        .is_some_and(|seal| seal["sha256"] != written.previous_sha256())
+    {
+        return Err(sealed_ticket_changed(&path));
+    }
+    save_ticket_seal(
+        run_dir,
+        &path,
+        written.sha256(),
+        false,
+        written.run_fields(),
+    )
 }
 pub fn drift(top: &Path, frozen: &Frozen) -> Vec<String> {
     frozen

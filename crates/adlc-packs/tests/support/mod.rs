@@ -177,6 +177,8 @@ impl TypeScriptScenario {
             "node --test test/passing.test.ts",
             "node --test test/strong.test.ts",
         );
+        adlc_packs::freeze::accept_planner_ticket(&result.top, result.ctx().run, &result.state)
+            .unwrap();
         result
     }
     pub fn ctx(&self) -> adlc_packs::steps::Ctx<'_> {
