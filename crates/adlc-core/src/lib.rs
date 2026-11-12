@@ -1,6 +1,16 @@
 //! The core of `adlc-next`. It holds all logic; harness adapters only forward.
-//!
-//! This crate is a placeholder so that CI has real code to format, lint and test.
+
+pub mod cli;
+pub mod engine;
+pub mod git;
+pub mod ids;
+pub mod refusal;
+pub mod serve;
+pub mod state;
+pub mod steps;
+
+#[cfg(test)]
+mod testutil;
 
 /// Returns the version of this crate, as set in its `Cargo.toml`.
 pub fn version() -> &'static str {

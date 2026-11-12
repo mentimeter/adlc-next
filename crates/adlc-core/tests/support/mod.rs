@@ -1,0 +1,32 @@
+//! Shared helpers for the integration tests.
+#![allow(dead_code)]
+
+pub mod model;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The binary under test.
+pub const BIN: &str = env!("CARGO_BIN_EXE_adlc-next");
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// A new git repository with no commit, in a folder unique to this call.
+pub fn scratch_repo(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{label}-{}-{n}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("cannot make a scratch folder");
+    let status = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&dir)
+        .status()
+        .expect("git is needed for these tests");
+    assert!(status.success(), "git init failed in {}", dir.display());
+    dir
+}

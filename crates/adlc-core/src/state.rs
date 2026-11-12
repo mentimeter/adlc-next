@@ -1,0 +1,213 @@
+//! A run's state on disk (contract 13): `state.json` and `log.jsonl`, under
+//! the git folder shared by all worktrees.
+
+use crate::refusal::Refusal;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunStatus {
+    Open,
+    Finished,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WaitingFor {
+    Agent,
+    Owner,
+    Ci,
+    Engineer,
+}
+
+/// An open question for the owner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    pub id: String,
+    pub text: String,
+    pub options: Vec<String>,
+}
+
+/// An answer, kept word for word.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
+    pub question: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunState {
+    pub run: String,
+    pub request: String,
+    pub branch: Option<String>,
+    pub session: String,
+    /// Index of the open step. Equals the number of steps when finished.
+    pub open: usize,
+    pub status: RunStatus,
+    /// Refused `done` calls, by step id.
+    pub flail: BTreeMap<String, u32>,
+    pub waiting_for: WaitingFor,
+    /// Open questions only; an answered question moves to `answers`.
+    pub questions: Vec<Question>,
+    pub answers: Vec<Answer>,
+}
+
+/// `<git common dir>/adlc-next/runs`.
+pub fn runs_dir(common_dir: &Path) -> PathBuf {
+    common_dir.join("adlc-next").join("runs")
+}
+
+/// `<git common dir>/adlc-next/runs/<run>`. The caller has checked `run` with
+/// [`crate::ids::is_ticket_id`].
+pub fn run_dir(common_dir: &Path, run: &str) -> PathBuf {
+    runs_dir(common_dir).join(run)
+}
+
+const STATE_FILE: &str = "state.json";
+const LOG_FILE: &str = "log.jsonl";
+
+/// Loads a run's state. Refuses `unknown-run` when there is none.
+pub fn load(common_dir: &Path, run: &str) -> Result<RunState, Refusal> {
+    let path = run_dir(common_dir, run).join(STATE_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|_| {
+        Refusal::new(
+            "unknown-run",
+            format!("There is no run {run} in this repository."),
+            "Call next on the branch of the run, or call start <request> to begin a new run.",
+        )
+    })?;
+    serde_json::from_str(&text).map_err(|e| {
+        Refusal::new(
+            "state-unreadable",
+            format!("The state of run {run} is not valid ({}): {e}.", path.display()),
+            "Do not edit the file by hand. Ask the owner to move it away, then call start <request> again.",
+        )
+    })
+}
+
+/// Writes `state.json` through a temporary file and a rename, so a reader
+/// sees the old state or the new one, never half of one.
+pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
+    let tmp = dir.join("state.json.tmp");
+    let target = dir.join(STATE_FILE);
+    let mut text = serde_json::to_string_pretty(state).map_err(io::Error::other)?;
+    text.push('\n');
+    let mut file = File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    // `rename` replaces an existing file on every platform Rust supports.
+    std::fs::rename(&tmp, &target)?;
+    sync_dir(dir);
+    Ok(())
+}
+
+/// Makes the rename durable where the platform allows it. Best effort: a
+/// folder cannot be opened this way on Windows.
+fn sync_dir(dir: &Path) {
+    if let Ok(handle) = File::open(dir) {
+        let _ = handle.sync_all();
+    }
+}
+
+/// Appends one line to `log.jsonl` and syncs it.
+pub fn append_log(dir: &Path, entry: &Value) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LOG_FILE))?;
+    let mut line = entry.to_string();
+    line.push('\n');
+    file.write_all(line.as_bytes())?;
+    file.sync_all()
+}
+
+/// The run of `branch`: the newest open one, else the newest of any status.
+/// Ids sort by creation time, so the largest id is the newest.
+pub fn find_run(common_dir: &Path, branch: &str) -> Option<RunState> {
+    let mut best: Option<RunState> = None;
+    for entry in std::fs::read_dir(runs_dir(common_dir)).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !crate::ids::is_ticket_id(&name) {
+            continue;
+        }
+        let Ok(state) = load(common_dir, &name) else {
+            continue;
+        };
+        if state.branch.as_deref() != Some(branch) {
+            continue;
+        }
+        let rank = |s: &RunState| (s.status == RunStatus::Open, s.run.clone());
+        if best.as_ref().is_none_or(|b| rank(&state) > rank(b)) {
+            best = Some(state);
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::temp_dir;
+    use serde_json::json;
+
+    fn sample() -> RunState {
+        RunState {
+            run: "T-0000000000000000000000000A".into(),
+            request: "do a thing".into(),
+            branch: Some("main".into()),
+            session: "s-1".into(),
+            open: 1,
+            status: RunStatus::Open,
+            flail: BTreeMap::from([("stub-one".to_string(), 2)]),
+            waiting_for: WaitingFor::Agent,
+            questions: vec![Question {
+                id: "q-1".into(),
+                text: "Which?".into(),
+                options: vec!["a".into(), "b".into()],
+            }],
+            answers: vec![Answer {
+                question: "q-0".into(),
+                text: "  word for word  ".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn save_is_atomic_and_round_trips() {
+        let common = temp_dir("state-save");
+        let state = sample();
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        save_atomic(&dir, &state).unwrap();
+        let mut changed = state.clone();
+        changed.open = 2;
+        save_atomic(&dir, &changed).unwrap();
+        assert_eq!(load(&common, &state.run).unwrap(), changed);
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["state.json".to_string()], "no temporary file");
+    }
+
+    #[test]
+    fn log_appends_one_line_per_entry() {
+        let dir = temp_dir("state-log");
+        append_log(&dir, &json!({"n": 1})).unwrap();
+        append_log(&dir, &json!({"n": 2, "text": "a\nb"})).unwrap();
+        let text = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(lines[1]).unwrap()["text"],
+            "a\nb"
+        );
+    }
+}

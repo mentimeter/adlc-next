@@ -1,0 +1,227 @@
+//! The steps of a run: instruction, what may be written, a check, and why.
+
+use std::path::Path;
+
+/// The most words an instruction may have (contract 6).
+pub const MAX_INSTRUCTION_WORDS: usize = 300;
+
+/// What a check may look at: the working tree and the run.
+pub struct CheckCtx<'a> {
+    pub top: &'a Path,
+    pub run: &'a str,
+}
+
+/// The result of a check.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Pass,
+    NotReady { message: String, next: String },
+}
+
+/// One step. The check is pure over the working tree.
+pub struct Step {
+    pub id: &'static str,
+    /// May hold `{run}`, which is replaced by the run's id.
+    pub instruction: &'static str,
+    /// Globs; may hold `{run}`.
+    pub may_write: &'static [&'static str],
+    pub why: &'static str,
+    pub check: fn(&CheckCtx) -> Outcome,
+}
+
+/// An ordered, validated list of steps.
+pub struct StepTable {
+    steps: Vec<Step>,
+}
+
+impl Step {
+    /// The globs the agent may write, with `{run}` filled in.
+    pub fn may_write_for(&self, run: &str) -> Vec<String> {
+        self.may_write.iter().map(|g| fill(g, run)).collect()
+    }
+
+    /// The instruction, with `{run}` filled in.
+    pub fn instruction_for(&self, run: &str) -> String {
+        fill(self.instruction, run)
+    }
+}
+
+/// Replaces `{run}` in `template` with the run's id.
+pub fn fill(template: &str, run: &str) -> String {
+    template.replace("{run}", run)
+}
+
+impl StepTable {
+    /// Refuses an empty table, a repeated id, or an instruction over
+    /// [`MAX_INSTRUCTION_WORDS`] words.
+    pub fn new(steps: Vec<Step>) -> Result<StepTable, String> {
+        if steps.is_empty() {
+            return Err("A step table needs at least one step. Add a step.".into());
+        }
+        for (i, step) in steps.iter().enumerate() {
+            let words = word_count(step.instruction);
+            if words > MAX_INSTRUCTION_WORDS {
+                return Err(format!(
+                    "Step {} has an instruction of {words} words; the limit is {MAX_INSTRUCTION_WORDS}. Shorten it.",
+                    step.id
+                ));
+            }
+            if steps[..i].iter().any(|earlier| earlier.id == step.id) {
+                return Err(format!(
+                    "Step id {} is used twice. Give each step its own id.",
+                    step.id
+                ));
+            }
+        }
+        Ok(StepTable { steps })
+    }
+
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.steps.iter().position(|s| s.id == id)
+    }
+
+    /// The ids of all steps, for messages.
+    pub fn ids(&self) -> Vec<&'static str> {
+        self.steps.iter().map(|s| s.id).collect()
+    }
+}
+
+/// The table the binary uses: three stubs. Later issues replace it.
+pub fn builtin() -> StepTable {
+    let steps = vec![
+        Step {
+            id: "stub-one",
+            instruction: "Write a short note in `.adlc/changes/{run}/stub-one.md`, then call `done`.",
+            may_write: &[".adlc/changes/{run}/stub-one.md"],
+            why: "A placeholder step. It proves the loop: the core hands out a step, the agent works, the core checks the work before it moves on.",
+            check: stub_one,
+        },
+        Step {
+            id: "stub-two",
+            instruction: "Write a short note in `.adlc/changes/{run}/stub-two.md`, then call `done`.",
+            may_write: &[".adlc/changes/{run}/stub-two.md"],
+            why: "A placeholder step. It proves that steps come in order and that none can be skipped.",
+            check: stub_two,
+        },
+        Step {
+            id: "stub-three",
+            instruction: "Write a short note in `.adlc/changes/{run}/stub-three.md`, then call `done`.",
+            may_write: &[".adlc/changes/{run}/stub-three.md"],
+            why: "A placeholder step. The last one: when its check passes, the run is finished.",
+            check: stub_three,
+        },
+    ];
+    StepTable::new(steps).expect("the builtin steps are valid; a test checks them")
+}
+
+fn stub_one(ctx: &CheckCtx) -> Outcome {
+    stub_check(ctx, "stub-one")
+}
+
+fn stub_two(ctx: &CheckCtx) -> Outcome {
+    stub_check(ctx, "stub-two")
+}
+
+fn stub_three(ctx: &CheckCtx) -> Outcome {
+    stub_check(ctx, "stub-three")
+}
+
+/// Passes when `.adlc/changes/<run>/<step>.md` has more than white space.
+fn stub_check(ctx: &CheckCtx, step: &str) -> Outcome {
+    let relative = format!(".adlc/changes/{}/{step}.md", ctx.run);
+    let path = ctx.top.join(&relative);
+    match std::fs::read_to_string(&path) {
+        Ok(text) if !text.trim().is_empty() => Outcome::Pass,
+        Ok(_) => Outcome::NotReady {
+            message: format!("`{relative}` is empty."),
+            next: format!("Write a short note in `{relative}`, then call done."),
+        },
+        Err(_) => Outcome::NotReady {
+            message: format!("`{relative}` does not exist yet."),
+            next: format!("Write a short note in `{relative}`, then call done."),
+        },
+    }
+}
+
+/// Words, split on white space.
+pub fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::temp_dir;
+
+    fn always_pass(_: &CheckCtx) -> Outcome {
+        Outcome::Pass
+    }
+
+    #[test]
+    fn every_builtin_instruction_is_at_most_300_words() {
+        let table = builtin();
+        assert!(!table.steps().is_empty());
+        for step in table.steps() {
+            let words = word_count(step.instruction);
+            assert!(
+                words <= MAX_INSTRUCTION_WORDS,
+                "step {} has {words} words",
+                step.id
+            );
+        }
+    }
+
+    #[test]
+    fn table_refuses_an_instruction_over_300_words() {
+        let long: &'static str = Box::leak("word ".repeat(301).into_boxed_str());
+        let step = Step {
+            id: "long",
+            instruction: long,
+            may_write: &[],
+            why: "test",
+            check: always_pass,
+        };
+        let Err(message) = StepTable::new(vec![step]) else {
+            panic!("a 301-word instruction must be refused");
+        };
+        assert!(message.contains("long"), "{message}");
+        assert!(message.contains("300"), "{message}");
+
+        let exact: &'static str = Box::leak("word ".repeat(300).into_boxed_str());
+        let ok = Step {
+            id: "exact",
+            instruction: exact,
+            may_write: &[],
+            why: "test",
+            check: always_pass,
+        };
+        assert!(StepTable::new(vec![ok]).is_ok());
+    }
+
+    #[test]
+    fn stub_check_not_ready_then_pass() {
+        let table = builtin();
+        let top = temp_dir("stub-check");
+        let run = "T-0000000000000000000000000A";
+        let ctx = CheckCtx { top: &top, run };
+        let first = &table.steps()[0];
+        assert!(matches!(
+            (first.check)(&ctx),
+            Outcome::NotReady { ref next, .. } if !next.is_empty()
+        ));
+        let dir = top.join(".adlc").join("changes").join(run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{}.md", first.id));
+        std::fs::write(&file, "  \n").unwrap();
+        assert!(
+            matches!((first.check)(&ctx), Outcome::NotReady { .. }),
+            "white space alone is not content"
+        );
+        std::fs::write(&file, "done\n").unwrap();
+        assert_eq!((first.check)(&ctx), Outcome::Pass);
+    }
+}
