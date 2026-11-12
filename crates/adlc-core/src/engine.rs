@@ -92,6 +92,7 @@ impl Engine {
         }
         let mut st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        self.table.check_binding(&dir)?;
         let adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
         if adopted.is_some() {
             st.session = session;
@@ -139,11 +140,12 @@ impl Engine {
                 ));
             }
         };
+        let runs = StoreLookup::new(repo, &self.table, session, parent);
+        runs.check_table_binding()?;
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
-        let runs = StoreLookup::new(repo, &self.table, session, parent);
         let mut reply = decide_for_session(&runs, session, tool, args).to_json();
         reply["ok"] = Value::Bool(true);
         Ok(reply)
@@ -205,6 +207,8 @@ impl Engine {
         if let Some(open) = state::find_run(&repo.common_dir, branch)
             && open.status == RunStatus::Open
         {
+            self.table
+                .check_binding(&state::run_dir(&repo.common_dir, &open.run))?;
             return Err(Refusal::new(
                 "run-open",
                 format!("Branch `{branch}` already has an open run, {}.", open.run),
@@ -212,6 +216,7 @@ impl Engine {
             ));
         }
         let (run, dir) = new_run_dir(&repo.common_dir)?;
+        self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
         let mut st = RunState {
             run,
             request,

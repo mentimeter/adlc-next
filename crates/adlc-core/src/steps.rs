@@ -1,6 +1,8 @@
 //! The steps of a run: instruction, what may be written, a check, and why.
 
+use crate::refusal::Refusal;
 use crate::state::{Answer, Question};
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub struct Dispatch {
@@ -44,6 +46,7 @@ pub struct Step {
 /// An ordered, validated list of steps.
 pub struct StepTable {
     steps: Vec<Step>,
+    name: &'static str,
 }
 
 impl Step {
@@ -85,7 +88,57 @@ impl StepTable {
                 ));
             }
         }
-        Ok(StepTable { steps })
+        Ok(StepTable {
+            steps,
+            name: "custom",
+        })
+    }
+
+    fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
+    fn binding(&self) -> Value {
+        json!({"name": self.name, "steps": self.ids()})
+    }
+
+    /// Keep the table alongside the state, without changing the state format.
+    pub fn bind(&self, run_dir: &Path) -> std::io::Result<()> {
+        std::fs::write(
+            run_dir.join("step-table.json"),
+            format!("{}\n", self.binding()),
+        )
+    }
+
+    pub fn check_binding(&self, run_dir: &Path) -> Result<(), Refusal> {
+        let unreadable = |error: String| {
+            Refusal::new(
+                "state-unreadable",
+                format!("Cannot read the run's step-table.json: {error}."),
+                "Restore step-table.json in the run folder, then repeat the request.",
+            )
+        };
+        let saved: Value = match std::fs::read_to_string(run_dir.join("step-table.json")) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| unreadable(e.to_string()))?,
+            // Runs made before table binding used the default planning table.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => builtin().binding(),
+            Err(e) => return Err(unreadable(e.to_string())),
+        };
+        if saved == self.binding() {
+            return Ok(());
+        }
+        let name = saved["name"].as_str().unwrap_or("unknown");
+        Err(Refusal::new(
+            "table-mismatch",
+            format!(
+                "This run uses the `{name}` step table, not `{}`.",
+                self.name
+            ),
+            format!(
+                "Set ADLC_NEXT_STEP_TABLE to `{name}` (or unset it for builtin) and use the binary with the run's original steps, then repeat the request."
+            ),
+        ))
     }
 
     pub fn steps(&self) -> &[Step] {
@@ -104,7 +157,7 @@ impl StepTable {
 
 /// The table the binary uses. Planning precedes later build steps.
 pub fn builtin() -> StepTable {
-    crate::planning::table()
+    crate::planning::table().named("builtin")
 }
 
 pub fn stubs() -> StepTable {
@@ -134,7 +187,9 @@ pub fn stubs() -> StepTable {
             dispatch: None,
         },
     ];
-    StepTable::new(steps).expect("the builtin steps are valid; a test checks them")
+    StepTable::new(steps)
+        .expect("the builtin steps are valid; a test checks them")
+        .named("stubs")
 }
 
 fn stub_one(ctx: &CheckCtx) -> Outcome {
