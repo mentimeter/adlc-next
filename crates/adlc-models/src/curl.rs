@@ -33,6 +33,8 @@ impl CurlRequest {
         command
             .args(&self.argv)
             .env_remove(ApiKey::ENV)
+            // TLS session keys must never be persisted by the child.
+            .env_remove("SSLKEYLOGFILE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

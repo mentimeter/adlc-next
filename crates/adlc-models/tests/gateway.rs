@@ -66,6 +66,11 @@ fn curl_keeps_key_and_body_in_stdin_not_argv() {
             .get_envs()
             .any(|(name, value)| name == ApiKey::ENV && value.is_none())
     );
+    assert!(
+        command
+            .get_envs()
+            .any(|(name, value)| name == "SSLKEYLOGFILE" && value.is_none())
+    );
     let https = gateway::build_curl_request(&key, "https://example.test/v1", &json!({})).unwrap();
     assert!(
         https
