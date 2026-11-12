@@ -339,6 +339,16 @@ processes from earlier steps. This change does not handle those tools or forms.
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
   unknown non-shell tools keep their existing rules (**decided**, issue #54).
+- Copy and move commands that keep links, including `cp -l` and `cp --link`, can put an existing link at a new place.
+  Hard-link copies always get these carried-link checks, regardless of `-L`, `-H` or `--dereference`; this covers tools
+  that keep the symlink and conservatively checks tools that hard-link its target instead.
+  A relative target is read again from the new place's folder. With `cp --parents`, the place keeps the source path
+  under the destination folder, not just its basename; leading `./` is removed. Sources with `..` segments or absolute
+  paths are denied for this form. The core reads every carried link, including links inside a copied folder. These
+  carried-link scans share one budget of 1,024 entries per call, separate from the unknown-command scan above. The core
+  checks each carried link like an `ln -s` link made there. A write through that place in the same call is denied with
+  the next action "Run the commands separately: copy or move the link in one command, then write through it in the next,
+  so the core can follow the link." Archives stay unknown commands (**decided**, issue #51).
 - Path rules are a guardrail against mistakes, not a sandbox. They do not inspect code run by a command or infer paths
   returned by command substitution (`$(...)`) or `mktemp`. A bare `cd` with its implicit home target is also a known gap.
   Isolation needs an OS sandbox, a later design point (**decided**).

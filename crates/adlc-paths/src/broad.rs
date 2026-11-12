@@ -4,7 +4,7 @@ use crate::normalise::normalise;
 use crate::resolve::resolve;
 use crate::shell::{DISCARDS, has_drive};
 
-const MAX_DISK_WORK: usize = 1024;
+pub(crate) const MAX_DISK_WORK: usize = 1024;
 const MAX_DIRECTORIES: usize = 32;
 
 #[derive(Clone, Copy)]

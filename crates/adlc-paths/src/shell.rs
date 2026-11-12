@@ -40,12 +40,23 @@ pub struct Line {
 pub struct CommandWrites {
     pub targets: Vec<Target>,
     pub links: Vec<Link>,
+    pub carried: Vec<Carried>,
+    // Redirects are writes through a path, not transfer destinations.
+    pub(crate) redirects: Vec<Target>,
     /// Operands that may carry a folder's links to another place.
     pub(crate) sources: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
 }
 
+/// An existing entry and each place a transfer may put it.
+#[derive(Debug)]
+pub struct Carried {
+    pub source: Target,
+    pub places: Vec<Target>,
+}
+
+#[derive(Debug)]
 pub(crate) enum ReadError {
     Unknown(String),
     Link(String),
@@ -736,6 +747,7 @@ pub(crate) fn read_checked(
         let mut sources = Vec::new();
         let mut flat_raws = None;
         let mut backup_transfer = None;
+        let mut carried_transfer = None;
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -749,6 +761,7 @@ pub(crate) fn read_checked(
             }
         }
 
+        let redirect_raws = raws.clone();
         let words = skip_assignments(&cmd.words);
         if let Some(program) = words.first() {
             if program_name(program)? == "cd" {
@@ -782,7 +795,10 @@ pub(crate) fn read_checked(
                         raws.extend(paths);
                     }
                     if transfer.backup_suffix.is_some() {
-                        backup_transfer = Some(transfer);
+                        backup_transfer = Some(transfer.clone());
+                    }
+                    if transfer.keeps_links {
+                        carried_transfer = Some(transfer);
                     }
                 } else {
                     raws.extend(paths);
@@ -791,6 +807,12 @@ pub(crate) fn read_checked(
         }
 
         for cwd in &now {
+            found
+                .redirects
+                .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
+            if let Some(transfer) = &carried_transfer {
+                found.carried.extend(transfer.carried(cwd));
+            }
             if let Some(flat) = &flat_raws {
                 found
                     .flat_targets
@@ -826,6 +848,12 @@ pub(crate) fn read_checked(
                             .iter()
                             .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
+                    if links.iter().any(|link| !link.symbolic)
+                        && let Some(transfer) = transfer_operands(words, &program_targets(words)?)?
+                        && transfer.keeps_links
+                    {
+                        found.carried.extend(transfer.carried(cwd));
+                    }
                 }
                 found.links.extend(links);
             }
@@ -838,28 +866,65 @@ pub(crate) fn read_checked(
     Ok(line)
 }
 
+#[derive(Clone)]
 struct TransferOperands {
     sources: Vec<String>,
     destination: String,
     folder: bool,
     no_directory: bool,
     backup_suffix: Option<String>,
+    keeps_links: bool,
+    parents: bool,
 }
 
 impl TransferOperands {
-    fn destinations(&self) -> Vec<String> {
+    fn places(&self, source: &str) -> Vec<String> {
+        if self.parents {
+            let mut source = source;
+            while let Some(rest) = source.strip_prefix("./") {
+                source = rest;
+            }
+            return vec![format!(
+                "{}/{source}",
+                self.destination.trim_end_matches('/')
+            )];
+        }
         let mut paths = Vec::new();
         if !self.folder {
             paths.push(self.destination.clone());
         }
         if !self.no_directory {
-            for source in &self.sources {
-                let name = source
-                    .trim_end_matches('/')
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("");
-                paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+            let name = source
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or("");
+            paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+        }
+        paths
+    }
+
+    fn carried(&self, cwd: &Option<String>) -> Vec<Carried> {
+        self.sources
+            .iter()
+            .map(|source| Carried {
+                source: target(source, cwd),
+                places: self
+                    .places(source)
+                    .iter()
+                    .map(|raw| target(raw, cwd))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn destinations(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for source in &self.sources {
+            for path in self.places(source) {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
             }
         }
         paths
@@ -986,6 +1051,7 @@ fn long_transfer_option(program: &str, option: &str) -> Option<TransferOption> {
         }
         "--update" if matches!(program, "cp" | "mv") => Some(OptionalValue),
         "--archive"
+        | "--link"
         | "--recursive"
         | "--no-dereference"
         | "--dereference"
@@ -1029,7 +1095,7 @@ fn short_transfer_option(program: &str, flag: char) -> Option<TransferOption> {
         'b' | 'v' | 'T' => Some(Flag),
         'd' if program == "install" => Some(Mkdir),
         'm' | 'o' | 'g' if program == "install" => Some(Value),
-        c if program == "cp" && "aRrfinpdHLPuxZ".contains(c) => Some(Flag),
+        c if program == "cp" && "aRrfinpdHLPulxZ".contains(c) => Some(Flag),
         c if program == "mv" && "finuZ".contains(c) => Some(Flag),
         c if program == "install" && "cCDpsZ".contains(c) => Some(Flag),
         _ => None,
@@ -1066,11 +1132,16 @@ fn conservative_transfer(args: &[Word], paths: &[String]) -> TransferOperands {
         folder: false,
         no_directory: false,
         backup_suffix: None,
+        keeps_links: true,
+        parents: false,
     }
 }
 
 /// Destination folders receive files; they do not carry their own contents away.
-fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<TransferOperands>, String> {
+fn transfer_operands(
+    words: &[Word],
+    paths: &[String],
+) -> Result<Option<TransferOperands>, ReadError> {
     let program = program_name(&words[0])?;
     let args = match program {
         "cp" | "mv" | "install" => &words[1..],
@@ -1087,6 +1158,9 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
     let mut no_directory = false;
     let mut parents = false;
     let mut backups = Backups::default();
+    let mut keeps_links = matches!(program, "mv" | "git");
+    let mut hard_links = false;
+    let mut follows_links = None;
     while let Some(word) = args.next() {
         let text = word.text.as_str();
         if options_end || !text.starts_with('-') || text == "-" {
@@ -1126,6 +1200,15 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
                     _ => {}
                 }
             }
+            if program == "cp" {
+                match name {
+                    "--archive" | "--no-dereference" => follows_links = Some(false),
+                    "--dereference" => follows_links = Some(true),
+                    "--recursive" => keeps_links = true,
+                    "--link" => hard_links = true,
+                    _ => {}
+                }
+            }
             match kind {
                 TransferOption::Mkdir => mkdir = true,
                 TransferOption::Directory => {
@@ -1159,6 +1242,15 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
                     match flag {
                         'b' => backups.control(None)?,
                         'T' => no_directory = true,
+                        _ => {}
+                    }
+                }
+                if program == "cp" {
+                    match flag {
+                        'P' | 'H' | 'a' | 'd' => follows_links = Some(false),
+                        'L' => follows_links = Some(true),
+                        'R' | 'r' => keeps_links = true,
+                        'l' => hard_links = true,
                         _ => {}
                     }
                 }
@@ -1217,6 +1309,16 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
     } else {
         return Ok(None);
     };
+    if parents
+        && files.iter().any(|source| {
+            source.starts_with('/')
+                || has_drive(source)
+                || source.split('/').any(|part| part == "..")
+        })
+    {
+        return Err(ReadError::Link("--parents with an absolute source or a `..` segment has unsupported destinations; use a repository-relative source without `..`, or copy without --parents in a separate command".into()));
+    }
+    let folder = folder || parents;
     if no_directory && folder {
         return Err("the destination is both a folder and -T; name one file or remove -T".into());
     }
@@ -1226,6 +1328,10 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
         folder,
         no_directory,
         backup_suffix,
+        // BSD hard-link copies can keep symlinks even with -L. Checking the
+        // carried links also guards GNU copies that hard-link their targets.
+        keeps_links: hard_links || follows_links.map_or(keeps_links, |follows| !follows),
+        parents,
     }))
 }
 
@@ -1314,7 +1420,7 @@ fn basename(source: &str) -> Result<&str, String> {
     }
 }
 
-fn make_link(
+pub(crate) fn make_link(
     source: &str,
     places: Vec<String>,
     cwd: &Option<String>,
@@ -1500,6 +1606,130 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
 
 /// Files that discard what is written to them, or write to the terminal.
 pub(crate) const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"];
+
+#[cfg(test)]
+mod carry_tests {
+    use super::*;
+
+    fn transfer(command: &str) -> TransferOperands {
+        let commands = split_commands(tokenise(command).unwrap()).unwrap();
+        let words = &commands[0].words;
+        transfer_operands(words, &program_targets(words).unwrap())
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn transfer_options_choose_whether_links_are_kept() {
+        for (options, expected) in [
+            ("", false),
+            ("-P", true),
+            ("-d", true),
+            ("-a", true),
+            ("-R", true),
+            ("-r", true),
+            ("-H", true),
+            ("-l", true),
+            ("--link", true),
+            ("-lP", true),
+            ("-lR", true),
+            ("-lL", true),
+            ("-lRL", true),
+            ("-lPL", true),
+            ("-lH", true),
+            ("-Ll", true),
+            ("--link --dereference", true),
+            ("--dereference --link", true),
+            ("--link --no-dereference", true),
+            ("--no-dereference", true),
+            ("--archive", true),
+            ("--recursive", true),
+            ("-RL", false),
+            ("-PL", false),
+            ("-LP", true),
+            ("-LH", true),
+            ("-HL", false),
+            ("-L -R", false),
+            ("-L -a", true),
+            ("-a --dereference", false),
+            ("--dereference --no-dereference", true),
+            ("--mystery -L", true),
+            ("-S L", false),
+        ] {
+            assert_eq!(
+                transfer(&format!("cp {options} a b")).keeps_links,
+                expected,
+                "{options}"
+            );
+        }
+        for command in ["mv a b", "git mv a b", "mv --mystery a b"] {
+            assert!(transfer(command).keeps_links, "{command}");
+        }
+        assert!(!transfer("install a b").keeps_links);
+    }
+
+    #[test]
+    fn transfer_places_include_file_and_folder_forms() {
+        for (command, expected) in [
+            ("cp -P a b", vec!["b", "b/a"]),
+            ("cp -P a dir/", vec!["dir/a"]),
+            ("cp -Pt dir a", vec!["dir/a"]),
+            ("mv --target-directory=dir a", vec!["dir/a"]),
+            ("cp -PT a b", vec!["b"]),
+            ("cp -P a other dir", vec!["dir/a"]),
+        ] {
+            assert_eq!(transfer(command).places("a"), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn shell_records_carried_operands_without_disk_access_on_all_hosts() {
+        let line = read("cp -P a b", Some("src")).unwrap();
+        let carried = &line.commands[0].carried;
+        assert_eq!(carried.len(), 1);
+        assert_eq!(carried[0].source, target("a", &Some("src".into())));
+        assert_eq!(
+            carried[0].places,
+            vec![
+                target("b", &Some("src".into())),
+                target("b/a", &Some("src".into()))
+            ]
+        );
+    }
+
+    #[test]
+    fn hard_link_copies_record_carried_operands_without_disk_access() {
+        for command in ["cp -l a b", "cp --link a b", "cp -lP a b", "cp -lR a b"] {
+            let line = read(command, Some("src")).unwrap();
+            let carried = &line.commands[0].carried;
+            assert_eq!(carried.len(), 1, "{command}");
+            assert_eq!(carried[0].source, target("a", &Some("src".into())));
+            assert_eq!(
+                carried[0].places,
+                vec![
+                    target("b", &Some("src".into())),
+                    target("b/a", &Some("src".into()))
+                ]
+            );
+        }
+        assert_eq!(
+            read("cp -lL a b", None).unwrap().commands[0].carried.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn parents_places_keep_the_source_path_instead_of_its_basename() {
+        for source in ["src/a/up", "./src/a/up", "././src/a/up"] {
+            let command = format!("cp --parents -P {source} src/z");
+            assert_eq!(
+                transfer(&command).places(source),
+                vec!["src/z/src/a/up"],
+                "{command}"
+            );
+        }
+    }
+}
 
 /// The words of a command without its leading `NAME=value` assignments.
 fn skip_assignments(words: &[Word]) -> &[Word] {

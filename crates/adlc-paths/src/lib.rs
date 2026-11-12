@@ -15,6 +15,8 @@
 //!   `adlc-next conformance tool-before`, one input line at a time.
 
 mod broad;
+#[cfg(unix)]
+mod carry;
 pub mod config;
 pub mod conformance;
 pub mod decide;
