@@ -56,15 +56,137 @@ fn broken_models_config_does_not_consume_an_answer() {
         .repo
         .join(format!(".git/adlc-next/runs/{run}/state.json"));
     let before = std::fs::read(&state_path).unwrap();
+    let log_before = model.log(&run).len();
     model.replay(vec![Call::write(".adlc/config.json", "{")]);
     assert_refusal(&answer(&mut model, "D1", "CSV"), "config");
     assert_eq!(std::fs::read(&state_path).unwrap(), before);
     assert_eq!(ticket(&model, &run)["decisions"], json!([]));
+    let log = model.log(&run);
+    assert_eq!(log.len(), log_before + 1);
+    assert_eq!(log.last().unwrap()["request"]["op"], "answer");
+    assert_eq!(log.last().unwrap()["request"]["question"], "D1");
+    assert_eq!(log.last().unwrap()["reply"]["refusal"]["code"], "config");
     model.replay(vec![Call::write(".adlc/config.json", "{}")]);
     let reply = answer(&mut model, "D1", "CSV");
     assert_packet(&reply, "questions", [2, 3]);
     assert!(reply["questions"].is_null(), "{reply}");
     assert_eq!(ticket(&model, &run)["decisions"][0]["answer"], "CSV");
+}
+
+#[test]
+fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
+    let mut model = Model::builtin("planning-config-retry-done");
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
+    ));
+    let run = reply["run"].as_str().unwrap().to_owned();
+    valid_files(&mut model, &run);
+    write(
+        &mut model,
+        &run,
+        "questions.json",
+        r#"[{"id":"D1","text":"Which format?","options":[]}]"#,
+    );
+    let state_path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&state_path).unwrap();
+    let log_before = model.log(&run).len();
+    model.replay(vec![Call::write(".adlc/config.json", "{")]);
+    let reply = model.one(Call::send_with(
+        "done",
+        json!({"step":"plan", "session":"s-retry"}),
+    ));
+    assert_refusal(&reply, "config");
+    assert_eq!(std::fs::read(&state_path).unwrap(), before);
+    let log = model.log(&run);
+    assert_eq!(log.len(), log_before + 1);
+    let entry = log.last().unwrap();
+    assert_eq!(entry["request"]["op"], "done");
+    assert_eq!(entry["request"]["step"], "plan");
+    assert_eq!(entry["request"]["session"], "s-retry");
+    assert_eq!(entry["reply"]["refusal"], reply["refusal"]);
+    model.replay(vec![Call::write(".adlc/config.json", "{}")]);
+    let reply = model.one(Call::send_with(
+        "done",
+        json!({"step":"plan", "session":"s-retry"}),
+    ));
+    assert_packet(&reply, "questions", [2, 3]);
+    assert_eq!(reply["questions"][0]["id"], "D1");
+    assert_eq!(model.one(Call::send("status"))["flail"]["count"], 0);
+}
+
+#[test]
+fn broken_models_config_does_not_block_handover_stop_or_specific_refusals() {
+    let mut model = Model::builtin("planning-config-stop");
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
+    ));
+    let run = reply["run"].as_str().unwrap().to_owned();
+    // Missing plan files trip the normal flail counter; no state is planted.
+    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        assert_refusal(&model.one(Call::send("done")), "not-ready");
+    }
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["questions"][0]["id"], "handover-plan");
+    model.replay(vec![Call::write(".adlc/config.json", "{")]);
+    assert_refusal(&answer(&mut model, "unknown", "stop"), "unknown-question");
+    assert_refusal(
+        &answer(&mut model, "handover-plan", "maybe"),
+        "not-an-answer",
+    );
+    let reply = answer(&mut model, "handover-plan", "stop");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null());
+    assert!(reply["dispatch"].is_null());
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null());
+    assert!(reply["instruction"].as_str().unwrap().contains("stopped"));
+    assert_refusal(&model.one(Call::send("done")), "run-stopped");
+    assert_eq!(model.one(Call::send("status"))["status"], "stopped");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .any(|entry| entry["request"]["op"] == "answer"
+                && entry["reply"]["refusal"]["code"] == "unknown-question")
+    );
+}
+
+#[test]
+fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
+    let mut model = Model::builtin("planning-config-no-dispatch");
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
+    ));
+    let run = reply["run"].as_str().unwrap().to_owned();
+    questions(&mut model, &run);
+    answer(&mut model, "D1", "CSV");
+    let mut value = ticket(&model, &run);
+    value["decisions"][0]["noChange"] = json!(true);
+    save_ticket(&mut model, &run, &value);
+    model.replay(vec![Call::write(".adlc/config.json", "{")]);
+    let reply = model.one(Call::send("done"));
+    assert_packet(&reply, "plan-approval", [3, 3]);
+    assert!(reply["dispatch"].is_null());
+    assert_packet(&model.one(Call::send("next")), "plan-approval", [3, 3]);
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    for op in ["done", "next", "done"] {
+        let reply = model.one(Call::send(op));
+        assert_eq!(reply["ok"], true, "{op}: {reply}");
+        assert!(reply["step"].is_null());
+        assert!(reply["dispatch"].is_null());
+        assert!(reply["instruction"].as_str().unwrap().contains("finished"));
+    }
 }
 
 #[test]

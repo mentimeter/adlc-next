@@ -102,23 +102,27 @@ impl Engine {
         let mut st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
         self.table.check_binding(&dir)?;
-        // Validate before a verb can consume an answer, advance a step or write files.
-        let models = if matches!(op, "next" | "done" | "answer") {
-            dispatch_models(&repo.top, &st.capabilities)?
-        } else {
-            None
-        };
-        let adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
+        let original = st.clone();
+        let mut adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
         if adopted.is_some() {
             st.session = session;
         }
         let result = match op {
-            "next" => Ok(self.packet(&st, &repo, models.as_ref())),
-            "done" => self.done(&mut st, &repo, obj, models.as_ref()),
-            "answer" => self.answer(&mut st, &repo, obj, models.as_ref()),
+            "next" => self.packet(&st, &repo),
+            "done" => self.done(&mut st, &repo, obj),
+            "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st)),
             _ => self.why(&st, obj),
         };
+        if result
+            .as_ref()
+            .is_err_and(|refusal| refusal.code == "config")
+        {
+            // A missing dispatch packet must not consume the verb or session adoption.
+            // Persist the original state, but still log the request and its refusal.
+            st = original;
+            adopted = None;
+        }
         let reply = result.unwrap_or_else(|refusal| refusal.to_json());
         persist(&dir, &st, req, &reply, adopted)?;
         Ok(reply)
@@ -208,7 +212,6 @@ impl Engine {
         session: &str,
     ) -> Result<Value, Refusal> {
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
-        let models = dispatch_models(&repo.top, &capabilities)?;
         let request = match obj.get("request").and_then(Value::as_str) {
             Some(r) if !r.trim().is_empty() => r.to_string(),
             _ => {
@@ -257,7 +260,7 @@ impl Engine {
             std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
         }
         self.probe(&mut st, repo);
-        let reply = self.packet(&st, repo, models.as_ref());
+        let reply = self.packet(&st, repo)?;
         let request = Value::Object(obj.clone());
         persist(&dir, &st, &request, &reply, None)?;
         Ok(reply)
@@ -268,10 +271,9 @@ impl Engine {
         st: &mut RunState,
         repo: &Repo,
         obj: &Map<String, Value>,
-        models: Option<&adlc_models::ModelsConfig>,
     ) -> Result<Value, Refusal> {
         match st.status {
-            RunStatus::Finished => return Ok(self.packet(st, repo, models)),
+            RunStatus::Finished => return self.packet(st, repo),
             RunStatus::Stopped => {
                 return Err(Refusal::new(
                     "run-stopped",
@@ -320,7 +322,7 @@ impl Engine {
                         ),
                     ));
                 }
-                Some(index) if index < st.open => return Ok(self.packet(st, repo, models)),
+                Some(index) if index < st.open => return self.packet(st, repo),
                 Some(index) if index > st.open => {
                     return Err(self.flail(
                         st,
@@ -341,7 +343,7 @@ impl Engine {
         match (open.check)(&ctx) {
             Outcome::Ask { questions } => {
                 self.apply_questions(st, questions);
-                Ok(self.packet(st, repo, models))
+                self.packet(st, repo)
             }
             Outcome::NotReady { message, next } => Err(self.flail(st, "not-ready", message, next)),
             Outcome::Pass => {
@@ -363,7 +365,7 @@ impl Engine {
                     state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
                 }
                 self.probe(st, repo);
-                Ok(self.packet(st, repo, models))
+                self.packet(st, repo)
             }
         }
     }
@@ -408,7 +410,6 @@ impl Engine {
         st: &mut RunState,
         repo: &Repo,
         obj: &Map<String, Value>,
-        models: Option<&adlc_models::ModelsConfig>,
     ) -> Result<Value, Refusal> {
         let (Some(id), Some(text)) = (
             obj.get("question").and_then(Value::as_str),
@@ -455,8 +456,10 @@ impl Engine {
         if st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
         }
+        // Check the tentative answer's dispatch before the probe records it in ticket.json.
+        self.packet(st, repo)?;
         self.probe(st, repo);
-        Ok(self.packet(st, repo, models))
+        self.packet(st, repo)
     }
 
     /// Checks on open and after an answer may ask, but never pass or flail.
@@ -551,12 +554,7 @@ impl Engine {
     }
 
     /// The step packet of contract 7.2, with `ok: true`.
-    fn packet(
-        &self,
-        st: &RunState,
-        repo: &Repo,
-        models: Option<&adlc_models::ModelsConfig>,
-    ) -> Value {
+    fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
         let (step, instruction, may_write) = match self.open_step(st) {
             Some(step) => (
                 json!(step.id),
@@ -591,11 +589,12 @@ impl Engine {
             .open_step(st)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
-        let dispatch = match dispatch
+        let dispatch = dispatch
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {
                 let brief = d.brief_for(&st.run, &st.request, &state_dir.join("request.txt"));
-                if let Some(config) = models {
+                if st.capabilities.get("modelPerDispatch") == Some(&true) {
+                    let config = crate::models::load(&repo.top)?;
                     let role = adlc_models::Role::parse(d.role).map_err(|message| {
                         Refusal::new(
                             "config",
@@ -603,17 +602,13 @@ impl Engine {
                             "Use a supported model role for the step dispatch.",
                         )
                     })?;
-                    Ok(adlc_models::resolve(config, &role).dispatch(&brief))
+                    Ok(adlc_models::resolve(&config, &role).dispatch(&brief))
                 } else {
                     Ok(json!({"role":d.role, "model":d.model, "effort":d.effort, "brief":brief}))
                 }
             })
-            .transpose()
-        {
-            Ok(dispatch) => dispatch,
-            Err(refusal) => return refusal.to_json(),
-        };
-        json!({
+            .transpose()?;
+        Ok(json!({
             "ok": true,
             "run": st.run,
             "step": step,
@@ -623,17 +618,8 @@ impl Engine {
             "dispatch": dispatch,
             "questions": questions,
             "waitingFor": st.waiting_for,
-        })
+        }))
     }
-}
-
-fn dispatch_models(
-    top: &Path,
-    capabilities: &BTreeMap<String, bool>,
-) -> Result<Option<adlc_models::ModelsConfig>, Refusal> {
-    (capabilities.get("modelPerDispatch") == Some(&true))
-        .then(|| crate::models::load(top))
-        .transpose()
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {
