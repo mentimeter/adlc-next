@@ -126,12 +126,15 @@ fn lines(text: &str, sensitive: bool) -> Vec<&str> {
         .map(|l| if sensitive { l.trim_end() } else { l.trim() })
         .collect()
 }
-// A lexical mask is deliberately conservative: unmatched quotes go to the judge too.
+// Only closed, single-line literals may hide their contents from the rules.
 fn mask(text: &str) -> String {
+    text.split_inclusive('\n').map(mask_line).collect()
+}
+fn mask_line(line: &str) -> String {
     let mut out = String::new();
     let mut quote = None;
     let mut escape = false;
-    for c in text.chars() {
+    for c in line.chars() {
         if let Some(q) = quote {
             if escape {
                 escape = false;
@@ -148,7 +151,7 @@ fn mask(text: &str) -> String {
             }
         }
     }
-    out
+    if quote.is_some() { line.into() } else { out }
 }
 enum Behavior {
     None,
