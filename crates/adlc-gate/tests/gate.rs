@@ -327,12 +327,25 @@ fn no_secrets_in_output() {
     let mut f = Fixture::standard();
     let token = ["gh", "p_", &"x".repeat(36)].concat();
     f.head = f.repo.commit(&format!("{token}.rs"), "fn secret() {}\n");
+    let path = format!(".adlc/changes/{ID}/ticket.json");
+    let mut ticket: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.repo.0.join(&path)).unwrap()).unwrap();
+    ticket["signals"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":token,"from":"request","reason":"Synthetic unknown signal"}));
+    f.head = f.repo.commit(&path, &ticket.to_string());
+    f.chain(None, None, true);
     let r = f.run(
         Mode::Enforce,
         &Host("author@example.org"),
         &Secret::new(token.clone()),
     );
     assert_eq!(r.exit_code(), 1);
+    assert!(
+        r.text.contains("***"),
+        "the finding must actually exercise Secret::scrub"
+    );
     assert!(!r.text.contains(&token));
     assert!(
         f.comments
@@ -358,4 +371,71 @@ fn off_posts_nothing() {
     assert_eq!(r.exit_code(), 0);
     assert_eq!(r.text.lines().count(), 1);
     assert!(f.comments.calls.borrow().is_empty());
+}
+
+#[test]
+fn restored_frozen_test_still_fails() {
+    let mut f = Fixture::standard();
+    f.repo
+        .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
+    f.head = f.repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn behavior() { assert!(false); }\n",
+    );
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    assert!(r.text.contains("frozen"));
+}
+
+#[test]
+fn organisation_mode_overrides_repository_and_cli() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(".adlc/org.json", r#"{"gate":{"mode":"enforce"}}"#);
+    let base = repo.commit(
+        ".adlc/config.json",
+        r#"{"policy":".adlc/org.json","gate":{"mode":"off"}}"#,
+    );
+    let head = repo.commit("source.rs", "fn changed() {}\n");
+    let comments = FakeComments::default();
+    let secret = Secret::new(String::new());
+    let r = verify(
+        Input {
+            base: &base,
+            head: &head,
+            pr: 7,
+            mode: Some(Mode::Off),
+            secret: &secret,
+        },
+        &SafeGit(repo.0.clone()),
+        &Host("author@example.org"),
+        &comments,
+    );
+    assert_eq!(r.verdict, Verdict::Fail);
+    assert!(r.text.contains("ticket"));
+    assert_eq!(comments.calls.borrow().len(), 1);
+}
+
+#[test]
+fn missing_base_policy_refuses_even_in_warn() {
+    let f = Fixture::new(r#"{"policy":".adlc/missing.json"}"#);
+    let r = f.report(Mode::Warn);
+    assert_eq!(r.verdict, Verdict::Refused);
+    assert_eq!(r.exit_code(), 1);
+    assert!(r.text.contains("policy"));
+}
+
+#[test]
+fn foreign_marker_comment_is_not_edited() {
+    let f = Fixture::standard();
+    f.chain(None, None, true);
+    f.comments.entries.borrow_mut().push(Comment {
+        id: 9,
+        author: "outside-author".into(),
+        body: adlc_gate::comment::MARKER.into(),
+    });
+    assert_eq!(f.report(Mode::Enforce).exit_code(), 0);
+    assert_eq!(*f.comments.calls.borrow(), ["POST"]);
+    assert_eq!(f.comments.entries.borrow().len(), 2);
 }
