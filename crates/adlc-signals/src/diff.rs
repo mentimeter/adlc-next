@@ -4,23 +4,11 @@ use std::{io, path::Path, process::Command};
 /// Reads two committed trees only. No index, worktree, filters or submodule programs.
 pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
     fn read(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-        let out = Command::new(if cfg!(windows) { "git" } else { "/usr/bin/git" })
-            .current_dir(top)
-            .env_clear()
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args([
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.attributesFile=/dev/null",
-            ])
+        let out = adlc_evidence::git_read_command(top)
+            .map_err(io::Error::other)?
+            // Keep this pure reader's tracing behavior: callers trace the gate
+            // and evidence commands, not every blob read used by signal rules.
+            .env_remove("GIT_TRACE2_EVENT")
             .args(args)
             .output()?;
         if !out.status.success() {

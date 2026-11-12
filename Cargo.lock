@@ -79,6 +79,7 @@ name = "adlc-signals"
 version = "0.0.0"
 dependencies = [
  "adlc-conformance",
+ "adlc-evidence",
  "adlc-models",
  "adlc-paths",
  "serde",

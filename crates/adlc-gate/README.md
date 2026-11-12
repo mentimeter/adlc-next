@@ -20,8 +20,13 @@ Warn always reports but exits zero. Enforce exits one for failed checks. A refus
 to read the trusted policy exits one in either reporting mode. Usage errors exit two.
 
 `--remote` defaults to `origin`. Certificate fetches accept GitHub HTTPS remotes
-(also the `git@github.com:` spelling). Git runs in a disposable bare view with no
-clone-local config or helpers. A clone without that remote can use a local
+(also the `git@github.com:` spelling). Initial ref and remote discovery reads
+clone-local config with risky execution settings overridden. It disables
+user/system config and environment overrides and passes the canonical clone top
+as `safe.directory`. Subsequent object reads and fetches run in a disposable bare
+view with no clone-local config or helpers. Git is resolved from absolute PATH
+entries outside the repository; install git or put it on PATH if none is found.
+A clone without that remote can use a local
 `refs/adlc/cert/<ticket>` ref, which keeps tests offline. Missing objects fail closed.
 
 The status comment uses a hidden marker and the authenticated author. The next run

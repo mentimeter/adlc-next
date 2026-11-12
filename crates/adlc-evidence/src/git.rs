@@ -8,31 +8,11 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         args.first().copied(),
         Some("cat-file" | "ls-tree" | "show" | "rev-parse" | "merge-base" | "diff" | "patch-id")
     ) || args.first() == Some(&"-c") && args.contains(&"diff");
-    let mut command = Command::new(if object_read && !cfg!(windows) {
-        "/usr/bin/git"
+    let mut command = if object_read {
+        crate::git_read_command(repo)?
     } else {
-        "git"
-    });
-    if object_read {
-        command
-            .env_clear()
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
-            .args([
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.attributesFile=/dev/null",
-            ]);
-        if let Some(trace) = std::env::var_os("GIT_TRACE2_EVENT") {
-            command.env("GIT_TRACE2_EVENT", trace);
-        }
-    }
+        Command::new("git")
+    };
     command
         .current_dir(repo)
         .env("GIT_NO_REPLACE_OBJECTS", "1")

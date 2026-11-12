@@ -24,66 +24,17 @@ impl GitRead for SafeGit {
 }
 
 pub(crate) fn error(message: impl Into<String>) -> Error {
-    Error { message:message.into(), next:"Fetch the base, head and certificate objects, fix the trusted base settings, then retry verify.".into() }
+    Error {
+        message: message.into(),
+        next: "Fetch the base, head and certificate objects, fix the trusted base settings, then retry verify.".into(),
+    }
 }
 
-fn command(top: &Path) -> Command {
-    // Resolve only absolute PATH entries outside the change. Relative PATH
-    // entries and executable shims in the pull request are never candidates.
-    let canonical = top.canonicalize().unwrap_or_else(|_| top.into());
-    let executable = if cfg!(windows) {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .filter(|p| p.is_absolute())
-            .filter_map(|p| {
-                p.join(if cfg!(windows) { "git.exe" } else { "git" })
-                    .canonicalize()
-                    .ok()
-            })
-            .find(|p| !p.starts_with(&canonical) && p.is_file())
-            .unwrap_or_else(|| PathBuf::from("git.exe"))
-    } else {
-        PathBuf::from("/usr/bin/git")
-    };
-    let mut cmd = Command::new(executable);
-    cmd.env_clear()
-        .current_dir(top)
-        .env(
-            "PATH",
-            if cfg!(windows) {
-                std::env::var_os("PATH").unwrap_or_default()
-            } else {
-                "/usr/bin:/bin".into()
-            },
-        )
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "--literal-pathspecs",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.attributesFile=/dev/null",
-            "-c",
-            "diff.external=",
-            "-c",
-            "maintenance.auto=false",
-            "-c",
-            "gc.auto=0",
-        ]);
-    if let Some(trace) = std::env::var_os("GIT_TRACE2_EVENT") {
-        cmd.env("GIT_TRACE2_EVENT", trace);
-    }
-    cmd
+fn command(top: &Path) -> Result<Command, Error> {
+    adlc_evidence::git_read_command(top)
 }
 pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut child = command(top)
+    let mut child = command(top)?
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -95,10 +46,27 @@ pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
         .wait_with_output()
         .map_err(|_| error("Cannot read git's result."))?;
     if !out.status.success() || written.is_err() {
-        return Err(error(format!(
-            "Cannot read git objects ({}).",
-            args.first().copied().unwrap_or("git")
-        )));
+        let operation = args.first().copied().unwrap_or("git");
+        let next = match operation {
+            "rev-parse" => {
+                "Fetch the requested ref and its full commit history, then retry verify."
+            }
+            "cat-file" | "ls-tree" => {
+                "Fetch the missing commit, tree and blob objects, then retry verify."
+            }
+            "merge-base" | "rev-list" => {
+                "Fetch the base and head history without a shallow boundary, then retry verify."
+            }
+            "init" => "Check temporary-directory permissions and free space, then retry verify.",
+            "update-ref" => {
+                "Check temporary-directory permissions and fetch the certificate objects, then retry verify."
+            }
+            _ => "Check the clone and fetch the required objects, then retry verify.",
+        };
+        return Err(Error {
+            message: format!("Cannot read git objects ({operation})."),
+            next: next.into(),
+        });
     }
     Ok(out.stdout)
 }
@@ -117,6 +85,23 @@ pub(crate) fn resolve(top: &Path, reference: &str) -> Result<String, Error> {
             &format!("{reference}^{{commit}}"),
         ],
     )
+}
+
+pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Result<bool, Error> {
+    let status = command(top)?
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| error("Cannot compare statement ancestry; install git and retry."))?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(error(
+            "Cannot compare statement ancestry; fetch the base, head and subject history, then retry.",
+        )),
+    }
 }
 
 pub(crate) struct View {
@@ -217,7 +202,9 @@ impl GitRead for FetchingGit {
             .strip_prefix("git@github.com:")
             .map(|p| format!("https://github.com/{p}"))
             .unwrap_or(url);
-        let rest=url.strip_prefix("https://").ok_or_else(||error("Set the certificate remote to a GitHub HTTPS URL; remote helpers and local transports are refused."))?;
+        let rest = url.strip_prefix("https://").ok_or_else(|| {
+            error("Set the certificate remote to a GitHub HTTPS URL; remote helpers and local transports are refused.")
+        })?;
         if !rest.starts_with("github.com/")
             || !rest
                 .bytes()
@@ -232,7 +219,7 @@ impl GitRead for FetchingGit {
             ));
         }
         let reference = format!("refs/adlc/cert/{id}");
-        let mut cmd = command(view);
+        let mut cmd = command(view)?;
         cmd.args([
             "-c",
             "protocol.allow=never",
