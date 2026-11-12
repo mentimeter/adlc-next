@@ -5,7 +5,13 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 /// The conformance areas supported by the command line and JSON Lines runner.
-pub const AREAS: &[&str] = &["glob", "tool-before", "signing", "signals"];
+pub const AREAS: &[&str] = &[
+    "glob",
+    "tool-before",
+    "signing",
+    "local-signature",
+    "signals",
+];
 
 /// The next action for a missing or unknown conformance area.
 pub fn area_hint() -> String {
@@ -36,6 +42,7 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         "glob" => glob_reply,
         "tool-before" => tool_before_reply,
         "signing" => signing_reply,
+        "local-signature" => local_signature_reply,
         "signals" => adlc_signals::conformance::reply,
         _ => unreachable!("every conformance area has a handler"),
     };
@@ -54,6 +61,19 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         output.flush()?;
     }
     Ok(())
+}
+
+fn local_signature_reply(input: &Value) -> Value {
+    let expected = match input["format"].as_str() {
+        Some("sha1") => b"gpgsig".as_slice(),
+        Some("sha256") => b"gpgsig-sha256".as_slice(),
+        _ => return json!({"id": input["id"], "error": "Use sha1 or sha256 for format."}),
+    };
+    let shaped = adlc_evidence::signature_header(
+        input["headers"].as_str().unwrap_or_default().as_bytes(),
+        expected,
+    );
+    json!({"id": input["id"], "outcome": if shaped { "signature-shaped" } else { "no-signature" }})
 }
 
 fn signing_reply(input: &Value) -> Value {

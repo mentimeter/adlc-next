@@ -23,7 +23,7 @@ pub use identity::*;
 pub use program::git_read_command;
 pub use settings::{Settings, signing_settings};
 pub use sha::shard;
-pub use sign::{actor, has_signature};
+pub use sign::{actor, has_signature, signature_header, signature_shaped};
 pub use statement::*;
 /// Current statement timestamp in UTC.
 pub fn timestamp() -> String {
