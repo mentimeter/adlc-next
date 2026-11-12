@@ -506,7 +506,7 @@ fn ssh_chain_verifies_in_sha256_repository() {
     }
     for (key, value) in [
         ("user.name", "Test Author"),
-        ("user.email", "author@example.test"),
+        ("user.email", "author@example.org"),
         ("commit.gpgsign", "false"),
         ("core.autocrlf", "false"),
     ] {

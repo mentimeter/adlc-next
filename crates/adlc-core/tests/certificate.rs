@@ -170,7 +170,7 @@ fn certificate_binds_patch_id_to_origin_default_branch() {
     );
     for (key, value) in [
         ("user.name", "Test Author"),
-        ("user.email", "author@example.test"),
+        ("user.email", "author@example.org"),
         ("commit.gpgsign", "false"),
         ("core.autocrlf", "false"),
     ] {

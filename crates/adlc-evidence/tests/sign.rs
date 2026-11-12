@@ -57,6 +57,7 @@ fn git_gpg_signs_verifies_without_overriding_user_config() {
     );
     for (k, v) in [
         ("gpg.format", "openpgp"),
+        ("user.email", "a@example.org"),
         ("user.signingkey", "a@example.org"),
         ("gpg.program", "gpg"),
     ] {

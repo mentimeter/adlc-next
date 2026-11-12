@@ -22,7 +22,7 @@ impl Repo {
         git(&repo.0, &["init", "--quiet", "--initial-branch=main"]);
         for (key, value) in [
             ("user.name", "Test Author"),
-            ("user.email", "author@example.test"),
+            ("user.email", "author@example.org"),
             ("commit.gpgsign", "false"),
             ("core.autocrlf", "false"),
         ] {

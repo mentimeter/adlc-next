@@ -135,7 +135,7 @@ pub fn key(repo: &Path) -> Option<(Signer, Verify<'static>)> {
     );
     let public = std::fs::read_to_string(path.with_extension("pub")).unwrap();
     let allowed = repo.join("allowed signers");
-    std::fs::write(&allowed, format!("author@example.test {public}")).unwrap();
+    std::fs::write(&allowed, format!("author@example.org {public}")).unwrap();
     git(repo, &["config", "gpg.format", "ssh"]);
     git(
         repo,
