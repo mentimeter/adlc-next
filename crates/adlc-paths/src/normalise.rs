@@ -38,10 +38,15 @@ impl std::error::Error for PathError {}
 /// An extra Windows spelling, not a replacement for the name as written.
 /// Patterns use this too: stars survive trimming, including the dot in `a.*`.
 pub(crate) fn fold_windows_names(path: &str) -> Result<Option<String>, PathError> {
+    fold_path_names(path, false)
+}
+
+/// Go runner words may contain a package wildcard segment, spelled exactly `...`.
+pub(crate) fn fold_path_names(path: &str, go_pattern: bool) -> Result<Option<String>, PathError> {
     let mut changed = false;
     let mut parts = Vec::new();
     for part in path.split('/') {
-        if matches!(part, "" | "." | "..") {
+        if matches!(part, "" | "." | "..") || (go_pattern && part == "...") {
             parts.push(part);
             continue;
         }

@@ -133,7 +133,38 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                             args,
                         );
                     }
-                    Ok(line) => Some(line),
+                    Ok(line) => {
+                        let mut disk_work = crate::broad::MAX_DISK_WORK;
+                        for runner in line.commands.iter().filter_map(|cmd| cmd.runner.as_ref()) {
+                            for folder in &runner.folders {
+                                let risk = if runner.ansi_escape {
+                                    Some(
+                                        "contains an ANSI-C quoted word with a backslash escape"
+                                            .into(),
+                                    )
+                                } else {
+                                    crate::broad::runner_risk_with_budget(
+                                        &runner.program,
+                                        &runner.words,
+                                        runner.program_word,
+                                        folder.as_deref(),
+                                        &ctx.root,
+                                        &mut disk_work,
+                                    )
+                                };
+                                if let Some(risk) = risk {
+                                    return deny(
+                                        format!(
+                                            "`{}` {risk}; step `{}` may write only inside the worktree.",
+                                            runner.program, ctx.step
+                                        ),
+                                        "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`.".into(),
+                                    );
+                                }
+                            }
+                        }
+                        Some(line)
+                    }
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
                     Err(shell::ReadError::Directory(why)) => return uncertain_directory(&why),
                     Err(shell::ReadError::GitEnvironment) => return git_environment_denial(),

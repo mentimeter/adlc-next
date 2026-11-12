@@ -14,9 +14,9 @@
 //!
 //! A command that only reads, or that runs a test runner, has no targets.
 //! What a program writes through its own code (the tests of `cargo test`) is
-//! content, not a path argument, and is not read. The one exception is `sed`
-//! without `-i`: a script that has a `w` or `e` command is Unknown, because it
-//! can write a file or run a command.
+//! content and is not read. The one exception is `sed` without `-i`: a script
+//! that has a `w` or `e` command is Unknown, because it can write a file or run
+//! a command. Runner words and working folders are kept for visible path checks.
 
 use crate::tools::Target;
 
@@ -41,6 +41,8 @@ pub struct CommandWrites {
     pub targets: Vec<Target>,
     pub links: Vec<Link>,
     pub carried: Vec<Carried>,
+    /// Visible paths of a runner whose own code may write files.
+    pub(crate) runner: Option<Runner>,
     // Redirects are writes through a path, not transfer destinations.
     pub(crate) redirects: Vec<Target>,
     /// Places where git may restore a committed link, including descendants.
@@ -57,6 +59,17 @@ pub struct CommandWrites {
     pub(crate) removed: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Runner {
+    pub program: String,
+    pub words: Vec<String>,
+    /// The executable is not a written path; leading assignments still are checked.
+    pub program_word: usize,
+    /// An ANSI-C quoted segment contains an escape the path scanner cannot decode.
+    pub ansi_escape: bool,
+    pub folders: Directories,
 }
 
 /// An existing entry and each place a transfer may put it.
@@ -425,6 +438,8 @@ struct Word {
     glob: bool,
     /// The word starts with an unquoted `~`.
     tilde: bool,
+    /// A backslash inside an unquoted `$'…'` segment.
+    ansi_escape: bool,
 }
 
 impl Word {
@@ -569,6 +584,20 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                 let w = word.get_or_insert_with(Word::new);
                 w.dollar = true;
                 w.text.push('$');
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    w.plain = false;
+                    loop {
+                        match chars.next() {
+                            None => return Err("a single quote is never closed".into()),
+                            Some('\'') => break,
+                            Some(inside) => {
+                                w.ansi_escape |= inside == '\\';
+                                w.text.push(inside);
+                            }
+                        }
+                    }
+                }
             }
             '`' => return Err("a backtick".into()),
             '(' | ')' => return Err("a parenthesis".into()),
@@ -840,6 +869,15 @@ pub(crate) fn read_checked(
                         continue;
                     }
                 };
+                if is_runner(name) {
+                    found.runner = Some(Runner {
+                        program: name.into(),
+                        words: cmd.words.iter().map(|word| word.text.clone()).collect(),
+                        program_word: cmd.words.len() - words.len(),
+                        ansi_escape: cmd.words.iter().any(|word| word.ansi_escape),
+                        folders: before.clone(),
+                    });
+                }
                 removal = recursive_removal(words)?;
                 if program_name(&words[0])? == "git"
                     && let Some(sub) = words.get(1)
@@ -3059,6 +3097,63 @@ pub(crate) fn has_drive(text: &str) -> bool {
 const READ_ONLY: &[&str] = &[
     "cat", "grep", "ls", "head", "tail", "wc", "echo", "printf", "pwd", "true", "test", "[", "diff",
 ];
+
+/// Used only after program_targets accepts this runner's subcommand.
+fn is_runner(program: &str) -> bool {
+    matches!(program, "cargo" | "npm" | "pnpm" | "yarn" | "go" | "pytest")
+}
+
+#[cfg(test)]
+mod runner_tests {
+    use super::read_checked;
+
+    #[test]
+    fn runner_commands_record_words_and_folders() {
+        let line = read_checked(
+            "cd src && CARGO_TARGET_DIR=target/x cargo run -- ../x",
+            Some("sub"),
+            None,
+        )
+        .unwrap();
+        assert!(line.commands[0].runner.is_none());
+        let runner = line.commands[1].runner.as_ref().unwrap();
+        assert_eq!(
+            runner.words,
+            ["CARGO_TARGET_DIR=target/x", "cargo", "run", "--", "../x"]
+        );
+        assert_eq!(runner.folders, [Some("sub/src".into())]);
+
+        let line = read_checked("cd src; cargo build", None, None).unwrap();
+        let runner = line.commands[1].runner.as_ref().unwrap();
+        assert_eq!(runner.folders, [None, Some("src".into())]);
+        for command in [
+            "cargo build",
+            "cargo +stable test",
+            "npm test",
+            "pnpm run build",
+            "yarn test",
+            "go test ./...",
+            "pytest -q",
+        ] {
+            let line = read_checked(command, None, None).unwrap();
+            let runner = line.commands[0].runner.as_ref().unwrap();
+            assert_eq!(runner.words.join(" "), command);
+            assert_eq!(runner.folders, [None]);
+        }
+        for command in ["touch src/x", "cat ../x", "git status"] {
+            let line = read_checked(command, None, None).unwrap();
+            assert!(line.commands.iter().all(|cmd| cmd.runner.is_none()));
+        }
+        for command in [
+            "cargo install x",
+            "npm install x",
+            "go build",
+            "env cargo build",
+        ] {
+            assert!(read_checked(command, None, None).is_err(), "{command}");
+        }
+    }
+}
 
 /// Git commands that only read.
 const GIT_READ_ONLY: &[&str] = &[

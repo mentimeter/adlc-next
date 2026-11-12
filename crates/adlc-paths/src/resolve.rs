@@ -1,6 +1,6 @@
 //! Resolve paths on disk before applying repository-relative rules.
 
-use crate::normalise::{PathError, fold_windows_names, normalise};
+use crate::normalise::{PathError, fold_path_names, normalise};
 
 /// Keep the text spelling for frozen rules and every possible written path.
 pub(crate) struct Paths {
@@ -25,35 +25,48 @@ impl From<PathError> for ResolveError {
 
 /// Synthetic roots and Windows paths keep their text-only behaviour.
 pub(crate) fn resolve(root: &str, cwd: Option<&str>, raw: &str) -> Result<Paths, ResolveError> {
+    resolve_path(root, cwd, raw, false)
+}
+
+/// Keep every path and disk check, allowing only Go's exact `...` segment.
+pub(crate) fn resolve_path(
+    root: &str,
+    cwd: Option<&str>,
+    raw: &str,
+    go_pattern: bool,
+) -> Result<Paths, ResolveError> {
     #[cfg(unix)]
     if !root.starts_with("\\\\")
         && !has_drive(root)
         && let Ok(canonical_root) = std::fs::canonicalize(root)
     {
-        return physical(root, &canonical_root, cwd, raw);
+        return physical(root, &canonical_root, cwd, raw, go_pattern);
     }
     let path = normalise(root, cwd, raw)?;
-    windows_spellings(Paths {
-        text: Some(path.clone()),
-        written: vec![path],
-        visited: text_visits(root, cwd, raw),
-    })
+    windows_spellings(
+        Paths {
+            text: Some(path.clone()),
+            written: vec![path],
+            visited: text_visits(root, cwd, raw),
+        },
+        go_pattern,
+    )
 }
 
-fn windows_spellings(mut paths: Paths) -> Result<Paths, ResolveError> {
+fn windows_spellings(mut paths: Paths, go_pattern: bool) -> Result<Paths, ResolveError> {
     // Check the text too: a physical alias must not erase its frozen spelling.
     if let Some(text) = &paths.text
-        && let Some(folded) = fold_windows_names(text)?
+        && let Some(folded) = fold_path_names(text, go_pattern)?
     {
         paths.written.push(folded);
     }
     for at in 0..paths.written.len() {
-        if let Some(folded) = fold_windows_names(&paths.written[at])? {
+        if let Some(folded) = fold_path_names(&paths.written[at], go_pattern)? {
             paths.written.push(folded);
         }
     }
     for at in 0..paths.visited.len() {
-        if let Some(folded) = fold_windows_names(&paths.visited[at])? {
+        if let Some(folded) = fold_path_names(&paths.visited[at], go_pattern)? {
             paths.visited.push(folded);
         }
     }
@@ -101,6 +114,7 @@ fn physical(
     canonical_root: &std::path::Path,
     cwd: Option<&str>,
     raw: &str,
+    go_pattern: bool,
 ) -> Result<Paths, ResolveError> {
     use std::path::Path;
 
@@ -174,11 +188,14 @@ fn physical(
         .ok();
     let mut visited = text_visits(root, cwd, raw);
     visited.extend(disk_visits.iter().filter_map(|path| relative(path).ok()));
-    windows_spellings(Paths {
-        text,
-        written,
-        visited,
-    })
+    windows_spellings(
+        Paths {
+            text,
+            written,
+            visited,
+        },
+        go_pattern,
+    )
 }
 
 /// Walk before folding `..`: a symlink changes the physical parent.
