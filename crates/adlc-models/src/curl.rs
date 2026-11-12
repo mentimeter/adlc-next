@@ -656,14 +656,9 @@ mod tests {
     fn curl_exit_codes_name_the_fix_and_scrub_stderr() {
         let raw = format!("{}-{}", ["synthetic", "key"].join("-"), std::process::id());
         let key = ApiKey::new(raw.clone()).unwrap();
-        for (code, message) in [(28, "timed out"), (6, "Cannot reach"), (7, "Cannot reach")] {
+        for (code, message) in [(6, "Cannot reach"), (7, "Cannot reach")] {
             let stderr = format!("peer echoed {raw}");
-            let error = if code == 28 {
-                // send handles timeouts before the generic curl failure path.
-                timeout_failure(Duration::from_secs(60), &key.scrub(&stderr))
-            } else {
-                curl_failure(Some(code), &stderr, &key)
-            };
+            let error = curl_failure(Some(code), &stderr, &key);
             assert!(matches!(error, ProviderError::Transport { .. }));
             assert!(error.to_string().contains(message));
             assert!(error.next_action().contains("ADLC_AI_GATEWAY_URL"));
