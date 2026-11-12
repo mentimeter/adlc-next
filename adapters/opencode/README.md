@@ -10,6 +10,11 @@ Doctor installs [index.ts](index.ts) and [package.json](package.json) in
 `$XDG_CONFIG_HOME/opencode/plugins/adlc-next/`, or `$HOME/.config/opencode/plugins/adlc-next/`.
 Relative `XDG_CONFIG_HOME` values are ignored. On Windows, `USERPROFILE` replaces an unset `HOME`.
 The selected config folder must be absolute and contain no `..` components.
+OpenCode 2.2.7 reads a non-empty `OPENCODE_CONFIG_DIR` first, then a non-empty
+`XDG_CONFIG_HOME` joined with `opencode` (including relative values), then the home folder's
+`.config/opencode` (on Windows, `USERPROFILE` takes priority over `HOME`).
+Doctor warns when that folder differs from its install folder; it does not move the install or fail the check.
+Unset the override or align the config folders, then run doctor again.
 Run it again to check the install; an unchanged, healthy install ends with `OK`.
 OpenCode loads user-level plugin folders automatically. No repository config is needed.
 

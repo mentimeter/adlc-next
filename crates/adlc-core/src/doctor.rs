@@ -25,6 +25,30 @@ pub fn opencode_config_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<Pat
         .filter(|path| safe_config(path))
 }
 
+fn opencode_reads_variable(env: &impl Fn(&str) -> Option<OsString>) -> &'static str {
+    [
+        "OPENCODE_CONFIG_DIR",
+        "XDG_CONFIG_HOME",
+        #[cfg(windows)]
+        "USERPROFILE",
+        "HOME",
+    ]
+    .into_iter()
+    .find(|key| env(key).is_some_and(|value| !value.is_empty()))
+    .unwrap_or("HOME")
+}
+
+/// The config folder OpenCode 2.2.7 reads, not doctor's safe install folder.
+pub fn opencode_reads_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let variable = opencode_reads_variable(&env);
+    let path = PathBuf::from(env(variable).filter(|value| !value.is_empty())?);
+    Some(match variable {
+        "OPENCODE_CONFIG_DIR" => path,
+        "XDG_CONFIG_HOME" => path.join("opencode"),
+        _ => path.join(".config/opencode"),
+    })
+}
+
 fn safe_config(path: &Path) -> bool {
     path.is_absolute() && !path.components().any(|c| c == Component::ParentDir)
 }
@@ -169,6 +193,17 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         PluginState::UpToDate => "up to date",
     };
     writeln!(out, "plugin: {label} ({})", plugin_path(&config).display())?;
+    if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
+        && reads != config
+    {
+        let variable = opencode_reads_variable(&|name| std::env::var_os(name));
+        writeln!(
+            out,
+            "opencode: warning: OpenCode reads {} ({variable}), not {} where doctor installs the plugin. Unset {variable} or align the config folders, then run adlc-next doctor again.",
+            reads.display(),
+            config.display()
+        )?;
+    }
     let running = std::env::current_exe()?;
     match check_binary(std::env::var_os("PATH"), &running) {
         BinaryCheck::Found(path) => writeln!(
