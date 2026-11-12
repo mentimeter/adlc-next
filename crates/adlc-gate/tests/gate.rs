@@ -1277,22 +1277,18 @@ fn unrelated_history_changes_pass() {
 fn frozen_path_glob_characters_are_literal() {
     let mut f = Fixture::standard();
     f.first = f.repo.commit(
-        "tests/[case]*.rs",
+        "tests/[ab].rs",
         "#[test] fn literal() { assert!(false); }\n",
     );
-    f.head = f
-        .repo
-        .commit("tests/case_other.rs", "#[test] fn unrelated() {}\n");
+    f.head = f.repo.commit("tests/a.rs", "#[test] fn unrelated() {}\n");
     f.chain(None, None, true);
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    f.head = f
-        .repo
-        .commit("tests/[case]*.rs", "#[test] fn literal() {}\n");
+    f.head = f.repo.commit("tests/[ab].rs", "#[test] fn literal() {}\n");
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
     assert!(
-        r.text.contains("Changed frozen file `tests/[case]*.rs`"),
+        r.text.contains("Changed frozen file `tests/[ab].rs`"),
         "{}",
         r.text
     );
