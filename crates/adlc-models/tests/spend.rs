@@ -15,6 +15,7 @@ fn error_next_actions() {
     )
     .unwrap_err();
     assert!(matches!(error, ProviderError::HarnessRole));
+    let harness_next = error.next_action();
     let message = error.to_string();
     assert!(message.contains("harness"), "{message}");
     assert!(
@@ -43,6 +44,13 @@ fn error_next_actions() {
     assert!(
         !message.contains("model") && !message.contains("Gateway"),
         "{message}"
+    );
+    assert_eq!(
+        [harness_next, error.next_action()],
+        [
+            "Dispatch this role through the harness.",
+            "Make the run folder writable and save the paid reply. Do not repeat the provider call.",
+        ]
     );
     let ProviderError::Spend { result } = error else {
         panic!("expected spend error");
