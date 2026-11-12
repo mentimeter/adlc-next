@@ -155,13 +155,11 @@ fn clone_reads_pass_canonical_safe_directory() {
 
 #[cfg(unix)]
 fn real_git() -> std::path::PathBuf {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join("git"))
-        .find(|p| p.is_file())
-        .unwrap()
-        .canonicalize()
-        .unwrap()
+    // Use the production lookup without spawning git. The first host git may
+    // live under writable package-manager folders that child readers reject.
+    let cwd = std::env::current_dir().unwrap();
+    let command = adlc_evidence::git_read_command(&cwd).unwrap();
+    command.get_program().into()
 }
 
 #[cfg(unix)]

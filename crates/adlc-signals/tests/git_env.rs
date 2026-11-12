@@ -259,19 +259,16 @@ fn filter_configuration_is_scanned_once_per_diff() {
         std::fs::write(top.join(format!("{i}.rs")), "a\r\n").unwrap();
     }
     git(&top, &["add", "--", "*.rs"]);
-    let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|p| p.join("git"))
-        .find(|p| p.is_file())
-        .unwrap()
-        .canonicalize()
-        .unwrap();
+    // Forward to the same trusted host git that production readers select.
+    let command = adlc_evidence::git_read_command(&top).unwrap();
+    let real_git = Path::new(command.get_program());
     let scans = root.join("scans");
     let hashes = root.join("hashes");
     let quote = |p: &Path| format!("'{}'", p.to_str().unwrap().replace('\'', "'\\''"));
     let wrapper = bin.join("git");
     std::fs::write(&wrapper, format!(
         "#!/bin/sh\ncase \" $* \" in *\" --get-regexp \"*) printf x >> {} ;; esac\ncase \" $* \" in *\" hash-object \"*) printf x >> {} ;; esac\nexec {} \"$@\"\n",
-        quote(&scans), quote(&hashes), quote(&real_git)
+        quote(&scans), quote(&hashes), quote(real_git)
     )).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut paths = vec![bin];
