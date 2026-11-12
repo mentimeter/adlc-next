@@ -8,18 +8,47 @@ const TRUST: &[&str] = &[
     ".circleci/**",
     ".buildkite/**",
     "azure-pipelines.yml",
-    "Jenkinsfile",
+    "jenkinsfile",
     ".adlc/**",
-    "CODEOWNERS",
-    ".github/CODEOWNERS",
-    "docs/CODEOWNERS",
-    ".gitlab/CODEOWNERS",
+    "codeowners",
+    ".github/codeowners",
+    "docs/codeowners",
+    ".gitlab/codeowners",
     "**/action.yml",
     "**/action.yaml",
-    "**/Jenkinsfile",
+    "**/jenkinsfile",
     ".gitlab/ci/**",
     "**/install*.sh",
     "**/install*.ps1",
+    "**/agents.md",
+    "**/claude.md",
+    "**/gemini.md",
+    ".claude/**",
+    ".cursor/**",
+    ".cursorrules",
+    ".windsurfrules",
+    ".opencode/**",
+    "opencode.json",
+    "opencode.jsonc",
+    ".mcp.json",
+    ".gemini/**",
+    ".github/copilot-instructions.md",
+    ".github/instructions/**",
+    ".husky/**",
+    ".githooks/**",
+    ".pre-commit-config.yaml",
+    "lefthook.yml",
+    "lefthook.yaml",
+    ".lefthook.yml",
+    ".lefthook.yaml",
+    "**/.gitattributes",
+    ".gitmodules",
+    "**/.cargo/config",
+    "**/.cargo/config.toml",
+    ".github/dependabot.yml",
+    ".github/dependabot.yaml",
+    "**/setup*.sh",
+    "**/setup*.ps1",
 ];
 pub fn ignored(path: &str) -> bool {
     let Some(rest) = path.strip_prefix(".adlc/changes/") else {
@@ -38,10 +67,8 @@ fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))
 }
 fn built_in(path: &str) -> bool {
-    TRUST.iter().any(|p| matches(p, path))
-        || ["**/install*.sh", "**/install*.ps1"]
-            .iter()
-            .any(|p| matches(p, &path.to_ascii_lowercase()))
+    let path = path.to_ascii_lowercase();
+    TRUST.iter().any(|p| matches(p, &path))
 }
 fn signal(id: SignalId, from: Source, reason: impl Into<String>) -> Signal {
     Signal {
@@ -94,6 +121,7 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
     let mut raised = vec![];
     for word in text.split_whitespace() {
         let path = word
+            .trim_end_matches(['.', ',', ':', ';'])
             .trim_matches(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
             .trim_end_matches(['.', ',', ':', ';']);
         raised.extend(path_rules(path, repo, true));

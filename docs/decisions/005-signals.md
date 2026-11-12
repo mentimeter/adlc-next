@@ -12,5 +12,11 @@ settings so deleting a pattern cannot bypass it. Ignore `.adlc/changes/**`, whic
 No signal takes the minimal path. Signals add only steps this binary has. Record each unavailable
 step as `not-run`, with a reason, and ask the owner whether to continue. Never substitute a pass.
 
+Issue #60 extends the built-in roots to agent instructions, commit hooks, Git and build config,
+and setup scripts, as listed in [contract §5](../contract.md#5-signals). All built-in roots match
+regardless of ASCII letter case; repository-configured paths stay case-sensitive. Nested copies
+count only where the listed pattern allows them. The run-data exemption still applies first,
+deleted and renamed-away roots still count, and repository settings cannot remove built-in roots.
+
 The proposed contract text and its vectors ship together. The executable rules are
 `conformance/vectors/signals/rules.jsonl` and `steps.jsonl` in that directory.

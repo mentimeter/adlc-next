@@ -130,7 +130,16 @@ Built-in trust roots are
 `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`, `.buildkite/**`,
 `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
 `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`,
-`.gitlab/ci/**`, `**/install*.sh` and `**/install*.ps1`. Install-script matching is case-insensitive.
+`.gitlab/ci/**`, `**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/CLAUDE.md`,
+`**/GEMINI.md`, `.claude/**`, `.cursor/**`, `.cursorrules`, `.windsurfrules`, `.opencode/**`,
+`opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`, `.github/copilot-instructions.md`,
+`.github/instructions/**`, `.husky/**`, `.githooks/**`, `.pre-commit-config.yaml`, `lefthook.yml`,
+`lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `**/.gitattributes`, `.gitmodules`,
+`**/.cargo/config`, `**/.cargo/config.toml`, `.github/dependabot.yml`, `.github/dependabot.yaml`,
+`**/setup*.sh` and `**/setup*.ps1`. `.gitmodules` matches only at the repository root.
+Every built-in root matches regardless of ASCII letter case. Repository-configured paths stay
+case-sensitive. The run-data exemption above applies first. Deleted and renamed-away roots still
+raise the signal. Repository settings cannot remove a built-in root.
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason,
 and the run asks a person.
 
