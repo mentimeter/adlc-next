@@ -310,11 +310,12 @@ fn engine() -> Result<Engine, Usage> {
         None => steps::builtin(),
         Some(value) if value == "builtin" => steps::builtin(),
         Some(value) if value == "planning" => steps::planning(),
+        Some(value) if value == "signals-fixture" => steps::signals_fixture(),
         Some(value) if value == "stubs" => steps::stubs(),
         Some(value) if value == "build-steps" => steps::build_steps(),
         Some(_) => {
             return Err(usage(
-                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin, planning, stubs or build-steps, or unset it.",
+                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin, planning, signals-fixture, stubs or build-steps, or unset it.",
             ));
         }
     };

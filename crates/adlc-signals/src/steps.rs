@@ -91,6 +91,9 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     };
     if wanted.is_empty() {
         out.steps.push("minimal".into());
+        if available.contains(&"static-checks") {
+            out.steps.push("static-checks".into());
+        }
         return out;
     }
     wanted.extend(["plan", "build"]);

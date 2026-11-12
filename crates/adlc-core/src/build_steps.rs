@@ -36,6 +36,12 @@ fn build(ctx: &CheckCtx) -> Outcome {
 fn static_checks(ctx: &CheckCtx) -> Outcome {
     check(ctx, steps::static_checks)
 }
+pub fn record_minimal(ctx: &CheckCtx) -> Outcome {
+    check(ctx, steps::record_minimal)
+}
+pub fn prepare_without_test_first(ctx: &CheckCtx) -> Outcome {
+    check(ctx, steps::prepare_without_test_first)
+}
 fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
     if !ctx.on_done {
         return Outcome::NotReady {
