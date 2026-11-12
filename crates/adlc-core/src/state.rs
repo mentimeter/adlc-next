@@ -86,6 +86,32 @@ pub fn run_dir(common_dir: &Path, run: &str) -> PathBuf {
 const STATE_FILE: &str = "state.json";
 const LOG_FILE: &str = "log.jsonl";
 
+/// Holds a run's exclusive state lock. Closing the file on drop releases it.
+pub struct RunLock {
+    _file: File,
+}
+
+/// Serializes run updates across terminal approval and engine processes.
+pub fn lock(dir: &Path) -> Result<RunLock, Refusal> {
+    let acquire = || -> io::Result<RunLock> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("state.lock"))?;
+        file.lock()?;
+        Ok(RunLock { _file: file })
+    };
+    acquire().map_err(|error| {
+        Refusal::new(
+            "state-io",
+            format!("Cannot lock the run state at {}: {error}.", dir.display()),
+            "Check that the run folder is writable, then repeat the request.",
+        )
+    })
+}
+
 /// Loads a run's state. Refuses `unknown-run` when there is none.
 pub fn load(common_dir: &Path, run: &str) -> Result<RunState, Refusal> {
     let path = run_dir(common_dir, run).join(STATE_FILE);

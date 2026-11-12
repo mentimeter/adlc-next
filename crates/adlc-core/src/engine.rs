@@ -103,8 +103,10 @@ impl Engine {
         if op == "tool-before" {
             return self.tool_before(&repo, obj, &session);
         }
-        let mut st = self.locate(&repo, obj)?;
+        let st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        let _lock = state::lock(&dir)?;
+        let mut st = state::load(&repo.common_dir, &st.run)?;
         self.table.check_binding(&dir)?;
         crate::signals::ids(&dir, &self.table)?;
         let original = st.clone();

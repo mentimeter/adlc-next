@@ -20,7 +20,7 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
             "Use the run id returned by start, then run adlc-next approve again.",
         ));
     }
-    let mut st = state::load(&repo.common_dir, run)?;
+    let st = state::load(&repo.common_dir, run)?;
     let dir = state::run_dir(&repo.common_dir, run);
     let covered = planning::covered_plan(&repo.top, run)?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
@@ -61,12 +61,18 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
             "Run adlc-next approve when the covered plan is ready.",
         ));
     }
-    // A concurrent edit while the person reads must never approve different text.
-    if planning::covered_plan(&repo.top, run)?.hash() != digest {
+    // Do not hold a lock while the person reads. Reload under the same lock as
+    // engine operations, so approval cannot overwrite their newer state.
+    let _lock = state::lock(&dir)?;
+    let mut st = state::load(&repo.common_dir, run)?;
+    if st.status != RunStatus::Open
+        || !st.questions.iter().any(|q| q.id == id)
+        || !planning::covered_plan(&repo.top, run).is_ok_and(|current| current.hash() == digest)
+    {
         return Err(Refusal::new(
-            "plan-changed",
-            "The covered plan changed during confirmation.",
-            "Call next and approve the updated plan.",
+            "no-open-approval",
+            "The run, approval question or covered plan changed during confirmation.",
+            "Call next to get the current approval request, then run adlc-next approve again.",
         ));
     }
     let signer = signing::load_for_approval(&repo.top)?.signer;
