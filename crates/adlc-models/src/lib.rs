@@ -1,0 +1,26 @@
+//! Model roles, routing, spend and the AI Gateway provider of adlc-next.
+//! HTTPS uses system curl: no TLS code or C crypto toolchain in the static musl binary.
+
+mod curl;
+
+pub mod call;
+pub mod config;
+pub mod gateway;
+pub mod key;
+pub mod provider;
+pub mod resolve;
+pub mod role;
+pub mod route;
+pub mod spend;
+#[cfg(feature = "stub")]
+pub mod stub;
+
+pub use call::call_role;
+pub use config::{ConfigError, ModelsConfig};
+pub use gateway::GatewayProvider;
+pub use key::ApiKey;
+pub use provider::{ModelReply, ModelRequest, Provider, ProviderError, ScriptedProvider, Usage};
+pub use resolve::{Resolution, resolve, resolve_reviewer};
+pub use role::{ModelId, Role, Strength};
+pub use route::{Dispatch, Route, route};
+pub use spend::{SpendSummary, Totals, record, summary};

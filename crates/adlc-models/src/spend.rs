@@ -1,0 +1,108 @@
+//! Append-only usage evidence, summed per run and per step.
+
+use crate::{Resolution, Usage};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct Totals {
+    pub calls: u64,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub cost_usd: f64,
+    pub cost_complete: bool,
+}
+
+impl Default for Totals {
+    fn default() -> Self {
+        Self {
+            calls: 0,
+            tokens_in: 0,
+            tokens_out: 0,
+            cost_usd: 0.0,
+            cost_complete: true,
+        }
+    }
+}
+
+impl Totals {
+    fn add(&mut self, usage: &Usage) -> io::Result<()> {
+        self.calls = self.calls.checked_add(1).ok_or_else(invalid)?;
+        self.tokens_in = self
+            .tokens_in
+            .checked_add(usage.tokens_in)
+            .ok_or_else(invalid)?;
+        self.tokens_out = self
+            .tokens_out
+            .checked_add(usage.tokens_out)
+            .ok_or_else(invalid)?;
+        match usage.cost_usd {
+            Some(cost) => self.cost_usd += cost,
+            None => self.cost_complete = false,
+        }
+        if !self.cost_usd.is_finite() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct SpendSummary {
+    pub run: Totals,
+    pub by_step: BTreeMap<String, Totals>,
+}
+
+pub fn record(path: &Path, step: &str, resolution: &Resolution, usage: &Usage) -> io::Result<()> {
+    if usage
+        .cost_usd
+        .is_some_and(|cost| !cost.is_finite() || cost < 0.0)
+    {
+        return Err(invalid());
+    }
+    let entry = json!({"step":step,"role":resolution.role.as_str(),"model":resolution.model.as_str(),"family":resolution.family,"tokens_in":usage.tokens_in,"tokens_out":usage.tokens_out,"cost_usd":usage.cost_usd});
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let line = format!("{entry}\n");
+    file.write_all(line.as_bytes())?;
+    file.sync_all()
+}
+
+pub fn summary(path: &Path) -> io::Result<SpendSummary> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SpendSummary::default()),
+        Err(e) => return Err(e),
+    };
+    let mut result = SpendSummary::default();
+    for line in io::BufReader::new(file).lines() {
+        let entry: Value = serde_json::from_str(&line?).map_err(|_| invalid())?;
+        let step = entry["step"].as_str().ok_or_else(invalid)?;
+        let cost_usd = match entry.get("cost_usd") {
+            Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(invalid)?,
+            ),
+            None => return Err(invalid()),
+        };
+        let usage = Usage {
+            tokens_in: entry["tokens_in"].as_u64().ok_or_else(invalid)?,
+            tokens_out: entry["tokens_out"].as_u64().ok_or_else(invalid)?,
+            cost_usd,
+        };
+        result.run.add(&usage)?;
+        result.by_step.entry(step.into()).or_default().add(&usage)?;
+    }
+    Ok(result)
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Invalid spend evidence. Restore spend.jsonl from a known good copy; do not treat a partial total as complete.",
+    )
+}

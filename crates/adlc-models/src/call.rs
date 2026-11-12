@@ -1,0 +1,146 @@
+//! One provider-call path shared by packet-only roles. Resolve and route before calling.
+
+use crate::{ModelReply, ModelRequest, Provider, ProviderError, Resolution, record};
+use serde_json::Value;
+use std::path::Path;
+
+/// CLI request parsing lives here so the core only forwards and persists evidence.
+pub struct DebugCall {
+    role: crate::Role,
+    packet: String,
+}
+
+impl DebugCall {
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let [verb, flag, role, packet @ ..] = args else {
+            return Err("Use debug provider --role judge <packet>.".into());
+        };
+        if verb != "provider" || flag != "--role" || packet.is_empty() {
+            return Err("Use debug provider --role judge <packet>.".into());
+        }
+        let role = crate::Role::parse(role)?;
+        if role.reads_repo() {
+            return Err("Use the harness for repository roles; debug provider needs judge, reviewer.<id> or second-opinion.".into());
+        }
+        Ok(Self {
+            role,
+            packet: packet.join(" "),
+        })
+    }
+
+    /// Returns the public reply and the log event, both scrubbed at this boundary.
+    pub fn invoke(
+        &self,
+        config: &crate::ModelsConfig,
+        provider: &crate::GatewayProvider,
+        spend: Option<&Path>,
+    ) -> (Value, Value) {
+        let resolution = if matches!(self.role, crate::Role::Reviewer(_)) {
+            let builder = crate::resolve(config, &crate::Role::Builder);
+            crate::resolve_reviewer(config, &self.role, &builder)
+        } else {
+            crate::resolve(config, &self.role)
+        };
+        let schema = serde_json::json!({"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false});
+        let request = role_request(&resolution, &self.packet, schema.clone());
+        let result = call_role(
+            provider,
+            &resolution,
+            "debug-provider",
+            &self.packet,
+            schema,
+            spend,
+        )
+        .and_then(|reply| {
+            if reply.answer.as_object().is_some_and(|obj| {
+                obj.len() == 1 && obj.get("answer").is_some_and(Value::is_string)
+            }) {
+                Ok(reply)
+            } else {
+                Err(ProviderError::BadReply {
+                    message:
+                        "The debug answer must be an object with one string field named answer."
+                            .into(),
+                    usage: Some(reply.usage),
+                    next: "Use a model that supports the requested JSON schema.",
+                })
+            }
+        });
+        let mut output = match result {
+            Ok(reply) => {
+                let mut output = reply.to_json();
+                output["ok"] = Value::Bool(true);
+                output
+            }
+            Err(error) => {
+                let mut output = serde_json::json!({"ok":false,"refusal":{"code":"provider","message":error.to_string(),"next":error.next_action()}});
+                if let ProviderError::Spend { result, .. } = &error
+                    && let Ok(reply) = result.as_ref()
+                {
+                    output["reply"] = reply.to_json();
+                }
+                output
+            }
+        };
+        output["note"] = serde_json::json!(resolution.note);
+        let event = serde_json::json!({"event":"provider-call","request":{"role":self.role.as_str(),"model":request.model.as_str(),"effort":request.effort,"system":request.system,"packet":request.packet,"schema":request.schema},"reply":output});
+        (provider.scrub_value(&output), provider.scrub_value(&event))
+    }
+
+    /// The paid output must survive even when the core cannot save its log entry.
+    pub fn log_failure(output: Value) -> Value {
+        let paid = if output["ok"] == true {
+            output.clone()
+        } else {
+            output["reply"].clone()
+        };
+        serde_json::json!({"ok":false,"reply":paid,"note":output["note"],"refusal":{"code":"provider-log","message":"Cannot append log.jsonl. Recover the paid reply from this output.","next":"Make the run folder writable and save the paid reply. Do not repeat the provider call."}})
+    }
+}
+
+fn role_request(resolution: &Resolution, packet: &str, schema: Value) -> ModelRequest {
+    ModelRequest {
+        model: resolution.model.clone(),
+        effort: resolution.effort.clone(),
+        system: format!(
+            "Act as {}. Read only the supplied packet. Return one JSON value matching the response schema, without tools or a transcript.",
+            resolution.role.as_str()
+        ),
+        packet: packet.into(),
+        schema,
+    }
+}
+
+pub fn call_role(
+    provider: &dyn Provider,
+    resolution: &Resolution,
+    step: &str,
+    packet: &str,
+    schema: Value,
+    spend: Option<&Path>,
+) -> Result<ModelReply, ProviderError> {
+    if resolution.role.reads_repo() {
+        return Err(ProviderError::HarnessRole);
+    }
+    let request = role_request(resolution, packet, schema);
+    let result = provider.send(&request);
+    let unknown = crate::Usage {
+        tokens_in: 0,
+        tokens_out: 0,
+        cost_usd: None,
+    };
+    let usage = match &result {
+        Ok(reply) => Some(&reply.usage),
+        Err(ProviderError::BadReply { usage, .. }) => Some(usage.as_ref().unwrap_or(&unknown)),
+        Err(_) => None,
+    };
+    if let (Some(path), Some(usage)) = (spend, usage)
+        && let Err(cause) = record(path, step, resolution, usage)
+    {
+        return Err(ProviderError::Spend {
+            result: Box::new(result),
+            cause: cause.to_string(),
+        });
+    }
+    result
+}

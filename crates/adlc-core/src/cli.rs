@@ -22,6 +22,7 @@ Verbs:
   why [step]              why a step applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
   conformance <area>      JSON Lines for glob or tool-before conformance checks
+  debug provider --role R <packet…>  try a packet-only role through the AI Gateway
 
 The session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.";
 
@@ -93,6 +94,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 },
             );
         }
+        "debug" => return crate::debug::provider(&rest, run_id.as_deref()).map_err(Usage),
         "start" => {
             if rest.is_empty() {
                 return Err(usage("start needs the request text."));
