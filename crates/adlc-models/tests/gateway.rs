@@ -4,6 +4,7 @@ use adlc_models::{
     *,
 };
 use serde_json::{Value, json};
+use std::io::Write;
 
 #[test]
 fn curl_keeps_key_and_body_in_stdin_not_argv() {
@@ -15,6 +16,7 @@ fn curl_keeps_key_and_body_in_stdin_not_argv() {
         &json!({"packet":"private packet"}),
     )
     .unwrap();
+    assert_eq!(request.argv()[0], "--disable");
     assert!(
         request
             .argv()
@@ -46,7 +48,17 @@ fn curl_keeps_key_and_body_in_stdin_not_argv() {
     );
     assert!(!request.argv().iter().any(|arg| matches!(
         arg.as_str(),
-        "-L" | "--location" | "--fail" | "--fail-with-body"
+        "-v" | "--verbose"
+            | "--trace"
+            | "--trace-ascii"
+            | "--trace-config"
+            | "--libcurl"
+            | "-k"
+            | "--insecure"
+            | "-L"
+            | "--location"
+            | "--fail"
+            | "--fail-with-body"
     )));
     let command = request.command("curl");
     assert!(
@@ -60,6 +72,61 @@ fn curl_keeps_key_and_body_in_stdin_not_argv() {
             .argv()
             .windows(2)
             .any(|args| args == ["--proto", "=https"])
+    );
+}
+
+#[test]
+fn gateway_redirect_is_not_followed() {
+    let destination = Stub::start(vec![]);
+    let stub = Stub::start(vec![Response::raw(format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        destination.url()
+    ))]);
+    let raw = support::secret();
+    let provider = GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), &stub.url()).unwrap();
+    let result = provider.send(&support::request());
+    assert!(
+        destination.requests().is_empty(),
+        "redirect target received a request"
+    );
+    assert!(matches!(
+        result,
+        Err(ProviderError::Http { status: 307, .. })
+    ));
+    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(
+        stub.requests()[0].headers["authorization"],
+        format!("Bearer {raw}")
+    );
+}
+
+#[test]
+fn curl_401_does_not_trace_authorization_to_stderr() {
+    let raw = support::secret();
+    let stub = Stub::start(vec![Response::text(401, format!("Rejected Bearer {raw}"))]);
+    let key = ApiKey::new(raw.clone()).unwrap();
+    let request =
+        gateway::build_curl_request(&key, &stub.url(), &json!({"packet":"ping"})).unwrap();
+    let mut child = request.command("curl").spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.stdin_config().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "curl must return 401 bodies without --fail"
+    );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(&raw));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&raw),
+        "positive control: the stub echoed the key only in its body"
+    );
+    assert_eq!(
+        stub.requests()[0].headers["authorization"],
+        format!("Bearer {raw}")
     );
 }
 
