@@ -322,3 +322,28 @@ fn minimal_checks_scripts_under_the_run_directory() {
     let s=r.saved(p["run"].as_str().unwrap());
     assert!(s["signals"].as_array().unwrap().iter().any(|s|s["id"]=="trust-root-change"));
 }
+#[test]
+fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
+    let r=Run::new("signals-planner-ids");
+    let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo,id);
+    let path=r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let mut ticket:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ticket["signals"]=json!([
+        {"id":"sensitive-code","from":"ci","reason":format!("\n{}", "risk".repeat(100)),"extra":true},
+        {"id":"unclear-request","from":"ci","reason":"owner decision","extra":true},
+        {"id":"trust-root-change","from":"future-source","reason":"policy","extra":true}
+    ]);
+    std::fs::write(&path,ticket.to_string()).unwrap();
+    let repo=adlc_core::git::discover(&r.repo).unwrap();
+    let mut state=adlc_core::state::load(&repo.common_dir,id).unwrap();
+    adlc_core::signals::after(&repo,&mut state,&adlc_core::steps::builtin(),"plan",false).unwrap();
+    let ticket:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for id in ["sensitive-code","unclear-request","trust-root-change"] {
+        let signal=ticket["signals"].as_array().unwrap().iter().find(|s|s["id"]==id).unwrap();
+        assert_eq!(signal["from"],"request");
+        let reason=signal["reason"].as_str().unwrap();
+        assert!(reason.starts_with("planner: "));assert!(reason.chars().count()<=200);
+        assert!(!reason.chars().any(char::is_control));assert!(signal.get("extra").is_none());
+    }
+}
