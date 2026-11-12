@@ -246,6 +246,43 @@ fn running_baseline_budget_cut_is_not_reported_as_test_failure() {
 }
 
 #[test]
+fn fresh_baseline_budget_cut_warns_about_hangs_and_names_the_step_budget() {
+    let s = mutation_ready("baseline-hang-guidance");
+    std::fs::write(s.top.join(".git/baseline-mode"), "wait").unwrap();
+    let (message, next) = mutation_refusal(steps::mutation(&s.budget(Duration::from_secs(2))));
+    assert!(
+        message.contains("baseline") && message.contains("budget"),
+        "{message}"
+    );
+    assert!(
+        s.top.join(".git/baseline-started").is_file(),
+        "exercise a running baseline"
+    );
+    assert!(next.contains("test command may hang"), "{next}");
+    assert!(
+        next.contains(&format!("{} seconds", steps::STEP_BUDGET.as_secs())),
+        "name the full fresh-call budget: {next}"
+    );
+    assert!(
+        next.contains("new test files") && next.contains("restore the implementation from build"),
+        "give an allowed repair instead of only repeating done: {next}"
+    );
+}
+
+#[test]
+fn unreadable_mutation_notes_name_the_run_file_and_required_schema() {
+    let s = mutation_ready("mutation-notes-unreadable");
+    std::fs::create_dir(s.top.join(format!(".adlc/changes/{RUN}/mutation.json"))).unwrap();
+    let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
+    assert_eq!(
+        next,
+        format!(
+            "Fix .adlc/changes/{RUN}/mutation.json to schema adlc.mutation-notes/1 with {{mutant, reason}} entries."
+        )
+    );
+}
+
+#[test]
 fn malformed_mutation_notes_name_the_run_file_and_required_schema() {
     let s = mutation_ready("mutation-notes-schema");
     let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));

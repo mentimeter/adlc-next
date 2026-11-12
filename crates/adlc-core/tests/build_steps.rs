@@ -4,6 +4,41 @@ use support::model::assert_refusal;
 use support::scenario::Scenario;
 
 #[test]
+fn dispatch_briefs_name_the_ticket_tests_and_config_frozen_at_test_first() {
+    let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let ctx = adlc_core::steps::CheckCtx {
+        top,
+        run: "T-00000000000000000000000000",
+        state_dir: top,
+        answers: &[],
+        on_done: false,
+    };
+    let table = adlc_core::steps::build_steps();
+    for id in ["test-first", "build"] {
+        let step = table.steps().iter().find(|step| step.id == id).unwrap();
+        let dispatch = step.dispatch.unwrap()(&ctx).unwrap();
+        let brief = dispatch.brief_for(ctx.run, "Synthetic change", &top.join("request.md"));
+        assert!(
+            adlc_core::steps::word_count(&brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            "{brief}"
+        );
+        assert!(
+            brief.contains("test files, .adlc/config.json and ticket.json")
+                || brief.contains("tests, .adlc/config.json and ticket.json"),
+            "name every frozen input together: {brief}"
+        );
+        assert!(
+            brief.contains("test-first"),
+            "name when the inputs become frozen: {brief}"
+        );
+        assert!(
+            brief.contains("freezes") || brief.contains("frozen"),
+            "{brief}"
+        );
+    }
+}
+
+#[test]
 fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen_edits() {
     let mut s = Scenario::new("build-red-green", true, "");
     std::fs::copy(s.top.join("tests/passing.rs"), s.top.join("tests/free.rs")).unwrap();

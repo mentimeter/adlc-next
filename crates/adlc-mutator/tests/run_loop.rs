@@ -115,7 +115,7 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
     impl Runner for NeedsTime {
         fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
             self.calls += 1;
-            Ok(if timeout < Duration::from_secs(3) {
+            Ok(if self.calls > 1 && timeout < Duration::from_secs(3) {
                 RunResult::TimedOut
             } else {
                 RunResult::Passed
@@ -123,7 +123,7 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
         }
     }
     let (s, mut mutants, source, runner) = setup("budget-cut");
-    mutants.truncate(2);
+    mutants.truncate(3);
     let state = s.path.join("state");
     adlc_mutator::save(&state, &serde_json::json!({"mutants":mutants})).unwrap();
     let mut needs_time = NeedsTime { calls: 0 };
@@ -136,18 +136,24 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
         &mut needs_time,
     )
     .unwrap();
-    assert_eq!(needs_time.calls, 1, "stop at the budget-cut mutant");
+    assert_eq!(
+        needs_time.calls, 2,
+        "finish one mutant, then stop at the budget-cut mutant"
+    );
+    assert_eq!(mutants[0].outcome, "survived");
     assert!(
-        mutants.iter().all(|m| m.outcome == "pending"),
-        "a budget timeout is not a completed outcome"
+        mutants[1..].iter().all(|m| m.outcome == "pending"),
+        "after one completed mutant, a budget timeout is not a completed outcome"
     );
     let result: serde_json::Value =
         serde_json::from_slice(&std::fs::read(state.join("result.json")).unwrap()).unwrap();
+    assert_eq!(result["mutants"][0]["outcome"], "survived");
     assert!(
         result["mutants"]
             .as_array()
             .unwrap()
             .iter()
+            .skip(1)
             .all(|m| m["outcome"] == "pending")
     );
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
@@ -162,9 +168,67 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
     )
     .unwrap();
     assert_eq!(
-        needs_time.calls, 3,
+        needs_time.calls, 4,
         "retry the interrupted mutant as well as the next one"
     );
     assert!(mutants.iter().all(|m| m.outcome == "survived"));
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+}
+
+#[test]
+fn first_hanging_mutant_times_out_and_each_fresh_call_makes_progress() {
+    struct Hanging {
+        calls: usize,
+    }
+    impl Runner for Hanging {
+        fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+            self.calls += 1;
+            std::thread::sleep(timeout);
+            Ok(RunResult::TimedOut)
+        }
+    }
+    let (s, mut mutants, source, mut passing) = setup("first-hanging-mutant");
+    mutants.truncate(3);
+    let state = s.path.join("state");
+    adlc_mutator::save(&state, &serde_json::json!({"mutants":mutants})).unwrap();
+    let mut hanging = Hanging { calls: 0 };
+    for completed in 1..=2 {
+        adlc_mutator::run(
+            &s.path,
+            &state,
+            &mut mutants,
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(5),
+            &mut hanging,
+        )
+        .unwrap();
+        assert_eq!(hanging.calls, completed);
+        assert!(
+            mutants[..completed].iter().all(|m| m.outcome == "timeout"),
+            "the first attempted mutant must finish even when this call's budget is shorter than its timeout"
+        );
+        assert!(mutants[completed..].iter().all(|m| m.outcome == "pending"));
+        let result: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(state.join("result.json")).unwrap()).unwrap();
+        assert_eq!(result["mutants"][completed - 1]["outcome"], "timeout");
+        assert_eq!(std::fs::read(&passing.file).unwrap(), source);
+        assert!(!state.join("restore.json").exists());
+    }
+    passing.result = RunResult::Passed;
+    passing.seen = 2;
+    adlc_mutator::run(
+        &s.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_secs(10),
+        Duration::from_secs(5),
+        &mut passing,
+    )
+    .unwrap();
+    assert_eq!(
+        passing.seen, 3,
+        "resume without rerunning completed timeouts"
+    );
+    assert_eq!(mutants[2].outcome, "survived");
+    assert_eq!(std::fs::read(&passing.file).unwrap(), source);
 }
