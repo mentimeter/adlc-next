@@ -287,7 +287,7 @@ fn changed_quotes(changed: &[&str]) -> bool {
 }
 struct ChangedLines<'a> {
     lines: Vec<&'a str>,
-    continuation_boundary: bool,
+    continuation_affected: bool,
 }
 fn changed_lines<'a>(old: &'a str, new: &'a str) -> ChangedLines<'a> {
     let different = old != new;
@@ -307,10 +307,12 @@ fn changed_lines<'a>(old: &'a str, new: &'a str) -> ChangedLines<'a> {
         old.get(old.len() - suffix),
         new.get(new.len() - suffix),
     ];
-    let continuation_boundary = different
+    let continuation_affected = different
         && neighbors
             .into_iter()
             .flatten()
+            .chain(old[prefix..old.len() - suffix].iter())
+            .chain(new[prefix..new.len() - suffix].iter())
             .any(|line| line.trim_end().ends_with('\\'));
     let lines = old[prefix..old.len() - suffix]
         .iter()
@@ -319,7 +321,7 @@ fn changed_lines<'a>(old: &'a str, new: &'a str) -> ChangedLines<'a> {
         .collect();
     ChangedLines {
         lines,
-        continuation_boundary,
+        continuation_affected,
     }
 }
 fn newline_insensitive(path: &str) -> bool {
@@ -385,7 +387,7 @@ fn behavior(file: &FileChange) -> Behavior {
     }
     let sensitive = whitespace_sensitive(&file.path);
     let changed = changed_lines(old, new);
-    if !newline_insensitive(&file.path) && changed.continuation_boundary {
+    if !newline_insensitive(&file.path) && changed.continuation_affected {
         return Behavior::Add;
     }
     if !newline_insensitive(&file.path) && carriage_returns(old) != carriage_returns(new) {
