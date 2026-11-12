@@ -173,4 +173,46 @@ mod tests {
             assert!(!matches_every_path(narrow), "{narrow}");
         }
     }
+
+    #[test]
+    fn frozen_patterns_may_match_a_folder_or_its_descendants() {
+        for (pattern, dir, expected) in [
+            ("tests/unit/fee_test.rs", "tests/unit", true),
+            ("tests/**", "tests/unit", true),
+            ("**/*_test.rs", "src", true),
+            ("tests/unit/fee_test.rs", "tests", true),
+            ("tests/unit", "tests/unit", true),
+            ("tests/unit/fee_test.rs", "tests/unit/a", false),
+            ("tests/unit/fee_test.rs", "src/b", false),
+            ("tests/u*/x", "tests/v", false),
+            ("tests/u*/x", "tests/unit", true),
+            ("src/*.rs", "src/a", false),
+            ("src/*.rs", "src/a.rs", true),
+            ("**/x", "", true),
+            ("", "src", false),
+            ("", "", true),
+        ] {
+            assert_eq!(may_match_below(pattern, dir), expected, "{pattern}: {dir}");
+        }
+    }
+
+    #[test]
+    fn write_patterns_must_cover_every_descendant() {
+        for (pattern, dir, expected) in [
+            ("src/**", "src/b", true),
+            ("src/**", "src", true),
+            ("**", "", true),
+            ("src/**/*", "src/b", true),
+            ("**/*", "src/b", true),
+            ("**/src/**", "a/src/b", true),
+            ("src/*.rs", "src/x.rs", false),
+            ("src/b/*", "src/b", false),
+            ("tests/**", "src", false),
+            ("src/**/x", "src/b", false),
+            ("", "", false),
+            ("src/**", "", false),
+        ] {
+            assert_eq!(covers_below(pattern, dir), expected, "{pattern}: {dir}");
+        }
+    }
 }

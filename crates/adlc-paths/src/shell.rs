@@ -1729,6 +1729,110 @@ mod carry_tests {
             );
         }
     }
+
+    #[test]
+    fn recursive_transfers_record_subtrees_without_reading_disk() {
+        for (command, expected) in [
+            ("cp -r src/a/. tests/unit/", vec!["tests/unit"]),
+            ("cp -r src/a/. tests/unit", vec!["tests/unit"]),
+            ("cp -rT src/a tests/unit/", vec!["tests/unit"]),
+            ("cp -rT src/a tests/unit", vec!["tests/unit"]),
+            ("cp -rt tests/unit src/a/.", vec!["tests/unit"]),
+            (
+                "cp -R -t tests/unit src/a/",
+                vec!["tests/unit/a", "tests/unit"],
+            ),
+            ("cp src/a/. -r tests/unit", vec!["tests/unit"]),
+            ("cp -r -- src/a/. tests/unit", vec!["tests/unit"]),
+            (
+                "cp -r src/b src/a/. tests/unit/",
+                vec!["tests/unit/b", "tests/unit"],
+            ),
+            ("cp -a src/a/. tests/unit", vec!["tests/unit"]),
+            (
+                "cp --archive src/a tests/unit",
+                vec!["tests/unit", "tests/unit/a"],
+            ),
+            (
+                "cp --recursive src/a tests/unit/",
+                vec!["tests/unit", "tests/unit/a"],
+            ),
+            ("cp -rl src/a/. tests/unit", vec!["tests/unit"]),
+            ("cp -rs src/a/. tests/unit", vec!["tests/unit"]),
+            ("cp -rlT src/a tests/unit/", vec!["tests/unit"]),
+            ("cp -rl -t tests/unit src/a/.", vec!["tests/unit"]),
+            (
+                "cp -r --parents ./src/a/. tests/unit",
+                vec!["tests/unit/src/a"],
+            ),
+            (
+                "cp -r src/a src/b tests/unit",
+                vec!["tests/unit/a", "tests/unit/b"],
+            ),
+            ("cp -rt tests/unit src/a/..", vec!["tests"]),
+            ("mv -T src/a tests/unit", vec!["tests/unit", "src/a"]),
+            ("mv src/a src/b", vec!["src/b", "src/b/a", "src/a"]),
+            ("git mv src/a src/b", vec!["src/b", "src/b/a", "src/a"]),
+            (
+                "mv src/a src/b tests/unit/",
+                vec!["tests/unit/a", "tests/unit/b", "src/a", "src/b"],
+            ),
+            ("cp --mystery src/a tests/unit", vec!["src/a", "tests/unit"]),
+            (
+                "mv --mystery=tests/unit src/a src/b",
+                vec!["src/a", "src/b", "tests/unit"],
+            ),
+            ("cp src/a src/b", vec![]),
+            ("cp -P src/a src/b", vec![]),
+            ("cp -l src/a src/b", vec![]),
+            ("install src/a src/b", vec![]),
+            ("install --mystery src/a src/b", vec![]),
+        ] {
+            let line = read(command, None).unwrap_or_else(|why| panic!("{command}: {why}"));
+            // Text normalisation is host-independent and does not read disk.
+            let mut actual = Vec::new();
+            for path in &line.commands[0].subtrees {
+                let path =
+                    crate::normalise::normalise("/repo", path.cwd.as_deref(), &path.raw).unwrap();
+                if !actual.contains(&path) {
+                    actual.push(path);
+                }
+            }
+            assert_eq!(actual, expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn subtree_targets_keep_working_directories_but_stay_out_of_public_targets() {
+        let line = read("cd src && cp -r a b", None).unwrap();
+        assert_eq!(
+            line.targets(),
+            vec![
+                target("a", &Some("src".into())),
+                target("b", &Some("src".into()))
+            ]
+        );
+        assert_eq!(
+            line.commands[1].subtrees,
+            vec![
+                target("b", &Some("src".into())),
+                target("b/a", &Some("src".into()))
+            ]
+        );
+        let line = read("cd src; cp -r a b", None).unwrap();
+        assert_eq!(line.commands[1].subtrees.len(), 4);
+    }
+
+    #[test]
+    fn no_directory_accepts_one_source_with_a_slash_destination_only() {
+        assert!(!transfer("cp -rT src/a tests/unit/").folder);
+        for command in [
+            "cp -rT src/a src/b tests/unit/",
+            "cp -rT -t tests/unit src/a",
+        ] {
+            assert!(read(command, None).is_err(), "{command}");
+        }
+    }
 }
 
 /// The words of a command without its leading `NAME=value` assignments.
