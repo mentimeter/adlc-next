@@ -1,4 +1,4 @@
-//! The person-only boundary. No engine or adapter operation calls this module.
+//! Terminal approval entry point. No engine or adapter operation calls this module.
 use crate::{
     git::Repo,
     planning,

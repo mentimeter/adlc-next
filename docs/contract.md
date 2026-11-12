@@ -167,8 +167,8 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 | `/adlc-next bug-report` | Reports a bug, a wrong result, a slow run, an idea or a question |
 
 `adlc-next approve`, typed in a terminal, approves the open plan. It shows the covered text and its digest, asks the
-person to type `approve`, and writes a signed `plan-approval` statement. It is not an agent verb, and the core denies
-it to the agent's tool calls.
+person to type `approve`, and writes a signed `plan-approval` statement. It works only while `plan-approval` is open.
+It is not an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 
 ### 7.2 For the agent
 
@@ -229,7 +229,11 @@ Rules for `done` (**decided**, spike 6):
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine |
 
 `adlc-next verify --chain <ticket> [--mode warn|enforce] [--repo owner/name]` checks one chain's links and signatures.
-It prints a JSON signature report. Warn exits zero; enforce exits one unless every statement is certified.
+It reads signing settings from the working tree's `.adlc/config.json`, not the trusted base branch. It does not yet
+require a person plan approval with the current covered-text digest; the full gate is issue #12.
+When it produces a JSON signature report, warn exits zero; enforce exits one unless every statement is certified.
+An error that prevents a report, including bad settings, a missing token or a host error, exits one in both modes and
+names the next action. It never turns a failed verification request into a certified report.
 
 Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
 
@@ -280,10 +284,21 @@ tools. The core calls it, not the main agent, at three points:
 
 An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in spike 4). It does four things:
 
-In every step, the core denies a tool call that runs `adlc-next approve`, `git commit-tree`, or writes `refs/adlc/`
-with git plumbing. This is a harness rule, not cryptographic proof of a person's presence. A harness without
-`toolHook`, or a parser bypass, can still use the person's signing key. A key that requires a touch or passphrase for
-each signature is recommended; the host cannot report whether that happened.
+For governed tool calls in every step, the core makes a best-effort check that denies the direct forms of
+`adlc-next approve`, `git commit-tree`, and git plumbing or push/fetch refspecs that write `refs/adlc/`. It also checks
+supported wrappers and refuses inline git aliases. This is not a shell sandbox or an exhaustive check of executable
+code. A harness without `toolHook`, or a parser bypass, can still use the person's signing key.
+
+In the planning steps `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
+list, or git with a read-only subcommand. Test runners, package runners and scripts are denied, even when their files
+are inside `mayWrite`. The normal path rules still apply to writes and redirects. `approve` works only while
+`plan-approval` is open.
+
+**The terminal check is not a security boundary.** A process the agent started earlier, in a build step, in the
+background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens. Only a signing key
+that requires a person's touch or passphrase for each signature stops that attack. The host cannot report whether
+that happened. Command indirection and processes started earlier need further protection; the direct-form rules
+do not claim to cover them.
 
 | Duty | Request to the core | The core answers |
 |---|---|---|

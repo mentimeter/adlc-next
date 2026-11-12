@@ -75,6 +75,15 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             "Run this change in opencode; only opencode is supported.".into(),
         );
     }
+    if matches!(ctx.step.as_str(), "questions" | "plan-approval")
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| !crate::shell::read_only_programs(command))
+    {
+        return deny(format!("Step `{}` allows only read-only shell programs, not runners or scripts.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a read-only command such as cat or git diff. Ask the owner to run `adlc-next approve` in their terminal.".into());
+    }
     match classify(&ctx.harness, tool, args) {
         Access::Read => Decision::Allow,
         Access::Unreadable { why } => deny(

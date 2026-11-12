@@ -130,7 +130,7 @@ pub fn isolated(name: &str) -> bool {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let status = Command::new(std::env::current_exe().unwrap())
+    let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("ADLC_SIGNING_TEST", name)
         .env("HOME", &home.0)
@@ -139,7 +139,7 @@ pub fn isolated(name: &str) -> bool {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("SSH_AUTH_SOCK")
         .env_remove("GPG_AGENT_INFO")
-        .status()
+        .output()
         .unwrap();
     let _ = Command::new("gpgconf")
         .env("HOME", &home.0)
@@ -147,7 +147,14 @@ pub fn isolated(name: &str) -> bool {
         .args(["--kill", "gpg-agent"])
         .output();
     std::fs::remove_dir_all(keyring).unwrap();
-    assert!(status.success(), "isolated signing test {name} failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("running 1 test"),
+        "isolated signing test {name} failed or ran no test\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // Keep tool-missing skip messages visible even though stdout is captured.
+    eprint!("{stderr}");
     true
 }
 pub fn git_bytes(repo: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {

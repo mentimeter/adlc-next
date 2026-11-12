@@ -104,70 +104,197 @@ pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
     }
 }
 
-/// Signing and certificate plumbing are reserved for the core, even when a
-/// build step can write every file. Reuse the parser, not a content substring.
+/// Best-effort protection of the direct signing and certificate commands in
+/// every step. Only an unreadable command falls back to reserved text markers.
 pub fn reserved_signing(command: &str) -> bool {
+    fn reserved_text(command: &str) -> bool {
+        (command.contains("adlc-next") && command.contains("approve"))
+            || ["refs/adlc", "commit-tree", "update-ref"]
+                .iter()
+                .any(|text| command.contains(text))
+    }
     fn reserved(command: &str, depth: usize) -> bool {
         if depth > 8 {
             return true;
         }
         let Ok(tokens) = tokenise(command) else {
-            return false;
+            return reserved_text(command);
         };
         let Ok(commands) = split_commands(tokens) else {
+            return reserved_text(command);
+        };
+        commands.iter().any(|cmd| program(&cmd.words, depth))
+    }
+    fn program(words: &[Word], depth: usize) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        let words = skip_assignments(words);
+        let Some(first) = words.first() else {
             return false;
         };
-        commands.iter().any(|cmd| {
-            let words = skip_assignments(&cmd.words);
-            let Some(first) = words.first() else {
-                return false;
-            };
-            let name = first.text.rsplit('/').next().unwrap_or_default();
-            let args = &words[1..];
-            match name {
-                "adlc-next" | "adlc-next.exe" => args.iter().any(|w| w.text == "approve"),
-                "git" | "git.exe" => {
-                    let mut i = 0;
-                    while i < args.len() && args[i].text.starts_with('-') {
-                        if [
-                            "-c",
-                            "-C",
-                            "--git-dir",
-                            "--work-tree",
-                            "--namespace",
-                            "--config-env",
-                        ]
-                        .contains(&args[i].text.as_str())
-                        {
-                            i += 1;
-                        }
+        let name = first.text.rsplit('/').next().unwrap_or_default();
+        let args = &words[1..];
+        match name {
+            "adlc-next" | "adlc-next.exe" => args.iter().any(|w| w.text == "approve"),
+            "git" | "git.exe" => {
+                let mut i = 0;
+                while i < args.len() && args[i].text.starts_with('-') {
+                    let config = if args[i].text == "-c" {
+                        args.get(i + 1).map(|w| w.text.as_str())
+                    } else {
+                        args[i].text.strip_prefix("-c")
+                    };
+                    if config
+                        .is_some_and(|value| value.starts_with("alias.") && value.contains('='))
+                    {
+                        return true;
+                    }
+                    if [
+                        "-c",
+                        "-C",
+                        "--git-dir",
+                        "--work-tree",
+                        "--namespace",
+                        "--config-env",
+                    ]
+                    .contains(&args[i].text.as_str())
+                    {
                         i += 1;
                     }
-                    let Some(sub) = args.get(i) else {
-                        return false;
-                    };
-                    sub.text == "commit-tree"
-                        || matches!(sub.text.as_str(), "update-ref" | "symbolic-ref")
-                            && args[i + 1..]
-                                .iter()
-                                .any(|w| w.text.starts_with("refs/adlc/") || w.text == "--stdin")
+                    i += 1;
                 }
-                "sh" | "bash" | "zsh" | "dash" => args
-                    .windows(2)
-                    .any(|a| a[0].text == "-c" && reserved(&a[1].text, depth + 1)),
-                "env" | "command" | "exec" | "sudo" => {
-                    let rest = args
-                        .iter()
-                        .map(|w| format!("'{}'", w.text.replace('\'', "'\\''")))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    reserved(&rest, depth + 1)
-                }
-                _ => false,
+                let Some(sub) = args.get(i) else {
+                    return false;
+                };
+                sub.text == "commit-tree"
+                    || matches!(sub.text.as_str(), "update-ref" | "symbolic-ref")
+                        && args[i + 1..]
+                            .iter()
+                            .any(|w| w.text.starts_with("refs/adlc/") || w.text == "--stdin")
+                    || matches!(sub.text.as_str(), "push" | "fetch")
+                        && args[i + 1..].iter().any(|w| w.text.contains("refs/adlc/"))
             }
-        })
+            "sh" | "bash" | "zsh" | "dash" | "script"
+                if args.windows(2).any(|a| {
+                    (a[0].text == "--command"
+                        || a[0].text.starts_with('-')
+                            && !a[0].text.starts_with("--")
+                            && a[0].text.contains('c'))
+                        && reserved(&a[1].text, depth + 1)
+                }) =>
+            {
+                true
+            }
+            "env" | "command" | "exec" | "sudo" | "nice" | "timeout" | "nohup" | "xargs"
+            | "script" => program(wrapped_program(name, args), depth + 1),
+            _ => false,
+        }
     }
     reserved(command, 0)
+}
+
+/// The literal program after a supported wrapper's options. Command strings
+/// passed to shells or script are checked separately by reserved_signing.
+fn wrapped_program<'a>(name: &str, args: &'a [Word]) -> &'a [Word] {
+    let valued: &[&str] = match name {
+        "env" => &[
+            "-u",
+            "--unset",
+            "-C",
+            "--chdir",
+            "-a",
+            "--argv0",
+            "-S",
+            "--split-string",
+        ],
+        "exec" => &["-a"],
+        "nice" => &["-n", "--adjustment"],
+        "timeout" => &["-k", "--kill-after", "-s", "--signal"],
+        "xargs" => &[
+            "-a",
+            "--arg-file",
+            "-d",
+            "--delimiter",
+            "-E",
+            "--eof",
+            "-I",
+            "--replace",
+            "-L",
+            "--max-lines",
+            "-n",
+            "--max-args",
+            "-P",
+            "--max-procs",
+            "-s",
+            "--max-chars",
+            "--process-slot-var",
+        ],
+        "script" => &[
+            "-c",
+            "--command",
+            "-O",
+            "--log-out",
+            "-I",
+            "--log-in",
+            "-B",
+            "--log-io",
+            "-T",
+            "--log-timing",
+            "-m",
+            "--logging-format",
+        ],
+        _ => &[],
+    };
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        if word.text == "--" {
+            i += 1;
+            break;
+        }
+        if !word.text.starts_with('-') || word.text == "-" {
+            break;
+        }
+        i += if valued.contains(&word.text.as_str()) {
+            2
+        } else {
+            1
+        };
+    }
+    // timeout takes a duration; BSD script takes an output file before its
+    // command. Neither operand is the program that will execute.
+    if matches!(name, "timeout" | "script") {
+        i += 1;
+    }
+    if name == "env" {
+        while args.get(i).is_some_and(|w| w.text.contains('=')) {
+            i += 1;
+        }
+    }
+    args.get(i..).unwrap_or_default()
+}
+
+/// Planning may inspect files, but may not execute code from the plan folder
+/// through a runner. Path writes and redirects are still checked by targets.
+pub(crate) fn read_only_programs(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    commands.iter().all(|cmd| {
+        let words = skip_assignments(&cmd.words);
+        let Some(first) = words.first() else {
+            return true;
+        };
+        let Ok(name) = program_name(first) else {
+            return false;
+        };
+        READ_ONLY.contains(&name)
+            || name == "git"
+                && words
+                    .get(1)
+                    .is_some_and(|sub| GIT_READ_ONLY.contains(&sub.text.as_str()))
+                && git(&words[1..]).is_ok()
+    })
 }
 
 /// The most working directories one command line may leave possible. A line
