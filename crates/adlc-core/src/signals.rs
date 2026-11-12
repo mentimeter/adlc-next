@@ -346,7 +346,7 @@ pub fn minimal(ctx: &CheckCtx) -> Outcome {
             if diff
                 .files
                 .iter()
-                .any(|f| !f.path.starts_with(".adlc/changes/")) =>
+                .any(|f| !adlc_signals::ignored(&f.path) || matches!(&f.status,adlc_signals::Status::Renamed{from} if !adlc_signals::ignored(from))) =>
         {
             Outcome::Pass
         }

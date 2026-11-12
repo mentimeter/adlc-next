@@ -21,8 +21,10 @@ const TRUST: &[&str] = &[
     "**/install*.sh",
     "**/install*.ps1",
 ];
-fn ignored(path: &str) -> bool {
-    path.starts_with(".adlc/changes/")
+pub fn ignored(path: &str) -> bool {
+    let Some(rest)=path.strip_prefix(".adlc/changes/") else {return false;};
+    let Some((run,file))=rest.split_once('/') else {return false;};
+    !run.is_empty() && run!="." && run!=".." && !file.contains('/') && (file.ends_with(".json") || file.ends_with(".md"))
 }
 fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))
