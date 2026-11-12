@@ -9,7 +9,10 @@ impl Run {
     fn new(label: &str) -> Self {
         let answer = json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"docs"},{"signal":"unclear-request","verdict":"none","reason":"clear"}]});
         let stub = Stub::start(vec![Response::json(200, json!({"model":"synthetic/judge","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}))]);
-        Self {repo: support::scratch_repo(label), stub, key: ["test", "key"].join("-")}
+        let repo=support::scratch_repo(label);
+        let status=Command::new("git").args(["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","--allow-empty","-m","Initial fixture"]).current_dir(&repo).output().unwrap();
+        assert!(status.status.success());
+        Self {repo, stub, key: ["test", "key"].join("-")}
     }
     fn call(&self, args: &[&str]) -> Value {
         let out = Command::new(support::BIN).args(args).current_dir(&self.repo).env("ADLC_NEXT_SESSION","signals-test").env("ADLC_NEXT_STEP_TABLE","builtin").env("ADLC_AI_GATEWAY_URL",self.stub.url()).env("AI_GATEWAY_API_KEY", &self.key).output().unwrap();
