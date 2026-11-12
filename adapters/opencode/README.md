@@ -8,6 +8,8 @@ adlc-next doctor
 
 Doctor installs [index.ts](index.ts) and [package.json](package.json) in
 `$XDG_CONFIG_HOME/opencode/plugins/adlc-next/`, or `$HOME/.config/opencode/plugins/adlc-next/`.
+Relative `XDG_CONFIG_HOME` values are ignored. On Windows, `USERPROFILE` replaces an unset `HOME`.
+The selected config folder must be absolute and contain no `..` components.
 Run it again to check the install; an unchanged, healthy install ends with `OK`.
 OpenCode loads user-level plugin folders automatically. No repository config is needed.
 
@@ -18,11 +20,24 @@ The core supplies command text, write decisions and session-scoped nudges.
 The plugin asks the core before every tool call, including child sessions. It reports
 `session.execution.succeeded` as a turn ending. Nudges use `session.synthetic` with `resume: true`;
 if delivery fails, the plugin queues a prompt in the same session. Cleanup aborts the event stream and stops the core.
-`done` waits for other calls from the same session and message, up to 120 seconds. The core still checks the files.
+`adlc_next` is a direct tool, outside Code Mode. `done` waits for other calls from the same session and message,
+up to 120 seconds. It does not wait for the outer Code Mode `execute` wrapper. Bookkeeping entries expire after
+10 seconds because a later hook can reject a call without an after-hook. The core still checks the files and
+returns `not-ready` if work has not reached disk.
 
-If the core cannot start or exits, known reads (`read`, `glob`, `grep`, `list`) pass.
-All other calls are blocked with installation instructions. `ADLC_NEXT_BIN` can select another binary for testing;
-doctor checks the normal `PATH` install.
+If the core cannot start, exits, sends junk or an unknown reply id, or stops answering, known reads
+(`read`, `glob`, `grep`, `list`) pass. All other calls are blocked with installation instructions.
+Requests time out after 10 seconds; `done` gets 10 minutes for the core's step check.
+
+The shim resolves `adlc-next` through **OpenCode's own `PATH`**. A GUI launch can have a different `PATH` from
+your shell. `ADLC_NEXT_BIN` overrides that lookup; an absolute binary path avoids the difference.
+Doctor checks the `PATH` of the process that runs doctor, not a running OpenCode process.
+
+## Known limitation
+
+OpenCode 2.2.7 runs tool hooks in registration order. A later before-hook can rewrite a call **after the core has
+checked it**. This shim cannot validate that later version of the call. Only load plugins you trust to preserve
+the checked tool name and arguments.
 
 ## Local checks
 

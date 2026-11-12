@@ -3,7 +3,9 @@ pub const OPENCODE_PLUGIN: &str = include_str!("../../../adapters/opencode/index
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, PartialEq)]
 pub enum BinaryCheck {
     Found(PathBuf),
@@ -12,14 +14,22 @@ pub enum BinaryCheck {
 }
 pub fn opencode_config_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     env("XDG_CONFIG_HOME")
-        .filter(|s| !s.is_empty())
+        .filter(|s| Path::new(s).is_absolute())
         .map(|s| PathBuf::from(s).join("opencode"))
         .or_else(|| {
-            env("HOME")
-                .filter(|s| !s.is_empty())
-                .map(|s| PathBuf::from(s).join(".config/opencode"))
+            let home = env("HOME").filter(|s| !s.is_empty());
+            #[cfg(windows)]
+            let home = home.or_else(|| env("USERPROFILE").filter(|s| !s.is_empty()));
+            home.map(|s| PathBuf::from(s).join(".config/opencode"))
         })
+        .filter(|path| safe_config(path))
 }
+
+fn safe_config(path: &Path) -> bool {
+    path.is_absolute() && !path.components().any(|c| c == Component::ParentDir)
+}
+
+const CONFIG_ACTION: &str = "Set HOME (or USERPROFILE on Windows) or XDG_CONFIG_HOME to an absolute folder without .. components, then run adlc-next doctor again";
 pub fn check_binary(path: Option<OsString>, running: &Path) -> BinaryCheck {
     if let Some(path) = path {
         for dir in std::env::split_paths(&path) {
@@ -69,6 +79,9 @@ pub fn plugin_path(config_dir: &Path) -> PathBuf {
 }
 
 pub fn install_plugin(config_dir: &Path) -> io::Result<PluginState> {
+    if !safe_config(config_dir) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
+    }
     let dir = plugin_path(config_dir);
     let existed = dir.join("index.ts").exists() || dir.join("package.json").exists();
     std::fs::create_dir_all(&dir)?;
@@ -78,12 +91,7 @@ pub fn install_plugin(config_dir: &Path) -> io::Result<PluginState> {
         if std::fs::read(&target).is_ok_and(|bytes| bytes == content.as_bytes()) {
             continue;
         }
-        let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &target)?;
+        write_plugin_file(&target, content)?;
         changed = true;
     }
     Ok(if !changed {
@@ -93,6 +101,34 @@ pub fn install_plugin(config_dir: &Path) -> io::Result<PluginState> {
     } else {
         PluginState::Installed
     })
+}
+
+fn write_plugin_file(target: &Path, content: &str) -> io::Result<()> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let nonce = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_file_name(format!(
+        ".{}.{}.{nanos:x}.{nonce:x}.tmp",
+        target.file_name().unwrap().to_string_lossy(),
+        std::process::id()
+    ));
+    // Never follow or truncate a file planted at the temporary path.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let written = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file); // Windows requires the handle closed before rename or cleanup.
+    let result = written.and_then(|()| std::fs::rename(&tmp, target));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 pub fn run(out: &mut impl Write) -> i32 {
@@ -109,9 +145,8 @@ pub fn run(out: &mut impl Write) -> i32 {
 }
 
 fn checks(out: &mut impl Write) -> io::Result<()> {
-    let config = opencode_config_dir(|name| std::env::var_os(name)).ok_or_else(|| {
-        io::Error::other("Set HOME or XDG_CONFIG_HOME to choose the OpenCode config folder")
-    })?;
+    let config = opencode_config_dir(|name| std::env::var_os(name))
+        .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
     let state = install_plugin(&config).map_err(|e| {
         io::Error::other(format!(
             "Cannot install the plugin in {}: {e}. Check that the folder is writable",
@@ -126,7 +161,11 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "plugin: {label} ({})", plugin_path(&config).display())?;
     let running = std::env::current_exe()?;
     match check_binary(std::env::var_os("PATH"), &running) {
-        BinaryCheck::Found(path) => writeln!(out, "binary: {}", path.display())?,
+        BinaryCheck::Found(path) => writeln!(
+            out,
+            "binary: {} (doctor PATH; OpenCode uses its own PATH or ADLC_NEXT_BIN)",
+            path.display()
+        )?,
         BinaryCheck::Missing => {
             return Err(io::Error::other(
                 "adlc-next is not on PATH. Install it or add its folder to PATH",
