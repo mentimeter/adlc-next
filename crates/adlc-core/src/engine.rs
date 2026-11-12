@@ -1,14 +1,16 @@
 //! The engine: one request in, one reply out. It owns the four verbs, `status`
-//! and `why`, and the flail counter.
+//! and `why`, the `tool-before` check, and the flail counter.
 //!
 //! Every request looks up the repository and the run again, so nothing lives
 //! in memory between requests: a killed process loses nothing.
 
 use crate::git::{self, Repo};
 use crate::ids;
+use crate::lookup::StoreLookup;
 use crate::refusal::Refusal;
 use crate::state::{self, Answer, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
+use adlc_paths::decide::decide_for_session;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io;
@@ -19,7 +21,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const FLAIL_LIMIT: u32 = 3;
 
 /// The ops the engine answers.
-pub const OPS: [&str; 6] = ["start", "next", "done", "answer", "status", "why"];
+pub const OPS: [&str; 7] = [
+    "start",
+    "next",
+    "done",
+    "answer",
+    "status",
+    "why",
+    "tool-before",
+];
 
 const HANDOVER_PREFIX: &str = "handover-";
 
@@ -77,6 +87,9 @@ impl Engine {
         if op == "start" {
             return self.start(&repo, obj, &session);
         }
+        if op == "tool-before" {
+            return self.tool_before(&repo, obj, &session);
+        }
         let mut st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
@@ -92,6 +105,47 @@ impl Engine {
         };
         let reply = result.unwrap_or_else(|refusal| refusal.to_json());
         persist(&dir, &st, req, &reply, adopted)?;
+        Ok(reply)
+    }
+
+    /// Answers a tool call from `session`. The run is found by session, not by
+    /// branch, and nothing is saved: a subagent's call must not take the run
+    /// over, and a tool call is not a step of the run.
+    fn tool_before(
+        &self,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        session: &str,
+    ) -> Result<Value, Refusal> {
+        let Some(tool) = obj.get("tool").and_then(Value::as_str) else {
+            return Err(bad_request(
+                "tool-before needs a `tool`.",
+                "Repeat the request with the tool's name as `tool` and its raw arguments as `args`.",
+            ));
+        };
+        let Some(args) = obj.get("args") else {
+            return Err(bad_request(
+                "tool-before needs `args`.",
+                "Repeat the request with the tool's raw arguments as `args`.",
+            ));
+        };
+        let parent = match obj.get("parentSession") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(parent)) if !parent.trim().is_empty() => Some(parent.as_str()),
+            Some(_) => {
+                return Err(bad_request(
+                    "`parentSession` must be a session id.",
+                    "Pass the id of the session that started this one, or leave `parentSession` out.",
+                ));
+            }
+        };
+        if let Some(parent) = parent {
+            state::record_parent(&repo.common_dir, session, parent)
+                .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
+        }
+        let runs = StoreLookup::new(repo, &self.table, session, parent);
+        let mut reply = decide_for_session(&runs, session, tool, args).to_json();
+        reply["ok"] = Value::Bool(true);
         Ok(reply)
     }
 

@@ -151,6 +151,61 @@ pub fn find_run(common_dir: &Path, branch: &str) -> Option<RunState> {
     best
 }
 
+/// `<git common dir>/adlc-next/sessions`: one small file per session that a
+/// harness reported a parent for.
+pub fn sessions_dir(common_dir: &Path) -> PathBuf {
+    common_dir.join("adlc-next").join("sessions")
+}
+
+/// Session ids are free text, so the file name is the id in hex.
+fn session_file(common_dir: &Path, session: &str) -> PathBuf {
+    let name: String = session.bytes().map(|b| format!("{b:02x}")).collect();
+    sessions_dir(common_dir).join(name)
+}
+
+/// Remembers that `parent` started `session`, so a later call from a session
+/// that `session` started can be followed up the chain. Writes only when the
+/// link is new or changed.
+pub fn record_parent(common_dir: &Path, session: &str, parent: &str) -> io::Result<()> {
+    let path = session_file(common_dir, session);
+    if std::fs::read_to_string(&path).is_ok_and(|known| known == parent) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(sessions_dir(common_dir))?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, parent)?;
+    std::fs::rename(&tmp, &path)
+}
+
+/// The session that started `session`, as last recorded.
+pub fn parent_of(common_dir: &Path, session: &str) -> Option<String> {
+    std::fs::read_to_string(session_file(common_dir, session))
+        .ok()
+        .filter(|parent| !parent.is_empty())
+}
+
+/// The open run held by `session`: the newest, if the session holds several.
+/// A finished or stopped run is not held, so its session is not governed.
+pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
+    let mut best: Option<RunState> = None;
+    for entry in std::fs::read_dir(runs_dir(common_dir)).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !crate::ids::is_ticket_id(&name) {
+            continue;
+        }
+        let Ok(state) = load(common_dir, &name) else {
+            continue;
+        };
+        if state.status != RunStatus::Open || state.session != session {
+            continue;
+        }
+        if best.as_ref().is_none_or(|b| state.run > b.run) {
+            best = Some(state);
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
