@@ -218,7 +218,7 @@ fn missing(
             signals: &run.signals.ids(),
                 signer: &crate::signing::load_for_approval(&repo.top)?.signer,
         })
-        .map_err(failure)?;
+        .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
         // Let planning finish before asking about unavailable execution checks.
         // Missing risk reviews still ask upfront, before their plan can be approved.
         if planning && !["premortem", "second-opinion"].contains(&not_run.step.as_str()) {
