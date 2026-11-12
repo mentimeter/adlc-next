@@ -50,6 +50,8 @@ the checked tool name and arguments.
 
 ## Local checks
 
+See the [live OpenCode check](live-check.md) for the recorded model-backed adapter run and its stopping point.
+
 The fake context in [test/fake-context.mjs](test/fake-context.mjs) matches the Promise plugin API:
 tool hooks receive `input`; command executors receive `prompt` and `delivery`; events hold `data.sessionID`;
 `session.get` returns `parentID`. These shapes and the event name were checked against local plugin type definitions,
