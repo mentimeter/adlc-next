@@ -213,6 +213,14 @@ pub fn run(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError>
     while !(stdout.is_finished() && stderr.is_finished()) && Instant::now() < drain_deadline {
         thread::sleep(Duration::from_millis(10));
     }
+    if !(stdout.is_finished() && stderr.is_finished()) {
+        let _ = kill(&mut child);
+        if exit != Exit::TimedOut {
+            return Err(error(format!(
+                "`{command}` exited but left a process holding its output; it was stopped."
+            )));
+        }
+    }
     for handle in [stdout, stderr] {
         if handle.is_finished() {
             handle
