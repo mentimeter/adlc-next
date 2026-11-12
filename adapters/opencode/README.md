@@ -30,7 +30,8 @@ and returns `not-ready` if work has not reached disk.
 If the core cannot start, exits, sends junk or an unknown reply id, or stops answering, known reads
 (`read`, `glob`, `grep`, `list`) pass. All other calls are blocked. A failed spawn gives installation instructions;
 a core that started but failed tells you to run `adlc-next doctor` and restart OpenCode.
-Requests time out after 10 seconds; `done` gets 10 minutes for the core's step check.
+Only the oldest pending request runs a timer: 10 seconds, or 10 minutes for `done`'s step check.
+Queued requests get their full timeout once earlier replies arrive; waiting behind `done` does not use it up.
 
 The shim resolves `adlc-next` through **OpenCode's own `PATH`**. A GUI launch can have a different `PATH` from
 your shell. `ADLC_NEXT_BIN` overrides that lookup; an absolute binary path avoids the difference.
