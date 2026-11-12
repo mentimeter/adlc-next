@@ -110,6 +110,40 @@ mod tests {
     use super::risk;
 
     #[test]
+    fn option_values_and_brace_paths_are_checked() {
+        for command in [
+            "python3 gen.py -o../x",
+            "python3 gen.py -o/outside/x",
+            "python3 gen.py -o~/x",
+            "python3 gen.py -o$HOME/x",
+            "python3 gen.py --out:../x",
+            "python3 gen.py ${HOME:-/tmp}/x",
+            "python3 gen.py ${OUT:-x}/y",
+            "python3 gen.py {/outside,x}/y",
+            "python3 gen.py {.,.}./x",
+        ] {
+            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn plain_link_words_copy_boundaries_and_operators_are_allowed() {
+        for command in [
+            "make link",
+            "python3 x.py --mode link",
+            "git commit -m \"Fix broken link in docs\"",
+            "cp .env.example .env && python3 -m pytest -sv",
+            "cp a b; make -s",
+            "cp a b && python3 manage.py runserver -l",
+            "python3 -c \"print(10 / 2)\"",
+            "python3 -c \"x = '/'\"",
+            "python3 -c \"print(~5)\"",
+        ] {
+            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
     fn visible_risks_are_found_even_inside_quotes() {
         for command in [
             "bash -c 'ln -s a b'",

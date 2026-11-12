@@ -4,6 +4,163 @@ use adlc_paths::decide::{Decision, StepContext, decide};
 use adlc_paths::shell::{ShellTargets, targets};
 use serde_json::json;
 
+#[test]
+fn glued_options_and_expanded_paths_cannot_hide_risks() {
+    let mut failures = Vec::new();
+    for command in [
+        "python3 gen.py -o../x",
+        "python3 gen.py -o/outside/x",
+        "python3 gen.py -o~/x",
+        "python3 gen.py -o$HOME/x",
+        "python3 gen.py --out:../x",
+        "python3 gen.py --out:${OUT:-x}/y",
+        "python3 gen.py --out:{/outside,x}/y",
+        "python3 gen.py ${HOME:-/tmp}/x",
+        "python3 gen.py ${OUT:-x}/y",
+        r"python3 gen.py ${OUT:-x}\y",
+        "python3 gen.py {/outside,x}/y",
+        "python3 gen.py {.,.}./x",
+        "bash -c 'link a b'",
+        "command link a b; python3 -c 1",
+        "env link a b; python3 -c 1",
+        "sudo link a b; python3 -c 1",
+        "xargs link a b",
+        "exec link a b; python3 -c 1",
+        "time link a b; python3 -c 1",
+        "nohup link a b; python3 -c 1",
+    ] {
+        if !matches!(
+            decide(&context(), "bash", &json!({"command":command})),
+            Decision::Deny { .. }
+        ) {
+            failures.push(command);
+        }
+    }
+    assert!(failures.is_empty(), "allowed risky commands: {failures:?}");
+}
+
+#[test]
+fn command_arguments_and_operators_are_not_paths_or_link_commands() {
+    let mut failures = Vec::new();
+    for command in [
+        "make link",
+        "python3 x.py --mode link",
+        "git commit -m \"Fix broken link in docs\"",
+        "cp .env.example .env && python3 -m pytest -sv",
+        "cp a b; make -s",
+        "cp a b && python3 manage.py runserver -l",
+        "python3 -c \"print(10 / 2)\"",
+        "python3 -c \"x = '/'\"",
+        "python3 -c \"print(~5)\"",
+    ] {
+        assert!(
+            matches!(targets(command, None), ShellTargets::Unknown { .. }),
+            "{command}"
+        );
+        let decision = decide(&context(), "bash", &json!({"command":command}));
+        if decision != Decision::Allow {
+            failures.push((command, decision));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "denied harmless commands: {failures:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn globs_changed_directories_and_glued_options_follow_existing_links() {
+    use adlc_conformance::fixture::materialise_paths;
+    use adlc_paths::conformance::tool_before_reply;
+    let mut failures = Vec::new();
+    for command in [
+        "echo hi > u?/outside/x",
+        "python3 gen.py u*/x",
+        "python3 gen.py [u]p/x",
+        "python3 gen.py src/de*/x",
+        "cd src && python3 gen.py deep/x",
+        "pushd src; python3 gen.py deep/x",
+        "cd $DIR && python3 gen.py deep/x",
+        "cd src; cd $DIR; python3 gen.py deep/x",
+        "pushd +1; python3 gen.py deep/x",
+        "python3 gen.py ~5/outside/x",
+        "python3 gen.py -oup/x",
+    ] {
+        let mut input = json!({
+            "id":"review-link",
+            "fixture":{"dirs":["repo/src","outside"],"symlinks":[{"path":"repo/up","target":".."},{"path":"repo/src/deep","target":"../../outside"},{"path":"repo/~5","target":".."}]},
+            "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[".harness/scratch/**"]},
+            "request":{"tool":"bash","args":{"command":command}}
+        });
+        let _fixture = materialise_paths(
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            &mut input,
+        )
+        .unwrap();
+        let reply = tool_before_reply(&input);
+        if reply["decision"] != "deny" {
+            failures.push((command, reply));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "allowed paths through outside links: {failures:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn safe_globs_and_directory_changes_stay_allowed() {
+    use adlc_conformance::fixture::materialise_paths;
+    use adlc_paths::conformance::tool_before_reply;
+    for command in [
+        "python3 gen.py src/de*/x",
+        "python3 gen.py s?c/[d]eep/x",
+        "cd src && python3 gen.py deep/x",
+        "pushd src; python3 gen.py deep/x",
+    ] {
+        let mut input = json!({
+            "id":"safe-links",
+            "fixture":{"dirs":["repo/src/inside"],"symlinks":[{"path":"repo/src/deep","target":"inside"}]},
+            "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
+            "request":{"tool":"bash","args":{"command":command}}
+        });
+        let _fixture = materialise_paths(
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            &mut input,
+        )
+        .unwrap();
+        let reply = tool_before_reply(&input);
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn glob_disk_work_is_bounded_and_fails_closed() {
+    use adlc_conformance::fixture::materialise_paths;
+    use adlc_paths::conformance::tool_before_reply;
+    let dirs: Vec<_> = (0..1100).map(|i| format!("repo/d{i}")).collect();
+    let mut input = json!({
+        "id":"bounded-glob",
+        "fixture":{"dirs":dirs},
+        "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
+        "request":{"tool":"bash","args":{"command":"python3 gen.py d*/x"}}
+    });
+    let _fixture = materialise_paths(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &mut input,
+    )
+    .unwrap();
+    let reply = tool_before_reply(&input);
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(
+        reply["reason"].as_str().unwrap().contains("limit"),
+        "{reply}"
+    );
+}
+
 fn context() -> StepContext {
     StepContext {
         harness: "opencode".into(),
