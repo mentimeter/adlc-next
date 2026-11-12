@@ -40,8 +40,29 @@ fn run_area(
     drop: &[&str],
     check: impl Fn(&Case, &Value) -> Option<String>,
 ) {
-    let cases = cases(file);
-    let inputs: Vec<Value> = cases.iter().map(|c| input_of(c, drop)).collect();
+    let cases: Vec<_> = cases(file)
+        .into_iter()
+        .filter(|case| {
+            if !cfg!(unix) && case.value.get("fixture").is_some() {
+                core::say(&format!("skipped: {} needs Unix symlinks", case.id()));
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    let mut fixtures = Vec::new();
+    let inputs: Vec<Value> = cases
+        .iter()
+        .map(|case| {
+            let mut input = input_of(case, drop);
+            fixtures.push(
+                fixture::materialise_paths(&scratch_base(), &mut input)
+                    .unwrap_or_else(|e| panic!("{}: {e}", case.at())),
+            );
+            input
+        })
+        .collect();
     let replies = core::run_jsonl(bin, &["conformance", area], None, &inputs, QUICK)
         .unwrap_or_else(|e| panic!("{e}"));
     report(&cases, &replies, check);

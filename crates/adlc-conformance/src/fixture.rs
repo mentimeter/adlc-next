@@ -33,6 +33,142 @@ impl Drop for Scratch {
     }
 }
 
+/// Builds a tool-before fixture and expands `{fixture}` in its input.
+/// Keep the returned scratch folder alive until the decision has been checked.
+pub fn materialise_paths(
+    base: &Path,
+    input: &mut serde_json::Value,
+) -> Result<Option<Scratch>, String> {
+    let Some(fixture) = input.get("fixture") else {
+        return Ok(None);
+    };
+    crate::schema::check_path_fixture(fixture)?;
+    let scratch = Scratch::new(base, "paths").map_err(|e| e.to_string())?;
+    let root = fs::canonicalize(&scratch.path).map_err(|e| e.to_string())?;
+    // Create all real entries before links, so no write can follow a fixture link.
+    for key in ["dirs", "files"] {
+        for entry in fixture[key].as_array().into_iter().flatten() {
+            let path = root.join(entry.as_str().expect("checked fixture name"));
+            if key == "dirs" {
+                fs::create_dir_all(path).map_err(|e| e.to_string())?;
+            } else {
+                fs::create_dir_all(path.parent().expect("relative file has parent"))
+                    .map_err(|e| e.to_string())?;
+                fs::write(path, "").map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    let links: Vec<_> = fixture["symlinks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    #[cfg(not(unix))]
+    if !links.is_empty() {
+        return Err("symlink fixtures need a Unix host; run these vectors on Unix".into());
+    }
+    for link in &links {
+        let path = root.join(link["path"].as_str().expect("checked link path"));
+        fs::create_dir_all(path.parent().expect("relative link has parent"))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    for link in &links {
+        let path = root.join(link["path"].as_str().expect("checked link path"));
+        let target = link["target"].as_str().expect("checked link target");
+        let target = if target.starts_with("{fixture}") {
+            PathBuf::from(target.replacen("{fixture}", &root.to_string_lossy(), 1))
+        } else {
+            PathBuf::from(target)
+        };
+        std::os::unix::fs::symlink(target, path).map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    for link in &links {
+        let path = root.join(link["path"].as_str().expect("checked link path"));
+        check_link_on_disk(&root, &path)?;
+    }
+    fn expand(value: &mut serde_json::Value, root: &str) {
+        match value {
+            serde_json::Value::String(text) => *text = text.replace("{fixture}", root),
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    expand(item, root);
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for item in fields.values_mut() {
+                    expand(item, root);
+                }
+            }
+            _ => {}
+        }
+    }
+    for key in ["context", "request"] {
+        if let Some(value) = input.get_mut(key) {
+            expand(value, &root.to_string_lossy());
+        }
+    }
+    input
+        .as_object_mut()
+        .expect("fixture input is an object")
+        .remove("fixture");
+    Ok(Some(scratch))
+}
+
+/// Check real ancestors too, including dangling targets, without reading files.
+#[cfg(unix)]
+fn check_link_on_disk(root: &Path, path: &Path) -> Result<(), String> {
+    use std::collections::VecDeque;
+
+    let mut pending: VecDeque<_> = path
+        .components()
+        .map(|part| part.as_os_str().to_os_string())
+        .collect();
+    let mut resolved = PathBuf::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut hops = 0;
+    while let Some(part) = pending.pop_front() {
+        if part == "/" {
+            resolved = PathBuf::from("/");
+        } else if part == ".." {
+            resolved.pop();
+        } else if part != "." {
+            resolved.push(part);
+            match fs::symlink_metadata(&resolved) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    // A terminal loop is deliberate test data, not a resolved target.
+                    if !seen.insert((resolved.clone(), pending.clone())) {
+                        return if pending.is_empty() {
+                            Ok(())
+                        } else {
+                            Err("fixture link prefix loops; fix the symlink chain".into())
+                        };
+                    }
+                    hops += 1;
+                    if hops > 40 {
+                        return Err(
+                            "fixture link needs more than 40 hops; fix the symlink chain".into(),
+                        );
+                    }
+                    let target = fs::read_link(&resolved).map_err(|e| e.to_string())?;
+                    resolved.pop();
+                    for part in target.components().rev() {
+                        pending.push_front(part.as_os_str().to_os_string());
+                    }
+                }
+                Ok(_) => resolved = fs::canonicalize(&resolved).map_err(|e| e.to_string())?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+    if !resolved.starts_with(root) {
+        return Err("fixture link target leaves scratch; keep it inside {fixture}".into());
+    }
+    Ok(())
+}
+
 /// Copies the folder `from` into `to`, leaving out `target/` build output.
 /// Each name must be one plain path component, so a copy never leaves `to`.
 pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
@@ -129,6 +265,80 @@ pub fn replace_on_line(text: &str, line: usize, from: &str, to: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn path_fixture_rejects_escape_through_another_link() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({"fixture":{"symlinks":[
+            {"path":"a/b","target":".."},
+            {"path":"c","target":"a/b/.."}
+        ]}});
+        let error = materialise_paths(&base, &mut input)
+            .err()
+            .expect("fixture must not leave scratch");
+        assert!(error.contains("leaves scratch"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn path_fixture_allows_a_safe_link_chain() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({"fixture":{
+            "dirs":["inside"],
+            "symlinks":[
+                {"path":"a/b","target":".."},
+                {"path":"c","target":"a/b/inside"}
+            ]
+        }});
+        let scratch = materialise_paths(&base, &mut input).unwrap().unwrap();
+        assert_eq!(
+            fs::canonicalize(scratch.path.join("c")).unwrap(),
+            fs::canonicalize(scratch.path.join("inside")).unwrap()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn path_fixture_keeps_relative_link_targets() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({
+            "fixture": {
+                "files": ["repo/src/outside/x"],
+                "symlinks": [{"path":"repo/src/out", "target":"outside"}]
+            },
+            "context": {"root":"{fixture}/repo"}
+        });
+        let _scratch = materialise_paths(&base, &mut input).unwrap().unwrap();
+        let root = Path::new(input["context"]["root"].as_str().unwrap());
+        assert_eq!(
+            fs::read_link(root.join("src/out")).unwrap(),
+            Path::new("outside")
+        );
+        assert_eq!(
+            fs::canonicalize(root.join("src/out/x")).unwrap(),
+            fs::canonicalize(root.join("src/outside/x")).unwrap()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn path_fixture_expands_absolute_link_targets() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({
+            "fixture": {
+                "dirs": ["repo/src", "outside"],
+                "symlinks": [{"path":"repo/src/out", "target":"{fixture}/outside"}]
+            },
+            "context": {"root":"{fixture}/repo"}
+        });
+        let scratch = materialise_paths(&base, &mut input).unwrap().unwrap();
+        let root = fs::canonicalize(&scratch.path).unwrap();
+        assert_eq!(
+            fs::read_link(root.join("repo/src/out")).unwrap(),
+            root.join("outside")
+        );
+    }
 
     #[test]
     fn runs_only_cargo_test() {
