@@ -962,6 +962,13 @@ pub(crate) fn read_checked(
                             found.carried.extend(transfer.carried(cwd));
                         }
                     }
+                } else {
+                    for link in links.iter().filter(|link| !link.symbolic) {
+                        found.carried.push(Carried {
+                            source: link.places[0].target.clone(),
+                            places: link.places.iter().map(|place| place.path.clone()).collect(),
+                        });
+                    }
                 }
                 found.links.extend(links);
             }
@@ -2263,6 +2270,48 @@ mod carry_tests {
             read("cp -lL a b", None).unwrap().commands[0].carried.len(),
             1
         );
+    }
+
+    #[test]
+    fn ln_hard_links_record_carried_operands_without_disk_access() {
+        for (command, expected) in [
+            ("ln a b", vec!["b", "b/a"]),
+            ("ln -P a b", vec!["b", "b/a"]),
+            ("ln -L a b", vec!["b", "b/a"]),
+            ("ln --physical a b", vec!["b", "b/a"]),
+            ("ln --logical a b", vec!["b", "b/a"]),
+            ("link a b", vec!["b"]),
+            ("mklink /H b a", vec!["b"]),
+            ("ln -t d a", vec!["d/a"]),
+            ("ln a d/", vec!["d/a"]),
+            ("ln -T a b", vec!["b"]),
+        ] {
+            let cwd = Some("src".into());
+            let line = read(command, cwd.as_deref()).unwrap();
+            let carried = &line.commands[0].carried;
+            assert_eq!(carried.len(), 1, "{command}");
+            assert_eq!(carried[0].source, target("a", &cwd), "{command}");
+            assert_eq!(
+                carried[0].places,
+                expected
+                    .iter()
+                    .map(|raw| target(raw, &cwd))
+                    .collect::<Vec<_>>(),
+                "{command}"
+            );
+        }
+        let line = read("ln a other d/", None).unwrap();
+        assert_eq!(line.commands[0].carried.len(), 2);
+        for (carried, source) in line.commands[0].carried.iter().zip(["a", "other"]) {
+            assert_eq!(carried.source, target(source, &None));
+            assert_eq!(carried.places, vec![target(&format!("d/{source}"), &None)]);
+        }
+        for command in ["ln -s a b", "mklink /J b a"] {
+            assert!(
+                read(command, None).unwrap().commands[0].carried.is_empty(),
+                "{command}"
+            );
+        }
     }
 
     #[test]
