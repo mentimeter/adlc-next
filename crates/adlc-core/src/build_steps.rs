@@ -28,10 +28,10 @@ fn dispatch(brief: &'static str) -> Option<Dispatch> {
     })
 }
 fn test_first(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::test_first)
+    check_core_test_setting(ctx, steps::test_first)
 }
 fn build(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::build)
+    check_core_test_setting(ctx, steps::build)
 }
 fn static_checks(ctx: &CheckCtx) -> Outcome {
     check(ctx, steps::static_checks)
@@ -40,7 +40,26 @@ pub fn record_minimal(ctx: &CheckCtx) -> Outcome {
     check(ctx, steps::record_minimal)
 }
 pub fn prepare_without_test_first(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::prepare_without_test_first)
+    check_core_test_setting(ctx, steps::prepare_without_test_first)
+}
+fn check_core_test_setting(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
+    if ctx.on_done {
+        let signals = match crate::signals::load(ctx.state_dir) {
+            Ok(signals) => signals,
+            Err(refusal) => return Outcome::NotReady {message: refusal.message, next: refusal.next},
+        };
+        if signals.is_some_and(|state| state.signals.contains(adlc_signals::SignalId::BehaviorChange)) {
+            let path = ctx.top.join(format!(".adlc/changes/{}/ticket.json", ctx.run));
+            let ticket: Option<serde_json::Value> = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            if ticket.as_ref().is_none_or(|ticket| ticket["tests"]["required"] != true) {
+                return Outcome::NotReady {
+                    message: "tests.required is set by the core for a behavior-change run.".into(),
+                    next: "Restore tests.required to true and write a failing test, then call done.".into(),
+                };
+            }
+        }
+    }
+    check(ctx, run)
 }
 fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
     if !ctx.on_done {
