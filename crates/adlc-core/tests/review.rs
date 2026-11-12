@@ -137,7 +137,10 @@ fn review_stops_after_configured_rounds() {
 }
 
 fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
-    engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"write","args":{"filePath":repo.top.join(path),"content":"synthetic write"}}))
+    // Windows temp_dir may use an 8.3 alias. Like tool_before.rs, build absolute
+    // requests from Git's root, which is the spelling the core compares against.
+    let root = adlc_core::git::discover(&repo.top).unwrap().top;
+    engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"write","args":{"filePath":root.join(path),"content":"synthetic write"}}))
 }
 
 #[test]
@@ -204,9 +207,10 @@ fn review_tool_before_and_packets_follow_phase_permissions_and_fail_closed() {
         write_decision(&engine, &repo, "src/a.rs")["decision"],
         "deny"
     );
+    let response_decision = write_decision(&engine, &repo, &response);
     assert_eq!(
-        write_decision(&engine, &repo, &response)["decision"],
-        "allow"
+        response_decision["decision"], "allow",
+        "{response_decision}"
     );
     assert_eq!(verifying["mayWrite"], json!([response]));
     assert_eq!(
@@ -255,6 +259,62 @@ fn review_tool_before_and_packets_follow_phase_permissions_and_fail_closed() {
             write_decision(&engine, &repo, path)["decision"],
             "deny",
             "{path}"
+        );
+    }
+}
+
+#[test]
+fn review_write_decisions_accept_windows_separators_but_not_different_roots() {
+    use adlc_paths::decide::{RunLookup, decide};
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    let discovered = adlc_core::git::discover(&repo.top).unwrap();
+    let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
+    let lookup = adlc_core::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
+    let mut context = lookup.step_of("review-fixture").unwrap();
+    // Synthetic Windows roots use the same text-only resolver on every host.
+    context.root = r"C:\Users\Fixture User\repo".into();
+    let response = format!(".adlc/changes/{run}/review-verdicts.json");
+    let decision = |path: &str| {
+        decide(
+            &context,
+            "write",
+            &json!({"filePath":path,"content":"synthetic write"}),
+        )
+        .to_json()
+    };
+    for root in [r"C:\Users\Fixture User\repo", "c:/Users/Fixture User/repo"] {
+        for path in [response.clone(), response.replace('/', "\\")] {
+            let reply = decision(&format!("{root}/{path}"));
+            assert_eq!(reply["decision"], "allow", "{reply}");
+        }
+        for path in [
+            "src/a.rs".to_string(),
+            format!(".adlc/changes/{run}/spec.md"),
+            ".adlc/config.json".into(),
+            ".git/adlc-next/state.json".into(),
+        ] {
+            let reply = decision(&format!("{root}/{}", path.replace('/', "\\")));
+            assert_eq!(reply["decision"], "deny", "{reply}");
+        }
+    }
+    // A different spelling of the root is not a separator mismatch: this
+    // resolver cannot establish that an 8.3 name denotes the same directory.
+    for root in [
+        r"C:\Users\FIXTUR~1\repo",
+        r"C:\Users\Fixture User\elsewhere",
+    ] {
+        let reply = decision(&format!("{root}/{}", response.replace('/', "\\")));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .contains("outside the repository"),
+            "{reply}"
         );
     }
 }
