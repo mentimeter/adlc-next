@@ -449,3 +449,158 @@ fn unbalanced_quotes_are_unknown() {
         unknown(command);
     }
 }
+#[test]
+fn symlink_targets_are_read_from_the_links_folder() {
+    let found = known_in("ln -s lib.rs src/alias.rs", None);
+    assert_eq!(
+        found,
+        [
+            Target {
+                raw: "lib.rs".into(),
+                cwd: Some("src".into())
+            },
+            Target {
+                raw: "src/alias.rs".into(),
+                cwd: None
+            }
+        ]
+    );
+    assert_eq!(
+        known_in("ln -s ../lib.rs a/x", Some("src"))[0]
+            .cwd
+            .as_deref(),
+        Some("src/a")
+    );
+    assert_eq!(
+        known_in("cd src && ln -s lib.rs alias.rs", None)[0]
+            .cwd
+            .as_deref(),
+        Some("src")
+    );
+    assert_eq!(
+        raws("ln -s /work/repo/src/a src/b"),
+        ["/work/repo/src/a", "src/b"]
+    );
+    assert_eq!(raws("ln -s a b"), ["a", "b"]);
+}
+
+#[test]
+fn ln_relative_reads_the_target_from_the_working_folder() {
+    assert_eq!(
+        known_in("ln -sr tests/unit src/t", None)[0],
+        Target {
+            raw: "tests/unit".into(),
+            cwd: None
+        }
+    );
+    assert_eq!(
+        known_in("ln --symbolic --relative a b", Some("src"))[0]
+            .cwd
+            .as_deref(),
+        Some("src")
+    );
+}
+
+#[test]
+fn ln_options_and_forms() {
+    for flag in ["-sf", "-sfn", "--symbolic"] {
+        assert_eq!(
+            known_in(&format!("ln {flag} lib.rs src/alias.rs"), None)[0]
+                .cwd
+                .as_deref(),
+            Some("src")
+        );
+    }
+    for flag in [
+        "-s -t src/a",
+        "-s -tsrc/a",
+        "-st src/a",
+        "-s --target-directory=src/a",
+        "-s --target-directory src/a",
+    ] {
+        let found = known_in(&format!("ln {flag} ../lib.rs"), None);
+        assert!(
+            found.contains(&Target {
+                raw: "../lib.rs".into(),
+                cwd: Some("src/a".into())
+            }),
+            "{flag}: {found:?}"
+        );
+    }
+    assert_eq!(raws("ln -s a b src"), ["a", "b", "src"]);
+    assert_eq!(raws("ln -s src/a"), ["src/a", "a"]);
+    assert_eq!(raws("ln -s -- -weird src/a"), ["-weird", "src/a"]);
+}
+
+#[test]
+fn hard_links_read_the_source_from_the_working_folder() {
+    for command in [
+        "ln a src/b",
+        "cp -l a src/b",
+        "cp --link a src/b",
+        "link a src/b",
+    ] {
+        assert_eq!(
+            known_in(command, None)[0],
+            Target {
+                raw: "a".into(),
+                cwd: None
+            }
+        );
+    }
+}
+
+#[test]
+fn cp_symbolic_link_is_a_link() {
+    for flag in ["-s", "-rs", "--symbolic-link"] {
+        assert_eq!(
+            known_in(&format!("cp {flag} lib.rs src/alias.rs"), None)[0]
+                .cwd
+                .as_deref(),
+            Some("src")
+        );
+    }
+}
+
+#[test]
+fn mklink_names_link_then_target() {
+    for (flag, cwd) in [
+        ("", Some("src")),
+        ("/D", Some("src")),
+        ("/d", Some("src")),
+        ("/H", None),
+        ("/J", None),
+    ] {
+        assert_eq!(
+            known_in(&format!("mklink {flag} src/alias.rs lib.rs"), None),
+            [
+                Target {
+                    raw: "lib.rs".into(),
+                    cwd: cwd.map(str::to_string)
+                },
+                Target {
+                    raw: "src/alias.rs".into(),
+                    cwd: None
+                }
+            ]
+        );
+    }
+}
+
+#[test]
+fn link_forms_that_cannot_be_read_are_unknown() {
+    for command in [
+        "ln -s \"$X\" l",
+        "ln -s a* d",
+        "ln -s ..",
+        "ln -S .bak a b",
+        "ln -b a b",
+        "ln --backup a b",
+        "ln --suffix=.bak a b",
+        "mklink /X a b",
+        "mklink a",
+        "link a",
+    ] {
+        unknown(command);
+    }
+}
