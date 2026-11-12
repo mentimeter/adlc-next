@@ -8,12 +8,13 @@ const nativeTimeout = setTimeout, nativeNow = Date.now;
 const actions = [];
 for await (const line of createInterface({ input: process.stdin })) actions.push(JSON.parse(line));
 const options = actions[0]?.harness ?? {}, timers = [];
-let coreReady = Promise.resolve();
+let coreReady = Promise.resolve(), slowDone;
 if (options.core) {
   const spawn = childProcess.spawn;
   childProcess.spawn = (_bin, _args, opts) => {
     const child = spawn(process.execPath, [fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), options.core], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
     coreReady = new Promise(resolve => child.once("message", resolve));
+    slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
     return child;
   };
   syncBuiltinESMExports();
@@ -24,7 +25,7 @@ globalThis.setTimeout = (callback, ms, ...args) => { timers.push(ms); return nat
 // A data URL runs plain JavaScript in index.ts on Node without a TS loader.
 const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
 const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
-const fake = fakeContext(process.cwd(), options);
+const fake = fakeContext(process.cwd(), { ...options, waitSlowDone: () => slowDone });
 const cleanup = await plugin.setup(fake.ctx);
 await coreReady;
 await fake.installLaterHook();

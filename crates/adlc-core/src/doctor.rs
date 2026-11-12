@@ -203,6 +203,47 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn opencode_reads_dir_matches_config_environment_precedence() {
+        let root = crate::testutil::temp_dir("opencode-reads");
+        let home = root.join("home");
+        let profile = root.join("profile");
+        let xdg = root.join("xdg");
+        let override_dir = root.join("override");
+        let resolve = |override_value: Option<&Path>, xdg_value: Option<&Path>| {
+            opencode_reads_dir(|key| match key {
+                "OPENCODE_CONFIG_DIR" => override_value.map(|p| p.as_os_str().to_owned()),
+                "XDG_CONFIG_HOME" => xdg_value.map(|p| p.as_os_str().to_owned()),
+                "HOME" => Some(home.clone().into_os_string()),
+                "USERPROFILE" => Some(profile.clone().into_os_string()),
+                _ => None,
+            })
+        };
+        assert_eq!(resolve(Some(&override_dir), Some(&xdg)), Some(override_dir));
+        assert_eq!(
+            resolve(Some(Path::new("")), Some(&xdg)),
+            Some(xdg.join("opencode"))
+        );
+        assert_eq!(
+            resolve(None, Some(Path::new("relative-config"))),
+            Some(PathBuf::from("relative-config/opencode"))
+        );
+        let expected_home = if cfg!(windows) { &profile } else { &home };
+        assert_eq!(
+            resolve(None, Some(Path::new(""))),
+            Some(expected_home.join(".config/opencode"))
+        );
+        assert_eq!(
+            resolve(None, None),
+            Some(expected_home.join(".config/opencode"))
+        );
+        assert_eq!(opencode_reads_dir(|_| None), None);
+        assert_eq!(opencode_reads_dir(|_| Some(OsString::new())), None);
+        assert_eq!(
+            opencode_reads_dir(|key| (key == "HOME").then(|| home.clone().into_os_string())),
+            Some(home.join(".config/opencode"))
+        );
+    }
+    #[test]
     fn config_folder_uses_xdg_then_home() {
         let root = crate::testutil::temp_dir("doctor-config");
         let xdg = root.join("config");

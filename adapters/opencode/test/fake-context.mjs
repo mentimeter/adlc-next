@@ -60,6 +60,17 @@ export function fakeContext(directory, options = {}) {
       await turn(action.session ?? "s-1"); return prompts.splice(0);
     }
     if (action.kind === "pause") { await turn("unrelated-barrier-session"); return null; }
+    if (action.kind === "queued-behind-done") {
+      const done = call({ args: { action: "done" } }).catch(error => ({ decision: "deny", message: error.message }));
+      await options.waitSlowDone();
+      const start = Date.now();
+      const write = call({ session: "other-session", tool: "write", args: { filePath: "note.md" } })
+        .catch(error => ({ decision: "deny", message: error.message }));
+      const ended = action.turn ? turn("turn-session") : Promise.resolve();
+      const result = { done: await done, write: await write };
+      await ended;
+      return { ...result, elapsed: Date.now() - start, prompts: prompts.splice(0) };
+    }
     if (action.kind === "isolated-done") {
       let started, release;
       const admitted = new Promise(resolve => { started = resolve; });

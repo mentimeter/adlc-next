@@ -310,6 +310,37 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
     assert!(timers.contains(&json!(10000)), "{r:?}");
 }
 #[test]
+fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
+    let Some(r) = fake_scaled(
+        "slow-done",
+        0.1,
+        &[json!({"kind":"queued-behind-done","turn":true,"deadline":12000})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["done"]["result"]["ok"], true, "{r:?}");
+    assert_eq!(r[0]["write"]["decision"], "allow", "{r:?}");
+    assert!(r[0]["elapsed"].as_u64().unwrap() >= 30000, "{r:?}");
+    assert_eq!(r[0]["prompts"][0]["sessionID"], "turn-session", "{r:?}");
+    assert_eq!(r[0]["prompts"][0]["text"], "Queued turn answered.", "{r:?}");
+}
+
+#[test]
+fn opencode_queued_write_still_times_out_after_slow_done() {
+    let Some(r) = fake_scaled(
+        "slow-done-then-silent",
+        0.1,
+        &[json!({"kind":"queued-behind-done","deadline":12000})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["done"]["result"]["ok"], true, "{r:?}");
+    assert_eq!(r[0]["write"]["decision"], "deny", "{r:?}");
+    assert_recovery_message(&r[0]["write"]);
+    assert!(r[0]["elapsed"].as_u64().unwrap() >= 48000, "{r:?}");
+}
+
+#[test]
 fn opencode_later_hook_rejections_do_not_stall_done() {
     let Some(r) = fake_scaled(
         "valid",
