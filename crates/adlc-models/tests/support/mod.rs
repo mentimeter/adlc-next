@@ -51,12 +51,18 @@ pub fn completion() -> serde_json::Value {
 
 pub fn spend_path() -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
+    // The time keeps a reused process id from reaching an old spend file, and
+    // create_dir fails rather than append to one.
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "spend-{}-{}",
+        "spend-{}-{}-{}",
         std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
+        N.fetch_add(1, Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
     dir.join("spend.jsonl")
 }
 

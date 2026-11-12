@@ -18,12 +18,14 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # The ruleset requires the check names rust (ubuntu-latest), rust (macos-latest),
+  # rust (windows-latest) and secret-scan. Keep them stable.
   rust:
     name: rust (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -31,23 +33,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # rustup is on every hosted runner. It installs the toolchain and the
-      # components that rust-toolchain.toml names, so no third-party action is needed.
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-
-      - name: Show the toolchain
-        run: |
-          rustc --version
-          cargo --version
-          cargo clippy --version
-          cargo fmt --version
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Only main writes the cache, so pull requests cannot fill it with entries
-          # that main would not use.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/rust-setup
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -55,16 +41,77 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: cargo nextest
+        run: cargo nextest run --locked --workspace --profile ci
+
+      # nextest does not run doc tests.
+      - name: cargo test --doc
+        run: cargo test --locked --workspace --doc
+
+  # Windows runners take about 25 minutes for the whole suite, close to the limit,
+  # so the Windows checks run as five parallel jobs: lint and four test slices.
+  # rust (windows-latest) below passes only when all of them pass.
+  windows-lint:
+    name: rust (windows-latest, lint)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '24'
+          persist-credentials: false
 
-      - name: Install TypeScript fixture tools
-        working-directory: conformance/packs/typescript/test-repo
-        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: ./.github/actions/rust-setup
+        with:
+          tests: false
 
-      - name: cargo test
-        run: cargo test --locked --workspace
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # nextest does not run doc tests.
+      - name: cargo test --doc
+        run: cargo test --locked --workspace --doc
+
+  windows-tests:
+    name: rust (windows-latest, tests ${{ matrix.slice }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      # Each slice runs every fourth test, so together the slices run the whole suite.
+      - name: cargo nextest
+        run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.slice }}/4
+
+  windows:
+    name: rust (windows-latest)
+    needs: [windows-lint, windows-tests]
+    # always(), not !cancelled(): a skipped required check counts as passed, so on
+    # a cancelled run this job must still run and fail.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Windows job to pass
+        env:
+          LINT: ${{ needs.windows-lint.result }}
+          TESTS: ${{ needs.windows-tests.result }}
+        run: |
+          echo "lint: $LINT, tests: $TESTS"
+          if [ "$LINT" != success ] || [ "$TESTS" != success ]; then
+            echo "A Windows job did not pass. Open the failed rust (windows-latest, ...) job for its log." >&2
+            exit 1
+          fi
 
   secret-scan:
     name: secret-scan

@@ -246,12 +246,17 @@ fn local_filemode_false_does_not_hide_executable_changes() {
     assert_eq!(diff.files[0].status, Status::ModeOnly);
 }
 fn repo(label: &str) -> std::path::PathBuf {
+    // The time keeps a reused process id from reaching an old test's repository.
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "{label}-{}-{}",
+        "{label}-{}-{}-{}",
         std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
+        N.fetch_add(1, Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
-    std::fs::create_dir_all(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
     git(&path, &["init", "--quiet"]);
     path
 }

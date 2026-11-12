@@ -7,10 +7,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// A new empty folder, unique to this call, under the system's temporary folder.
+///
+/// The name adds the time to the process id and counter: each test can run in its
+/// own process, and a reused process id must not reach an old test's folder.
+/// `create_dir` fails rather than reuse a folder that is already there.
 pub fn temp_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("adlc-next-{label}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("cannot make a temporary folder");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "adlc-next-{label}-{}-{n}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).expect("cannot make a new temporary folder");
     dir
 }
 

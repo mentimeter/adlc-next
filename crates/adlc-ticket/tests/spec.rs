@@ -12,12 +12,17 @@ fn fixture(name: &str) -> String {
 }
 fn scratch() -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
+    // The time keeps a reused process id from reaching an old test's folder.
     let dir = std::env::temp_dir().join(format!(
-        "adlc-ticket-{}-{}",
+        "adlc-ticket-{}-{}-{}",
         std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
+        N.fetch_add(1, Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
     dir
 }
 fn lookup(top: &Path) -> Lookup<'_> {
