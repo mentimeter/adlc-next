@@ -37,7 +37,8 @@ fs.appendFileSync(process.env.WORKFLOW_LOG, JSON.stringify([command, ...args]) +
 if (command === 'python3') console.log(process.env.V);
 if (command === 'git') process.exit(process.env.ANCESTOR === 'true' ? 0 : 1);
 if (command === 'gh' && args[1] === 'view') {
-  if (process.env.EXISTING_DRAFT === 'missing') process.exit(1);
+  if (process.env.EXISTING_DRAFT === 'missing') { console.error('release not found'); process.exit(1); }
+  if (process.env.EXISTING_DRAFT === 'error') { console.error('HTTP 403: access denied'); process.exit(1); }
   console.log(process.env.EXISTING_DRAFT);
 }
 `, { mode: 0o755 });
@@ -47,7 +48,7 @@ if (command === 'gh' && args[1] === 'view') {
   const result = spawnSync('bash', ['-euo', 'pipefail', '-c', script.join('\n')], {
     cwd: temp,
     encoding: 'utf8',
-    env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}`, WORKFLOW_LOG: log, GITHUB_OUTPUT: join(temp, 'output') },
+    env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}`, WORKFLOW_LOG: log, GITHUB_OUTPUT: join(temp, 'output'), RUNNER_TEMP: temp },
   });
   return { ...result, calls: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) };
 }
@@ -78,6 +79,14 @@ test('a published release is not overwritten', (t) => {
   assert.ok(!result.calls.some((call) => ['create', 'upload'].includes(call[2])));
 });
 
+test('a release lookup error stops without creating a release', (t) => {
+  const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'error' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /access denied/);
+  assert.match(result.stderr, /Check.*(?:access|GitHub).*re-run/i);
+  assert.ok(!result.calls.some((call) => ['create', 'upload'].includes(call[2])));
+});
+
 test('plan refuses a tag outside main before enabling publication', (t) => {
   const result = runScript(t, 'plan', { V: '1.2.3', EVENT_NAME: 'push', REF: 'refs/tags/v1.2.3', REF_NAME: 'v1.2.3', GITHUB_SHA: 'HEAD', ANCESTOR: 'false' });
   assert.notEqual(result.status, 0);
@@ -98,10 +107,14 @@ test('release approval and final publication surround npm trusted publishing', (
     assert.match(text, /^    environment: release$/m);
     assert.match(text, /^    if: needs\.plan\.outputs\.publish == 'true' && github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m);
     assert.match(text, name === 'npm-publish'
-      ? /    permissions:\n      id-token: write\n    timeout/
+      ? /    permissions:\n      contents: read\n      id-token: write\n    timeout/
       : /    permissions:\n      contents: write\n    timeout/);
   }
   assert.match(job('plan'), /fetch-depth: 0/);
   assert.match(job('publish-release'), /needs: \[plan, npm-publish\]/);
   assert.match(job('publish-release'), /gh release edit "v\$V" --draft=false/);
+  assert.match(job('npm-publish'), /actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1/);
+  assert.match(job('npm-publish'), /ref: \$\{\{ github.sha \}\}/);
+  assert.match(job('npm-publish'), /persist-credentials: false/);
+  assert.doesNotMatch(workflow, /npm-publish-script/);
 });

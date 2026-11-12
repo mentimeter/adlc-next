@@ -81,6 +81,12 @@ test('passes binary signal through', (t) => {
   assert.equal(result.signal, 'SIGTERM');
 });
 
+test('an ignored SIGPIPE from the child does not become success', (t) => {
+  const entry = fixture(t, '#!/bin/sh\nkill -PIPE $$\n');
+  const result = spawnSync(process.execPath, [entry]);
+  assert.ok(result.status === 141 || result.signal === 'SIGPIPE', JSON.stringify({ status: result.status, signal: result.signal }));
+});
+
 test('SIGTERM to the launcher stops its child', { timeout: 10000 }, async (t) => {
   const entry = fixture(t, '#!/bin/sh\nprintf "%s" "$$" > "$1"\nexec sleep 30\n');
   const pidFile = join(entry, '..', 'child.pid');
