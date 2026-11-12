@@ -13,6 +13,9 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if args.first() == Some(&"push") {
+        command.env("GCM_INTERACTIVE", "never");
+    }
     if args.first() == Some(&"push")
         && std::env::var_os("GIT_SSH_COMMAND").is_none()
         && std::env::var_os("GIT_SSH").is_none()
@@ -164,12 +167,17 @@ pub fn subject(repo: &Path, head: &str, base: Option<&str>) -> Result<Digest, Er
         let diff = run(
             repo,
             &[
+                "-c",
+                "core.quotePath=true",
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-renames",
                 "--binary",
+                "--text",
+                "--submodule=short",
+                "--ignore-submodules=none",
                 "--full-index",
                 "--diff-algorithm=myers",
                 "--unified=3",

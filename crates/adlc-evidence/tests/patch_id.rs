@@ -2,26 +2,131 @@ mod support;
 use adlc_evidence::*;
 use support::*;
 
+// Plumbing keeps non-ASCII names and gitlinks independent of filesystem support.
+fn commit_blob(repo: &std::path::Path, name: &str, data: &[u8]) -> String {
+    let blob = String::from_utf8(git_bytes(repo, &["hash-object", "-w", "--stdin"], data)).unwrap();
+    git(
+        repo,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "100644",
+            blob.trim(),
+            name,
+        ],
+    );
+    git(
+        repo,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "synthetic tree change",
+        ],
+    );
+    git(repo, &["rev-parse", "HEAD"])
+}
+
 #[test]
 fn patch_id_ignores_diff_display_configuration_and_file_order() {
     let repo = Repo::new();
     let original: String = (0..40).map(|n| format!("line {n}\n")).collect();
+    let blocks = "start\n\nblock {\n    first();\n}\n\nblock {\n    second();\n}\n\nend\n";
+    let non_ascii = format!("caf{}.txt", char::from_u32(0xe9).unwrap());
     repo.commit("a.txt", &original);
-    let base = repo.commit("z.txt", &original);
+    repo.commit("z.txt", &original);
+    repo.commit("blocks.txt", blocks);
+    let base = commit_blob(&repo.0, &non_ascii, original.as_bytes());
     let changed = original
         .replace("line 4\n", "changed four\n")
         .replace("line 16\n", "changed sixteen\n");
     repo.commit("a.txt", &changed);
     repo.commit("z.txt", &changed.replace("four", "FOUR"));
+    repo.commit(
+        "blocks.txt",
+        &blocks.replace(
+            "    second();",
+            "    inserted();\n}\n\nblock {\n    second();",
+        ),
+    );
+    commit_blob(&repo.0, &non_ascii, changed.as_bytes());
     let before = subject(&repo.0, "HEAD", Some(&base)).unwrap();
+    assert!(before.patch_id.is_some());
+    git(&repo.0, &["config", "diff.indentHeuristic", "false"]);
+    assert_eq!(
+        before.patch_id,
+        subject(&repo.0, "HEAD", Some(&base)).unwrap().patch_id,
+        "indent heuristic"
+    );
     std::fs::write(repo.0.join(".git/reverse-order"), "z.txt\na.txt\n").unwrap();
     git(&repo.0, &["config", "diff.noprefix", "true"]);
     git(&repo.0, &["config", "diff.interHunkContext", "10"]);
     git(&repo.0, &["config", "diff.orderFile", ".git/reverse-order"]);
-    git(&repo.0, &["config", "diff.indentHeuristic", "false"]);
     assert_eq!(
         before.patch_id,
         subject(&repo.0, "HEAD", Some(&base)).unwrap().patch_id
+    );
+    git(&repo.0, &["config", "core.quotePath", "false"]);
+    assert_eq!(
+        before.patch_id,
+        subject(&repo.0, "HEAD", Some(&base)).unwrap().patch_id,
+        "non-ASCII path quoting"
+    );
+    for path in [".git/info/attributes", ".gitattributes"] {
+        std::fs::write(repo.0.join(path), "*.txt -diff\n").unwrap();
+        assert_eq!(
+            before.patch_id,
+            subject(&repo.0, "HEAD", Some(&base)).unwrap().patch_id,
+            "attributes at {path}"
+        );
+        std::fs::remove_file(repo.0.join(path)).unwrap();
+    }
+}
+
+#[test]
+fn submodule_patch_id_ignores_local_diff_settings() {
+    let repo = Repo::new();
+    let old = git(&repo.0, &["rev-parse", "HEAD"]);
+    let new = repo.commit("new.txt", "new submodule commit\n");
+    git(
+        &repo.0,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            &old,
+            "sub",
+        ],
+    );
+    git(
+        &repo.0,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "add gitlink"],
+    );
+    let base = git(&repo.0, &["rev-parse", "HEAD"]);
+    git(
+        &repo.0,
+        &["update-index", "--cacheinfo", "160000", &new, "sub"],
+    );
+    git(
+        &repo.0,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "bump gitlink"],
+    );
+    let before = subject(&repo.0, "HEAD", Some(&base)).unwrap().patch_id;
+    assert!(before.is_some());
+    git(&repo.0, &["config", "diff.submodule", "log"]);
+    assert_eq!(
+        before,
+        subject(&repo.0, "HEAD", Some(&base)).unwrap().patch_id,
+        "submodule display"
+    );
+    git(&repo.0, &["config", "diff.ignoreSubmodules", "all"]);
+    assert_eq!(
+        before,
+        subject(&repo.0, "HEAD", Some(&base)).unwrap().patch_id,
+        "ignored submodule"
     );
 }
 
