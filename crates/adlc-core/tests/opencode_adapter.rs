@@ -185,9 +185,18 @@ fn fake(mode: &str, actions: &[Value]) -> Option<Vec<Value>> {
 }
 
 fn fake_scaled(mode: &str, scale: f64, actions: &[Value]) -> Option<Vec<Value>> {
+    fake_scaled_with(mode, scale, json!({}), actions)
+}
+
+fn fake_scaled_with(mode: &str, scale: f64, extra: Value, actions: &[Value]) -> Option<Vec<Value>> {
     let repo = scratch_repo("fake-core");
     let mut actions = actions.to_vec();
-    actions[0]["harness"] = json!({"core":mode,"clockScale":scale});
+    let mut options = json!({"core":mode,"clockScale":scale});
+    options
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    actions[0]["harness"] = options;
     drive(mode, Path::new(BIN), &repo, &actions)
 }
 fn broken_core(mode: &str) {
@@ -363,13 +372,14 @@ fn opencode_queued_write_still_times_out_after_slow_done() {
 
 #[test]
 fn opencode_later_hook_rejections_do_not_stall_done() {
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_with(
         "valid",
         0.01,
+        json!({"realTimeouts":[10000,600000]}),
         &[
             json!({"kind":"clock"}),
             json!({"tool":"read","args":{"rejectAfterCheck":true}}),
-            json!({"args":{"action":"done"}}),
+            json!({"args":{"action":"done"},"deadline":10000}),
             json!({"kind":"clock"}),
             json!({"kind":"timers"}),
             json!({"args":{"action":"done"}}),
