@@ -410,6 +410,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_curl_flag_has_a_minimum_version() {
+        let key = ApiKey::new(["synthetic", "key"].join("-")).unwrap();
+        let request =
+            build_curl_request(&key, "http://127.0.0.1/v1", &serde_json::json!({})).unwrap();
+        for flag in request
+            .argv()
+            .iter()
+            .filter(|arg| arg.starts_with('-') && arg.as_str() != "-")
+        {
+            let version = CURL_FLAG_VERSIONS
+                .iter()
+                .find(|(name, _)| name == flag)
+                .unwrap_or_else(|| panic!("missing minimum for {flag}"));
+            assert!(version.1 <= MIN_CURL_VERSION);
+        }
+        assert_eq!(
+            CURL_FLAG_VERSIONS.iter().map(|(_, version)| *version).max(),
+            Some(MIN_CURL_VERSION)
+        );
+        assert_eq!(MIN_CURL_VERSION, (7, 54, 0));
+    }
+
+    #[test]
+    fn curl_version_line_parses() {
+        assert_eq!(
+            parse_curl_version("curl 8.7.1 (test) libcurl/8.7.1\nFeatures: test"),
+            Some((8, 7, 1))
+        );
+        assert_eq!(parse_curl_version("curl 7.54.0 test"), Some((7, 54, 0)));
+        for text in [
+            "",
+            "not curl 8.7.1",
+            "curl 8.7",
+            "curl x.7.1",
+            "\ncurl 8.7.1",
+        ] {
+            assert_eq!(parse_curl_version(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn curl_error_keeps_only_first_nonempty_trimmed_stderr_line() {
         let raw = format!("{}-{}", ["synthetic", "key"].join("-"), std::process::id());
         let key = ApiKey::new(raw.clone()).unwrap();

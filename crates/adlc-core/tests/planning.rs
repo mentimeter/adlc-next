@@ -5,6 +5,108 @@ use support::model::{Call, Model, assert_packet, assert_refusal};
 const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
 const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
+#[test]
+fn dispatch_names_the_configured_planner_model() {
+    let mut model = Model::builtin("planning-configured-model");
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"models":{"roles":{"planner":{"model":"acme/planner","effort":"high"}}}}"#,
+    )]);
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
+    ));
+    assert_eq!(reply["dispatch"]["model"], "acme/planner", "{reply}");
+    assert_eq!(reply["dispatch"]["effort"], "high", "{reply}");
+    let run = reply["run"].as_str().unwrap().to_owned();
+    questions(&mut model, &run);
+    assert_eq!(
+        model.one(Call::send("next"))["dispatch"]["model"],
+        "acme/planner"
+    );
+    answer(&mut model, "D1", "CSV");
+    let mut value = ticket(&model, &run);
+    value["decisions"][0]["noChange"] = json!(true);
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "change",
+    );
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "Keep headers",
+    );
+    assert_eq!(reply["dispatch"]["model"], "acme/planner", "{reply}");
+    assert_eq!(reply["dispatch"]["effort"], "high", "{reply}");
+}
+
+#[test]
+fn dispatch_uses_builtin_models_without_config() {
+    let mut model = Model::builtin("planning-builtin-model");
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
+    ));
+    let resolution = adlc_models::resolve(
+        &adlc_models::ModelsConfig::builtin(),
+        &adlc_models::Role::Planner,
+    );
+    assert_eq!(
+        reply["dispatch"]["model"],
+        resolution.model.as_str(),
+        "{reply}"
+    );
+    assert_eq!(reply["dispatch"]["effort"], json!(resolution.effort));
+}
+
+#[test]
+fn configured_model_is_not_sent_without_model_per_dispatch() {
+    let mut model = Model::builtin("planning-no-model-capability");
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"models":{"roles":{"planner":{"model":"acme/planner","effort":"high"}}}}"#,
+    )]);
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":false}}),
+    ));
+    assert!(reply["dispatch"]["model"].is_null(), "{reply}");
+    assert!(reply["dispatch"]["effort"].is_null(), "{reply}");
+}
+
+#[test]
+fn invalid_models_config_refuses_start_with_the_fix() {
+    let mut model = Model::builtin("planning-invalid-model");
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"models":{"roles":{"planner":"invalid"}}}"#,
+    )]);
+    let reply = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert_refusal(&reply, "config");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("models.roles.planner"),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(".adlc/config.json"),
+        "{reply}"
+    );
+    model.replay(vec![Call::write(".adlc/config.json", "{}")]);
+    assert_eq!(
+        model.one(Call::send_with("start", json!({"request":"Export rows"})))["ok"],
+        true
+    );
+}
+
 fn start(label: &str) -> (Model, String) {
     let mut model = Model::builtin(label);
     let reply = model.one(Call::send_with(

@@ -58,3 +58,12 @@ pub fn spend_path() -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir.join("spend.jsonl")
 }
+
+#[cfg(unix)]
+pub fn fake_curl(script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = spend_path().with_file_name("curl");
+    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}

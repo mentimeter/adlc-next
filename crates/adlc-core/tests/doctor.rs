@@ -20,6 +20,59 @@ fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
 fn binary_dir() -> &'static Path {
     Path::new(BIN).parent().unwrap()
 }
+
+#[cfg(unix)]
+fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch_repo(label);
+    let curl = root.join("curl");
+    if let Some(script) = script {
+        std::fs::write(&curl, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    Command::new(BIN)
+        .arg("doctor")
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("PATH", binary_dir())
+        .env("ADLC_CURL", curl)
+        .env_remove("ADLC_NEXT_BIN")
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_warns_about_missing_curl_without_failing() {
+    let output = doctor_with_curl("doctor-missing-curl", None);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("warning") && text.contains("curl") && text.contains("ADLC_CURL"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_warns_about_old_curl_without_failing() {
+    let output = doctor_with_curl("doctor-old-curl", Some("echo 'curl 7.53.1 test'"));
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("warning") && text.contains("7.53.1") && text.contains("7.54.0"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_reports_curl_version() {
+    let output = doctor_with_curl("doctor-curl-version", Some("echo 'curl 8.7.1 test'"));
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("curl: 8.7.1"), "{text}");
+}
 #[test]
 fn doctor_installs_then_reports_ok() {
     let root = scratch_repo("doctor-install");
