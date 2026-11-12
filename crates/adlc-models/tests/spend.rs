@@ -3,6 +3,36 @@ use adlc_models::*;
 use serde_json::json;
 
 #[test]
+fn truncated_success_counts_with_unknown_cost() {
+    let stub = stub::Stub::start(vec![stub::Response::raw(
+        "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nabc".into(),
+    )]);
+    let provider =
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    let path = support::spend_path();
+    let error = call_role(
+        &provider,
+        &resolve(&support::config(), &Role::Judge),
+        "review",
+        "packet",
+        json!({}),
+        Some(&path),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, ProviderError::BadReply { usage: None, .. }),
+        "{error}"
+    );
+    let totals = summary(&path).unwrap();
+    assert_eq!(totals.run.calls, 1);
+    assert_eq!(totals.run.tokens_in, 0);
+    assert_eq!(totals.run.tokens_out, 0);
+    assert!(!totals.run.cost_complete);
+    assert!(!totals.by_step["review"].cost_complete);
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
 fn spend_error_keeps_io_and_unusable_reply_causes() {
     let raw = support::secret();
     let mut completion = support::completion();

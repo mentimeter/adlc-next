@@ -226,6 +226,15 @@ pub(crate) fn send(
         )
     })?;
     if !status.success() {
+        let http_status = match &response {
+            Ok((status, _)) => Some(*status),
+            Err(failure) => failure.status,
+        };
+        // Receiving 2xx headers can mean a paid call even when curl later
+        // reports a truncated body, timeout or connection reset.
+        if http_status.is_some_and(|status| (200..300).contains(&status)) {
+            return Err(read_failure(http_status));
+        }
         return Err(curl_failure(status.code(), &stderr, key));
     }
     if input.is_err() {

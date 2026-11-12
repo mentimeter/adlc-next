@@ -14,16 +14,30 @@ use std::time::Duration;
 pub struct Response {
     status: u16,
     body: String,
+    raw: Option<String>,
 }
 impl Response {
     pub fn json(status: u16, body: Value) -> Self {
         Self {
             status,
             body: body.to_string(),
+            raw: None,
         }
     }
     pub fn text(status: u16, body: String) -> Self {
-        Self { status, body }
+        Self {
+            status,
+            body,
+            raw: None,
+        }
+    }
+    /// Exact bytes for truncated replies, redirects and other protocol fixtures.
+    pub fn raw(wire: String) -> Self {
+        Self {
+            status: 0,
+            body: String::new(),
+            raw: Some(wire),
+        }
     }
 }
 
@@ -66,13 +80,17 @@ impl Stub {
                     let response = replies.pop_front().unwrap_or_else(|| {
                         Response::text(500, "Add a scripted HTTP reply.".into())
                     });
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        response.status,
-                        response.body.len(),
-                        response.body
-                    );
+                    if let Some(raw) = response.raw {
+                        let _ = stream.write_all(raw.as_bytes());
+                    } else {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            response.status,
+                            response.body.len(),
+                            response.body
+                        );
+                    }
                 }
             }
         });
