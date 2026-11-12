@@ -56,6 +56,7 @@ pub struct Carried {
     pub places: Vec<Target>,
 }
 
+#[derive(Debug)]
 pub(crate) enum ReadError {
     Unknown(String),
     Link(String),
@@ -810,16 +811,7 @@ pub(crate) fn read_checked(
                 .redirects
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
             if let Some(transfer) = &carried_transfer {
-                for source in &transfer.sources {
-                    found.carried.push(Carried {
-                        source: target(source, cwd),
-                        places: transfer
-                            .places(source)
-                            .iter()
-                            .map(|raw| target(raw, cwd))
-                            .collect(),
-                    });
-                }
+                found.carried.extend(transfer.carried(cwd));
             }
             if let Some(flat) = &flat_raws {
                 found
@@ -856,6 +848,12 @@ pub(crate) fn read_checked(
                             .iter()
                             .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
+                    if links.iter().any(|link| !link.symbolic)
+                        && let Some(transfer) = transfer_operands(words, &program_targets(words)?)?
+                        && transfer.keeps_links
+                    {
+                        found.carried.extend(transfer.carried(cwd));
+                    }
                 }
                 found.links.extend(links);
             }
@@ -876,10 +874,21 @@ struct TransferOperands {
     no_directory: bool,
     backup_suffix: Option<String>,
     keeps_links: bool,
+    parents: bool,
 }
 
 impl TransferOperands {
     fn places(&self, source: &str) -> Vec<String> {
+        if self.parents {
+            let mut source = source;
+            while let Some(rest) = source.strip_prefix("./") {
+                source = rest;
+            }
+            return vec![format!(
+                "{}/{source}",
+                self.destination.trim_end_matches('/')
+            )];
+        }
         let mut paths = Vec::new();
         if !self.folder {
             paths.push(self.destination.clone());
@@ -893,6 +902,20 @@ impl TransferOperands {
             paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
         }
         paths
+    }
+
+    fn carried(&self, cwd: &Option<String>) -> Vec<Carried> {
+        self.sources
+            .iter()
+            .map(|source| Carried {
+                source: target(source, cwd),
+                places: self
+                    .places(source)
+                    .iter()
+                    .map(|raw| target(raw, cwd))
+                    .collect(),
+            })
+            .collect()
     }
 
     fn destinations(&self) -> Vec<String> {
@@ -1028,6 +1051,7 @@ fn long_transfer_option(program: &str, option: &str) -> Option<TransferOption> {
         }
         "--update" if matches!(program, "cp" | "mv") => Some(OptionalValue),
         "--archive"
+        | "--link"
         | "--recursive"
         | "--no-dereference"
         | "--dereference"
@@ -1071,7 +1095,7 @@ fn short_transfer_option(program: &str, flag: char) -> Option<TransferOption> {
         'b' | 'v' | 'T' => Some(Flag),
         'd' if program == "install" => Some(Mkdir),
         'm' | 'o' | 'g' if program == "install" => Some(Value),
-        c if program == "cp" && "aRrfinpdHLPuxZ".contains(c) => Some(Flag),
+        c if program == "cp" && "aRrfinpdHLPulxZ".contains(c) => Some(Flag),
         c if program == "mv" && "finuZ".contains(c) => Some(Flag),
         c if program == "install" && "cCDpsZ".contains(c) => Some(Flag),
         _ => None,
@@ -1109,11 +1133,15 @@ fn conservative_transfer(args: &[Word], paths: &[String]) -> TransferOperands {
         no_directory: false,
         backup_suffix: None,
         keeps_links: true,
+        parents: false,
     }
 }
 
 /// Destination folders receive files; they do not carry their own contents away.
-fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<TransferOperands>, String> {
+fn transfer_operands(
+    words: &[Word],
+    paths: &[String],
+) -> Result<Option<TransferOperands>, ReadError> {
     let program = program_name(&words[0])?;
     let args = match program {
         "cp" | "mv" | "install" => &words[1..],
@@ -1175,7 +1203,7 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
                 match name {
                     "--archive" | "--no-dereference" => follows_links = Some(false),
                     "--dereference" => follows_links = Some(true),
-                    "--recursive" => keeps_links = true,
+                    "--recursive" | "--link" => keeps_links = true,
                     _ => {}
                 }
             }
@@ -1219,7 +1247,7 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
                     match flag {
                         'P' | 'H' | 'a' | 'd' => follows_links = Some(false),
                         'L' => follows_links = Some(true),
-                        'R' | 'r' => keeps_links = true,
+                        'R' | 'r' | 'l' => keeps_links = true,
                         _ => {}
                     }
                 }
@@ -1278,6 +1306,16 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
     } else {
         return Ok(None);
     };
+    if parents
+        && files.iter().any(|source| {
+            source.starts_with('/')
+                || has_drive(source)
+                || source.split('/').any(|part| part == "..")
+        })
+    {
+        return Err(ReadError::Link("--parents with an absolute source or a `..` segment has unsupported destinations; use a repository-relative source without `..`, or copy without --parents in a separate command".into()));
+    }
+    let folder = folder || parents;
     if no_directory && folder {
         return Err("the destination is both a folder and -T; name one file or remove -T".into());
     }
@@ -1288,6 +1326,7 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
         no_directory,
         backup_suffix,
         keeps_links: follows_links.map_or(keeps_links, |follows| !follows),
+        parents,
     }))
 }
 

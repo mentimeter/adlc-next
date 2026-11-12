@@ -236,7 +236,9 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                 if let Some(denial) = check_target_kind(ctx, target, directory) {
                     return Some(denial);
                 }
-                paths.push((Some(owner), None, target));
+                // A hard-link copy may also carry a symlink. Its destination
+                // operand is not a later write through that carried link.
+                paths.push((Some(owner), (!link.symbolic).then_some(*command), target));
             }
             if link.symbolic {
                 let resolved = match resolve(&ctx.root, place.path.cwd.as_deref(), &place.path.raw)

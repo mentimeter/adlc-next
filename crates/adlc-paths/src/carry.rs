@@ -61,8 +61,11 @@ pub(crate) fn carried_links(
 }
 
 fn spend(budget: &mut usize) -> Result<(), String> {
-    *budget = budget
-        .checked_sub(1)
-        .ok_or("exceeds the link disk scan limit (1,024 entries)")?;
+    *budget = budget.checked_sub(1).ok_or_else(|| {
+        format!(
+            "exceeds the link disk scan limit ({} entries)",
+            crate::broad::MAX_DISK_WORK
+        )
+    })?;
     Ok(())
 }
