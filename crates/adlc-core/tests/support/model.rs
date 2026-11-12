@@ -1,0 +1,194 @@
+//! A scripted stand-in for the model. It does what an agent does: writes
+//! files and calls the verbs of `adlc-next serve`, in the order a script says.
+//! A turn is a list of calls replayed in the order given, so a test can send
+//! `done` before the file it needs exists, as a harness may.
+
+use super::{BIN, scratch_repo};
+use adlc_conformance::core::Serve;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const REPLY: Duration = Duration::from_secs(30);
+
+/// One thing the stand-in does.
+pub enum Call {
+    /// Write `text` to `path`, relative to the repository.
+    Write { path: String, text: String },
+    /// Send a request. `id` and `session` are filled in when missing.
+    Send(Value),
+    /// Kill the process, as a crash or a closed terminal would.
+    Kill,
+    /// Start a new process and use `session` from now on.
+    Restart { session: String },
+}
+
+impl Call {
+    pub fn write(path: impl Into<String>, text: impl Into<String>) -> Call {
+        Call::Write {
+            path: path.into(),
+            text: text.into(),
+        }
+    }
+
+    pub fn send(op: &str) -> Call {
+        Call::Send(json!({ "op": op }))
+    }
+
+    pub fn send_with(op: &str, fields: Value) -> Call {
+        let mut request = fields;
+        request["op"] = json!(op);
+        Call::Send(request)
+    }
+}
+
+pub struct Model {
+    pub repo: PathBuf,
+    session: String,
+    serve: Option<Serve>,
+    sent: u32,
+}
+
+impl Model {
+    /// A new model in a new repository, with session `s-1`.
+    pub fn new(label: &str) -> Model {
+        let repo = scratch_repo(label);
+        let mut model = Model {
+            repo,
+            session: "s-1".into(),
+            serve: None,
+            sent: 0,
+        };
+        model.start_process();
+        model
+    }
+
+    fn start_process(&mut self) {
+        let serve = Serve::start(Path::new(BIN), &self.repo).unwrap_or_else(|e| panic!("{e}"));
+        self.serve = Some(serve);
+    }
+
+    /// Replays one turn and returns the reply to each `Send`, in order.
+    pub fn replay(&mut self, turn: Vec<Call>) -> Vec<Value> {
+        let mut replies = Vec::new();
+        for call in turn {
+            match call {
+                Call::Write { path, text } => {
+                    let target = self.repo.join(path);
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent).expect("cannot make a folder");
+                    }
+                    std::fs::write(&target, text).expect("cannot write a file");
+                }
+                Call::Send(mut request) => {
+                    self.sent += 1;
+                    if request.get("id").is_none() {
+                        request["id"] = json!(format!("r-{}", self.sent));
+                    }
+                    if request.get("session").is_none() {
+                        request["session"] = json!(self.session);
+                    }
+                    let serve = self.serve.as_mut().expect("the process was killed");
+                    let reply = serve
+                        .ask(&request.to_string(), REPLY)
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    assert_eq!(reply["id"], request["id"], "the id must come back");
+                    replies.push(reply);
+                }
+                Call::Kill => self.serve = None,
+                Call::Restart { session } => {
+                    self.serve = None;
+                    self.session = session;
+                    self.start_process();
+                }
+            }
+        }
+        replies
+    }
+
+    /// Replays a turn that sends one request, and returns its reply.
+    pub fn one(&mut self, call: Call) -> Value {
+        let mut replies = self.replay(vec![call]);
+        assert_eq!(replies.len(), 1, "expected one reply");
+        replies.remove(0)
+    }
+
+    /// The lines of the run's `log.jsonl`, parsed.
+    pub fn log(&self, run: &str) -> Vec<Value> {
+        let common = git(&self.repo, &["rev-parse", "--git-common-dir"]);
+        let path = self
+            .repo
+            .join(common)
+            .join("adlc-next")
+            .join("runs")
+            .join(run)
+            .join("log.jsonl");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        text.lines()
+            .map(|l| serde_json::from_str(l).expect("a log line is JSON"))
+            .collect()
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git is needed for these tests");
+    assert!(out.status.success(), "git {args:?} failed");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// The path of the note that a builtin stub step wants.
+pub fn note_path(run: &str, step: &str) -> String {
+    format!(".adlc/changes/{run}/{step}.md")
+}
+
+/// Asserts `reply` is a step packet with exactly the fields of contract 7.2.
+pub fn assert_packet(reply: &Value, step: &str, position: [u64; 2]) {
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], step, "{reply}");
+    assert_eq!(reply["position"], json!(position), "{reply}");
+    let mut keys: Vec<&str> = reply
+        .as_object()
+        .expect("a reply is an object")
+        .keys()
+        .map(String::as_str)
+        .filter(|k| *k != "id" && *k != "ok")
+        .collect();
+    keys.sort_unstable();
+    let mut want = vec![
+        "dispatch",
+        "instruction",
+        "mayWrite",
+        "position",
+        "questions",
+        "run",
+        "step",
+        "waitingFor",
+    ];
+    want.sort_unstable();
+    assert_eq!(keys, want, "a packet has exactly the 7.2 fields: {reply}");
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+    );
+    assert!(reply["mayWrite"].is_array());
+}
+
+/// Asserts `reply` is a refusal with `code` and a next action.
+pub fn assert_refusal(reply: &Value, code: &str) {
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], code, "{reply}");
+    for key in ["message", "next"] {
+        assert!(
+            reply["refusal"][key]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "refusal.{key} must not be empty: {reply}"
+        );
+    }
+}
