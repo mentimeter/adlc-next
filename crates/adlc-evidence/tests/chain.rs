@@ -330,13 +330,29 @@ impl Drop for GpgHome {
 
 #[cfg(unix)]
 #[test]
+#[should_panic(expected = "Install gpg")]
+fn missing_gpg_fails_on_linux_ci() {
+    missing_gpg(true);
+}
+
+#[cfg(unix)]
+fn missing_gpg(required: bool) {
+    assert!(
+        !required,
+        "Install gpg to run the signature regression on Linux CI."
+    );
+    eprintln!("Skipping GPG regression: gpg is not on PATH.");
+}
+
+#[cfg(unix)]
+#[test]
 fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     let available = Command::new("gpg").arg("--version").output();
     match available {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("Skipping GPG regression: gpg is not on PATH.");
+            missing_gpg(cfg!(target_os = "linux") && std::env::var_os("CI").is_some());
             return;
         }
         Err(e) => panic!("Cannot run gpg: {e}"),
@@ -418,6 +434,104 @@ fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
     let error = checked.unwrap_err();
     assert!(error.message.contains(&commit), "{error}");
     assert!(!error.next.is_empty());
+    let raw = git_bytes(&repo.0, &["cat-file", "commit", &commit], &[]);
+    let raw = String::from_utf8(raw).unwrap();
+    let (headers, message) = raw.split_once("\n\n").unwrap();
+    for fake_header in ["gpgsig", "gpgsig-sha256"] {
+        let forged =
+            format!("{headers}\n{fake_header} -----BEGIN SSH SIGNATURE-----\n junk\n\n{message}");
+        let forged = String::from_utf8(git_bytes(
+            &repo.0,
+            &[
+                "hash-object",
+                "-t",
+                "commit",
+                "-w",
+                "--stdin",
+                "--literally",
+            ],
+            forged.as_bytes(),
+        ))
+        .unwrap()
+        .trim()
+        .to_string();
+        git(
+            &repo.0,
+            &["update-ref", &format!("refs/adlc/cert/{TICKET}"), &forged],
+        );
+        // The real GPG signature still verifies, so rejection must come from
+        // the certificate's header check, not an unrelated verification error.
+        git(
+            &repo.0,
+            &[
+                "-c",
+                "gpg.format=ssh",
+                "-c",
+                &allowed,
+                "verify-commit",
+                &forged,
+            ],
+        );
+        let error = check_chain(&repo.0, TICKET, &verify).unwrap_err();
+        assert!(error.message.contains(&forged), "{error}");
+        assert!(!error.next.is_empty());
+    }
+}
+
+#[test]
+fn ssh_chain_verifies_in_sha256_repository() {
+    let owner = Repo::empty();
+    let path = owner.0.join("sha256");
+    let initialized = output(
+        &owner.0,
+        &[
+            "init",
+            "--quiet",
+            "--initial-branch=main",
+            "--object-format=sha256",
+            path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    if !initialized.status.success() {
+        eprintln!(
+            "Skipping SHA-256 repository regression: local git cannot initialize it: {}",
+            String::from_utf8_lossy(&initialized.stderr)
+        );
+        return;
+    }
+    for (key, value) in [
+        ("user.name", "Test Author"),
+        ("user.email", "author@example.test"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&path, &["config", key, value]);
+    }
+    git(
+        &path,
+        &[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "base",
+        ],
+    );
+    let Some((signer, verify)) = key(&path) else {
+        return;
+    };
+    let entries = chain(&path, &signer);
+    assert_eq!(git(&path, &["rev-parse", "--show-object-format"]), "sha256");
+    for (commit, _) in &entries {
+        assert!(
+            git(&path, &["cat-file", "commit", commit])
+                .lines()
+                .any(|line| line == "gpgsig-sha256 -----BEGIN SSH SIGNATURE-----")
+        );
+    }
+    assert!(check_chain(&path, TICKET, &verify).unwrap().signed);
 }
 
 #[test]
