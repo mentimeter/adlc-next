@@ -185,6 +185,7 @@ impl TypeScriptScenario {
             run: "T-00000000000000000000000000",
             run_dir: &self.state,
             deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
+            tests_required: false,
         }
     }
     pub fn spec(&self, first: &str, second: &str) {

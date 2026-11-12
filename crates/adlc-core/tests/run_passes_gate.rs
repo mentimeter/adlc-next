@@ -22,6 +22,9 @@ impl Run {
         Self::open(false)
     }
     fn open(test_first: bool) -> Self {
+        Self::open_with_command(test_first, None)
+    }
+    fn open_with_command(test_first: bool, command: Option<&str>) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         if test_first {
@@ -34,11 +37,11 @@ impl Run {
             ".adlc/config.json",
             &json!({
                 "signing":{"mode":"git","emailDomain":"example.org"},
-                "test":{"command": if test_first {
+                "test":{"command": command.unwrap_or(if test_first {
                     "git diff --no-index --exit-code tests/expected.rs actual.txt"
                 } else {
                     "git --version"
-                }},
+                })},
                 "staticChecks":{"rust/format":"git --version","rust/clippy":"git --version"}
             })
             .to_string(),
@@ -213,6 +216,312 @@ impl Run {
         );
         output
     }
+}
+
+#[test]
+fn index_flags_cannot_hide_tracked_edits() {
+    if fixture::isolated("index_flags_cannot_hide_tracked_edits") {
+        return;
+    }
+    for flag in ["--skip-worktree", "--assume-unchanged"] {
+        let run = Run::build_open();
+        let before = run.chain();
+        git(&run.repo.0, &["update-index", flag, "guide.md"]);
+        std::fs::write(run.repo.0.join("guide.md"), "Hidden edit\n").unwrap();
+        assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+        let reply = run.call(&["done"]);
+        assert_eq!(
+            reply["refusal"]["code"], "uncommitted-changes",
+            "{flag}: {reply}"
+        );
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("guide.md")
+        );
+        assert_eq!(
+            reply["refusal"]["next"],
+            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then retry done."
+        );
+        assert_eq!(run.chain(), before);
+        assert_eq!(run.call(&["next"])["step"], "build");
+    }
+}
+
+#[test]
+fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits() {
+    if fixture::isolated(
+        "late_behavior_change_requires_and_completes_test_first_without_ticket_edits",
+    ) {
+        return;
+    }
+    let run = Run::open_with_command(
+        false,
+        Some("git diff --no-index --exit-code tests/expected.rs actual.txt"),
+    );
+    std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
+    std::fs::create_dir_all(run.repo.0.join("src")).unwrap();
+    run.repo.commit("tests/expected.rs", "fn expected() {}\n");
+    run.repo.commit("actual.txt", "fn expected() {}\n");
+    run.repo
+        .commit("src/app.rs", "pub fn value() -> u8 { 0 }\n");
+    let ticket = run
+        .repo
+        .0
+        .join(format!(".adlc/changes/{}/ticket.json", run.id));
+    let original = std::fs::read(&ticket).unwrap();
+    let planned: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(planned["tests"]["required"], false);
+    let late = run.call(&["done"]);
+    assert_eq!(late["step"], "test-first", "{late}");
+    let signals: Value = serde_json::from_slice(
+        &std::fs::read(
+            run.repo
+                .0
+                .join(format!(".git/adlc-next/runs/{}/signals.json", run.id)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        signals["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "behavior-change" && s["from"] == "diff")
+    );
+    for question in late["questions"].as_array().unwrap() {
+        assert_eq!(
+            run.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
+            true
+        );
+    }
+    assert_eq!(std::fs::read(&ticket).unwrap(), original);
+    // The late test must really fail; the ticket's skip policy cannot bypass it.
+    let passing = run.call(&["done"]);
+    assert_eq!(passing["refusal"]["code"], "not-ready", "{passing}");
+    assert!(
+        passing["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("passed; it must fail first"),
+        "{passing}"
+    );
+    let expected = "fn expected() { assert!(true); }\n";
+    run.repo.commit("tests/expected.rs", expected);
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "build", "{built}");
+    assert_eq!(std::fs::read(&ticket).unwrap(), original);
+    let frozen: Value = serde_json::from_slice(
+        &std::fs::read(
+            run.repo
+                .0
+                .join(format!(".git/adlc-next/runs/{}/frozen.json", run.id)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(frozen.to_string().contains("tests/expected.rs"));
+    run.repo.commit("actual.txt", expected);
+    run.finish();
+    assert_eq!(run.call(&["status"])["finished"], true);
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+    assert_eq!(std::fs::read(ticket).unwrap(), original);
+}
+
+#[test]
+fn sparse_checkout_run_finishes_with_an_absent_index_entry() {
+    if fixture::isolated("sparse_checkout_run_finishes_with_an_absent_index_entry") {
+        return;
+    }
+    let run = Run::build_open();
+    fixture::git_bytes(
+        &run.repo.0,
+        &["sparse-checkout", "set", "--no-cone", "--stdin"],
+        b"/*\n!/base.txt\n",
+    );
+    assert!(!run.repo.0.join("base.txt").exists());
+    assert_eq!(
+        git(&run.repo.0, &["ls-files", "-v", "base.txt"]),
+        "S base.txt"
+    );
+    run.finish();
+    assert_eq!(run.call(&["status"])["finished"], true);
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+}
+
+#[test]
+fn ignored_dirty_submodule_refuses_done() {
+    if fixture::isolated("ignored_dirty_submodule_refuses_done") {
+        return;
+    }
+    let source = Repo::new();
+    let run = Run::build_open();
+    git(
+        &run.repo.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--",
+            source.0.to_str().unwrap(),
+            "module",
+        ],
+    );
+    git(
+        &run.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-am",
+            "Synthetic submodule",
+        ],
+    );
+    git(&run.repo.0, &["config", "submodule.module.ignore", "all"]);
+    std::fs::write(run.repo.0.join("module/base.txt"), "Dirty submodule\n").unwrap();
+    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+    let before = run.chain();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("module")
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn dirty_tree_does_not_run_a_check_that_would_clean_it() {
+    if fixture::isolated("dirty_tree_does_not_run_a_check_that_would_clean_it") {
+        return;
+    }
+    let run = Run::open_with_command(false, Some("git restore --worktree guide.md"));
+    let before = run.chain();
+    std::fs::write(run.repo.0.join("guide.md"), "Do not erase this edit\n").unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join("guide.md")).unwrap(),
+        "Do not erase this edit\n"
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn check_that_dirties_the_tree_writes_no_statement() {
+    if fixture::isolated("check_that_dirties_the_tree_writes_no_statement") {
+        return;
+    }
+    let run = Run::open_with_command(false, Some("git apply .git/dirty.patch"));
+    std::fs::write(run.repo.0.join(".git/dirty.patch"), "diff --git a/guide.md b/guide.md\n--- a/guide.md\n+++ b/guide.md\n@@ -1 +1 @@\n-# Synthetic guide\n+# Changed by check\n").unwrap();
+    let before = run.chain();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("guide.md")
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join("guide.md")).unwrap(),
+        "# Changed by check\n"
+    );
+    assert_eq!(run.chain(), before);
+}
+
+#[test]
+fn check_that_changes_head_writes_no_statement() {
+    if fixture::isolated("check_that_changes_head_writes_no_statement") {
+        return;
+    }
+    let run = Run::open_with_command(
+        false,
+        Some(
+            "git -c core.hooksPath=.git/no-hooks commit --allow-empty --no-gpg-sign -m Synthetic-check-change",
+        ),
+    );
+    let before = run.chain();
+    let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("HEAD")
+    );
+    assert!(!reply["refusal"]["next"].as_str().unwrap().is_empty());
+    assert_ne!(git(&run.repo.0, &["rev-parse", "HEAD"]), head);
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn late_signal_does_not_dirty_committed_ticket_and_run_passes_verify() {
+    if fixture::isolated("late_signal_does_not_dirty_committed_ticket_and_run_passes_verify") {
+        return;
+    }
+    let run = Run::build_open();
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo.commit(
+        ".github/workflows/README.md",
+        "# Synthetic workflow documentation\n",
+    );
+    let ticket = run
+        .repo
+        .0
+        .join(format!(".adlc/changes/{}/ticket.json", run.id));
+    let original = std::fs::read(&ticket).unwrap();
+    let late = run.call(&["done"]);
+    assert_eq!(late["step"], "static-checks", "{late}");
+    assert_eq!(
+        std::fs::read(&ticket).unwrap(),
+        original,
+        "execution must not refresh the committed ticket"
+    );
+    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+    for question in late["questions"].as_array().unwrap() {
+        assert_eq!(
+            run.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
+            true
+        );
+    }
+    // The builtin has no provider-backed second-opinion yet. Supply a signed
+    // synthetic result so verify exercises the chain rather than missing providers.
+    let mut opinion = run.chain().last().unwrap().1.clone();
+    opinion.predicate.step = "second-opinion".into();
+    opinion.predicate.result = StepResult::Pass;
+    opinion.subject[0].digest =
+        adlc_evidence::subject(&run.repo.0, "HEAD", Some(&run.base)).unwrap();
+    assert!(
+        opinion
+            .predicate
+            .signals
+            .iter()
+            .any(|signal| signal == "trust-root-change")
+    );
+    adlc_evidence::append(&run.repo.0, &run.id, opinion, &adlc_evidence::Signer::Git).unwrap();
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    assert_eq!(std::fs::read(&ticket).unwrap(), original);
+    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -403,27 +712,101 @@ fn push_failure_refuses_done_and_retry_does_not_duplicate() {
 }
 
 #[test]
-fn dirty_tree_records_needs_attention() {
-    if fixture::isolated("dirty_tree_records_needs_attention") {
+fn dirty_tree_refuses_done_and_writes_no_statement() {
+    if fixture::isolated("dirty_tree_refuses_done_and_writes_no_statement") {
         return;
     }
     let run = Run::build_open();
+    let before = run.chain();
     std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted documentation\n").unwrap();
     let reply = run.call(&["done"]);
-    assert_eq!(reply["step"], "static-checks", "{reply}");
-    assert_eq!(
-        reply["notice"],
-        "The worktree had uncommitted changes, so build was recorded as needs-attention. Commit before the next step.",
-        "{reply}"
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("guide.md")
     );
-    let chain = run.chain();
-    let st = &chain.last().unwrap().1;
-    assert_eq!(st.predicate.step, "build");
-    assert_eq!(st.predicate.result, StepResult::NeedsAttention);
-    run.call(&["done"]);
-    let output = run.verify();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Missing passing `build` statement"));
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Commit or remove these changes, then retry done."
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn untracked_file_refuses_done() {
+    if fixture::isolated("untracked_file_refuses_done") {
+        return;
+    }
+    let run = Run::build_open();
+    let before = run.chain();
+    std::fs::write(run.repo.0.join("untracked.md"), "# Untracked\n").unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("untracked.md")
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn dirty_paths_include_run_notes_and_limit_the_list() {
+    if fixture::isolated("dirty_paths_include_run_notes_and_limit_the_list") {
+        return;
+    }
+    let run = Run::build_open();
+    let before = run.chain();
+    let note = format!(".adlc/changes/{}/notes.md", run.id);
+    std::fs::write(run.repo.0.join(&note), "Uncommitted run note\n").unwrap();
+    for i in 0..6 {
+        std::fs::write(run.repo.0.join(format!("dirty-{i}.md")), "Untracked\n").unwrap();
+    }
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(&note), "{message}");
+    for i in 0..4 {
+        assert!(message.contains(&format!("dirty-{i}.md")), "{message}");
+    }
+    assert!(!message.contains("dirty-4.md"), "{message}");
+    assert!(!message.contains("dirty-5.md"), "{message}");
+    assert!(message.contains("+2 more"), "{message}");
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn undone_risky_change_cannot_close() {
+    if fixture::isolated("undone_risky_change_cannot_close") {
+        return;
+    }
+    let run = Run::build_open();
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo.commit(".github/workflows/ci.yml", "run: true\n");
+    std::fs::remove_file(run.repo.0.join(".github/workflows/ci.yml")).unwrap();
+    let before = run.chain();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".github/workflows/ci.yml")
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["status"])["finished"], false);
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| !matches!(st.predicate.step.as_str(), "certificate" | "minimal"))
+    );
 }
 
 #[test]
@@ -679,24 +1062,27 @@ fn commit_after_build_fails_verify_for_stale_patch_id() {
 }
 
 #[test]
-fn retry_after_dirty_result_changes_appends_new_statement() {
-    if fixture::isolated("retry_after_dirty_result_changes_appends_new_statement") {
+fn retry_after_commit_records_pass() {
+    if fixture::isolated("retry_after_commit_records_pass") {
         return;
     }
     let run = Run::build_open();
-    run.push_to(&run.repo.0.join("missing.git"));
+    let before = run.chain();
     std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted change\n").unwrap();
-    assert_eq!(run.call(&["done"])["refusal"]["code"], "evidence");
-    let first = run.chain().last().unwrap().1.clone();
-    assert_eq!(first.predicate.result, StepResult::NeedsAttention);
-    std::fs::write(run.repo.0.join("guide.md"), "# Synthetic guide\n").unwrap();
-    run.push_to(&run.remote);
+    assert_eq!(
+        run.call(&["done"])["refusal"]["code"],
+        "uncommitted-changes"
+    );
+    assert_eq!(run.chain(), before);
+    run.commit_all();
+    let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
     assert_eq!(run.call(&["done"])["step"], "static-checks");
     let chain = run.chain();
-    assert_eq!(chain.len(), 3);
+    assert_eq!(chain.len(), before.len() + 1);
     let last = &chain.last().unwrap().1;
+    assert_eq!(last.predicate.step, "build");
     assert_eq!(last.predicate.result, StepResult::Pass);
-    assert_eq!(first.subject, last.subject);
+    assert_eq!(last.subject[0].digest.git_commit, head);
 }
 
 #[test]

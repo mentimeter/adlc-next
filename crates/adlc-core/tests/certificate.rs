@@ -109,7 +109,7 @@ fn no_remote_is_logged_and_run_finishes() {
 }
 
 #[test]
-fn push_failure_is_logged_and_run_finishes() {
+fn push_failure_refuses_done_and_retry_publishes() {
     let repo = Repo::new();
     git(
         &repo.0,
@@ -120,7 +120,23 @@ fn push_failure_is_logged_and_run_finishes() {
             repo.0.join("missing.git").to_str().unwrap(),
         ],
     );
-    let (_, run) = finish(&repo);
+    let engine = engine(&repo);
+    let run = ask(&engine, "start")["run"].as_str().unwrap().to_string();
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("git push origin")
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("Then retry done.")
+    );
+    assert_eq!(ask(&engine, "status")["finished"], false);
     let log = events(&repo, &run);
     assert_eq!(log.len(), 1);
     assert_eq!(log[0]["pushed"], false);
@@ -133,6 +149,17 @@ fn push_failure_is_logged_and_run_finishes() {
         ),
         "1"
     );
+    let reference = format!("refs/adlc/cert/{run}");
+    let tip = git(&repo.0, &["rev-parse", &reference]);
+    git(&repo.0, &["remote", "remove", "origin"]);
+    let remote = repo.bare();
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(ask(&engine, "status")["finished"], true);
+    assert_eq!(git(&repo.0, &["rev-parse", &reference]), tip);
+    assert_eq!(git(&repo.0, &["rev-list", "--count", &reference]), "1");
+    assert_eq!(git(&remote, &["rev-parse", &reference]), tip);
+    assert_eq!(events(&repo, &run).len(), 2);
 }
 
 #[test]

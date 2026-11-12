@@ -4,6 +4,86 @@ use sha2::{Digest as _, Sha256};
 use support::*;
 
 #[test]
+fn vectors_match_check_statements() {
+    for line in include_str!("../../../conformance/vectors/evidence/statements.jsonl").lines() {
+        let vector: serde_json::Value = serde_json::from_str(line).unwrap();
+        let entries: Vec<Vec<u8>> = vector["statements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| format!("{}\n", s.as_str().unwrap()).into_bytes())
+            .collect();
+        let head: Option<Digest> = vector
+            .get("head")
+            .map(|head| serde_json::from_value(head.clone()).unwrap());
+        let result = check_statements(vector["ticket"].as_str().unwrap(), &entries, head.as_ref());
+        let outcome = result
+            .as_ref()
+            .map_or_else(|e| e.message.split(':').next().unwrap(), |_| "valid");
+        assert_eq!(
+            outcome,
+            vector["expect"].as_str().unwrap(),
+            "{}: {result:?}",
+            vector["id"]
+        );
+    }
+}
+
+#[test]
+fn statement_without_final_newline_is_not_canonical() {
+    let repo = Repo::new();
+    let st = statement(&repo.0, "build");
+    let error = check_statements(TICKET, &[serde_json::to_vec(&st).unwrap()], None).unwrap_err();
+    assert!(error.message.starts_with("not-canonical:"), "{error}");
+}
+
+#[test]
+fn subject_digest_shapes_and_head_binding() {
+    let repo = Repo::new();
+    let mut st = statement(&repo.0, "build");
+    for width in [40, 64] {
+        st.subject[0].digest = Digest {
+            git_commit: "a".repeat(width),
+            git_tree: "b".repeat(width),
+            patch_id: Some("c".repeat(width)),
+        };
+        let head = st.subject[0].digest.clone();
+        check_statements(TICKET, &[bytes(&st)], Some(&head)).unwrap();
+        for field in ["commit", "tree", "patch"] {
+            let mut bad = st.clone();
+            let digest = &mut bad.subject[0].digest;
+            match field {
+                "commit" => digest.git_commit = "z".repeat(width),
+                "tree" => digest.git_tree = "b".repeat(39),
+                _ => digest.patch_id = Some("not-hex".into()),
+            }
+            assert!(
+                check_statements(TICKET, &[bytes(&bad)], None)
+                    .unwrap_err()
+                    .message
+                    .starts_with("bad-subject:")
+            );
+        }
+        let mut other = head.clone();
+        other.git_tree = "d".repeat(width);
+        assert!(
+            check_statements(TICKET, &[bytes(&st)], Some(&other))
+                .unwrap_err()
+                .message
+                .starts_with("wrong-subject:")
+        );
+        other = head;
+        other.patch_id = None;
+        assert!(
+            check_statements(TICKET, &[bytes(&st)], Some(&other))
+                .unwrap_err()
+                .message
+                .starts_with("wrong-subject:")
+        );
+    }
+}
+
+#[test]
 fn three_statements_round_trip() {
     let repo = Repo::new();
     let entries = chain(&repo.0, &Signer::Unsigned);
@@ -555,5 +635,42 @@ fn not_run_has_reason_and_other_results_do_not() {
         serde_json::to_value(statement(&repo.0, "build")).unwrap()["predicate"]
             .get("reason")
             .is_none()
+    );
+}
+
+#[test]
+fn not_run_retry_publishes_existing_statement() {
+    let repo = Repo::new();
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            repo.0.join("missing.git").to_str().unwrap(),
+        ],
+    );
+    let request = NotRun {
+        repo: &repo.0,
+        ticket: TICKET,
+        step: "review",
+        reason: "No reviewer configured; configure one.",
+        signals: &[],
+        signer: &Signer::Unsigned,
+    };
+    assert!(not_run(&request).is_err());
+    let entries = read_chain(&repo.0, TICKET).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(
+        not_run(&request).is_err(),
+        "retry must report the failed push"
+    );
+    git(&repo.0, &["remote", "remove", "origin"]);
+    let remote = repo.bare();
+    not_run(&request).unwrap();
+    assert_eq!(read_chain(&repo.0, TICKET).unwrap(), entries);
+    assert_eq!(
+        git(&remote, &["rev-parse", &format!("refs/adlc/cert/{TICKET}")]),
+        entries[0].0
     );
 }

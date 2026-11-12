@@ -52,6 +52,7 @@ impl Scenario {
             run: RUN,
             run_dir: &self.state,
             deadline: Instant::now() + budget,
+            tests_required: false,
         }
     }
     fn spec(&self, one: &str, two: &str) {

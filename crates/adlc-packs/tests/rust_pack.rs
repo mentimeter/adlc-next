@@ -20,6 +20,7 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
         run: "T-00000000000000000000000000",
         run_dir: &run_dir,
         deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
+        tests_required: false,
     };
     let change = top.join(".adlc/changes").join(ctx.run);
     std::fs::create_dir_all(&change).unwrap();

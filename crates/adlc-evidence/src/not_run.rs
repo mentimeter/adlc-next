@@ -16,6 +16,12 @@ pub fn not_run(req: &NotRun<'_>) -> Result<(), Error> {
         let st: Statement = serde_json::from_slice(&bytes)
             .map_err(|e| Error::new(e.to_string(), "Restore the certificate chain, then retry."))?;
         if st.predicate.step == req.step {
+            if crate::git::text(req.repo, &["remote"], &[])?
+                .lines()
+                .any(|remote| remote == "origin")
+            {
+                push(req.repo, "origin", req.ticket)?;
+            }
             return Ok(());
         }
     }

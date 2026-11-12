@@ -355,17 +355,35 @@ pub fn after(
     run.derived.reviewers = derived.reviewers;
     run.derived.size = derived.size;
     save(&dir, &run)?;
-    adlc_ticket::set_run_fields(
-        &repo
-            .top
-            .join(format!(".adlc/changes/{}/ticket.json", st.run)),
-        &json!(run.signals),
-        &run.derived.steps,
-        &run.derived.size,
-        run.signals.contains(SignalId::BehaviorChange),
-    )
-    .map_err(failure)?;
+    // The gate recomputes signals and unions them with statement signals. Ticket
+    // fields describe planning; live requirements stay in signals.json after it.
+    // A later approval must not refresh a ticket already used by checked steps.
+    let initial_approval = step == "plan-approval"
+        && !run
+            .derived
+            .steps
+            .iter()
+            .take(st.open)
+            .any(|step| crate::statements::checked(step) || step == "minimal");
+    if matches!(step, "plan" | "questions") || initial_approval {
+        adlc_ticket::set_run_fields(
+            &repo
+                .top
+                .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+            &json!(run.signals),
+            &run.derived.steps,
+            &run.derived.size,
+            run.signals.contains(SignalId::BehaviorChange),
+        )
+        .map_err(failure)?;
+    }
     if !run.signals.contains(SignalId::BehaviorChange)
+        && !run
+            .derived
+            .steps
+            .iter()
+            .take(st.open + 1)
+            .any(|step| step == "test-first")
         && run
             .derived
             .steps

@@ -379,6 +379,14 @@ impl Engine {
                 Some(_) => {}
             }
         }
+        let checked_head = if self.table.signal_driven()
+            && (crate::statements::checked(open.id) || open.id == "minimal")
+        {
+            crate::statements::require_clean(repo, open.id)?;
+            Some(crate::statements::head(repo)?)
+        } else {
+            None
+        };
         let ctx = CheckCtx {
             top: &repo.top,
             run: &st.run,
@@ -386,7 +394,18 @@ impl Engine {
             answers: &st.answers,
             on_done: true,
         };
-        match (open.check)(&ctx) {
+        let outcome = (open.check)(&ctx);
+        if let Some(head) = checked_head {
+            crate::statements::require_clean(repo, open.id)?;
+            if crate::statements::head(repo)? != head {
+                return Err(Refusal::new(
+                    "uncommitted-changes",
+                    "The check changed HEAD, so its result does not certify the original commit.",
+                    "Review the check's commit, restore the intended HEAD, then retry done.",
+                ));
+            }
+        }
+        match outcome {
             Outcome::Ask { questions } => {
                 self.apply_questions(st, questions);
                 self.packet(st, repo)
@@ -395,26 +414,20 @@ impl Engine {
                 Err(self.flail(st, open.id, "not-ready", message, next))
             }
             Outcome::Pass => {
-                let notice = if self.table.signal_driven() {
-                    crate::statements::record(repo, st, open.id, &self.table)?
-                } else {
-                    None
-                };
+                if self.table.signal_driven() {
+                    crate::statements::record(repo, st, open.id, &self.table)?;
+                }
                 crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
-                let packet = |st: &RunState| -> Result<Value, Refusal> {
-                    let mut packet = self.packet(st, repo)?;
-                    if let Some(notice) = &notice {
-                        packet["notice"] = json!(notice);
-                    }
-                    Ok(packet)
-                };
                 st.flail.remove(open.id);
                 if st.waiting_for == WaitingFor::Owner
                     && st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len()
                 {
-                    return packet(st);
+                    return self.packet(st, repo);
                 }
                 if st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len() {
+                    if self.table.signal_driven() {
+                        crate::statements::require_clean(repo, open.id)?;
+                    }
                     let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
                         repo: &repo.top,
                         ticket: &st.run,
@@ -422,13 +435,15 @@ impl Engine {
                         signals: &crate::signals::signal_ids(&dir, &self.table)?,
                         signer: &crate::signing::load_for_approval(&repo.top)?.signer,
                     });
-                    if self.table.signal_driven()
-                        && (report.event == "certificate-failed"
-                            || (report.commit.is_some()
-                                && !report.pushed
-                                && git::git(&repo.top, &["remote"])?
-                                    .lines()
-                                    .any(|remote| remote == "origin")))
+                    let mut certificate = json!(report);
+                    certificate["ts"] = json!(now_millis());
+                    state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
+                    if (self.table.signal_driven() && report.event == "certificate-failed")
+                        || (report.commit.is_some()
+                            && !report.pushed
+                            && git::git(&repo.top, &["remote"])?
+                                .lines()
+                                .any(|remote| remote == "origin"))
                     {
                         return Err(Refusal::new(
                             "evidence",
@@ -436,16 +451,12 @@ impl Engine {
                             format!("{} Then retry done.", report.next),
                         ));
                     }
-                    let mut certificate = json!(report);
-                    certificate["ts"] = json!(now_millis());
-                    let dir = state::run_dir(&repo.common_dir, &st.run);
-                    state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
                     st.status = RunStatus::Finished;
                     st.waiting_for = WaitingFor::Owner;
                 }
                 st.open += 1;
                 self.probe(st, repo);
-                packet(st)
+                self.packet(st, repo)
             }
         }
     }

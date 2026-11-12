@@ -1,7 +1,7 @@
 use crate::{
     CloseReport, CloseRun, Error, PREDICATE_TYPE, Predicate, STATEMENT_TYPE, Statement, StepResult,
-    Subject, Tool, Verify, append, chain, check_chain, evidence, git, read_chain, set_reviewed,
-    statement, subject, time,
+    Subject, Tool, Verify, chain, check_chain, evidence, git, read_chain, set_reviewed, statement,
+    subject, time,
 };
 
 /// Closes a run and reports a log event. Publication failures leave local refs intact.
@@ -121,7 +121,7 @@ fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
             time: time::now(),
         },
     };
-    let commit = append(req.repo, req.ticket, st, req.signer)?;
+    let commit = chain::append_local(req.repo, req.ticket, st, req.signer)?;
     set_reviewed(req.repo, req.ticket, head)?;
     Ok(commit)
 }

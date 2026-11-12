@@ -3,13 +3,37 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Stores raw bytes by SHA-256, retaining existing files. Diff copies are refused.
-/// Secret scrubbing is not implemented here yet; callers must not submit secrets.
 pub fn put_evidence(
     repo: &Path,
     ticket: &str,
     kind: EvidenceKind,
     bytes: &[u8],
 ) -> Result<EvidenceRef, Error> {
+    let known = crate::scrub::known_from_env();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
+    let scrubbed;
+    let bytes = if matches!(kind, EvidenceKind::Screenshot) {
+        if known.iter().any(|secret| {
+            bytes
+                .windows(secret.len())
+                .any(|part| part == secret.as_bytes())
+        }) {
+            return Err(Error::new(
+                "The screenshot contains a known secret value.",
+                "Remove the secret from the image, then submit the screenshot again.",
+            ));
+        }
+        bytes
+    } else {
+        let text = std::str::from_utf8(bytes).map_err(|_| {
+            Error::new(
+                "Text evidence must be UTF-8.",
+                "Encode the evidence as UTF-8, then submit it again.",
+            )
+        })?;
+        scrubbed = crate::scrub(text, &known);
+        scrubbed.as_bytes()
+    };
     if bytes
         .split(|b| *b == b'\n')
         .any(|line| line.starts_with(b"diff --git "))

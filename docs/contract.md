@@ -260,6 +260,9 @@ Rules for `done` (**decided**, spike 6):
   is on disk is answered `not-ready`. It is never counted as a skipped step.
 - The adapter delivers `done` after the other tool calls of the same turn have returned, where the harness allows it.
 - `done` for a step that is already finished answers with the current open step. It is not an error.
+- `uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree. Its message lists up to
+  five changed paths and the remaining count. Its next action is "Commit or remove these changes, then retry done."
+  Hidden index flags instead name the action to clear skip-worktree and assume-unchanged on the listed paths.
 
 ### 7.3 Modes of the binary
 
@@ -538,15 +541,33 @@ The shape follows the in-toto statement format, so standard tools can read it (*
 }
 ```
 
-- `result` is `pass`, `fail`, `needs-attention` or `not-run` (with the reason).
+- `result` is `pass`, `fail`, `needs-attention` or `not-run`. Only `not-run` carries `reason`, which must contain
+  non-whitespace text.
+- A statement has exactly one subject, named `change`. Its `gitCommit` and `gitTree` are lowercase hexadecimal object ids of
+  40 or 64 characters. An optional `patchId` is a non-empty lowercase hexadecimal string. When an expected head digest is
+  supplied, the subject must match it, including the presence or absence of `patchId`.
 - `subject` ties the statement to the change. `patchId` is git's patch id of the diff between the merge base and the
   head, so that a clean rebase or merge of the base branch keeps the certificate valid, and only a hand-resolved conflict
   needs a review of the difference (**to verify**).
-- `previous` chains the statements of a run.
+- Stored statements use compact JSON in the field order shown, followed by exactly one newline. A `not-run` reason
+  follows `result`. Unknown fields and a different byte encoding are refused.
+- `previous` is `null` for the root statement. Each later statement names the SHA-256 of the preceding statement's
+  exact stored bytes, including its newline. A closing statement (`certificate` or `minimal`) must be last.
 - Kinds of statement: one per checked step that the gate needs (`plan-approval`, `test-first`, `build`, `static-checks`,
   `mutation`, `review`, `second-opinion`), then `certificate`, which closes the run. A change with no signal gets one
   statement of step `minimal` (**decided**).
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit (**decided**).
+
+The core writes a checked-step or closing statement only from a clean working tree, including tracked changes and
+untracked files. Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Ignored
+files and run state under `.git/adlc-next` do not count as changes. Files under `.adlc/changes/<run>/` are not exempt.
+The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
+For skip-worktree or assume-unchanged paths present in the working tree, the core compares the file's content hash
+with the indexed blob and refuses a mismatch, even when git status hides it. Matching content and absent sparse
+entries pass this clean-tree check.
+Submodule changes count regardless of configured ignore settings. Before running a checked-step or minimal check,
+the core requires a clean tree and records HEAD. After the check, it refuses a changed HEAD or dirty tree before
+writing a statement, even when the check itself reports failure. Planning checks retain their exemptions.
 
 ### 9.3 Signing
 
@@ -588,8 +609,22 @@ The shape follows the in-toto statement format, so standard tools can read it (*
 - Content-addressed files in the evidence ref: review packets, reviewer answers, transcripts, screenshots, test output
   summaries, lesson records.
 - **Never stored:** a copy of a diff. A statement names the commits; the reviewed commit is pinned by its ref (**decided**).
-- Secrets are scrubbed before anything is written, and the scrub is repeatable so that a packet can be rebuilt
-  (**decided**).
+- Before writing text evidence, the core replaces known secret values from `AI_GATEWAY_API_KEY`, `GITHUB_TOKEN` and
+  `GH_TOKEN` with `[redacted]` before matching secret patterns, so a pattern cannot leave a fragment of a known value.
+  It also redacts PEM private-key and PGP private-key blocks (including an unterminated block),
+  `Authorization:` header values, `Bearer` values, GitHub token prefixes (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
+  `github_pat_`) with a value, `AKIA` followed by at least 16 alphanumeric characters, and Slack tokens beginning
+  `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-` or `xoxs-` with a value. It redacts quoted or unquoted values after `token`,
+  `secret`, `password`, `api_key` or `apikey` in `key=value` or `key: value` forms. An underscore before a key name
+  also starts a match, so names such as `OPENAI_API_KEY`, `client_secret`, `GITHUB_TOKEN` and `DB_PASSWORD` count.
+  Header names, `Bearer` and these key names are case-insensitive. Bare token prefixes and longer, unrelated key
+  names without a matching underscore-separated suffix are not secrets.
+- Text evidence must be UTF-8. Screenshots keep their bytes, but a screenshot containing a known secret value is
+  refused before storage. This does not detect text rendered in image pixels.
+- Scrubbing happens before the diff-copy check and before hashing. The content address names the scrubbed bytes,
+  never the original text. Existing `[redacted]` markers stay unchanged.
+- Repeatable means that the same text and known values produce the same scrubbed bytes, and scrubbing those bytes
+  again with the same known values leaves them unchanged (**decided**).
 
 ### 9.5 Protection
 

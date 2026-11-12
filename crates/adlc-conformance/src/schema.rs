@@ -75,6 +75,58 @@ const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "evidence/scrub.jsonl",
+        id_prefix: "scrub.",
+        fields: &[
+            req("input", Ty::StrList),
+            req("output", Ty::StrList),
+            opt("known", Ty::List),
+        ],
+        check: |v| {
+            for parts in v["known"].as_array().into_iter().flatten() {
+                check_type(parts, Ty::StrList)?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "evidence/statements.jsonl",
+        id_prefix: "statements.",
+        fields: &[
+            req("ticket", Ty::NonEmptyStr),
+            req("statements", Ty::StrList),
+            opt("head", Ty::Obj),
+            req(
+                "expect",
+                Ty::OneOf(&[
+                    "valid",
+                    "not-canonical",
+                    "wrong-type",
+                    "wrong-ticket",
+                    "broken-chain",
+                    "closing-not-last",
+                    "bad-subject",
+                    "wrong-subject",
+                    "bad-result",
+                ]),
+            ),
+        ],
+        check: |v| {
+            if let Some(head) = v.get("head") {
+                check_fields(
+                    head,
+                    &[
+                        req("gitCommit", Ty::NonEmptyStr),
+                        req("gitTree", Ty::NonEmptyStr),
+                        opt("patchId", Ty::NonEmptyStr),
+                    ],
+                    "head",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signing/local-signature.jsonl",
         id_prefix: "signing.local.",
         fields: &[

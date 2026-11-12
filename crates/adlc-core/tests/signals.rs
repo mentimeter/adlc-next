@@ -93,6 +93,27 @@ impl Run {
             .map(|(_, b)| serde_json::from_slice(b).unwrap())
             .collect()
     }
+    fn commit_all(&self) {
+        let status = signing_fixture::git(&self.repo, &["status", "--porcelain"]);
+        if status.is_empty() {
+            return;
+        }
+        signing_fixture::git(&self.repo, &["add", "."]);
+        signing_fixture::git(
+            &self.repo,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic step changes",
+            ],
+        );
+        assert_eq!(
+            signing_fixture::git(&self.repo, &["status", "--porcelain"]),
+            ""
+        );
+    }
     fn finish(&self, mut packet: Value) {
         let id = packet["run"].as_str().unwrap().to_owned();
         let dir = self.repo.join(format!(".adlc/changes/{id}"));
@@ -122,6 +143,7 @@ impl Run {
                 };
                 packet = self.call(&["answer", q["id"].as_str().unwrap(), choice]);
             } else {
+                self.commit_all();
                 packet = self.call(&["done"]);
             }
             assert_eq!(packet["ok"], true, "{packet}");
@@ -140,6 +162,7 @@ fn docs_only_diff_is_minimal() {
     let id = p["run"].as_str().unwrap();
     assert_eq!(r.saved(id)["steps"], json!(["minimal"]));
     std::fs::write(r.repo.join("README.md"), "New docs\n").unwrap();
+    r.commit_all();
     let done = r.call(&["done"]);
     assert!(done["step"].is_null(), "{done}");
     assert_eq!(r.stub.requests().len(), 1);
@@ -147,6 +170,29 @@ fn docs_only_diff_is_minimal() {
     assert_eq!(c.len(), 1);
     assert_eq!(c[0]["predicate"]["step"], "minimal");
     assert_eq!(c[0]["predicate"]["signals"], json!([]));
+}
+
+#[test]
+fn minimal_refuses_uncommitted_changes_without_a_closing_statement() {
+    if signing_fixture::isolated("minimal_refuses_uncommitted_changes_without_a_closing_statement")
+    {
+        return;
+    }
+    let r = Run::new("signals-dirty-minimal");
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    std::fs::write(r.repo.join("README.md"), "Uncommitted docs\n").unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "uncommitted-changes", "{done}");
+    assert!(
+        done["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("README.md")
+    );
+    assert!(r.chain(id).is_empty());
+    assert_eq!(r.call(&["next"])["step"], "minimal");
+    assert_eq!(r.call(&["status"])["finished"], false);
 }
 #[test]
 fn why_trust_root_change_names_reason_and_steps() {
@@ -487,6 +533,7 @@ fn diff_uses_removed_base_patterns_and_adds_steps() {
     )
     .unwrap();
     std::fs::write(r.repo.join("auth/README.md"), "New docs\n").unwrap();
+    r.commit_all();
     let p = r.call(&["done"]);
     assert_eq!(p["step"], "plan", "{p}");
     assert_eq!(p["waitingFor"], "owner");
@@ -553,6 +600,7 @@ fn minimal_checks_scripts_under_the_run_directory() {
     let dir = r.repo.join(".adlc/changes/x");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("hook.sh"), "execute\n").unwrap();
+    r.commit_all();
     let p = r.call(&["done"]);
     assert_eq!(p["ok"], true, "{p}");
     assert_eq!(p["step"], "plan");
@@ -658,6 +706,7 @@ fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     assert_eq!(r.saved(id)["base"], base);
     // This run must make its own change before checking the whole branch.
     std::fs::write(r.repo.join("README.md"), "Run's own change\n").unwrap();
+    r.commit_all();
     let done = r.call(&["done"]);
     assert_eq!(done["step"], "plan", "{done}");
     assert!(
@@ -837,6 +886,7 @@ fn remote_main_and_master_fallbacks_record_start_head_and_classify_branch() {
         assert_eq!(saved["baseRef"], format!("origin/{name}"));
         assert_eq!(saved["startHead"], head);
         std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
+        r.commit_all();
         let done = r.call(&["done"]);
         assert_eq!(done["step"], "plan", "{done}");
         assert!(
@@ -894,6 +944,7 @@ fn legacy_signals_without_base_metadata_still_load_and_run() {
     std::fs::write(path, saved.to_string()).unwrap();
     assert_eq!(r.call(&["done"])["refusal"]["code"], "not-ready");
     std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
+    r.commit_all();
     let done = r.call(&["done"]);
     assert_eq!(done["ok"], true, "{done}");
     assert!(done["step"].is_null());
@@ -919,6 +970,7 @@ fn local_origin_named_branches_cannot_shadow_remote_base_candidates() {
         let id = p["run"].as_str().unwrap();
         assert_eq!(r.saved(id)["base"], base);
         std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
+        r.commit_all();
         let done = r.call(&["done"]);
         assert_eq!(done["step"], "plan", "{done}");
         assert!(
@@ -941,6 +993,7 @@ fn builtin_docs_run_executes_static_checks_after_minimal() {
     let id = started["run"].as_str().unwrap();
     assert_eq!(r.saved(id)["steps"], json!(["minimal", "static-checks"]));
     std::fs::write(r.repo.join("README.md"), "Own docs change\n").unwrap();
+    r.commit_all();
     let checked = r.call(&["done"]);
     assert_eq!(checked["step"], "static-checks", "{checked}");
     assert!(!r.repo.join(format!(".adlc/changes/{id}")).exists());
@@ -998,6 +1051,7 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
         assert!(question["id"].as_str().unwrap().starts_with("not-run-"));
         r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
     }
+    r.commit_all();
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
     assert!(
@@ -1063,6 +1117,7 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
         r.saved(id)["steps"],
         json!(["plan", "plan-approval", "build", "static-checks"])
     );
+    r.commit_all();
     let checked = r.call(&["done"]);
     assert_eq!(checked["step"], "static-checks", "{checked}");
     let finished = r.call(&["done"]);
@@ -1175,13 +1230,15 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
     let edited = ticket.to_string();
     std::fs::write(&ticket_path, &edited).unwrap();
+    assert_eq!(r.call(&["done"])["refusal"]["code"], "uncommitted-changes");
+    r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
     assert!(
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("tests.required is set by the core"),
+            .contains("No test file changed"),
         "{reply}"
     );
     assert_eq!(r.call(&["next"])["step"], "test-first");
@@ -1202,8 +1259,10 @@ fn minimal_static_checks_accept_a_later_docs_edit_without_a_plan() {
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     std::fs::write(r.repo.join("README.md"), "Second change\n").unwrap();
+    r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
@@ -1224,8 +1283,10 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     std::fs::write(r.repo.join("app.js"), "function answer() { return 42; }\n").unwrap();
+    r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], "plan", "{reply}");
@@ -1253,8 +1314,11 @@ fn minimal_static_checks_still_require_a_non_ignored_change() {
     r.table = "builtin";
     r.call(&["start", "Edit README.md"]);
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     std::fs::remove_file(r.repo.join("README.md")).unwrap();
+    assert_eq!(r.call(&["done"])["refusal"]["code"], "uncommitted-changes");
+    r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
     assert!(
@@ -1312,8 +1376,10 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     std::fs::write(r.repo.join("README.md"), "Docs change\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     std::fs::write(r.repo.join("src/app.ts"), "export const value = 1;\n").unwrap();
+    r.commit_all();
     let escalated = r.call(&["done"]);
     assert_eq!(escalated["ok"], true, "{escalated}");
     assert_eq!(escalated["step"], "plan");
@@ -1346,9 +1412,11 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
     assert_eq!(r.call(&["done"])["step"], "test-first");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
     std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
+    r.commit_all();
     let built = r.call(&["done"]);
     assert_eq!(built["step"], "build", "{built}");
     std::fs::write(r.repo.join("src/app.ts"), "export const value = 42;\n").unwrap();
+    r.commit_all();
     let checked = r.call(&["done"]);
     assert_eq!(checked["step"], "static-checks", "{checked}");
     assert_eq!(
@@ -1435,12 +1503,14 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
     }
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
     std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/sensitive/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "build");
     std::fs::write(
         r.repo.join("src/sensitive/app.ts"),
         "export const value = 42;\n",
     )
     .unwrap();
+    r.commit_all();
     let late = r.call(&["done"]);
     assert_eq!(late["step"], "plan-approval", "{late}");
     let saved = r.saved(id);
@@ -1489,6 +1559,10 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
         "approve",
     ]);
     assert_eq!(r.call(&["done"])["step"], "build");
+    assert_eq!(
+        signing_fixture::git(&r.repo, &["status", "--porcelain"]),
+        ""
+    );
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");
