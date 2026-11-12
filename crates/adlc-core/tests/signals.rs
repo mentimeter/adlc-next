@@ -93,6 +93,27 @@ impl Run {
             .map(|(_, b)| serde_json::from_slice(b).unwrap())
             .collect()
     }
+    fn commit_all(&self) {
+        let status = signing_fixture::git(&self.repo, &["status", "--porcelain"]);
+        if status.is_empty() {
+            return;
+        }
+        signing_fixture::git(&self.repo, &["add", "."]);
+        signing_fixture::git(
+            &self.repo,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic step changes",
+            ],
+        );
+        assert_eq!(
+            signing_fixture::git(&self.repo, &["status", "--porcelain"]),
+            ""
+        );
+    }
     fn finish(&self, mut packet: Value) {
         let id = packet["run"].as_str().unwrap().to_owned();
         let dir = self.repo.join(format!(".adlc/changes/{id}"));
@@ -122,6 +143,7 @@ impl Run {
                 };
                 packet = self.call(&["answer", q["id"].as_str().unwrap(), choice]);
             } else {
+                self.commit_all();
                 packet = self.call(&["done"]);
             }
             assert_eq!(packet["ok"], true, "{packet}");
@@ -140,6 +162,7 @@ fn docs_only_diff_is_minimal() {
     let id = p["run"].as_str().unwrap();
     assert_eq!(r.saved(id)["steps"], json!(["minimal"]));
     std::fs::write(r.repo.join("README.md"), "New docs\n").unwrap();
+    r.commit_all();
     let done = r.call(&["done"]);
     assert!(done["step"].is_null(), "{done}");
     assert_eq!(r.stub.requests().len(), 1);
@@ -917,6 +940,7 @@ fn legacy_signals_without_base_metadata_still_load_and_run() {
     std::fs::write(path, saved.to_string()).unwrap();
     assert_eq!(r.call(&["done"])["refusal"]["code"], "not-ready");
     std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
+    r.commit_all();
     let done = r.call(&["done"]);
     assert_eq!(done["ok"], true, "{done}");
     assert!(done["step"].is_null());
@@ -964,6 +988,7 @@ fn builtin_docs_run_executes_static_checks_after_minimal() {
     let id = started["run"].as_str().unwrap();
     assert_eq!(r.saved(id)["steps"], json!(["minimal", "static-checks"]));
     std::fs::write(r.repo.join("README.md"), "Own docs change\n").unwrap();
+    r.commit_all();
     let checked = r.call(&["done"]);
     assert_eq!(checked["step"], "static-checks", "{checked}");
     assert!(!r.repo.join(format!(".adlc/changes/{id}")).exists());
@@ -1086,6 +1111,7 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
         r.saved(id)["steps"],
         json!(["plan", "plan-approval", "build", "static-checks"])
     );
+    r.commit_all();
     let checked = r.call(&["done"]);
     assert_eq!(checked["step"], "static-checks", "{checked}");
     let finished = r.call(&["done"]);
@@ -1225,8 +1251,10 @@ fn minimal_static_checks_accept_a_later_docs_edit_without_a_plan() {
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     std::fs::write(r.repo.join("README.md"), "Second change\n").unwrap();
+    r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
@@ -1247,8 +1275,10 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     std::fs::write(r.repo.join("app.js"), "function answer() { return 42; }\n").unwrap();
+    r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], "plan", "{reply}");
@@ -1335,8 +1365,10 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     std::fs::write(r.repo.join("README.md"), "Docs change\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     std::fs::write(r.repo.join("src/app.ts"), "export const value = 1;\n").unwrap();
+    r.commit_all();
     let escalated = r.call(&["done"]);
     assert_eq!(escalated["ok"], true, "{escalated}");
     assert_eq!(escalated["step"], "plan");
@@ -1369,9 +1401,11 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
     assert_eq!(r.call(&["done"])["step"], "test-first");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
     std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
+    r.commit_all();
     let built = r.call(&["done"]);
     assert_eq!(built["step"], "build", "{built}");
     std::fs::write(r.repo.join("src/app.ts"), "export const value = 42;\n").unwrap();
+    r.commit_all();
     let checked = r.call(&["done"]);
     assert_eq!(checked["step"], "static-checks", "{checked}");
     assert_eq!(
@@ -1458,12 +1492,14 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
     }
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
     std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/sensitive/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "build");
     std::fs::write(
         r.repo.join("src/sensitive/app.ts"),
         "export const value = 42;\n",
     )
     .unwrap();
+    r.commit_all();
     let late = r.call(&["done"]);
     assert_eq!(late["step"], "plan-approval", "{late}");
     let saved = r.saved(id);
@@ -1512,6 +1548,7 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
         "approve",
     ]);
     assert_eq!(r.call(&["done"])["step"], "build");
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");

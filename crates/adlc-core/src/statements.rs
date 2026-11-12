@@ -41,19 +41,39 @@ fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
             "Fix the git error, then retry done.",
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+    Ok(String::from_utf8_lossy(&output.stdout).trim_end().into())
+}
+
+/// Checked and closing statements must describe the committed working tree.
+pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
+    let status = git(
+        &repo.top,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    let paths: Vec<_> = status.lines().map(|line| &line[3..]).collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut listed = paths.iter().take(5).copied().collect::<Vec<_>>().join(", ");
+    if paths.len() > 5 {
+        listed.push_str(&format!(" +{} more", paths.len() - 5));
+    }
+    Err(Refusal::new(
+        "uncommitted-changes",
+        format!("Cannot record {step} with uncommitted changes: {listed}."),
+        "Commit or remove these changes, then retry done.",
+    ))
 }
 
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
-pub fn record(
-    repo: &Repo,
-    st: &RunState,
-    step: &str,
-    table: &StepTable,
-) -> Result<Option<String>, Refusal> {
-    if !checked(step) || closed(repo, st)? {
-        return Ok(None);
+pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Result<(), Refusal> {
+    if !checked(step) {
+        return Ok(());
+    }
+    require_clean(repo, step)?;
+    if closed(repo, st)? {
+        return Ok(());
     }
     let reference = st.branch.as_ref().map_or_else(
         || "HEAD^{commit}".into(),
@@ -93,19 +113,7 @@ pub fn record(
         ));
     }
     let digest = adlc_evidence::subject(&repo.top, &head, base.as_deref()).map_err(failure)?;
-    let dirty = !git(
-        &repo.top,
-        &["status", "--porcelain", "--untracked-files=all"],
-    )?
-    .is_empty();
-    let result = if dirty {
-        StepResult::NeedsAttention
-    } else {
-        StepResult::Pass
-    };
-    let notice = dirty.then(|| format!(
-        "The worktree had uncommitted changes, so {step} was recorded as needs-attention. Commit before the next step."
-    ));
+    let result = StepResult::Pass;
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;
     if let Some((_, bytes)) = entries.last() {
         let last: Statement = serde_json::from_slice(bytes).map_err(|error| {
@@ -127,7 +135,7 @@ pub fn record(
             if origin {
                 adlc_evidence::push(&repo.top, "origin", &st.run).map_err(failure)?;
             }
-            return Ok(notice);
+            return Ok(());
         }
     }
     let statement = Statement {
@@ -160,7 +168,7 @@ pub fn record(
         &crate::signing::load_for_approval(&repo.top)?.signer,
     )
     .map_err(failure)?;
-    Ok(notice)
+    Ok(())
 }
 
 /// A local certificate lets a retry skip recording the step again and reach

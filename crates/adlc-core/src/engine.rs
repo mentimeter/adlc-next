@@ -395,26 +395,20 @@ impl Engine {
                 Err(self.flail(st, open.id, "not-ready", message, next))
             }
             Outcome::Pass => {
-                let notice = if self.table.signal_driven() {
-                    crate::statements::record(repo, st, open.id, &self.table)?
-                } else {
-                    None
-                };
+                if self.table.signal_driven() {
+                    crate::statements::record(repo, st, open.id, &self.table)?;
+                }
                 crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
-                let packet = |st: &RunState| -> Result<Value, Refusal> {
-                    let mut packet = self.packet(st, repo)?;
-                    if let Some(notice) = &notice {
-                        packet["notice"] = json!(notice);
-                    }
-                    Ok(packet)
-                };
                 st.flail.remove(open.id);
                 if st.waiting_for == WaitingFor::Owner
                     && st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len()
                 {
-                    return packet(st);
+                    return self.packet(st, repo);
                 }
                 if st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len() {
+                    if self.table.signal_driven() {
+                        crate::statements::require_clean(repo, open.id)?;
+                    }
                     let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
                         repo: &repo.top,
                         ticket: &st.run,
@@ -443,7 +437,7 @@ impl Engine {
                 }
                 st.open += 1;
                 self.probe(st, repo);
-                packet(st)
+                self.packet(st, repo)
             }
         }
     }
