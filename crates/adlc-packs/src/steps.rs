@@ -186,6 +186,10 @@ pub fn build(ctx: &Ctx) -> Verdict {
     verdict(build_check(ctx))
 }
 fn build_check(ctx: &Ctx) -> Result<(), PackError> {
+    let built = build_checked(ctx)?;
+    changes::save_built(ctx.run_dir, &built)
+}
+fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
     let command = required_command(ctx.top)?;
@@ -210,7 +214,8 @@ fn build_check(ctx: &Ctx) -> Result<(), PackError> {
     let result = run_checks(ctx, "build", checks);
     frozen.verify(ctx.top, ctx.run_dir)?;
     if issues.is_empty() {
-        result
+        result?;
+        changes::snapshot(ctx.top, ctx.run_dir)
     } else {
         let mut error = problems(issues);
         if let Err(failed) = result {
@@ -226,6 +231,11 @@ pub fn static_checks(ctx: &Ctx) -> Verdict {
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
+    let mut built = changes::load_built(ctx.run_dir)?;
+    if changes::snapshot(ctx.top, ctx.run_dir)? != built {
+        built = build_checked(ctx)?;
+        changes::save_built(ctx.run_dir, &built)?;
+    }
     let files = changed(ctx)?;
     let mut checks = Vec::new();
     for pack in manifest::builtin()? {
@@ -244,6 +254,11 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     }
     let result = run_checks(ctx, "static-checks", checks);
     frozen.verify(ctx.top, ctx.run_dir)?;
+    if changes::snapshot(ctx.top, ctx.run_dir)? != built {
+        let built = build_checked(ctx)?;
+        changes::save_built(ctx.run_dir, &built)?;
+        frozen.verify(ctx.top, ctx.run_dir)?;
+    }
     result
 }
 

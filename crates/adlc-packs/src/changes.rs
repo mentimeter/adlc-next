@@ -1,5 +1,7 @@
 //! The diff starts at the commit recorded when the run opened.
 use crate::PackError;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     path::Path,
@@ -16,6 +18,44 @@ fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
         .env_remove("GIT_INDEX_FILE")
         .output()
         .map_err(|e| error(format!("Cannot run git: {e}.")))
+}
+
+fn built_error(message: String) -> PackError {
+    PackError::new(
+        message,
+        "Restore built.json from the saved run state and make the changed files readable, then call done. If the build record cannot be restored, ask the owner to restart the run.",
+    )
+}
+
+/// Include paths as well as content, including an explicit null for deletions.
+pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
+    let mut files = Vec::new();
+    for path in changed_files(top, &base(run_dir)?)? {
+        let sha256 = match std::fs::read(top.join(&path)) {
+            Ok(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(built_error(format!(
+                    "Cannot hash changed file `{path}`: {e}."
+                )));
+            }
+        };
+        files.push(json!({"path":path, "sha256":sha256}));
+    }
+    Ok(json!({"files":files}))
+}
+
+pub(crate) fn load_built(run_dir: &Path) -> Result<Value, PackError> {
+    let bytes = std::fs::read(run_dir.join("built.json"))
+        .map_err(|e| built_error(format!("Cannot read required built.json: {e}.")))?;
+    serde_json::from_slice(&bytes).map_err(|e| built_error(format!("Invalid built.json: {e}.")))
+}
+
+pub(crate) fn save_built(run_dir: &Path, snapshot: &Value) -> Result<(), PackError> {
+    let temp = run_dir.join("built.json.tmp");
+    std::fs::write(&temp, format!("{snapshot}\n"))
+        .and_then(|()| std::fs::rename(temp, run_dir.join("built.json")))
+        .map_err(|e| built_error(format!("Cannot save built.json: {e}.")))
 }
 fn error(message: String) -> PackError {
     PackError::new(

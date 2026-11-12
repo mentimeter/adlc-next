@@ -226,7 +226,12 @@ fn build_rechecks_frozen_files_and_freeze_bytes_after_commands() {
         } else {
             format!(".git/adlc-next/runs/{RUN}/frozen.json")
         };
-        s.script(&format!("printf changed > {path}"));
+        let content = if target == "test" {
+            "changed"
+        } else {
+            r#"{"files":[]}"#
+        };
+        s.script(&format!("printf '%s' '{content}' > {path}"));
         refusal(
             steps::build(&s.ctx()),
             if target == "test" {

@@ -27,30 +27,6 @@ pub struct StoreLookup<'a> {
     parent: Option<&'a str>,
 }
 
-#[cfg(test)]
-mod tests {
-    use crate::{engine::Engine, steps, testutil::temp_repo};
-    use serde_json::json;
-
-    #[test]
-    fn tool_before_denies_shell_deletion_of_run_state() {
-        let top = temp_repo("protect-run-state");
-        let engine = Engine::new(top.clone(), steps::build_steps());
-        let started =
-            engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
-        let run = started["run"].as_str().unwrap();
-        let repo = crate::git::discover(&top).unwrap();
-        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
-        state.open = 1; // Build permits general repository writes, but not run-state writes.
-        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, run), &state).unwrap();
-        let path = format!(".git/adlc-next/runs/{run}/frozen.json");
-        let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":format!("rm -f {path}")}}));
-        assert_eq!(reply["decision"], "deny", "{reply}");
-        let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":{"filePath":top.join(path), "content":"{\"files\":[]}"}}));
-        assert_eq!(reply["decision"], "deny", "{reply}");
-    }
-}
-
 impl<'a> StoreLookup<'a> {
     pub fn new(
         repo: &'a Repo,
@@ -134,5 +110,29 @@ impl RunLookup for StoreLookup<'_> {
             frozen,
             harness_owned,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{engine::Engine, steps, testutil::temp_repo};
+    use serde_json::json;
+
+    #[test]
+    fn tool_before_denies_shell_deletion_of_run_state() {
+        let top = temp_repo("protect-run-state");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.open = 1; // Build permits general repository writes, but not run-state writes.
+        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, run), &state).unwrap();
+        let path = format!(".git/adlc-next/runs/{run}/frozen.json");
+        let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":format!("rm -f {path}")}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":{"filePath":top.join(path), "content":"{\"files\":[]}"}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
     }
 }
