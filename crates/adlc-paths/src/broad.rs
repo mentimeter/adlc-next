@@ -72,9 +72,26 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
 }
 
 fn variable_path(word: &str) -> bool {
-    word.strip_prefix('$').is_some_and(|rest| {
-        rest.starts_with('{') || rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-    })
+    if word.starts_with("$HOME") || word.starts_with("${HOME}") {
+        return true;
+    }
+    let Some(rest) = word.strip_prefix('$') else {
+        return false;
+    };
+    let (name, suffix) = if let Some(rest) = rest.strip_prefix('{') {
+        let Some(parts) = rest.split_once('}') else {
+            return false;
+        };
+        parts
+    } else {
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        rest.split_at(end)
+    };
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && suffix.starts_with(['/', '\\'])
 }
 
 fn copy_link_option(word: &str) -> bool {
@@ -118,6 +135,12 @@ mod tests {
             "python3 gen.py ~/x",
             "python3 gen.py ~user/x",
             "python3 gen.py $HOME/x",
+            "python3 gen.py $HOME",
+            "python3 gen.py ${HOME}",
+            "python3 gen.py ${HOME}/x",
+            "python3 gen.py $TMPDIR/x",
+            r"python3 gen.py $TMPDIR\x",
+            r"python3 gen.py ${OUT}\x",
             "python3 gen.py --out=${OUT}/x",
             "python3 gen.py --out=$_OUT/x",
         ] {
@@ -140,6 +163,10 @@ mod tests {
             "python3 -c \"print('a/b')\"",
             "python3 x.py $?",
             "python3 x.py a..b",
+            "eval \"$SCRIPT\"",
+            "eval \"${SCRIPT}\"",
+            "python3 gen.py $OUT",
+            "python3 gen.py ${OUT}",
         ] {
             assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
         }

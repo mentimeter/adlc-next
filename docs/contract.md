@@ -283,8 +283,10 @@ An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in sp
 - A broad step has a `mayWrite` pattern that matches every path and no frozen files. It may write only inside the
   worktree; writes outside the repository never pass. Unknown shell commands stay allowed in a broad step unless their
   text, including quoted text, contains a link command (`ln`, `link`, `mklink`, `cp -s`/`-l`, or a visible symlink call),
-  a `..` path segment, an absolute path outside the worktree, a path starting with `~` or a named variable (`$NAME` or
-  `${NAME}`), or a relative path whose literal prefix before a glob follows an existing link outside the worktree.
+  a `..` path segment, an absolute path outside the worktree, a path that starts with `~`, `$HOME`, or a variable followed
+  by a `/`, or a relative path whose literal prefix before a glob follows an existing link outside the worktree.
+  `${HOME}` also starts a home path. Other named variables (`$NAME` or `${NAME}`) start a path only when immediately
+  followed by `/` or `\`; a bare variable argument, such as `eval "$SCRIPT"`, stays allowed in a broad step.
   A workdir outside the worktree is also denied. Only `/dev/null`, `/dev/stdout` and `/dev/stderr` are exempt from the
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and

@@ -45,6 +45,7 @@ fn risky_unknown_commands_are_denied_for_both_shell_tools() {
         "python3 gen.py --out ~/notes.txt",
         "python3 gen.py > $HOME/notes.txt",
         "python3 gen.py --out=${OUT}/x",
+        "python3 gen.py --out=$TMPDIR/x",
     ] {
         assert!(matches!(
             targets(command, None),
@@ -71,6 +72,8 @@ fn harmless_unknown_commands_stay_allowed() {
         "awk '{print $1}' a.txt | python3 x.py",
         "python3 -c \"print('a/b')\"",
         "python3 -c 'print($?)'",
+        "eval \"$SCRIPT\"",
+        "eval \"${SCRIPT}\"",
     ] {
         assert!(matches!(
             targets(command, None),
