@@ -1,6 +1,7 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [step] | serve`.
+//! | answer <qid> <text…> | status | why [step] | serve | conformance <area>`.
+//! `adlc-next -V | --version` prints the version.
 
 use crate::engine::Engine;
 use crate::serve::serve;
@@ -72,14 +73,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     match verb.as_str() {
         "conformance" => {
             let [area] = rest.as_slice() else {
-                return Err(usage(
-                    "conformance needs one area. Use `glob` or `tool-before`.",
-                ));
-            };
-            if !matches!(area.as_str(), "glob" | "tool-before") {
                 return Err(usage(&format!(
-                    "`{area}` is not a conformance area. Use `glob` or `tool-before`."
+                    "conformance needs one area. {}",
+                    crate::conformance::area_hint()
                 )));
+            };
+            if !crate::conformance::AREAS.contains(&area.as_str()) {
+                return Err(usage(&crate::conformance::unknown_area(area)));
             }
             return Ok(
                 match crate::conformance::run(area, io::stdin().lock(), io::stdout().lock()) {
