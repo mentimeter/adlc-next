@@ -20,13 +20,7 @@ fn git_resolution_skips_checkout_and_relative_path_entries() {
     }
     let repo = Repo::new();
     let tools = Repo::empty();
-    let actual = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join("git"))
-        .find(|p| p.is_file())
-        .unwrap()
-        .canonicalize()
-        .unwrap();
+    let actual = real_git();
     std::fs::create_dir_all(repo.0.join("bin")).unwrap();
     std::fs::create_dir_all(repo.0.join("relative")).unwrap();
     for folder in [repo.0.join("bin"), repo.0.join("relative"), tools.0.clone()] {
@@ -37,7 +31,7 @@ fn git_resolution_skips_checkout_and_relative_path_entries() {
             "unsafe-used"
         });
         let script = format!(
-            "#!/bin/sh\ntouch '{}'\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\n: > '{}'\nexec '{}' \"$@\"\n",
             marker.display(),
             actual.display()
         );
@@ -49,7 +43,7 @@ fn git_resolution_skips_checkout_and_relative_path_entries() {
         repo.0.join("bin"),
         "relative".into(),
         tools.0.clone(),
-        "/usr/bin".into(),
+        actual.parent().unwrap().into(),
         "/bin".into(),
     ])
     .unwrap();
@@ -87,6 +81,7 @@ fn missing_git_names_install_or_path_action() {
     }
     let repo = Repo::new();
     let out = Command::new(std::env::current_exe().unwrap())
+        .current_dir(&repo.0)
         .args([
             "--exact",
             "missing_git_names_install_or_path_action",
@@ -142,6 +137,7 @@ fn clone_reads_pass_canonical_safe_directory() {
     let repo = Repo::new();
     git(&repo.0, &["rev-parse", "HEAD"]);
     let out = Command::new(std::env::current_exe().unwrap())
+        .current_dir(&repo.0)
         .args([
             "--exact",
             "clone_reads_pass_canonical_safe_directory",
@@ -160,11 +156,23 @@ fn clone_reads_pass_canonical_safe_directory() {
 }
 
 #[cfg(unix)]
+fn real_git() -> std::path::PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("git"))
+        .find(|p| p.is_file())
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+}
+
+#[cfg(unix)]
 fn fake_git(folder: &std::path::Path, marker: &std::path::Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let script = format!(
-        "#!/bin/sh\ntouch '{}'\nexec /usr/bin/git \"$@\"\n",
-        marker.display()
+        "#!/bin/sh\n: > '{}'\nexec '{}' \"$@\"\n",
+        marker.display(),
+        real_git().display()
     );
     let exe = folder.join("git");
     std::fs::write(&exe, script).unwrap();
@@ -205,7 +213,8 @@ fn skips_planted_git(name: &str, directory_mode: u32, git_mode: u32) {
     let tools = Repo::empty();
     std::fs::set_permissions(&tools.0, std::fs::Permissions::from_mode(directory_mode)).unwrap();
     fake_git(&tools.0, &repo.0.join("unsafe-used"), git_mode);
-    let path = std::env::join_paths([tools.0.as_path(), std::path::Path::new("/usr/bin")]).unwrap();
+    let actual = real_git();
+    let path = std::env::join_paths([tools.0.as_path(), actual.parent().unwrap()]).unwrap();
     reexec(name, &repo.0, &repo.0, &path);
 }
 
@@ -273,17 +282,46 @@ fn reads_refuse_outside_a_clone() {
         let error = adlc_evidence::subject(&top, "HEAD", None)
             .expect_err("reads must refuse a working directory outside a clone")
             .to_string();
-        assert!(error.contains("not inside a git clone"), "{error}");
-        assert!(
-            error.contains("Run from the clone, or from a directory inside it, then retry."),
-            "{error}"
-        );
+        if inside_clone(&top) {
+            assert!(
+                error.contains("The working directory is not inside a git clone."),
+                "{error}"
+            );
+            assert!(
+                error.contains("Run from the clone, or from a directory inside it, then retry."),
+                "{error}"
+            );
+        } else {
+            assert!(
+                error.contains("The repository directory is not inside a git clone."),
+                "{error}"
+            );
+            assert!(
+                error.contains(
+                    "Use the clone, or a directory inside it, as the repository, then retry."
+                ),
+                "{error}"
+            );
+        }
         return;
     }
     let repo = Repo::new();
+    let outside = Repo(repo.0.with_extension("outside"));
+    std::fs::create_dir(&outside.0).unwrap();
+    if inside_clone(&outside.0) {
+        eprintln!("skipped: reads_refuse_outside_a_clone: scratch directory has a clone ancestor");
+        return;
+    }
     let path = std::env::var_os("PATH").unwrap();
-    reexec(name, &repo.0, &std::env::temp_dir(), &path);
-    reexec(name, &std::env::temp_dir(), &repo.0, &path);
+    reexec(name, &repo.0, &outside.0, &path);
+    reexec(name, &outside.0, &repo.0, &path);
+}
+
+fn inside_clone(path: &std::path::Path) -> bool {
+    path.canonicalize()
+        .unwrap()
+        .ancestors()
+        .any(|p| p.join(".git").exists() || p.join("HEAD").is_file() && p.join("objects").is_dir())
 }
 
 #[cfg(unix)]
@@ -349,7 +387,8 @@ fn skips_linked_git(name: &str, link_directory: bool) {
         symlink(bin.join("git"), tools.0.join("git")).unwrap();
         tools.0.clone()
     };
-    let path = std::env::join_paths([entry.as_path(), std::path::Path::new("/usr/bin")]).unwrap();
+    let actual = real_git();
+    let path = std::env::join_paths([entry.as_path(), actual.parent().unwrap()]).unwrap();
     reexec(name, &repo.0, &repo.0, &path);
 }
 
@@ -363,4 +402,86 @@ fn git_resolution_skips_symlinked_path_entry_into_repo() {
 #[test]
 fn git_resolution_skips_git_symlink_into_repo() {
     skips_linked_git("git_resolution_skips_git_symlink_into_repo", false);
+}
+
+#[cfg(unix)]
+#[test]
+fn git_resolution_skips_git_symlink_into_world_writable_folder() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let name = "git_resolution_skips_git_symlink_into_world_writable_folder";
+    if let Some(top) = child_repo(name) {
+        adlc_evidence::subject(&top, "HEAD", None).unwrap();
+        assert!(!top.join("unsafe-used").exists());
+        return;
+    }
+    let repo = Repo::new();
+    let tools = Repo::empty();
+    let real_folder = Repo::empty();
+    std::fs::set_permissions(&tools.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&real_folder.0, std::fs::Permissions::from_mode(0o777)).unwrap();
+    fake_git(&real_folder.0, &repo.0.join("unsafe-used"), 0o755);
+    symlink(real_folder.0.join("git"), tools.0.join("git")).unwrap();
+    let actual = real_git();
+    let path = std::env::join_paths([tools.0.as_path(), actual.parent().unwrap()]).unwrap();
+    reexec(name, &repo.0, &repo.0, &path);
+}
+
+#[cfg(unix)]
+#[test]
+fn untrusted_git_names_real_folder_not_empty_path_entry() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let name = "untrusted_git_names_real_folder_not_empty_path_entry";
+    if let Some(top) = child_repo(name) {
+        let error = adlc_evidence::subject(&top, "HEAD", None)
+            .expect_err("no trusted git executable is available")
+            .to_string();
+        let paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+        let real_folder = paths[0].join("git").canonicalize().unwrap();
+        assert!(
+            error.contains(&real_folder.parent().unwrap().display().to_string()),
+            "{error}"
+        );
+        assert!(!error.contains(&paths[1].display().to_string()), "{error}");
+        assert!(
+            error.contains("Install git") && error.contains("PATH"),
+            "{error}"
+        );
+        assert!(!top.join("unsafe-used").exists());
+        return;
+    }
+    let repo = Repo::new();
+    let tools = Repo::empty();
+    let real_folder = Repo::empty();
+    let empty_folder = Repo::empty();
+    std::fs::set_permissions(&tools.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for folder in [&real_folder.0, &empty_folder.0] {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+    }
+    fake_git(&real_folder.0, &repo.0.join("unsafe-used"), 0o755);
+    symlink(real_folder.0.join("git"), tools.0.join("git")).unwrap();
+    let path = std::env::join_paths([&tools.0, &empty_folder.0]).unwrap();
+    reexec(name, &repo.0, &repo.0, &path);
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_git_does_not_name_writable_folder_without_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let name = "missing_git_does_not_name_writable_folder_without_git";
+    if let Some(top) = child_repo(name) {
+        let error = adlc_evidence::subject(&top, "HEAD", None)
+            .expect_err("no git executable is available")
+            .to_string();
+        let empty_folder = std::env::var_os("PATH").unwrap();
+        assert!(!error.contains(empty_folder.to_str().unwrap()), "{error}");
+        assert!(
+            error.contains("Install git") && error.contains("PATH"),
+            "{error}"
+        );
+        return;
+    }
+    let repo = Repo::new();
+    let empty_folder = Repo::empty();
+    std::fs::set_permissions(&empty_folder.0, std::fs::Permissions::from_mode(0o777)).unwrap();
+    reexec(name, &repo.0, &repo.0, empty_folder.0.as_os_str());
 }
