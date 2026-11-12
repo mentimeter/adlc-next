@@ -114,6 +114,14 @@ pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
         vec![]
     }
 }
+/// Planner entries are hints by id, not statements with an authoritative source.
+pub fn planner_signals(entries: &serde_json::Value) -> Vec<Signal> {
+    entries.as_array().into_iter().flatten().filter_map(|entry| {
+        let id=SignalId::parse(entry.get("id")?.as_str()?)?;
+        let reason=entry["reason"].as_str().unwrap_or("reported by the planner");
+        Some(signal(id,Source::Request,format!("planner: {}",reason.chars().filter(|c|!c.is_control()).take(191).collect::<String>())))
+    }).collect()
+}
 fn docs(path: &str) -> bool {
     docs_type(path) && !fixture_path(path)
 }

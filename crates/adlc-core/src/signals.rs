@@ -228,13 +228,8 @@ pub fn after(
             .ok()
             .and_then(|s| serde_json::from_slice(&s).ok())
             .unwrap_or(Value::Null);
-        let planner: Vec<Signal> = ticket["signals"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| serde_json::from_value(s.clone()).ok())
-            .collect();
-        added.extend(adlc_signals::plan_rules(&question_ids, &planner));
+        added.extend(adlc_signals::planner_signals(&ticket["signals"]));
+        added.extend(adlc_signals::plan_rules(&question_ids, &[]));
     }
     if ["build", "minimal"].contains(&step) || last {
         let text = config(&repo.top);
