@@ -5,18 +5,27 @@ use std::{
     process::Command,
 };
 
-fn repository_top(path: &Path) -> Result<PathBuf, Error> {
-    let path = path.canonicalize().map_err(|_| {
-        Error::new(
-            "Cannot locate the repository directory.",
-            "Run verify from an existing clone directory, then retry.",
-        )
-    })?;
-    Ok(path
-        .ancestors()
+fn repository_top(path: &Path, directory: &str, next: &str) -> Result<PathBuf, Error> {
+    let path = path
+        .canonicalize()
+        .map_err(|_| Error::new(format!("Cannot locate the {directory}."), next))?;
+    path.ancestors()
         .find(|p| p.join(".git").exists() || p.join("HEAD").is_file() && p.join("objects").is_dir())
-        .unwrap_or(&path)
-        .into())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| Error::new(format!("The {directory} is not inside a git clone."), next))
+}
+
+fn trusted_permissions(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|metadata| metadata.permissions().mode() & 0o022 == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.exists()
+    }
 }
 
 fn executable(path: &Path) -> bool {
@@ -37,33 +46,64 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// Clean git command for object inspection. Clone-local config is still read,
-/// but executable hooks, filters and diff programs are not invoked by readers.
-/// User/system config and environment overrides are disabled.
+/// Git command for object inspection. User/system config and environment overrides
+/// are disabled. Clone config is still read, but readers do not run hooks,
+/// fsmonitor, filters, external diff or signature programs. The safe.directory
+/// setting names only the canonical clone.
+/// On Unix, write-bit checks cover PATH folders, resolved git files and their
+/// real parent folders, but not ownership. On non-Unix, permission checks only
+/// test existence.
 pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
-    let top = repository_top(repo)?;
-    let cwd_top = std::env::current_dir()
-        .ok()
-        .and_then(|p| repository_top(&p).ok());
-    let outside =
-        |p: &Path| !p.starts_with(&top) && cwd_top.as_ref().is_none_or(|root| !p.starts_with(root));
+    let top = repository_top(
+        repo,
+        "repository directory",
+        "Use the clone, or a directory inside it, as the repository, then retry.",
+    )?;
+    let cwd_next = "Run from the clone, or from a directory inside it, then retry.";
+    let cwd = std::env::current_dir()
+        .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?;
+    let cwd_top = repository_top(&cwd, "working directory", cwd_next)?;
+    let outside = |p: &Path| !p.starts_with(&top) && !p.starts_with(&cwd_top);
+    let git_name = if cfg!(windows) { "git.exe" } else { "git" };
+    let mut skipped = None;
     let paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute() && outside(p))
         .filter_map(|p| p.canonicalize().ok())
         .filter(|p| outside(p))
+        .filter(|p| {
+            if trusted_permissions(p) {
+                true
+            } else {
+                if p.join(git_name).symlink_metadata().is_ok() {
+                    skipped = Some(p.clone());
+                }
+                false
+            }
+        })
         .collect();
     let git = paths
         .iter()
-        .filter_map(|p| {
-            p.join(if cfg!(windows) { "git.exe" } else { "git" })
-                .canonicalize()
-                .ok()
+        .filter_map(|folder| {
+            let git = folder.join(git_name).canonicalize().ok()?;
+            let real_folder = git.parent()?;
+            if trusted_permissions(real_folder) && trusted_permissions(&git) {
+                Some(git)
+            } else {
+                skipped = Some(real_folder.to_path_buf());
+                None
+            }
         })
         .find(|p| outside(p) && executable(p))
         .ok_or_else(|| {
             Error::new(
-                "Cannot find a trusted git executable.",
-                "Install git or put its directory on PATH outside the repository, then retry.",
+                match skipped {
+                    Some(folder) => format!(
+                        "Cannot find a trusted git executable. Skipped untrusted git directory: {}.",
+                        folder.display()
+                    ),
+                    None => "Cannot find a trusted git executable.".into(),
+                },
+                "Install git or put git and its directory on PATH outside the repository without group or other write permission, then retry.",
             )
         })?;
     let path = std::env::join_paths(paths).map_err(|_| {
@@ -97,6 +137,8 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
             "core.attributesFile=/dev/null",
             "-c",
             "diff.external=",
+            "-c",
+            "log.showSignature=false",
             "-c",
             "maintenance.auto=false",
             "-c",
