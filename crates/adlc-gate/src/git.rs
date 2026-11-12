@@ -1,6 +1,7 @@
 //! Git object reads run in a disposable bare view, without repository config.
 use adlc_evidence::Error;
 use std::{
+    collections::BTreeSet,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -41,10 +42,20 @@ pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| error("Cannot run git; install git and retry verify."))?;
-    let written = child.stdin.take().expect("piped stdin").write_all(input);
-    let out = child
-        .wait_with_output()
-        .map_err(|_| error("Cannot read git's result."))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let (written, out) = if input.is_empty() {
+        drop(stdin);
+        (Ok(()), child.wait_with_output())
+    } else {
+        // A large diff-tree batch can fill both pipes. Drain output while feeding
+        // stdin instead of waiting for the entire input to fit in the pipe.
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(input));
+            let out = child.wait_with_output();
+            (writer.join().expect("git input writer"), out)
+        })
+    };
+    let out = out.map_err(|_| error("Cannot read git's result."))?;
     if !out.status.success() || written.is_err() {
         let operation = args.first().copied().unwrap_or("git");
         let next = match operation {
@@ -102,6 +113,53 @@ pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Resul
             "Cannot compare statement ancestry; fetch the base, head and subject history, then retry.",
         )),
     }
+}
+
+pub(crate) fn changed_frozen_paths(
+    top: &Path,
+    first: &str,
+    head: &str,
+    paths: &[String],
+) -> Result<BTreeSet<String>, Error> {
+    let history = text(
+        top,
+        &["rev-list", "--ancestry-path", &format!("{first}..{head}")],
+    )?;
+    // Compare each snapshot to test-first, not just head. This also catches a
+    // transient edit or mode change that a later commit restores, across merges.
+    let input: String = history
+        .lines()
+        .map(|commit| format!("{first} {commit}\n"))
+        .collect();
+    let mut args = vec![
+        "diff-tree",
+        "--stdin",
+        "-z",
+        "-r",
+        "--raw",
+        "--no-renames",
+        "--no-commit-id",
+        "--",
+    ];
+    // command() supplies --literal-pathspecs; names from the tree are not globs.
+    args.extend(paths.iter().map(String::as_str));
+    let raw = run(top, &args, input.as_bytes())?;
+    let mut fields = raw.split(|b| *b == 0);
+    let mut changed = BTreeSet::new();
+    while let Some(header) = fields.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let path = fields.next().filter(|_| header.starts_with(b":")).ok_or_else(|| {
+            error("Invalid frozen-file diff; check git and fetch the full head history, then retry.")
+        })?;
+        let path = paths
+            .iter()
+            .find(|p| p.as_bytes() == path)
+            .ok_or_else(|| error("Unexpected frozen-file path; check git and retry verify."))?;
+        changed.insert(path.clone());
+    }
+    Ok(changed)
 }
 
 pub(crate) struct View {

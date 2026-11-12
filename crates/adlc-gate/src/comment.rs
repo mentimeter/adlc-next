@@ -17,10 +17,13 @@ pub trait Comments {
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
     let entries = comments.list(pr)?;
-    if let Some(comment) = entries
-        .iter()
-        .find(|c| Some(&c.author) == author.as_ref() && c.body.lines().any(|line| line == MARKER))
-    {
+    if let Some(comment) = entries.iter().rev().find(|c| {
+        let matches_author = match &author {
+            Some(author) => c.author == *author,
+            None => c.bot && c.author.ends_with("[bot]"),
+        };
+        matches_author && c.body.lines().any(|line| line == MARKER)
+    }) {
         comments.edit(comment.id, body)
     } else {
         comments.create(pr, body)
@@ -29,8 +32,8 @@ pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error>
 pub struct GitHubComments(pub GitHub);
 impl Comments for GitHubComments {
     fn author(&self) -> Result<Option<String>, Error> {
-        // Installation job tokens cannot call /user. Their comments are authored
-        // by the fixed GitHub Actions bot. User tokens return their own login.
+        // Job tokens may not call /user. Comment metadata identifies bots without
+        // assuming a fixed login. User tokens return their own login.
         match self.0.api_call("GET", "/user", None) {
             Ok(user) => user["login"]
                 .as_str()
