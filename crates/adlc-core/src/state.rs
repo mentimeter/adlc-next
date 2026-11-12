@@ -56,6 +56,11 @@ pub struct RunState {
     /// Open questions only; an answered question moves to `answers`.
     pub questions: Vec<Question>,
     pub answers: Vec<Answer>,
+    #[serde(default)]
+    pub capabilities: BTreeMap<String, bool>,
+    /// Nudges sent, by step id. Older run files have none.
+    #[serde(default)]
+    pub nudges: BTreeMap<String, u32>,
 }
 
 /// `<git common dir>/adlc-next/runs`.
@@ -231,6 +236,8 @@ mod tests {
                 question: "q-0".into(),
                 text: "  word for word  ".into(),
             }],
+            capabilities: BTreeMap::new(),
+            nudges: BTreeMap::new(),
         }
     }
 

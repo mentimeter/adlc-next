@@ -142,8 +142,13 @@ fn start_refuses_unknown_capabilities_and_non_objects() {
 }
 #[test]
 fn turn_ended_outside_a_repository_is_silent() {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not-a-repository");
-    std::fs::create_dir_all(&path).unwrap();
-    let e = Engine::new(path, steps::builtin());
+    // Cargo's target folder is inside the checkout, so it is not outside git.
+    let scratch = adlc_conformance::fixture::Scratch::new(
+        &std::env::temp_dir().join("opencode"),
+        "turn-outside-repository",
+    )
+    .unwrap();
+    assert!(adlc_core::git::discover(&scratch.path).is_err());
+    let e = Engine::new(scratch.path.clone(), steps::builtin());
     assert_eq!(turn(&e, "s-1"), json!({"ok":true,"nudge":null}));
 }

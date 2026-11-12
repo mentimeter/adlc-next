@@ -44,7 +44,12 @@ pub fn say(line: &str) {
     let _ = writeln!(err, "{line}");
 }
 
-fn spawn(bin: &Path, args: &[&str], cwd: Option<&Path>) -> Result<Child, String> {
+fn spawn(
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: Option<(&str, &OsStr)>,
+) -> Result<Child, String> {
     let mut command = Command::new(bin);
     command
         .args(args.iter().map(OsStr::new))
@@ -53,6 +58,9 @@ fn spawn(bin: &Path, args: &[&str], cwd: Option<&Path>) -> Result<Child, String>
         .stderr(Stdio::piped());
     if let Some(dir) = cwd {
         command.current_dir(dir);
+    }
+    if let Some((key, value)) = env {
+        command.env(key, value);
     }
     command.spawn().map_err(|e| {
         format!(
@@ -94,21 +102,7 @@ pub fn run_jsonl_env(
     env: Option<(&str, &OsStr)>,
 ) -> Result<Vec<Value>, String> {
     // Pass test-only overrides to the child, never mutate the test process environment.
-    let mut command = Command::new(bin);
-    command
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    if let Some((key, value)) = env {
-        command.env(key, value);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", bin.display()))?;
+    let mut child = spawn(bin, args, cwd, env)?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = drain(child.stdout.take().ok_or("no stdout")?);
     let stderr = drain(child.stderr.take().ok_or("no stderr")?);
@@ -176,7 +170,7 @@ pub struct Serve {
 impl Serve {
     /// Starts `bin serve` in `cwd`.
     pub fn start(bin: &Path, cwd: &Path) -> Result<Self, String> {
-        let child = spawn(bin, &["serve"], Some(cwd))?;
+        let child = spawn(bin, &["serve"], Some(cwd), None)?;
         Self::from_owned_child(child)
     }
 

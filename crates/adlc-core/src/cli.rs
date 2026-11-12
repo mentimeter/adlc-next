@@ -23,6 +23,7 @@ Verbs:
   serve                   JSON Lines on stdin and stdout, for harness plugins
   conformance <area>      JSON Lines for glob or tool-before conformance checks
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
+  doctor                  install or update the user-level OpenCode plugin
 
 The session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.";
 
@@ -125,6 +126,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         "serve" => {
             no_more(&rest, &verb)?;
             return Ok(serve_stdio());
+        }
+        "doctor" => {
+            no_more(&rest, &verb)?;
+            return Ok(crate::doctor::run(&mut io::stdout().lock()));
         }
         other => return Err(usage(&format!("`{other}` is not a verb."))),
     }
