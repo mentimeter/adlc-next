@@ -1,0 +1,491 @@
+# adlc-next: the contract (draft 1)
+
+Draft of 2026-11-12. Nothing here is built. This file states the formats and commands that code and tests are written
+against. It comes from a set of design decisions and six short experiments ("spikes") that tested their assumptions.
+
+The spikes it cites: 1, a machine-checked proof of the path matcher; 2, a generic mutation tester; 3, evidence in git
+refs; 4, a thin adapter for OpenCode; 5, builds for macOS, Linux and Windows; 6, the core-driven loop on real tasks.
+
+How to read it:
+
+- **Decided** marks what a decision or a spike already settled.
+- **Proposed** marks a choice that is not settled yet.
+- **To verify** marks something that still depends on a test.
+
+## 1. Words
+
+| Word | Meaning |
+|---|---|
+| Core | The `adlc-next` binary. It owns the workflow, the rules and every check. |
+| Adapter | The small files that connect one agent harness to the core: a shim and the command text. |
+| Run | One change, from request to reviewed pull request. A run has one ticket and one spec. |
+| Step | One unit of work that the core hands to the agent. The core checks it before the next step. |
+| Signal | A fact about a change that adds steps to its run (for example, it touches sensitive code). |
+| Statement | A small signed record that one step ran on one change, with its result. |
+| Certificate | The chain of statements for a run. The pull request gate verifies it. |
+| Pack | A folder of data that teaches the core one language (language pack) or one set of rules (rule pack). |
+| Policy | An organisation's settings. It can set a value and lock it. |
+
+## 2. What lives where
+
+| Thing | Place | In the commit? |
+|---|---|---|
+| Ticket and spec of a run | `.adlc/changes/<id>/ticket.json` and `spec.md`, one folder per change (**decided**) | Yes |
+| Repository settings | `.adlc/config.json` | Yes, optional |
+| Team rules | `REVIEW.md` in any directory; checks in `.adlc/config.json` | Yes |
+| Adapter | User-level plugin by default; a repository copy is optional (**decided**, spike 4) | Optional |
+| Statements and raw evidence | Git refs under `refs/adlc/` | No |
+| State of a run in progress | `<git dir>/adlc-next/`, copied to a ref on push | No |
+| Personal settings | `~/.config/adlc/settings.json` (**decided**) | No |
+| Organisation policy | A file the organisation publishes; see [section 12](#12-settings-and-policy) | No |
+
+A change with no signal adds nothing to the commit.
+
+## 3. The ticket
+
+The ticket holds the machine data of a run, so that the spec stays clean prose (**decided**). JSON, validated against a
+published JSON Schema.
+
+```json
+{
+  "schema": "adlc.ticket/1",
+  "id": "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH",
+  "title": "Keep line breaks in small text",
+  "request": { "text": "…", "source": { "kind": "issue", "ref": "…" } },
+  "scope": ["src/slides/**"],
+  "signals": [
+    { "id": "behavior-change", "from": "request", "reason": "changes how text is rendered" },
+    { "id": "ui-change", "from": "diff", "reason": "src/slides/Text.tsx" }
+  ],
+  "steps": ["plan", "design-loop", "test-first", "build", "static-checks", "mutation", "review", "certificate"],
+  "size": "standard",
+  "decisions": [
+    { "id": "D1", "question": "…", "answer": "…", "by": "owner", "specSection": "Done when" }
+  ],
+  "tests": { "required": true, "skipReason": null },
+  "links": { "issue": "…", "stack": { "parent": null } }
+}
+```
+
+- `id` is `T-` plus a ULID, as today.
+- `signals` records each signal with where it came from and why (**decided**: every run keeps this for later study).
+  `from` is `request`, `diff`, `repo-config` or `ci`.
+- `steps` is what the signals switched on. `size` is an internal summary (`small`, `standard`, `deep`) for metrics; people
+  are shown the steps and the reasons, not the size (**decided**).
+- `decisions` holds each owner question with the answer word for word, and the spec section it changed, or `null` with
+  `"noChange": true`. Planning cannot finish while an answer has neither (**decided**).
+- `tests.skipReason` is filled when no failing test is required (styling, copy, config, a dependency bump, generated
+  files) (**decided**).
+- Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
+
+## 4. The spec
+
+Markdown prose with no ids in it (**decided**). Required headings:
+
+| Heading | Content | Covered by the approval |
+|---|---|---|
+| `# <title>` | One line | No |
+| `## Intent` | Why, in a few sentences | No |
+| `## Done when` | Plain outcomes, one per line | **Yes** |
+| `## Out of scope` | What this change does not do (may be empty) | **Yes** |
+| `## Behavior` | Optional detail | No |
+| `## Appendix` | The check command for each done-when line; the test plan | No |
+
+An approval covers the text of `Done when` and `Out of scope` plus the answers in the ticket's `decisions`
+(**decided**). An edit elsewhere in the spec does not void it. An edit inside a covered section does, and the next
+approval request shows only what changed.
+
+## 5. Signals
+
+Identifiers of the starting list (**decided**):
+
+| Id | Adds |
+|---|---|
+| `behavior-change` | `test-first`, `mutation`, reviewers `correctness` and `tests` |
+| `ui-change` | `design-loop`, `visual-check`, the accessibility rule pack |
+| `sensitive-code` | reviewer `security`, `premortem`, `plan-approval`, `second-opinion` |
+| `contract-change` | reviewer `contract`, `consumer-list` |
+| `hard-to-undo` | `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
+| `wide-change` | `split-offer`, `premortem`, reviewer `spec-diff` |
+| `removal` | `removal-check` |
+| `trust-root-change` | `second-opinion`, `plan-approval` |
+| `unclear-request` | `questions`, `plan-approval` |
+| `dependency-change` | `advisory-check`; no `test-first` |
+| `outside-write` | `consent`, where the consent guard is on |
+
+Rules (**decided**):
+
+- Signals are computed from the request at the start, from the diff after the build, and by CI on the trusted base.
+  During a run a signal can be added, never dropped.
+- When the classifier is unsure, the signal is added and the case is written as a lesson record.
+- A repository can add a path-based signal, add steps to a signal, or switch a signal off for a directory. An
+  organisation's policy can lock a signal.
+- A signal engine is rules first (paths, file types, the diff), then one typed judgment for what rules cannot decide.
+  Without a provider for typed judgments, the configured cheap model answers.
+
+## 6. Steps
+
+Every step has the same shape: an instruction of at most 300 words, what the agent may write during it, and a check that
+**the core runs itself** before it moves on (**decided**, spike 6: an agent once reported done without running the tests).
+
+| Step | The agent does | The core checks | When |
+|---|---|---|---|
+| `plan` | Writes the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run | Any signal |
+| `questions` | Relays the core's questions; submits the answers | Every answer is linked to a spec change or marked no change | `unclear-request`, or the planner needs a decision |
+| `plan-approval` | Shows the approval request | A signed approval for the covered text | Approval signals; technical ones go to an engineer when the owner is not one |
+| `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
+| `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
+| `test-first` | Writes the failing test | The test command fails; the test files are then frozen | `behavior-change` |
+| `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
+| `static-checks` | Nothing | Fast static checks of the language packs, security lint included | Always |
+| `mutation` | Strengthens tests that mutants survive | No surviving mutant on the changed lines, or each one is explained | With `test-first` |
+| `review` | Nothing; the fixer fixes confirmed findings | Reviewers run in parallel; a verifier confirms or dismisses each finding | By signal |
+| `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
+| `certificate` | Nothing | Writes and signs the final statement, pushes the refs | Always (a minimal one with no signals) |
+| `pull-request` | Writes the description and opens the pull request | The pull request exists; the tool never merges unless a setting allows it | Unless the owner holds it |
+
+Smaller steps named in the signal table (`consumer-list`, `rollback-note`, `removal-check`, `advisory-check`,
+`visual-check`, `split-offer`, `consent`) follow the same shape.
+
+Review (**decided**): one full round; a re-review of each fix's diff with the reviewer that fits; then fix what that
+finds. The number of rounds is a repository setting. Lows become follow-ups. A high or critical finding that the verifier
+dismisses needs a person. After the last round the run hands over to a person.
+
+A fix after the review passed stays on the same pull request and is reviewed on its own diff (**decided**).
+
+## 7. The core's interface
+
+### 7.1 For people
+
+One command, `/adlc-next` for now and `/adlc` after the final switch (**decided**):
+
+| What a person types | Effect |
+|---|---|
+| `/adlc-next <request>` | Starts a run |
+| `/adlc-next` | Resumes the run of this branch, or shows there is none |
+| `/adlc-next settings` | Personal settings |
+| `/adlc-next bug-report` | Reports a bug, a wrong result, a slow run, an idea or a question |
+
+### 7.2 For the agent
+
+Four verbs (**decided**), on the command line or over the adapter:
+
+| Verb | Meaning |
+|---|---|
+| `start <request>` | Begin a run. Answers with the first step. |
+| `next` | Return the open step again. Safe to call at any time. |
+| `done` | The agent reports the open step finished. The core runs its check and answers with the next step or a refusal. |
+| `answer <question id> <text>` | Submit an owner's answer, word for word. |
+
+Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
+
+A **step packet**, the answer to `start`, `next` and a successful `done`:
+
+```json
+{
+  "run": "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH",
+  "step": "test-first",
+  "position": [3, 8],
+  "instruction": "Write a test that fails for the first done-when line. …",
+  "mayWrite": ["**/*.test.ts", ".adlc/changes/T-01M9…/**"],
+  "dispatch": null,
+  "questions": null,
+  "waitingFor": "agent"
+}
+```
+
+- `dispatch`, when present, names a role, a model, an effort level and a brief. The agent passes them to the harness's
+  subagent tool as given (**decided**, spike 4: the model can be named per dispatch in OpenCode).
+- `questions`, when present, is a list of `{ id, text, options }`. The agent relays them and submits each answer with
+  `answer`. A reply that is not an answer keeps the question open (**decided**).
+- `waitingFor` is `agent`, `owner`, `ci` or `engineer`.
+
+A **refusal** always names the next action (**decided**):
+
+```json
+{ "ok": false, "refusal": { "code": "not-ready", "message": "The test command passed; it must fail first.", "next": "Change the test so it fails, then call done." } }
+```
+
+Rules for `done` (**decided**, spike 6):
+
+- The core must not depend on the order of tool calls inside one model turn. A `done` that arrives before the step's work
+  is on disk is answered `not-ready`. It is never counted as a skipped step.
+- The adapter delivers `done` after the other tool calls of the same turn have returned, where the harness allows it.
+- `done` for a step that is already finished answers with the current open step. It is not an error.
+
+### 7.3 Modes of the binary
+
+| Mode | Use |
+|---|---|
+| `adlc-next serve` | Long-lived, JSON Lines on stdin and stdout, for harnesses with in-process plugins (OpenCode) |
+| `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (**decided**, spike 4) |
+| `adlc-next verify` | The pull request gate, in CI |
+| `adlc-next doctor` | Checks and repairs what the core needs on a machine |
+
+Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
+
+### 7.4 Handoffs
+
+Who does what in a run (**decided**: a mid-strength main agent, a subagent for all planning and
+building, and an advisor called by the core). The core decides every handoff; the main agent
+never chooses a model.
+
+**The main agent** is the session the person talks to. Its job is small: call the verbs, relay questions and answers,
+dispatch what the core names, and do the work of a step when the core says so. It never writes code (**decided**). It holds no workflow knowledge, so it
+does not need the strongest model. It runs at **mid** strength. Evidence: in spike 6 a mid-strength model drove ten runs
+to a pass in a median of 8 turns for 9 cents; the strongest model also passed, in 13 to 14 turns for 30 cents.
+
+| Role | Who runs it | Strength | Called through | For |
+|---|---|---|---|---|
+| Main agent | The person's session | mid | The harness | Following steps and talking to the owner. It never plans or builds |
+| `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
+| `investigator` | Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
+| `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change |
+| `reviewer.<id>` | Direct call, in parallel | mid, from a model family other than the builder's | A provider, or the harness | One review angle on a packet |
+| `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
+| `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
+| `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
+| `judge` | Direct call | cheap | A provider | Typed judgments for signals |
+| `advisor` | Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
+
+**The advisor** is the one role that advises the main agent. It gets a short packet, returns advice only, and has no
+tools. The core calls it, not the main agent, at three points:
+
+- before `plan-approval`, to check the plan against the request, when an approval signal applies;
+- when the flail counter trips, before the run hands over to a person;
+- when the owner is away and a setting allows a stand-in to answer a question. Its answer is logged, and it may answer
+  "wait for the owner".
+
+**Rules for every handoff:**
+
+- A handoff is a packet: the brief, what may be written, the model and effort, and the shape of the result. The receiver
+  starts with a fresh context and sees nothing else.
+- The receiver returns a short result, not a transcript. The core checks the result itself before the run moves on.
+- A role that only reads a packet may run through a provider or through the harness (**decided**). A role that reads or
+  changes the repository runs through the harness.
+- No role reviews work of its own model family when another family is configured. When only one family is available,
+  the statement says so.
+- The policy maps each role to a strength or a model, and may change any row above.
+
+## 8. The adapter
+
+An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in spike 4). It does four things:
+
+| Duty | Request to the core | The core answers |
+|---|---|---|
+| Expose the four verbs as one tool | `start`, `next`, `done`, `answer` | A step packet or a refusal |
+| Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
+| Report that a turn ended | `turn-ended` | A nudge text, or nothing |
+| Supply the command text | `command` | The text of `/adlc-next` |
+
+- The core, not the adapter, knows which argument of which tool is a path. It checks paths, not content (**decided**,
+  spike 4: a content match gave a false block). Shell commands and patches are parsed by the core.
+- A nudge goes only to the session that owns the run, at most three times per step. On resume the core adopts the new
+  session.
+- "A turn ended" is a capability, not an event name. The adapter maps it per harness version (**decided**, spike 4:
+  OpenCode lists an idle event and never emits it).
+- **When the binary is missing, reads pass and writes are blocked**, with a message that says how to install it
+  (**decided**).
+
+At `start` the adapter reports the harness's **capabilities**: `toolHook`, `subagents`, `modelPerDispatch`, `turnEnded`,
+`questions`, `notifications`, `commandExpansion`. A run on a harness that lacks one still runs. The certificate lists
+what was missing, and a policy can require capabilities where the gate enforces (**decided**).
+
+## 9. Statements and the certificate
+
+### 9.1 Refs (**decided**: one ref per ticket; spike 3 tested the idea with other names)
+
+| Ref | Points to |
+|---|---|
+| `refs/adlc/cert/<ticket id>` | A chain of commits, one per statement. Each commit holds `statement.json` and `statement.sig`. |
+| `refs/adlc/reviewed/<ticket id>` | The reviewed commit, so it stays fetchable after a squash merge |
+| `refs/adlc/evidence/<shard>/<ticket id>` | Raw evidence as content-addressed files |
+| `refs/adlc/runs/<ticket id>` | The state of a run in progress, for resuming on another machine |
+
+`<shard>` is the first two hex characters of the SHA-256 of the ticket id. A normal clone downloads none of these
+(**decided**, spike 3).
+
+### 9.2 A statement
+
+The shape follows the in-toto statement format, so standard tools can read it (**decided**):
+
+```json
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [{ "name": "change", "digest": { "gitCommit": "…", "gitTree": "…", "patchId": "…" } }],
+  "predicateType": "<a URI the project controls>/statement/v1",
+  "predicate": {
+    "ticket": "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH",
+    "step": "review",
+    "result": "pass",
+    "signals": ["behavior-change", "ui-change"],
+    "reviewers": [{ "id": "correctness", "model": "…", "confirmed": 1, "dismissed": 0, "needsPerson": 0 }],
+    "missingCapabilities": [],
+    "evidence": [{ "name": "review-packet", "digest": "sha256:…" }],
+    "tool": { "version": "…", "policy": "sha256:…" },
+    "previous": "sha256:…",
+    "time": "2026-11-12T03:19:09Z"
+  }
+}
+```
+
+- `result` is `pass`, `fail`, `needs-attention` or `not-run` (with the reason).
+- `subject` ties the statement to the change. `patchId` is git's patch id of the diff between the merge base and the
+  head, so that a clean rebase or merge of the base branch keeps the certificate valid, and only a hand-resolved conflict
+  needs a review of the difference (**to verify**).
+- `previous` chains the statements of a run.
+- Kinds of statement: one per checked step that the gate needs (`plan-approval`, `test-first`, `build`, `static-checks`,
+  `mutation`, `review`, `second-opinion`), then `certificate`, which closes the run. A change with no signal gets one
+  statement of step `minimal` (**decided**).
+- Cost, timings and model turns of each step are in the statement's evidence, not in the commit (**decided**).
+
+### 9.3 Signing
+
+- A statement is signed by the person who ran the step. It shows who ran it. It does not prove that the step ran
+  correctly.
+- **The gate decides by identity, not by a list of keys** (**decided**). A policy names who may certify, for
+  example everyone with an account in the organisation's email domain. No keys are stored for this.
+- How a signature carries an identity without a stored key is **to verify**. The candidate is keyless signing: the
+  signer logs in, and a short-lived certificate that names their account is attached to the signature. The earlier
+  decision, each developer's own SSH key, would need a stored list of public keys, so it no longer fits.
+- **Fallback** if identity-based signing proves too hard: one shared signing key per organisation, as today's tool has.
+- A statement from someone the policy does not allow, such as an outside contributor, is evidence only. The change is
+  not certified until a maintainer runs the review and signs (**decided**).
+
+### 9.4 Raw evidence
+
+- Content-addressed files in the evidence ref: review packets, reviewer answers, transcripts, screenshots, test output
+  summaries, lesson records.
+- **Never stored:** a copy of a diff. A statement names the commits; the reviewed commit is pinned by its ref (**decided**).
+- Secrets are scrubbed before anything is written, and the scrub is repeatable so that a packet can be rebuilt
+  (**decided**).
+
+### 9.5 Protection
+
+A signature shows that a statement was not altered. It cannot show that one is missing. So the gate copies every
+statement it has verified to a place only CI can write, and fails when a statement it saw before is gone (**decided** as
+a design; **to verify**: spike 3 could not test it on a private repository of a personal account).
+
+## 10. The pull request gate
+
+`adlc-next verify` runs in CI from the trusted base branch. It never runs code from the pull request (**decided**).
+
+1. Computes the signals from the diff.
+2. Finds the ticket in the pull request's files, or finds none.
+3. Fetches the certificate ref and verifies every signature against the allowed signers.
+4. Checks that the chain has a passing statement for every step the signals require, that its subject matches the pull
+   request's change, that frozen tests were not edited after `test-first`, and that no statement seen before is missing.
+5. Reports.
+
+| Repository mode | A required step is missing |
+|---|---|
+| `off` | Nothing |
+| `warn` (default) | One comment |
+| `enforce` | The check fails |
+
+Output (**decided**): one status comment that is edited in place; an inline thread for each rule finding still present
+on a line the pull request adds, resolved when the finding is gone; inline comments where a person must decide. A
+pull request written outside the tool catches up with `/adlc-next` on its branch, which runs only the missing steps.
+
+The gate accepts statements written by any tool version that the release channel has published.
+
+## 11. Packs
+
+### 11.1 Language pack
+
+A folder (**proposed** file names; the rule format is **decided**, spike 2):
+
+```json
+{
+  "schema": "adlc.pack/1",
+  "id": "typescript",
+  "files": ["**/*.ts", "**/*.tsx"],
+  "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/__tests__/**"],
+  "test": { "command": null, "results": "junit" },
+  "staticChecks": [{ "id": "security-lint", "command": "…" }],
+  "syntaxCheck": "…",
+  "grammar": "grammar.wasm",
+  "rules": "rules.json"
+}
+```
+
+- `test.command` is `null` in the shipped pack; the repository sets it. Results are read as JUnit XML or TAP.
+- `grammar` is a WebAssembly file, sandboxed and the same on every platform (**decided**, spike 2).
+- A mutation **rule** is data: a name, a tree-sitter query that captures `@target`, and either `replacement` (fixed text)
+  or `substitute` (`pattern`, `replacement`, `all`), where the replacement may add or subtract a fixed number from a
+  captured number. A rule cannot run code.
+- Every pack ships a **test repository** with a failing test, a passing test, a hollow test that must be caught and a
+  strong test that must pass. A pack is supported only when it passes.
+- Three tiers: built in, add-on, and local to a repository (**decided**).
+
+### 11.2 Rule pack
+
+A named set of checks and prose that a directory can turn on, such as accessibility. Same tiers. Team prose stays in
+`REVIEW.md` and goes to the planner, the builder and the reviewers for the directories a change touches (**decided**).
+
+## 12. Settings and policy
+
+Three levels (**decided**). A lower level cannot change what a higher level locks.
+
+| Level | File | Examples |
+|---|---|---|
+| Organisation | A policy file, read from the place named in the user's or the repository's settings (**proposed**) | Release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate mode |
+| Repository | `.adlc/config.json` | Language packs and test commands, signals added or relaxed per directory, review rounds, rule packs, gate mode |
+| Personal | `~/.config/adlc/settings.json` | Session title, how many decisions to ask, team review of a plan, visual check, keep the pull request a draft, notifications, worktree per run |
+
+Defaults (**decided**): gate mode `warn`; consent guard off; no allowed-models list; no spend limit; a worktree per run;
+the tool does not merge.
+
+Models (**decided**): the core names roles (`planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`,
+`second-opinion`, `judge`). A role points to a strength (`cheap`, `mid`, `frontier`) or to a model. The policy maps each
+strength to a model per provider and may set an effort level. Each step that only reads a packet can run through a
+provider (in parallel, with its cost counted) or through the harness, so that plan credits can be used.
+
+## 13. A run's state
+
+- Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
+  (**decided**). The log holds every request and its answer.
+- Copied to `refs/adlc/runs/<ticket id>` on push.
+- A new session resumes with `/adlc-next` and no other text (**decided**, spike 6).
+- Heavy steps (builds, test suites, mutation) take a machine-wide lock. A waiting run says what it waits for.
+
+## 14. Lesson records
+
+Written by the core at the end of a run, with no extra model call (**decided**):
+
+```json
+{ "schema": "adlc.lesson/1", "ticket": "T-…", "kind": "finding-confirmed", "category": "state-and-races",
+  "reviewer": "correctness", "severity": "medium", "where": { "path": "src/x.ts", "line": 42 },
+  "text": "…", "evidence": "sha256:…" }
+```
+
+`kind` is `finding-confirmed`, `finding-dismissed`, `correction` (an answer misread, a plan sent back), `unsure-signal`
+or `process` (a stalled run, a limit reached, a step that found nothing). The core only writes these records. Grouping
+and reporting happen outside it (**decided**).
+
+## 15. Versions and tests
+
+- Every file and statement carries a `schema` with a major version. The core reads the current and the previous major.
+- A change to this contract needs a decision record and a change to the conformance suite in the same pull request.
+- Each section maps to a test layer:
+
+| Section | Layer |
+|---|---|
+| Signals, path rules, secret scrub, statement checks | Rule vectors |
+| Steps, refusals, `done` rules, resume | Lifecycle scenarios with a scripted stand-in for the model |
+| Packs | Language-pack test repositories |
+| Adapter | Adapter conformance, one scripted run per harness |
+| The whole run | End-to-end tasks with real models, inside the turn budgets |
+
+## 16. To verify
+
+- Signing by identity with no stored keys, on a developer's machine and in CI.
+- The patch-id binding of a certificate across a rebase and a merge of the base branch.
+- The CI-only mirror, and protection of refs.
+- Pull requests from a fork.
+- Signing a build, in the real repository.
+- The four harnesses other than OpenCode, each with a real run.
+- A reviewer that works from a packet against one with read access, on the review evals.
+- The cost of always dispatching a planner and a builder. Spike 6 only tested the main agent doing the work, at 8 turns
+  and 9 cents per run.
+- Whether an advisor check before approval catches wrong plans often enough to pay for itself.
