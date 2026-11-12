@@ -75,6 +75,21 @@ const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "evidence/scrub.jsonl",
+        id_prefix: "scrub.",
+        fields: &[
+            req("input", Ty::StrList),
+            req("output", Ty::StrList),
+            opt("known", Ty::List),
+        ],
+        check: |v| {
+            for parts in v["known"].as_array().into_iter().flatten() {
+                check_type(parts, Ty::StrList)?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "evidence/statements.jsonl",
         id_prefix: "statements.",
         fields: &[

@@ -12,6 +12,7 @@ pub const AREAS: &[&str] = &[
     "local-signature",
     "signals",
     "statements",
+    "scrub",
 ];
 
 /// The next action for a missing or unknown conformance area.
@@ -46,6 +47,7 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         "local-signature" => local_signature_reply,
         "signals" => adlc_signals::conformance::reply,
         "statements" => statements_reply,
+        "scrub" => scrub_reply,
         _ => unreachable!("every conformance area has a handler"),
     };
     for line in input.lines() {
@@ -63,6 +65,24 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         output.flush()?;
     }
     Ok(())
+}
+
+fn scrub_reply(input: &Value) -> Value {
+    let Some(text) = input["text"].as_str() else {
+        return json!({"id":input["id"], "error":"Use a text string and a known-values array."});
+    };
+    let known = input["known"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|v| v.as_str())
+        .collect::<Option<Vec<_>>>();
+    let Some(known) = known else {
+        return json!({"id":input["id"], "error":"Use strings for known values."});
+    };
+    let text = adlc_evidence::scrub(text, &known);
+    let again = adlc_evidence::scrub(&text, &known);
+    json!({"id":input["id"], "text":text, "again":again})
 }
 
 fn statements_reply(input: &Value) -> Value {
