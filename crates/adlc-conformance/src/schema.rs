@@ -296,6 +296,7 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
                 opt("old", Ty::Str),
                 opt("new", Ty::Str),
                 opt("binary", Ty::Bool),
+                opt("mode", Ty::Bool),
             ],
             "files[]",
         )?;

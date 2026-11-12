@@ -64,6 +64,9 @@ the pull request.
 
 ### Path fixtures
 
+Signal-rule files accept an optional boolean `mode`: `true` means a tracked mode changed,
+or a newly added file is executable. Omitting it means no mode-based signal.
+
 Tool-before vectors may have a `fixture` object with `dirs` and `files` (lists of names), and `symlinks` (a list of
 `{ "path", "target" }` objects). Directory, file and link names are relative to a fresh scratch folder. Names must have
 no empty, `.` or `..` parts, backslashes or colons. Files start empty.
