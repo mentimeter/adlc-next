@@ -249,8 +249,8 @@ fn changed_quotes(old: &str, new: &str) -> bool {
         .any(|line| line.contains(['"', '\'', '`']))
 }
 fn changed_lines<'a>(old: &'a str, new: &'a str) -> Vec<&'a str> {
-    let old: Vec<_> = old.lines().collect();
-    let new: Vec<_> = new.lines().collect();
+    let old: Vec<_> = old.split('\n').collect();
+    let new: Vec<_> = new.split('\n').collect();
     let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
     let suffix = old[prefix..]
         .iter()
@@ -273,6 +273,11 @@ fn newline_insensitive(path: &str) -> bool {
 }
 fn shebang(text: &Option<String>) -> bool {
     text.as_ref().is_some_and(|text| text.starts_with("#!"))
+}
+fn carriage_returns(text: &str) -> Vec<(usize, usize)> {
+    text.split('\n').enumerate().flat_map(|(line, text)| {
+        text.bytes().enumerate().filter_map(move |(column, byte)| (byte == b'\r').then_some((line,column)))
+    }).collect()
 }
 fn behavior(file: &FileChange) -> Behavior {
     if file.binary {
@@ -300,6 +305,11 @@ fn behavior(file: &FileChange) -> Behavior {
         return Behavior::Add;
     }
     let sensitive = whitespace_sensitive(&file.path);
+    let changed = changed_lines(old,new);
+    let continuation = changed.iter().any(|line| line.trim_end().ends_with('\\'));
+    if (sensitive || continuation) && carriage_returns(old) != carriage_returns(new) {
+        return Behavior::Add;
+    }
     if changed_lines(old, new).iter().any(|line| {
         line.trim_end() != *line && (makefile(&file.path) || line.trim_end().ends_with('\\'))
     }) {
