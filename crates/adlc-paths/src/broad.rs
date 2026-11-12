@@ -109,34 +109,45 @@ pub(crate) fn runner_risk_with_budget(
     if let Some(risk) = workdir_risk(cwd, root) {
         return Some(risk);
     }
+    let mut cargo_options = program == "cargo";
+    let mut config_next = false;
     for (at, word) in words.iter().enumerate() {
         if at == program_word {
             continue;
         }
-        // The shell reader keeps the `$` before dollar-prefixed quotes. Scan
-        // without that marker too, but keep named variables for path checks.
-        let mut unprefixed = String::new();
-        let mut chars = word.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c != '$'
-                || chars
-                    .peek()
-                    .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '_' | '{'))
-            {
-                unprefixed.push(c);
+        let config_value =
+            at > program_word && cargo_options && (config_next || word.starts_with("--config="));
+        if at > program_word && cargo_options {
+            if config_next {
+                config_next = false;
+            } else if word == "--" {
+                cargo_options = false;
+            } else {
+                config_next = word == "--config";
             }
         }
-        let joined = word.replace(['\'', '"'], "");
-        let joined_unprefixed = unprefixed.replace(['\'', '"'], "");
+        if config_value && word.contains('\\') {
+            return Some("contains a Cargo --config value with a backslash escape".into());
+        }
+        let spellings = runner_spellings(word);
         let mut scanned = Vec::new();
-        for text in [word.as_str(), &unprefixed, &joined, &joined_unprefixed] {
-            // Keep the whole word's disk checks, including names with spaces,
-            // as well as quoted and whitespace-separated option values.
-            let mut fragments = vec![text];
-            fragments.extend(pieces(text).into_iter().filter_map(|piece| match piece {
-                Piece::Word(word) => Some(word),
-                Piece::Boundary | Piece::Quote => None,
-            }));
+        for text in &spellings {
+            let mut fragments = vec![text.as_str()];
+            // Only option lists in assignments and Cargo config values get
+            // split. Ordinary test filters keep their spaces and quote joins.
+            let value = if at < program_word {
+                text.split_once('=').map(|(_, value)| value)
+            } else if config_value {
+                Some(text.strip_prefix("--config=").unwrap_or(text))
+            } else {
+                None
+            };
+            if let Some(value) = value {
+                fragments.extend(pieces(value).into_iter().filter_map(|piece| match piece {
+                    Piece::Word(word) => Some(word),
+                    Piece::Boundary | Piece::Quote => None,
+                }));
+            }
             for fragment in fragments {
                 for path in path_pieces(fragment) {
                     if scanned.contains(&path) {
@@ -153,6 +164,32 @@ pub(crate) fn runner_risk_with_budget(
         }
     }
     None
+}
+
+fn runner_spellings(word: &str) -> Vec<String> {
+    let unescaped = word.replace('\\', "");
+    let joined = word.replace(['\'', '"'], "");
+    let joined_unescaped = unescaped.replace(['\'', '"'], "");
+    let mut spellings = vec![word.to_string(), unescaped, joined, joined_unescaped];
+    for at in 0..spellings.len() {
+        // The shell reader keeps the `$` before dollar-prefixed quotes. Scan
+        // without that marker too, but keep named variables for path checks.
+        let mut unprefixed = String::new();
+        let mut chars = spellings[at].chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '$'
+                || chars
+                    .peek()
+                    .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '_' | '{'))
+            {
+                unprefixed.push(c);
+            }
+        }
+        if !spellings.contains(&unprefixed) {
+            spellings.push(unprefixed);
+        }
+    }
+    spellings
 }
 
 /// Scan text, including quoted code, without running a shell.

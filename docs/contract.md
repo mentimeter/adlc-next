@@ -386,15 +386,18 @@ processes from earlier steps. This change does not handle those tools or forms.
   own code, so the core finds no targets for it. In every step, each word of the runner command gets the path checks
   of the broad-step bullet above: `..` segments, absolute paths outside the worktree, `~`, `$HOME` or variable paths,
   glued, `=` and `:` values, braces, and existing links on disk. This includes leading `NAME=value` words and words
-  after `--`, but not the executable word itself. Quoted text, whitespace-separated values within a word, and
-  `$'…'`/`$"…"` spellings are checked too; ANSI-C escapes inside `$'…'` remain a known gap.
+  after `--`, but not the executable word itself. Only leading `NAME=value` values and Cargo `--config` values are
+  split on whitespace and quotes; glued short-option values in each piece get checked too. Other words stay whole.
+  Quote-stripped, backslash-removed, and `$'…'`/`$"…"` spellings are checked too. A backslash inside a Cargo `--config`
+  value or an ANSI-C `$'…'` segment is denied rather than decoded.
   All runners and their possible folders share one scan budget per call.
   Each folder the runner may run from, after a literal `cd`, must be inside the worktree. Link-command
   names and `CDPATH` words are not checked in runner words, so `cargo test symlink` stays allowed. Visible program
   arguments count too: `cargo run -- ../x` is denied. In Go runner words, a segment spelled exactly `...` is a package
   wildcard exempt only from the dots-only check; every other path and disk check still applies to the word.
   The next action is "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
-  Options read from config files or from the inherited environment are a known gap (**decided**, issue #58).
+  Config-file options, inherited environment values, and encoded separators such as `CARGO_ENCODED_RUSTFLAGS`'s
+  0x1F remain known gaps (**decided**, issue #58).
 - A redirect on `cd` is checked from the folder the shell was in before the change, because the shell opens the
   redirect first (**decided**, issue #52).
 - `CDPATH` can move a relative `cd`. When a line assigns `CDPATH`, including through `printf -v CDPATH` or

@@ -67,6 +67,8 @@ pub(crate) struct Runner {
     pub words: Vec<String>,
     /// The executable is not a written path; leading assignments still are checked.
     pub program_word: usize,
+    /// An ANSI-C quoted segment contains an escape the path scanner cannot decode.
+    pub ansi_escape: bool,
     pub folders: Directories,
 }
 
@@ -436,6 +438,8 @@ struct Word {
     glob: bool,
     /// The word starts with an unquoted `~`.
     tilde: bool,
+    /// A backslash inside an unquoted `$'…'` segment.
+    ansi_escape: bool,
 }
 
 impl Word {
@@ -580,6 +584,20 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                 let w = word.get_or_insert_with(Word::new);
                 w.dollar = true;
                 w.text.push('$');
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    w.plain = false;
+                    loop {
+                        match chars.next() {
+                            None => return Err("a single quote is never closed".into()),
+                            Some('\'') => break,
+                            Some(inside) => {
+                                w.ansi_escape |= inside == '\\';
+                                w.text.push(inside);
+                            }
+                        }
+                    }
+                }
             }
             '`' => return Err("a backtick".into()),
             '(' | ')' => return Err("a parenthesis".into()),
@@ -856,6 +874,7 @@ pub(crate) fn read_checked(
                         program: name.into(),
                         words: cmd.words.iter().map(|word| word.text.clone()).collect(),
                         program_word: cmd.words.len() - words.len(),
+                        ansi_escape: cmd.words.iter().any(|word| word.ansi_escape),
                         folders: before.clone(),
                     });
                 }

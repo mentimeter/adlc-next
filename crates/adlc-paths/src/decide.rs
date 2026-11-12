@@ -137,14 +137,22 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                         let mut disk_work = crate::broad::MAX_DISK_WORK;
                         for runner in line.commands.iter().filter_map(|cmd| cmd.runner.as_ref()) {
                             for folder in &runner.folders {
-                                if let Some(risk) = crate::broad::runner_risk_with_budget(
-                                    &runner.program,
-                                    &runner.words,
-                                    runner.program_word,
-                                    folder.as_deref(),
-                                    &ctx.root,
-                                    &mut disk_work,
-                                ) {
+                                let risk = if runner.ansi_escape {
+                                    Some(
+                                        "contains an ANSI-C quoted word with a backslash escape"
+                                            .into(),
+                                    )
+                                } else {
+                                    crate::broad::runner_risk_with_budget(
+                                        &runner.program,
+                                        &runner.words,
+                                        runner.program_word,
+                                        folder.as_deref(),
+                                        &ctx.root,
+                                        &mut disk_work,
+                                    )
+                                };
+                                if let Some(risk) = risk {
                                     return deny(
                                         format!(
                                             "`{}` {risk}; step `{}` may write only inside the worktree.",
