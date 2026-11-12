@@ -4,6 +4,7 @@ pub mod cli;
 pub mod engine;
 pub mod git;
 pub mod ids;
+pub mod lookup;
 pub mod refusal;
 pub mod serve;
 pub mod state;

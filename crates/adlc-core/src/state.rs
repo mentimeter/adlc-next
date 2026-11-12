@@ -151,6 +151,28 @@ pub fn find_run(common_dir: &Path, branch: &str) -> Option<RunState> {
     best
 }
 
+/// The open run held by `session`: the newest, if the session holds several.
+/// A finished or stopped run is not held, so its session is not governed.
+pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
+    let mut best: Option<RunState> = None;
+    for entry in std::fs::read_dir(runs_dir(common_dir)).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !crate::ids::is_ticket_id(&name) {
+            continue;
+        }
+        let Ok(state) = load(common_dir, &name) else {
+            continue;
+        };
+        if state.status != RunStatus::Open || state.session != session {
+            continue;
+        }
+        if best.as_ref().is_none_or(|b| state.run > b.run) {
+            best = Some(state);
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
