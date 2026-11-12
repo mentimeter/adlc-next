@@ -464,6 +464,8 @@ impl Engine {
             st.waiting_for = WaitingFor::Agent;
         }
         // Check the tentative answer's dispatch before the probe records it in ticket.json.
+        // At plan approval, the probe's change file is rewritten on retry and used only
+        // when its contents match the recorded answer.
         self.packet(st, repo)?;
         self.probe(st, repo);
         self.packet(st, repo)
