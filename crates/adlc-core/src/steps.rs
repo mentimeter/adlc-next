@@ -102,9 +102,9 @@ impl StepTable {
     }
 }
 
-/// The table the binary uses: three stubs. Later issues replace it.
+/// The table the binary uses. Planning precedes later build steps.
 pub fn builtin() -> StepTable {
-    stubs()
+    crate::planning::table()
 }
 
 pub fn stubs() -> StepTable {

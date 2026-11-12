@@ -118,7 +118,9 @@ fn compile(value: &Value, root: &Value, refs: &mut Vec<String>) -> Result<Node, 
             "required" => node.required = strings(value)?,
             "additionalProperties" if value == &Value::Bool(false) => node.closed = true,
             "additionalProperties" => {
-                return Err("Only additionalProperties: false is supported. Fix the schema.".into());
+                return Err(
+                    "Only additionalProperties: false is supported. Fix the schema.".into(),
+                );
             }
             "items" => node.items = Some(Box::new(compile(value, root, refs)?)),
             "minLength" => {

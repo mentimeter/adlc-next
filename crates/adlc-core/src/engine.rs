@@ -99,7 +99,7 @@ impl Engine {
         let result = match op {
             "next" => Ok(self.packet(&st)),
             "done" => self.done(&mut st, &repo, obj),
-            "answer" => self.answer(&mut st, obj),
+            "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st)),
             _ => self.why(&st, obj),
         };
@@ -212,7 +212,7 @@ impl Engine {
             ));
         }
         let (run, dir) = new_run_dir(&repo.common_dir)?;
-        let st = RunState {
+        let mut st = RunState {
             run,
             request,
             branch: Some(branch.clone()),
@@ -224,6 +224,7 @@ impl Engine {
             questions: Vec::new(),
             answers: Vec::new(),
         };
+        self.probe(&mut st, repo);
         let reply = self.packet(&st);
         let request = Value::Object(obj.clone());
         persist(&dir, &st, &request, &reply, None)?;
@@ -305,7 +306,10 @@ impl Engine {
             answers: &st.answers,
         };
         match (open.check)(&ctx) {
-            Outcome::Ask { .. } => todo!("apply questions without advancing"),
+            Outcome::Ask { questions } => {
+                self.apply_questions(st, questions);
+                Ok(self.packet(st))
+            }
             Outcome::NotReady { message, next } => Err(self.flail(st, "not-ready", message, next)),
             Outcome::Pass => {
                 st.flail.remove(open.id);
@@ -314,6 +318,7 @@ impl Engine {
                     st.status = RunStatus::Finished;
                     st.waiting_for = WaitingFor::Owner;
                 }
+                self.probe(st, repo);
                 Ok(self.packet(st))
             }
         }
@@ -354,7 +359,12 @@ impl Engine {
         )
     }
 
-    fn answer(&self, st: &mut RunState, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+    fn answer(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+    ) -> Result<Value, Refusal> {
         let (Some(id), Some(text)) = (
             obj.get("question").and_then(Value::as_str),
             obj.get("text").and_then(Value::as_str),
@@ -400,7 +410,36 @@ impl Engine {
         if st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
         }
+        self.probe(st, repo);
         Ok(self.packet(st))
+    }
+
+    /// Checks on open and after an answer may ask, but never pass or flail.
+    fn probe(&self, st: &mut RunState, repo: &Repo) {
+        let Some(step) = self.open_step(st) else {
+            return;
+        };
+        let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        let ctx = CheckCtx {
+            top: &repo.top,
+            run: &st.run,
+            state_dir: &state_dir,
+            answers: &st.answers,
+        };
+        if let Outcome::Ask { questions } = (step.check)(&ctx) {
+            self.apply_questions(st, questions);
+        }
+    }
+
+    fn apply_questions(&self, st: &mut RunState, questions: Vec<Question>) {
+        for question in questions {
+            if !st.questions.iter().any(|q| q.id == question.id) {
+                st.questions.push(question);
+            }
+        }
+        if !st.questions.is_empty() {
+            st.waiting_for = WaitingFor::Owner;
+        }
     }
 
     fn why(&self, st: &RunState, obj: &Map<String, Value>) -> Result<Value, Refusal> {
@@ -498,7 +537,14 @@ impl Engine {
             "position": self.position(st),
             "instruction": instruction,
             "mayWrite": may_write,
-            "dispatch": Value::Null,
+            "dispatch": self.open_step(st).and_then(|s| s.dispatch.as_ref()).map(|d| {
+                // Requests can be arbitrarily long; reserve the template's word
+                // budget and truncate only the inserted request, never the task.
+                let budget = crate::steps::MAX_INSTRUCTION_WORDS.saturating_sub(crate::steps::word_count(d.brief));
+                let request = st.request.split_whitespace().take(budget).collect::<Vec<_>>().join(" ");
+                json!({ "role": d.role, "model": d.model, "effort": d.effort,
+                    "brief": crate::steps::fill(d.brief, &st.run).replace("{request}", &request) })
+            }),
             "questions": questions,
             "waitingFor": st.waiting_for,
         })
