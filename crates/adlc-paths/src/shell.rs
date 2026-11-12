@@ -2120,6 +2120,34 @@ mod carry_tests {
                 .all(|path| path.cwd.as_deref() == Some("src"))
         );
     }
+
+    #[test]
+    fn only_missing_sources_need_conservative_checks_after_an_earlier_command() {
+        let mut input = serde_json::json!({
+            "fixture": {"dirs": ["repo/src"], "files": ["repo/src/file.rs"]},
+            "context": {"root": "{fixture}/repo"}
+        });
+        let _fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap();
+        let root = input["context"]["root"].as_str().unwrap();
+        for (command, has_subtrees) in [
+            ("mv src/missing src/new", false),
+            ("true && mv src/missing src/new", true),
+            ("true; cp -r src/missing src/new", true),
+            ("true && mv src/file.rs src/new.rs", false),
+            ("true; cp -r src/file.rs src/new.rs", false),
+        ] {
+            let line = read_checked(command, None, Some(root)).unwrap();
+            assert_eq!(
+                !line.commands.last().unwrap().subtrees.is_empty(),
+                has_subtrees,
+                "{command}"
+            );
+        }
+    }
 }
 
 /// The words of a command without its leading `NAME=value` assignments.

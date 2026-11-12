@@ -174,3 +174,98 @@ fn a_moved_symlink_is_not_a_folder_but_unreadable_sources_still_deny() {
         assert_eq!(reply["decision"], "deny", "{command}: {reply}");
     }
 }
+
+#[test]
+fn earlier_commands_can_create_a_missing_folder_source() {
+    for command in [
+        "mkdir -p src/x/unit && touch src/x/unit/fee_test.rs && cp -r src/x/unit tests/",
+        "mkdir -p src/x/unit; touch src/x/unit/fee_test.rs; cp -r src/x/unit tests/",
+        "mkdir -p src/x/unit && touch src/x/unit/fee_test.rs && cp -a src/x/unit tests/",
+        "mkdir src/u && touch src/u/fee_test.rs && cp -rT src/u tests/unit",
+        "cp -r tests/unit src/k && touch src/k/fee_test.rs && cp -rT src/k tests/unit",
+        "mkdir -p src/m && mv src/m tests/unit",
+    ] {
+        let reply = reply(
+            command,
+            &["src/**", "tests/**"],
+            &["tests/unit/fee_test.rs"],
+            &[],
+        );
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .contains("may hold frozen"),
+            "{command}: {reply}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn source_dereference_flags_choose_folder_checks_in_command_order() {
+    let mut input = json!({
+        "id": "dereferenced-source",
+        "fixture": {
+            "dirs": ["repo/src/a", "repo/src/x", "repo/src/y", "repo/tests/unit"],
+            "files": ["repo/src/a/fee_test.rs", "repo/src/y/fee_test.rs"],
+            "symlinks": [
+                {"path": "repo/src/l", "target": "a"},
+                {"path": "repo/src/x/unit", "target": "../y"}
+            ]
+        },
+        "context": {
+            "harness": "opencode", "step": "build", "root": "{fixture}/repo",
+            "mayWrite": ["**"], "frozen": ["**/*_test.rs"], "harnessOwned": []
+        },
+        "request": {"tool": "bash", "args": {"command": ""}}
+    });
+    let _fixture = materialise_paths(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &mut input,
+    )
+    .unwrap();
+    for (options, expected) in [
+        ("-rL", "deny"),
+        ("-rH", "deny"),
+        ("-r --dereference", "deny"),
+        ("-rLH", "deny"),
+        ("-rHL", "deny"),
+        ("-rPH", "deny"),
+        ("-rHP", "allow"),
+        ("-rLP", "allow"),
+        ("-rP --dereference", "deny"),
+        ("-r --dereference -P", "allow"),
+        ("-R", "allow"),
+    ] {
+        input["request"]["args"]["command"] = json!(format!("cp {options} src/l src/z"));
+        let reply = tool_before_reply(&input);
+        assert_eq!(reply["decision"], expected, "{options}: {reply}");
+        if expected == "deny" {
+            assert!(
+                reply["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("may hold frozen"),
+                "{options}: {reply}"
+            );
+        }
+    }
+    input["request"]["args"]["command"] = json!("mv src/l src/z");
+    assert_eq!(tool_before_reply(&input)["decision"], "allow");
+    input["context"]["mayWrite"] = json!(["src/**", "tests/**"]);
+    input["context"]["frozen"] = json!(["tests/unit/fee_test.rs"]);
+    for command in ["cp -rLT src/l tests/unit", "cp -rL src/x/unit tests/"] {
+        input["request"]["args"]["command"] = json!(command);
+        let reply = tool_before_reply(&input);
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .contains("may hold frozen"),
+            "{command}: {reply}"
+        );
+    }
+}
