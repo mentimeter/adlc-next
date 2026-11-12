@@ -34,6 +34,15 @@ pub enum Action {
     NotRun,
     Failed,
 }
+/// Review facts only. The core binds these to HEAD and signs the statement.
+pub struct Terminal {
+    pub result: adlc_evidence::StepResult,
+    pub reviewers: Vec<adlc_evidence::Reviewer>,
+    pub evidence: Vec<adlc_evidence::EvidenceRef>,
+    pub missing_capabilities: Vec<String>,
+    pub reviewed_tree: String,
+    pub notice: Option<String>,
+}
 pub struct Handoff {
     pub role: &'static str,
     pub brief: String,
@@ -128,15 +137,6 @@ pub fn advance(ctx: &Context) -> Result<Action> {
 fn review(ctx: &Context, state: &mut State) -> Result<Action> {
     let Some(provider) = ctx.provider else {
         state.phase = Phase::NotRun;
-        statement(
-            ctx,
-            state,
-            adlc_evidence::StepResult::NotRun {
-                reason:
-                    "No reviewer provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one."
-                        .into(),
-            },
-        )?;
         return Ok(Action::NotRun);
     };
     if crate::snapshot::tree(ctx.top)? != state.to {
@@ -226,7 +226,6 @@ fn review(ctx: &Context, state: &mut State) -> Result<Action> {
         .collect::<Vec<_>>();
     if findings.is_empty() {
         state.phase = Phase::Passed;
-        statement(ctx, state, adlc_evidence::StepResult::Pass)?;
         return Ok(Action::Pass);
     }
     state::write(ctx.run_dir, "review-findings.json", &findings)?;
@@ -299,9 +298,9 @@ fn verify(ctx: &Context, state: &mut State) -> Result<Action> {
         );
     }
     if state.confirmed.is_empty() {
-        state.to = after;
+        state.to = after.clone();
         state.phase = Phase::Passed;
-        statement(ctx, state, adlc_evidence::StepResult::Pass)?;
+        pin_snapshot(ctx, state, &after)?;
         return Ok(Action::Pass);
     }
     state::write(ctx.run_dir, "review-findings.json", &state.confirmed)?;
@@ -345,7 +344,8 @@ fn fix(ctx: &Context, state: &mut State) -> Result<Action> {
 fn owner(ctx: &Context, state: &mut State, reason: &str) -> Result<Action> {
     state.phase = Phase::Owner;
     state.owner_reason = Some(reason.into());
-    statement(ctx, state, adlc_evidence::StepResult::NeedsAttention)?;
+    let tree = state.to.clone();
+    pin_snapshot(ctx, state, &tree)?;
     Ok(Action::Owner(reason.into()))
 }
 fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
@@ -353,10 +353,16 @@ fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
         state.evidence.push(evidence);
     }
 }
-fn statement(ctx: &Context, state: &mut State, result: adlc_evidence::StepResult) -> Result<()> {
-    if state.statement_written {
-        return Ok(());
-    }
+pub fn terminal(run_dir: &Path) -> Result<Option<Terminal>> {
+    let Some(state) = state::load(run_dir)? else {
+        return Ok(None);
+    };
+    let result = match state.phase {
+        Phase::Passed => adlc_evidence::StepResult::Pass,
+        Phase::Owner => adlc_evidence::StepResult::NeedsAttention,
+        Phase::NotRun => adlc_evidence::StepResult::NotRun { reason: "No reviewer provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one.".into() },
+        _ => return Ok(None),
+    };
     let all = state
         .history
         .iter()
@@ -405,50 +411,14 @@ fn statement(ctx: &Context, state: &mut State, result: adlc_evidence::StepResult
     } else {
         vec![]
     };
-    let tree = crate::snapshot::tree(ctx.top)?;
-    let commit = pin_snapshot(ctx, state, &tree)?;
-    let base_is_commit =
-        crate::snapshot::text(ctx.top, &["cat-file", "-t", ctx.base])?.trim() == "commit";
-    let digest = adlc_evidence::subject(ctx.top, &commit, base_is_commit.then_some(ctx.base))
-        .map_err(|e| e.to_string())?;
-    let statement = adlc_evidence::Statement {
-        _type: adlc_evidence::STATEMENT_TYPE.into(),
-        subject: vec![adlc_evidence::Subject {
-            name: "change".into(),
-            digest,
-        }],
-        predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
-        predicate: adlc_evidence::Predicate {
-            ticket: ctx.run.into(),
-            step: "review".into(),
-            result,
-            signals: ctx.signals.clone(),
-            reviewers,
-            missing_capabilities,
-            evidence: state.evidence.clone(),
-            tool: adlc_evidence::Tool {
-                version: env!("CARGO_PKG_VERSION").into(),
-                policy: None,
-            },
-            previous: None,
-            time: adlc_evidence::timestamp(),
-        },
-    };
-    let text = std::fs::read_to_string(ctx.top.join(".adlc/config.json")).ok();
-    let config: Value = text
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(|_| "Invalid signing config. Fix .adlc/config.json and retry done.".to_string())?
-        .unwrap_or(json!({}));
-    let signer = if config["signing"]["mode"] == "unsigned" {
-        adlc_evidence::Signer::Unsigned
-    } else {
-        adlc_evidence::Signer::Git
-    };
-    adlc_evidence::append(ctx.top, ctx.run, statement, &signer).map_err(|e| e.to_string())?;
-    state.statement_written = true;
-    Ok(())
+    Ok(Some(Terminal {
+        result,
+        reviewers,
+        evidence: state.evidence,
+        missing_capabilities,
+        reviewed_tree: state.to,
+        notice: state.owner_reason,
+    }))
 }
 
 /// Keep packet trees and fixer baselines reachable after garbage collection.

@@ -380,8 +380,8 @@ impl Engine {
                 Some(_) => {}
             }
         }
-        let checked_head = if self.table.signal_driven()
-            && (crate::statements::checked(open.id) || open.id == "minimal")
+        let checked_head = if (self.table.signal_driven()
+            && (crate::statements::checked(open.id) || open.id == "minimal")) || open.id == "review"
         {
             crate::statements::require_clean(repo, open.id)?;
             Some(crate::statements::head(repo)?)
@@ -406,6 +406,15 @@ impl Engine {
                 ));
             }
         }
+        // Review can finish with an owner question or a stale-snapshot refusal,
+        // not just Pass. Record its terminal facts before returning any of them.
+        let terminal_review = open.id == "review"
+            && adlc_review::step::terminal(&dir).is_ok_and(|result| result.is_some());
+        let review_notice = if terminal_review {
+            crate::statements::record(repo, st, open.id, &self.table)?
+        } else {
+            None
+        };
         match outcome {
             Outcome::Continue => {
                 st.flail.remove(open.id);
@@ -413,17 +422,29 @@ impl Engine {
             }
             Outcome::Ask { questions } => {
                 self.apply_questions(st, questions);
-                self.packet(st, repo)
+                let mut packet = self.packet(st, repo)?;
+                if let Some(notice) = review_notice {
+                    packet["notice"] = json!(notice);
+                }
+                Ok(packet)
             }
             Outcome::NotReady { message, next } => {
+                let message = review_notice
+                    .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
                 Err(self.flail(st, open.id, "not-ready", message, next))
             }
             Outcome::Pass => {
                 let refs_before = adlc_evidence::local_refs(&repo.top, &st.run)
                     .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
-                if self.table.signal_driven() {
-                    crate::statements::record(repo, st, open.id, &self.table)?;
-                }
+                let notice = if terminal_review {
+                    review_notice
+                } else if self.table.signal_driven() || open.id == "review" {
+                    // Even fixed review-only tables must use the same writer.
+                    // record() refuses a Pass without a terminal review payload.
+                    crate::statements::record(repo, st, open.id, &self.table)?
+                } else {
+                    None
+                };
                 crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
                 st.flail.remove(open.id);
                 let last = st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len();

@@ -135,14 +135,24 @@ fn same_family_is_recorded() {
         .unwrap(),
         Action::Pass
     );
-    let chain = adlc_evidence::read_chain(&repo.top, RUN).unwrap();
-    let statement: adlc_evidence::Statement =
-        serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+    // The review crate returns every fact; only the core writes the statement.
+    assert!(
+        adlc_evidence::read_chain(&repo.top, RUN)
+            .unwrap()
+            .is_empty()
+    );
+    let statement = step::terminal(&repo.dir).unwrap().unwrap();
     assert!(
         statement
-            .predicate
             .missing_capabilities
             .contains(&"reviewer-other-family".into())
+    );
+    assert_eq!(statement.result, adlc_evidence::StepResult::Pass);
+    assert!(!statement.reviewers.is_empty());
+    assert!(!statement.evidence.is_empty());
+    assert_eq!(
+        statement.reviewed_tree,
+        adlc_review::snapshot::tree(&repo.top).unwrap()
     );
 }
 #[test]
@@ -184,20 +194,24 @@ fn configured_two_rounds_fix_the_second_findings_then_wait_for_owner() {
     assert_eq!(provider.requests.lock().unwrap().len(), 3);
     assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
     assert_eq!(provider.requests.lock().unwrap().len(), 3, "no third round");
-    let chain = adlc_evidence::read_chain(&repo.top, RUN).unwrap();
-    let statement: adlc_evidence::Statement =
-        serde_json::from_slice(&chain.last().unwrap().1).unwrap();
-    assert_eq!(
-        statement.predicate.result,
-        adlc_evidence::StepResult::NeedsAttention
+    assert!(
+        adlc_evidence::read_chain(&repo.top, RUN)
+            .unwrap()
+            .is_empty()
     );
+    let statement = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(statement.result, adlc_evidence::StepResult::NeedsAttention);
     let correctness = statement
-        .predicate
         .reviewers
         .iter()
         .find(|r| r.id == "correctness")
         .unwrap();
     assert_eq!(correctness.confirmed, 2);
+    assert!(!statement.evidence.is_empty());
+    assert_eq!(
+        statement.reviewed_tree,
+        adlc_review::snapshot::tree(&repo.top).unwrap()
+    );
 }
 
 #[test]

@@ -32,6 +32,8 @@ pub struct State {
     pub follow_ups: Vec<Finding>,
     pub confirmed: Vec<Finding>,
     pub evidence: Vec<adlc_evidence::EvidenceRef>,
+    /// Read old run files, but only the core now owns statement recording.
+    #[serde(default, skip_serializing)]
     pub statement_written: bool,
     pub owner_reason: Option<String>,
 }
