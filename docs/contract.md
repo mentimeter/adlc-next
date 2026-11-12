@@ -378,13 +378,15 @@ processes from earlier steps. This change does not handle those tools or forms.
 - Copy and move commands that keep links, including `cp -l` and `cp --link`, can put an existing link at a new place.
   Hard-link copies always get these carried-link checks, regardless of `-L`, `-H` or `--dereference`; this covers tools
   that keep the symlink and conservatively checks tools that hard-link its target instead.
+  Hard links made with `ln` (without `-s`), `link` or `mklink /H` get the same carried-link checks, regardless of `-L`,
+  `-P`, `--logical` or `--physical`. `ln` follows a source link by default on some hosts and not on others.
   A relative target is read again from the new place's folder. With `cp --parents`, the place keeps the source path
   under the destination folder, not just its basename; leading `./` is removed. Sources with `..` segments or absolute
   paths are denied for this form. The core reads every carried link, including links inside a copied folder. These
   carried-link scans share one budget of 1,024 entries per call, separate from the unknown-command scan above. The core
   checks each carried link like an `ln -s` link made there. A write through that place in the same call is denied with
   the next action "Run the commands separately: copy or move the link in one command, then write through it in the next,
-  so the core can follow the link." Archives stay unknown commands (**decided**, issue #51).
+  so the core can follow the link." Archives stay unknown commands (**decided**, issue #51, issue #69).
 - `git restore` and `git checkout` may bring back a committed link at each path they name, or below it. A glob pathspec
   counts from its folder before the first glob segment, including backslash escapes (`\`) as well as `*`, `?` and `[`;
   a `..` segment after a glob or leading `:` pathspec magic counts as the whole worktree. `git checkout` with one operand

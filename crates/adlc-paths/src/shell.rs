@@ -962,6 +962,13 @@ pub(crate) fn read_checked(
                             found.carried.extend(transfer.carried(cwd));
                         }
                     }
+                } else {
+                    for link in links.iter().filter(|link| !link.symbolic) {
+                        found.carried.push(Carried {
+                            source: link.places[0].target.clone(),
+                            places: link.places.iter().map(|place| place.path.clone()).collect(),
+                        });
+                    }
                 }
                 found.links.extend(links);
             }
