@@ -1,6 +1,7 @@
 //! The core of `adlc-next`. It holds all logic; harness adapters only forward.
 
 pub mod cli;
+pub mod conformance;
 pub mod engine;
 pub mod git;
 pub mod ids;

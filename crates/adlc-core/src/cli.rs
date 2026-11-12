@@ -10,6 +10,7 @@ use std::io;
 
 const USAGE: &str = "\
 Usage: adlc-next [--session S] [--run ID] <verb>
+       adlc-next -V | --version
 
 Verbs:
   start <request…>        begin a run on this branch
@@ -19,6 +20,7 @@ Verbs:
   status                  where the run is and who is waiting
   why [step]              why a step applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
+  conformance <area>      JSON Lines for glob or tool-before conformance checks
 
 The session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.";
 
@@ -57,6 +59,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 println!("{USAGE}");
                 return Ok(0);
             }
+            Some("-V" | "--version") => {
+                println!("adlc-next {}", crate::version());
+                return Ok(0);
+            }
             Some(verb) => break verb.to_string(),
             None => return Err(usage("Give a verb.")),
         }
@@ -64,6 +70,29 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let rest: Vec<String> = rest.collect();
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
+        "conformance" => {
+            let [area] = rest.as_slice() else {
+                return Err(usage(
+                    "conformance needs one area. Use `glob` or `tool-before`.",
+                ));
+            };
+            if !matches!(area.as_str(), "glob" | "tool-before") {
+                return Err(usage(&format!(
+                    "`{area}` is not a conformance area. Use `glob` or `tool-before`."
+                )));
+            }
+            return Ok(
+                match crate::conformance::run(area, io::stdin().lock(), io::stdout().lock()) {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        eprintln!(
+                            "adlc-next: conformance stopped: {error}. Check the input and output pipes, then restart `adlc-next conformance {area}`."
+                        );
+                        1
+                    }
+                },
+            );
+        }
         "start" => {
             if rest.is_empty() {
                 return Err(usage("start needs the request text."));
