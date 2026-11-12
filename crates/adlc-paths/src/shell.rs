@@ -13,8 +13,10 @@
 //! - a quote that is never closed.
 //!
 //! A command that only reads, or that runs a test runner, has no targets.
-//! What a program writes through its own code (a `w` command of `sed`, the
-//! tests of `cargo test`) is content, not a path argument, and is not read.
+//! What a program writes through its own code (the tests of `cargo test`) is
+//! content, not a path argument, and is not read. The one exception is `sed`
+//! without `-i`: a script that has a `w` or `e` command is Unknown, because it
+//! can write a file or run a command.
 
 use crate::tools::Target;
 
@@ -637,13 +639,18 @@ enum Editor {
     Perl,
 }
 
-/// `sed -i` and `perl -i`: the files are the operands after the script. Without
-/// `-i` the editor writes to its output, and a script of its own is not read,
-/// so the call is unknown.
+/// `sed -i` and `perl -i`: the files are the operands after the script.
+///
+/// Without `-i`, `perl` is unknown, as its script can do anything. `sed`
+/// writes to its output and names no target, unless a script has a `w` or `e`
+/// command (see [`sed_script_may_write`]) or comes from a file, which is not
+/// read.
 fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String> {
-    let name = if editor == Editor::Sed { "sed" } else { "perl" };
     let mut in_place = false;
     let mut script_given = false;
+    // The scripts that `sed` was given with `-e`, and whether one is in a file.
+    let mut scripts: Vec<&str> = Vec::new();
+    let mut script_file = false;
     let mut found = Vec::new();
     let mut words = args.iter();
     let mut options_end = false;
@@ -662,8 +669,15 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                 "in-place" => in_place = true,
                 "expression" | "file" => {
                     script_given = true;
-                    if !has_value {
-                        words.next();
+                    if key == "file" {
+                        script_file = true;
+                    }
+                    let value = match long.split_once('=') {
+                        Some((_, value)) => Some(value),
+                        None => words.next().map(|w| w.text.as_str()),
+                    };
+                    if key == "expression" {
+                        scripts.extend(value);
                     }
                 }
                 "line-length" if !has_value => {
@@ -684,8 +698,16 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                     }
                     'e' | 'f' if editor == Editor::Sed => {
                         script_given = true;
-                        if rest_is_empty {
-                            words.next();
+                        let attached = &cluster[at + 1..];
+                        let value = if rest_is_empty {
+                            words.next().map(|w| w.text.as_str())
+                        } else {
+                            Some(attached)
+                        };
+                        if c == 'f' {
+                            script_file = true;
+                        } else {
+                            scripts.extend(value);
                         }
                         break;
                     }
@@ -714,7 +736,19 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
         }
     }
     if !in_place {
-        return Err(format!("{name} without -i"));
+        if editor == Editor::Perl {
+            return Err("perl without -i".into());
+        }
+        if script_file {
+            return Err("sed with a script file".into());
+        }
+        if !script_given {
+            scripts.extend(found.first().map(|w| w.text.as_str()));
+        }
+        if scripts.iter().any(|script| sed_script_may_write(script)) {
+            return Err("sed with a script that may write a file or run a command".into());
+        }
+        return Ok(Vec::new());
     }
     let files = if script_given {
         &found[..]
@@ -722,6 +756,24 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
         found.get(1..).unwrap_or(&[])
     };
     files.iter().map(|w| Ok(w.literal()?.to_string())).collect()
+}
+
+/// True when a `sed` script may have a `w` or `W` command or flag (write to a
+/// file) or an `e` one (run a command). The letter counts when it starts the
+/// script or follows `;`, `{`, `}`, `/`, white space, a digit or `$`, and is
+/// followed by white space or the end. So `s/the/x/` and `/e/d` pass, and
+/// `s/a/b/w out`, `s/a/b/e` and `1,3w out` do not. A script that says `e` as a
+/// word of its own text is flagged too; that is the safe side.
+fn sed_script_may_write(script: &str) -> bool {
+    let chars: Vec<char> = script.chars().collect();
+    chars.iter().enumerate().any(|(at, c)| {
+        let before_ok = at == 0
+            || matches!(chars[at - 1], ';' | '{' | '}' | '/' | '$')
+            || chars[at - 1].is_whitespace()
+            || chars[at - 1].is_ascii_digit();
+        let after_ok = chars.get(at + 1).is_none_or(|next| next.is_whitespace());
+        matches!(c, 'w' | 'W' | 'e') && before_ok && after_ok
+    })
 }
 
 /// `git rm|mv|checkout|restore` write their path arguments; a few commands
