@@ -63,17 +63,28 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
     }
     // Do not hold a lock while the person reads. Reload under the same lock as
     // engine operations, so approval cannot overwrite their newer state.
-    let _lock = state::lock(&dir)?;
+    let _lock = state::try_lock(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
     if st.status != RunStatus::Open
         || !st.questions.iter().any(|q| q.id == id)
-        || !planning::covered_plan(&repo.top, run).is_ok_and(|current| current.hash() == digest)
+        || planning::covered_plan(&repo.top, run)?.hash() != digest
     {
         return Err(Refusal::new(
             "no-open-approval",
             "The run, approval question or covered plan changed during confirmation.",
             "Call next to get the current approval request, then run adlc-next approve again.",
         ));
+    }
+    let plan = plan::check_plan(&repo.top, run, &Lookup::from_env(&repo.top))
+        .map_err(planning::problems)?;
+    let answers: Vec<_> = st
+        .answers
+        .iter()
+        .map(|a| (a.question.as_str(), a.text.as_str()))
+        .collect();
+    let errors = plan::check_decisions(&plan, &dir, &answers);
+    if !errors.is_empty() {
+        return Err(planning::problems(errors));
     }
     let signer = signing::load_for_approval(&repo.top)?.signer;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;

@@ -93,23 +93,41 @@ pub struct RunLock {
 
 /// Serializes run updates across terminal approval and engine processes.
 pub fn lock(dir: &Path) -> Result<RunLock, Refusal> {
-    let acquire = || -> io::Result<RunLock> {
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(dir.join("state.lock"))?;
-        file.lock()?;
-        Ok(RunLock { _file: file })
-    };
-    acquire().map_err(|error| {
-        Refusal::new(
-            "state-io",
-            format!("Cannot lock the run state at {}: {error}.", dir.display()),
-            "Check that the run folder is writable, then repeat the request.",
-        )
-    })
+    let file = open_lock(dir)?;
+    file.lock().map_err(|error| lock_error(dir, error))?;
+    Ok(RunLock { _file: file })
+}
+
+/// Terminal approval refuses a busy run instead of waiting behind an operation.
+pub fn try_lock(dir: &Path) -> Result<RunLock, Refusal> {
+    let file = open_lock(dir)?;
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => Refusal::new(
+            "run-busy",
+            "another adlc-next operation is running on this run; retry when it finishes",
+            "Wait for the running operation to finish, then run adlc-next approve again.",
+        ),
+        std::fs::TryLockError::Error(error) => lock_error(dir, error),
+    })?;
+    Ok(RunLock { _file: file })
+}
+
+fn open_lock(dir: &Path) -> Result<File, Refusal> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("state.lock"))
+        .map_err(|error| lock_error(dir, error))
+}
+
+fn lock_error(dir: &Path, error: io::Error) -> Refusal {
+    Refusal::new(
+        "state-io",
+        format!("Cannot lock the run state at {}: {error}.", dir.display()),
+        "Check that the run folder is writable, then repeat the request.",
+    )
 }
 
 /// Loads a run's state. Refuses `unknown-run` when there is none.
