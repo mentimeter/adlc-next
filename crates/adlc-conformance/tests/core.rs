@@ -149,6 +149,22 @@ fn signing_identity() {
 }
 
 #[test]
+fn signing_local_signature() {
+    let Some(bin) = core::bin_or_skip("signing_local_signature") else {
+        return;
+    };
+    run_area(
+        &bin,
+        "local-signature",
+        "signing/local-signature.jsonl",
+        &["expect"],
+        |case, reply| {
+            (reply["outcome"] != case.value["expect"]).then(|| "signature shape differs".into())
+        },
+    );
+}
+
+#[test]
 fn path_rules_glob() {
     let Some(bin) = core::bin_or_skip("path_rules_glob") else {
         return;

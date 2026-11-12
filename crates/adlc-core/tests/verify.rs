@@ -4,6 +4,101 @@ mod support;
 use adlc_evidence::*;
 use evidence_support::*;
 use std::process::Command;
+
+#[cfg(unix)]
+#[test]
+fn verify_chain_never_prints_token() {
+    use std::os::unix::fs::PermissionsExt;
+    if isolated("verify_chain_never_prints_token") {
+        return;
+    }
+    let repo = Repo::new();
+    if !support::signing::ssh(&repo.0) {
+        return;
+    }
+    let ticket = "T-00000000000000000000000001";
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.0.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+    )
+    .unwrap();
+    let st = Statement {
+        _type: STATEMENT_TYPE.into(),
+        predicate_type: PREDICATE_TYPE.into(),
+        subject: vec![],
+        predicate: Predicate {
+            ticket: ticket.into(),
+            step: "build".into(),
+            result: StepResult::Pass,
+            signals: vec![],
+            reviewers: vec![],
+            missing_capabilities: vec![],
+            evidence: vec![],
+            tool: Tool {
+                version: "0.0.0".into(),
+                policy: None,
+            },
+            previous: None,
+            time: "2026-01-01T00:00:00Z".into(),
+        },
+    };
+    append(&repo.0, ticket, st, &Signer::Git).unwrap();
+    // verify --chain writes no run log. Its observable output is stdout/stderr.
+    // A sibling scratch repository is outside the checkout under verification.
+    let transport = Repo::empty();
+    assert!(!transport.0.starts_with(&repo.0));
+    let curl = transport.0.join("curl");
+    let marker = transport.0.join("called");
+    let token = ["gh", "p_", &"v".repeat(36)].concat();
+    let path = std::env::join_paths(
+        std::iter::once(transport.0.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    for status in [500, 200] {
+        let _ = std::fs::remove_file(&marker);
+        std::fs::write(&curl, format!("#!/bin/sh\ncat > /dev/null\nprintf called > '{}'\nprintf '%s\\n' \"$GITHUB_TOKEN\" >&2\nprintf '{{\"echo\":\"%s\"}}\\n{status}' \"$GITHUB_TOKEN\"\n", marker.display())).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new(support::BIN)
+            .current_dir(&repo.0)
+            .env_remove("ADLC_NEXT_BIN")
+            .env_remove("GH_TOKEN")
+            .env("GITHUB_TOKEN", &token)
+            .env("PATH", &path)
+            .args([
+                "verify",
+                "--chain",
+                ticket,
+                "--mode",
+                "enforce",
+                "--repo",
+                "example/project",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            marker.is_file(),
+            "fake curl must be called for HTTP {status}"
+        );
+        for bytes in [&output.stdout, &output.stderr] {
+            assert!(
+                !String::from_utf8_lossy(bytes).contains(&token),
+                "token leaked for HTTP {status}"
+            );
+        }
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(if status == 500 {
+                "GitHub returned HTTP 500"
+            } else {
+                "GitHub returned authorization data"
+            }),
+            "{stderr}"
+        );
+    }
+}
 #[test]
 fn unparsable_config_verify_refuses_in_both_modes() {
     let repo = Repo::new();

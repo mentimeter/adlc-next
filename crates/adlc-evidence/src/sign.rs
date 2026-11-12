@@ -64,6 +64,35 @@ pub fn has_signature(repo: &Path, commit: &str) -> Result<bool, Error> {
         .any(|line| line.starts_with(b"gpgsig ") || line.starts_with(b"gpgsig-sha256 ")))
 }
 
+/// Local approval checks only signature shape. Only the host verifies identity.
+pub fn signature_shaped(repo: &Path, commit: &str) -> Result<bool, Error> {
+    let raw = git::run(repo, &["cat-file", "commit", commit], &[])?;
+    let format = git::text(repo, &["rev-parse", "--show-object-format"], &[])?;
+    let expected = match format.as_str() {
+        "sha1" => b"gpgsig".as_slice(),
+        "sha256" => b"gpgsig-sha256".as_slice(),
+        _ => {
+            return Err(Error::new(
+                format!("Cannot check signatures for object format {format}."),
+                "Use a SHA-1 or SHA-256 repository, then check the approval again.",
+            ));
+        }
+    };
+    Ok(signature_header(&raw, expected))
+}
+
+/// Exactly one signature header of the expected format, starting with PGP or SSH armor.
+/// This does not verify a signature or accept a header found in the message.
+pub fn signature_header(raw: &[u8], expected: &[u8]) -> bool {
+    let Some(value) = signature_value(raw, expected) else {
+        return false;
+    };
+    ["PGP", "SSH"].iter().any(|kind| {
+        let armor = format!("-----{} {kind} {}-----", "BEGIN", "SIGNATURE");
+        value.split(|b| *b == b'\n').next() == Some(armor.as_bytes())
+    })
+}
+
 /// Exactly one actor trailer is required; ambiguous or missing actors are runs.
 pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
     let message = git::run(repo, &["show", "-s", "--format=%B", commit], &[])?;
@@ -110,6 +139,12 @@ pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), E
 }
 
 fn ssh_header(raw: &[u8], expected: &[u8]) -> bool {
+    signature_value(raw, expected).is_some_and(|value| {
+        value.split(|b| *b == b'\n').next() == Some(b"-----BEGIN SSH SIGNATURE-----".as_slice())
+    })
+}
+
+fn signature_value(raw: &[u8], expected: &[u8]) -> Option<Vec<u8>> {
     let mut signatures: Vec<(&[u8], Vec<u8>)> = Vec::new();
     let mut in_signature = false;
     for line in raw
@@ -131,6 +166,9 @@ fn ssh_header(raw: &[u8], expected: &[u8]) -> bool {
             signatures.push((name, line.get(separator + 1..).unwrap_or_default().to_vec()));
         }
     }
-    matches!(signatures.as_slice(), [(name, value)] if *name == expected
-        && value.split(|b| *b == b'\n').next() == Some(b"-----BEGIN SSH SIGNATURE-----".as_slice()))
+    if signatures.len() != 1 {
+        return None;
+    }
+    let (name, value) = signatures.pop().expect("one signature header");
+    (name == expected).then_some(value)
 }

@@ -82,6 +82,254 @@ impl Confirm for Yes {
     }
 }
 
+struct During<F>(F);
+impl<F: FnMut()> Confirm for During<F> {
+    fn confirm(&mut self, _: &str, _: &str) -> bool {
+        (self.0)();
+        true
+    }
+}
+
+#[test]
+fn approval_preserves_state_written_during_confirmation() {
+    let (engine, repo, run, _) = setup();
+    let mut engine = Some(engine);
+    let discovered = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&discovered.common_dir, &run);
+    let mut confirm = During(|| {
+        // This operation must complete while the person reads: no lock is held.
+        let engine = engine.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || {
+            let reply = support::handle(&engine, &json!({"session":"resumed", "op":"status"}));
+            let _ = send.send(reply);
+        });
+        let reply = receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("an engine operation must not block during confirmation");
+        task.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        let mut st = state::load(&discovered.common_dir, &run).unwrap();
+        st.flail.insert("build".into(), 2);
+        st.nudges.insert("plan-approval".into(), 1);
+        st.answers.push(state::Answer {
+            question: "other".into(),
+            text: "verbatim".into(),
+        });
+        state::save_atomic(&dir, &st).unwrap();
+    });
+    approve(&discovered, &run, &mut confirm).unwrap();
+    let st = state::load(&discovered.common_dir, &run).unwrap();
+    assert_eq!(st.session, "resumed");
+    assert_eq!(st.flail.get("build"), Some(&2));
+    assert_eq!(st.nudges.get("plan-approval"), Some(&1));
+    assert!(
+        st.answers
+            .iter()
+            .any(|a| a.question == "other" && a.text == "verbatim")
+    );
+    assert!(
+        st.answers
+            .iter()
+            .any(|a| a.question.starts_with("approval-") && a.text == "approve")
+    );
+}
+
+#[test]
+fn approval_retries_brief_lock_contention() {
+    use std::{sync::mpsc, time::Duration};
+    let (_, repo, run, _) = setup();
+    let discovered = git::discover(&repo).unwrap();
+    let lock = state::lock(&state::run_dir(&discovered.common_dir, &run)).unwrap();
+    let (confirmed, release) = mpsc::channel();
+    let task = std::thread::spawn(move || {
+        release.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Start the delay at confirmation, not before the approval preflight.
+        std::thread::sleep(Duration::from_millis(200));
+        drop(lock);
+    });
+    let mut confirm = During(|| confirmed.send(()).unwrap());
+    let result = approve(&discovered, &run, &mut confirm);
+    task.join().unwrap();
+    result.expect("approval must retry brief lock contention instead of refusing run-busy");
+    assert_eq!(read_chain(&repo, &run).unwrap().len(), 1);
+    assert!(planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn approval_refuses_busy_run_without_writing_statement() {
+    let (_, repo, run, _) = setup();
+    let discovered = git::discover(&repo).unwrap();
+    let lock = state::lock(&state::run_dir(&discovered.common_dir, &run)).unwrap();
+    let thread_run = run.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    let task = std::thread::spawn(move || {
+        let result = approve(&discovered, &thread_run, &mut Yes);
+        let _ = send.send(result);
+    });
+    let result = receive.recv_timeout(std::time::Duration::from_secs(10));
+    // Release even on failure, so the regression cannot leave a blocked worker.
+    drop(lock);
+    let error = result
+        .expect("approve must refuse rather than wait for a busy run")
+        .unwrap_err();
+    task.join().unwrap();
+    assert_eq!(error.code, "run-busy");
+    assert_eq!(
+        error.message,
+        "another adlc-next operation is running on this run; retry when it finishes"
+    );
+    assert!(!error.next.is_empty());
+    assert!(read_chain(&repo, &run).unwrap().is_empty());
+}
+
+#[test]
+fn approval_preserves_plan_error_after_confirmation() {
+    let (_, repo, run, _) = setup();
+    let discovered = git::discover(&repo).unwrap();
+    let mut confirm = During(|| {
+        std::fs::write(
+            repo.join(format!(".adlc/changes/{run}/spec.md")),
+            "invalid spec",
+        )
+        .unwrap();
+    });
+    let error = approve(&discovered, &run, &mut confirm).unwrap_err();
+    assert_eq!(error.code, "not-ready", "{error:?}");
+    assert_eq!(
+        error.message,
+        planning::covered_plan(&repo, &run).unwrap_err().message
+    );
+    assert!(read_chain(&repo, &run).unwrap().is_empty());
+}
+
+#[test]
+fn approval_rechecks_decisions_against_reloaded_answers() {
+    let (_, repo, run, _) = setup();
+    let discovered = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&discovered.common_dir, &run);
+    let mut confirm = During(|| {
+        let mut st = state::load(&discovered.common_dir, &run).unwrap();
+        st.answers.push(state::Answer {
+            question: "D1".into(),
+            text: "new answer".into(),
+        });
+        state::save_atomic(&dir, &st).unwrap();
+    });
+    let error = approve(&discovered, &run, &mut confirm).unwrap_err();
+    assert_eq!(error.code, "not-ready", "{error:?}");
+    assert!(
+        error
+            .message
+            .contains("recorded answer is missing from the ticket"),
+        "{error:?}"
+    );
+    assert!(read_chain(&repo, &run).unwrap().is_empty());
+}
+
+#[test]
+fn approval_rechecks_open_question_and_digest_after_confirmation() {
+    for change in ["stopped", "finished", "question", "digest", "approved"] {
+        let (_, repo, run, _) = setup();
+        let discovered = git::discover(&repo).unwrap();
+        let dir = state::run_dir(&discovered.common_dir, &run);
+        let mut confirm = During(|| {
+            let mut st = state::load(&discovered.common_dir, &run).unwrap();
+            match change {
+                "stopped" => st.status = state::RunStatus::Stopped,
+                "finished" => st.status = state::RunStatus::Finished,
+                "question" => st.questions.clear(),
+                "digest" => {
+                    let spec = repo.join(format!(".adlc/changes/{run}/spec.md"));
+                    let text = std::fs::read_to_string(&spec).unwrap();
+                    std::fs::write(spec, text.replace("Rows are exported.", "Rows are saved."))
+                        .unwrap();
+                }
+                "approved" => {
+                    approve(&discovered, &run, &mut Yes).unwrap();
+                    return;
+                }
+                _ => unreachable!(),
+            }
+            state::save_atomic(&dir, &st).unwrap();
+        });
+        let error = approve(&discovered, &run, &mut confirm).unwrap_err();
+        assert_eq!(error.code, "no-open-approval", "{change}: {error:?}");
+        assert_eq!(
+            read_chain(&repo, &run).unwrap().len(),
+            usize::from(change == "approved")
+        );
+    }
+}
+
+#[test]
+fn dispatch_waits_for_run_lock_and_reloads_state() {
+    use std::{fs::OpenOptions, sync::mpsc, time::Duration};
+    let (engine, repo, run, _) = setup();
+    let discovered = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&discovered.common_dir, &run);
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("state.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let (started, ready) = mpsc::channel();
+    let (done, result) = mpsc::channel();
+    let task = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        done.send(ask(&engine, "status", json!({}))).unwrap();
+    });
+    ready.recv().unwrap();
+    assert!(
+        matches!(
+            result.recv_timeout(Duration::from_millis(300)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "dispatch must wait for the run lock"
+    );
+    let mut st = state::load(&discovered.common_dir, &run).unwrap();
+    st.status = state::RunStatus::Stopped;
+    state::save_atomic(&dir, &st).unwrap();
+    drop(lock);
+    assert_eq!(
+        result.recv_timeout(Duration::from_secs(30)).unwrap()["status"],
+        "stopped"
+    );
+    task.join().unwrap();
+}
+
+#[test]
+fn git_mode_rejects_junk_signature_header_on_person_approval() {
+    let (_, repo, run, _) = setup();
+    let commit = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    let raw = signing_fixture::git_bytes(&repo, &["cat-file", "commit", &commit], &[]);
+    let text = String::from_utf8(raw).unwrap();
+    let forged = text.replacen("\n\n", "\ngpgsig junk\n\n", 1);
+    let sha = String::from_utf8(signing_fixture::git_bytes(
+        &repo,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        forged.as_bytes(),
+    ))
+    .unwrap();
+    git_cmd(
+        &repo,
+        &["update-ref", &format!("refs/adlc/cert/{run}"), sha.trim()],
+    );
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+    )
+    .unwrap();
+    assert!(
+        has_signature(&repo, sha.trim()).unwrap(),
+        "the gate still sees a header"
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
 #[test]
 fn plan_approval_tool_before_denies_nested_git_and_nonroot_inspection() {
     let (engine, repo, run, _) = setup();

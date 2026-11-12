@@ -11,6 +11,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, and person approval (contract 9.3 and 12, issue #11) |
+| [`vectors/signing/local-signature.jsonl`](vectors/signing/local-signature.jsonl) | Local approval signature shape, not signature verification (contract 9.3, issue #49) |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's test repository: a failing, a passing, a hollow and a strong test (contract 11.1) |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript fixture; pack scenarios in [`adlc-packs/tests`](../crates/adlc-packs/tests) check the steps, command overrides and literal `{files}` arguments (contract 6 and 11.1) |
 
@@ -43,7 +44,7 @@ Tests never install tools: missing Node or fixture dependencies print a named sk
 
 **Proposed.** The contract does not define these yet. The first core pull request settles them, with the contract.
 
-- `adlc-next conformance <area>`, for `glob`, `tool-before`, `signing`, `signals`, `substitute`, `run-tests` and `mutate`. JSON Lines on
+- `adlc-next conformance <area>`, for `glob`, `tool-before`, `signing`, `local-signature`, `signals`, `substitute`, `run-tests` and `mutate`. JSON Lines on
   stdin; one reply line per input line, in order, each with the input's `id`. An input is the vector without `section`,
   `issue`, `note` and its expected answer. For `run-tests` and `mutate`, `repo` is an absolute path to a fresh copy of
   the test repository, and `mutate` also gets `"pack": "rust"`.

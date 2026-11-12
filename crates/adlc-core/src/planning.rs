@@ -210,7 +210,7 @@ pub fn has_approval(top: &std::path::Path, run: &str) -> Result<bool, crate::ref
                 }]
             && actor(top, &commit).map_err(crate::signing::evidence_error)? == "person"
             && (matches!(signer, Signer::Unsigned)
-                || has_signature(top, &commit).map_err(crate::signing::evidence_error)?)
+                || signature_shaped(top, &commit).map_err(crate::signing::evidence_error)?)
         {
             return Ok(true);
         }

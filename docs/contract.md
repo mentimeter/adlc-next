@@ -204,6 +204,7 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 `adlc-next approve`, typed in a terminal, approves the open plan. It shows the covered text and its digest, asks the
 person to type `approve`, and writes a signed `plan-approval` statement. It works only while `plan-approval` is open.
 It is not an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
+Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
 ### 7.2 For the agent
 
@@ -539,6 +540,9 @@ The shape follows the in-toto statement format, so standard tools can read it (*
 - The core pushes each statement commit as soon as it is made, because the host records the verification when it first
   sees a commit.
 - The first supported host is GitHub. Another host needs its own verification adapter.
+- On the developer's machine, git-mode approval checks only signature shape, not the signature: exactly one `gpgsig`
+  header (`gpgsig-sha256` in a SHA-256 repository), in the commit's header block, starting with a PGP or SSH signature
+  armor line. It does not run a local signature verifier or load keys. Only the host check counts for certification.
 - Leavers: the gate checks the email domain only, with no membership check (**decided**). A person who leaves can certify
   until their address is removed from their host account; removing it is part of offboarding.
 - Rejected: Sigstore keyless signing, because its public logs record the signer's email for every statement. The shared

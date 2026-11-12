@@ -7,6 +7,7 @@ use crate::{
     state::{self, Answer, RunStatus, WaitingFor},
 };
 use adlc_ticket::{approval, plan, program::Lookup};
+use std::time::{Duration, Instant};
 
 pub trait Confirm {
     /// Show all covered text and its digest; return true only for `approve`.
@@ -20,7 +21,7 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
             "Use the run id returned by start, then run adlc-next approve again.",
         ));
     }
-    let mut st = state::load(&repo.common_dir, run)?;
+    let st = state::load(&repo.common_dir, run)?;
     let dir = state::run_dir(&repo.common_dir, run);
     let covered = planning::covered_plan(&repo.top, run)?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
@@ -61,13 +62,44 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
             "Run adlc-next approve when the covered plan is ready.",
         ));
     }
-    // A concurrent edit while the person reads must never approve different text.
-    if planning::covered_plan(&repo.top, run)?.hash() != digest {
+    // Do not hold a lock while the person reads. Reload under the same lock as
+    // engine operations, so approval cannot overwrite their newer state.
+    // A concurrent fork may retain a dropped lock until exec. Retry briefly,
+    // but still refuse when another operation keeps the run busy.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let _lock = loop {
+        match state::try_lock(&dir) {
+            Ok(lock) => break lock,
+            Err(error) if error.code == "run-busy" && Instant::now() < deadline => {
+                std::thread::sleep(
+                    Duration::from_millis(25)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let mut st = state::load(&repo.common_dir, run)?;
+    if st.status != RunStatus::Open
+        || !st.questions.iter().any(|q| q.id == id)
+        || planning::covered_plan(&repo.top, run)?.hash() != digest
+    {
         return Err(Refusal::new(
-            "plan-changed",
-            "The covered plan changed during confirmation.",
-            "Call next and approve the updated plan.",
+            "no-open-approval",
+            "The run, approval question or covered plan changed during confirmation.",
+            "Call next to get the current approval request, then run adlc-next approve again.",
         ));
+    }
+    let plan = plan::check_plan(&repo.top, run, &Lookup::from_env(&repo.top))
+        .map_err(planning::problems)?;
+    let answers: Vec<_> = st
+        .answers
+        .iter()
+        .map(|a| (a.question.as_str(), a.text.as_str()))
+        .collect();
+    let errors = plan::check_decisions(&plan, &dir, &answers);
+    if !errors.is_empty() {
+        return Err(planning::problems(errors));
     }
     let signer = signing::load_for_approval(&repo.top)?.signer;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;

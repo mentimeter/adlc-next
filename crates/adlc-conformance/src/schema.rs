@@ -75,6 +75,16 @@ const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "signing/local-signature.jsonl",
+        id_prefix: "signing.local.",
+        fields: &[
+            req("format", Ty::OneOf(&["sha1", "sha256"])),
+            req("headers", Ty::Str),
+            req("expect", Ty::OneOf(&["signature-shaped", "no-signature"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "signing/identity.jsonl",
         id_prefix: "signing.",
         fields: &[
