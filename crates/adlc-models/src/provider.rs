@@ -2,9 +2,9 @@
 
 use crate::ModelId;
 use serde_json::Value;
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone)]
 pub struct ModelRequest {
@@ -13,6 +13,7 @@ pub struct ModelRequest {
     pub system: String,
     pub packet: String,
     pub schema: Value,
+    pub timeout: std::time::Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -102,37 +103,47 @@ impl ProviderError {
     }
 }
 
-pub trait Provider {
+pub trait Provider: Send + Sync {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError>;
 }
 
 pub struct ScriptedProvider {
-    replies: RefCell<VecDeque<Result<ModelReply, ProviderError>>>,
-    requests: RefCell<Vec<ModelRequest>>,
+    replies: Mutex<VecDeque<Result<ModelReply, ProviderError>>>,
+    requests: Mutex<Vec<ModelRequest>>,
 }
 
 impl ScriptedProvider {
     pub fn new(replies: Vec<Result<ModelReply, ProviderError>>) -> Self {
         Self {
-            replies: RefCell::new(replies.into()),
-            requests: RefCell::new(Vec::new()),
+            replies: Mutex::new(replies.into()),
+            requests: Mutex::new(Vec::new()),
         }
     }
 
     pub fn requests(&self) -> Vec<ModelRequest> {
-        self.requests.borrow().clone()
+        self.requests
+            .lock()
+            .expect("scripted requests lock")
+            .clone()
     }
 }
 
 impl Provider for ScriptedProvider {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
-        self.requests.borrow_mut().push(request.clone());
-        self.replies.borrow_mut().pop_front().unwrap_or_else(|| {
-            Err(ProviderError::BadReply {
-                message: "Add another reply to the scripted provider.".into(),
-                usage: None,
-                next: "Add another reply to the scripted provider.",
+        self.requests
+            .lock()
+            .expect("scripted requests lock")
+            .push(request.clone());
+        self.replies
+            .lock()
+            .expect("scripted replies lock")
+            .pop_front()
+            .unwrap_or_else(|| {
+                Err(ProviderError::BadReply {
+                    message: "Add another reply to the scripted provider.".into(),
+                    usage: None,
+                    next: "Add another reply to the scripted provider.",
+                })
             })
-        })
     }
 }

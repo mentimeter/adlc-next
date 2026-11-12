@@ -10,6 +10,7 @@ pub struct Resolution {
     pub family: String,
     pub strength: Option<Strength>,
     pub effort: Option<String>,
+    pub timeout: std::time::Duration,
     pub same_family: bool,
     pub note: Option<String>,
 }
@@ -41,6 +42,9 @@ pub fn resolve(cfg: &ModelsConfig, role: &Role) -> Resolution {
         model,
         strength,
         effort,
+        timeout: strength
+            .unwrap_or_else(|| role.default_strength())
+            .timeout(),
         same_family: false,
         note: None,
     }
@@ -88,6 +92,9 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
         reviewer.model = model.clone();
         reviewer.family = model.family().into();
         reviewer.strength = strength;
+        reviewer.timeout = strength
+            .unwrap_or_else(|| role.default_strength())
+            .timeout();
         reviewer.effort = effort;
     } else {
         reviewer.same_family = cfg
@@ -97,4 +104,11 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
         reviewer.note = Some("Only one family is configured; the review uses the builder's family. Add another family to models.strengths or a role's pinned model in .adlc/config.json.".into());
     }
     reviewer
+}
+
+impl Resolution {
+    /// The harness handoff has exactly the four fields from contract 7.2.
+    pub fn dispatch(&self, brief: &str) -> serde_json::Value {
+        serde_json::json!({"role":self.role.as_str(), "model":self.model.as_str(), "effort":self.effort, "brief":brief})
+    }
 }

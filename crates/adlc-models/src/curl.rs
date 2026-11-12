@@ -6,6 +6,102 @@ use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+pub const MIN_CURL_VERSION: (u32, u32, u32) = (7, 54, 0);
+/// Minimum versions for every command-line flag used by the provider.
+pub const CURL_FLAG_VERSIONS: &[(&str, (u32, u32, u32))] = &[
+    ("--disable", (7, 0, 0)),
+    ("--silent", (4, 0, 0)),
+    ("--show-error", (5, 9, 0)),
+    ("--max-time", (4, 0, 0)),
+    ("--connect-timeout", (7, 7, 0)),
+    ("--proto", (7, 20, 2)),
+    ("--globoff", (7, 6, 0)),
+    ("--include", (4, 0, 0)),
+    ("--suppress-connect-headers", (7, 54, 0)),
+    ("-H", (4, 0, 0)),
+    ("-X", (4, 0, 0)),
+    ("--config", (4, 0, 0)),
+    ("-o", (4, 0, 0)),
+    ("--write-out", (6, 5, 0)),
+    ("--url", (7, 1, 0)),
+    ("--noproxy", (7, 19, 4)),
+];
+
+pub fn curl_program() -> std::ffi::OsString {
+    std::env::var_os(crate::GatewayProvider::CURL_ENV).unwrap_or_else(|| "curl".into())
+}
+
+pub fn parse_curl_version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut fields = text.lines().next()?.split_whitespace();
+    if fields.next()? != "curl" {
+        return None;
+    }
+    let mut parts = fields.next()?.split('.');
+    let version = (
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
+    parts.next().is_none().then_some(version)
+}
+
+pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String> {
+    const FIX: &str = "Install curl 7.54.0 or newer, or set ADLC_CURL to its path. Only the provider route needs curl.";
+    let failure = |message: &str| format!("{message} {FIX}");
+    let mut child = Command::new(program)
+        .arg("--version")
+        .env_remove(ApiKey::ENV)
+        .env_remove("SSLKEYLOGFILE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| failure("Cannot start curl --version."))?;
+    let stdout = child.stdout.take().expect("piped version stdout");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout.take(HEADER_LIMIT as u64).read_to_end(&mut bytes);
+        let _ = tx.send(result.map(|_| bytes));
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failure(if result.is_err() {
+                    "Cannot wait for curl --version."
+                } else {
+                    "curl --version exceeded the 5 s limit."
+                }));
+            }
+        }
+    };
+    if !status.success() {
+        return Err(failure("curl --version failed."));
+    }
+    let bytes = rx
+        .recv_timeout(Duration::from_secs(5).saturating_sub(started.elapsed()))
+        .map_err(|_| failure("Cannot read curl --version within the 5 s limit."))?
+        .map_err(|_| failure("Cannot read curl --version."))?;
+    let version = parse_curl_version(&String::from_utf8_lossy(&bytes))
+        .ok_or_else(|| failure("Cannot parse curl --version."))?;
+    if version < MIN_CURL_VERSION {
+        return Err(failure(&format!(
+            "curl {}.{}.{} is too old.",
+            version.0, version.1, version.2
+        )));
+    }
+    Ok(version)
+}
 
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const HEADER_LIMIT: usize = 64 * 1024;
@@ -18,6 +114,7 @@ const CONFIG_LIMIT: usize = 8 * 1024 * 1024;
 pub struct CurlRequest {
     argv: Vec<String>,
     config: String,
+    timeout: Duration,
 }
 
 impl CurlRequest {
@@ -48,7 +145,22 @@ pub fn build_curl_request(
     base: &str,
     body: &Value,
 ) -> Result<CurlRequest, ProviderError> {
+    build_curl_request_with_timeout(key, base, body, Duration::from_secs(60))
+}
+
+pub fn build_curl_request_with_timeout(
+    key: &ApiKey,
+    base: &str,
+    body: &Value,
+    timeout: Duration,
+) -> Result<CurlRequest, ProviderError> {
     validate_key(key)?;
+    if timeout.is_zero() {
+        return Err(transport(
+            "The provider timeout must be greater than zero.",
+            "Set a positive request timeout before calling the provider.",
+        ));
+    }
     let loopback = validate_base(base)?;
     let mut argv: Vec<String> = [
         // Ignore .curlrc: it could enable redirects, tracing, or insecure TLS.
@@ -56,7 +168,7 @@ pub fn build_curl_request(
         "--silent",
         "--show-error",
         "--max-time",
-        "60",
+        &timeout.as_secs_f64().to_string(),
         "--connect-timeout",
         "10",
         "--proto",
@@ -96,7 +208,11 @@ pub fn build_curl_request(
             "Shorten the packet before calling the provider again.",
         ));
     }
-    Ok(CurlRequest { argv, config })
+    Ok(CurlRequest {
+        argv,
+        config,
+        timeout,
+    })
 }
 
 fn quote(value: &str) -> String {
@@ -179,11 +295,13 @@ pub(crate) fn send(
     request: &CurlRequest,
     key: &ApiKey,
 ) -> Result<(u16, String), ProviderError> {
+    let started = Instant::now();
+    let limit = request.timeout.saturating_add(Duration::from_secs(5));
     let mut child = request.command(program).spawn().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             transport(
                 "Cannot find curl.",
-                "Install curl, or use the harness route.",
+                "Install curl 7.54.0 or newer, set ADLC_CURL to its path, or use the harness route.",
             )
         } else {
             transport(
@@ -195,7 +313,8 @@ pub(crate) fn send(
     let stderr = child.stderr.take().expect("piped stderr");
     // Drain stderr concurrently, retaining only a bounded prefix. Otherwise an
     // erroring child could block on a full stderr pipe while we read stdout.
-    let errors = std::thread::spawn(move || {
+    let (errors_tx, errors_rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut saved = Vec::new();
         let mut truncated = false;
         let mut reader = BufReader::new(stderr);
@@ -209,20 +328,57 @@ pub(crate) fn send(
             truncated |= keep != n;
         }
         // Do not expose a partial key if the retention boundary bisects it.
-        if truncated { Vec::new() } else { saved }
+        let _ = errors_tx.send(if truncated { Vec::new() } else { saved });
     });
-    let input = child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(request.config.as_bytes());
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let config = request.config.clone();
+    let (input_tx, input_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = input_tx.send(stdin.write_all(config.as_bytes()));
+    });
     let stdout = child.stdout.take().expect("piped stdout");
-    let response = read_response(BufReader::new(stdout));
-    if response.as_ref().is_err_and(|failure| failure.limit) {
-        let _ = child.kill();
-    }
-    let status = child.wait();
-    let stderr = String::from_utf8_lossy(&errors.join().unwrap_or_default()).into_owned();
+    let (response_tx, response_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = response_tx.send(read_response(BufReader::new(stdout)));
+    });
+    let mut response = None;
+    let status = loop {
+        if response.is_none() {
+            response = response_rx.try_recv().ok();
+        }
+        if response
+            .as_ref()
+            .is_some_and(|r| r.as_ref().is_err_and(|failure| failure.limit))
+        {
+            let _ = child.kill();
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(if result.is_err() {
+                    transport(
+                        "Cannot wait for curl.",
+                        "Check the curl installation before making another paid call.",
+                    )
+                } else {
+                    timeout_failure(request.timeout)
+                });
+            }
+        }
+    };
+    // Never join an I/O thread without a deadline: a wrapper can leave pipe
+    // handles open in a descendant even after the curl child has exited.
+    let remaining = || limit.saturating_sub(started.elapsed());
+    let response = response
+        .or_else(|| response_rx.recv_timeout(remaining()).ok())
+        .ok_or_else(|| timeout_failure(request.timeout))?;
+    let stderr = errors_rx
+        .recv_timeout(remaining())
+        .map_err(|_| timeout_failure(request.timeout))?;
+    let stderr = String::from_utf8_lossy(&stderr);
     if let Err(ReadFailure {
         limit: true,
         status,
@@ -230,12 +386,6 @@ pub(crate) fn send(
     {
         return Err(read_failure(*status));
     }
-    let status = status.map_err(|_| {
-        transport(
-            "Cannot wait for curl.",
-            "Check the curl installation before making another paid call.",
-        )
-    })?;
     if !status.success() {
         let http_status = match &response {
             Ok((status, _)) => Some(*status),
@@ -246,8 +396,14 @@ pub(crate) fn send(
         if http_status.is_some_and(|status| (200..300).contains(&status)) {
             return Err(read_failure(http_status));
         }
+        if status.code() == Some(28) {
+            return Err(timeout_failure(request.timeout));
+        }
         return Err(curl_failure(status.code(), &stderr, key));
     }
+    let input = input_rx
+        .recv_timeout(remaining())
+        .map_err(|_| timeout_failure(request.timeout))?;
     if input.is_err() {
         return Err(transport(
             "Cannot write the request to curl stdin.",
@@ -255,6 +411,16 @@ pub(crate) fn send(
         ));
     }
     response.map_err(|failure| read_failure(failure.status))
+}
+
+fn timeout_failure(timeout: Duration) -> ProviderError {
+    transport(
+        &format!(
+            "The AI Gateway request timed out (limit {} s).",
+            timeout.as_secs_f64()
+        ),
+        "Retry once after checking ADLC_AI_GATEWAY_URL and the network, then shorten the packet or use the harness route.",
+    )
 }
 
 #[derive(Debug)]

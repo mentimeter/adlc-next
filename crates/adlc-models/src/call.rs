@@ -102,6 +102,7 @@ fn role_request(resolution: &Resolution, packet: &str, schema: Value) -> ModelRe
     ModelRequest {
         model: resolution.model.clone(),
         effort: resolution.effort.clone(),
+        timeout: resolution.timeout,
         system: format!(
             "Act as {}. Read only the supplied packet. Return one JSON value matching the response schema, without tools or a transcript.",
             resolution.role.as_str()

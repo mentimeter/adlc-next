@@ -1,7 +1,7 @@
 //! OpenAI-compatible chat completions through system curl. No redirects or header logging.
 //! Curl supplies TLS; static release builds need no C crypto toolchain.
 
-pub use crate::curl::{CurlRequest, build_curl_request};
+pub use crate::curl::{CurlRequest, build_curl_request, build_curl_request_with_timeout};
 use crate::{ApiKey, ModelReply, ModelRequest, Provider, ProviderError, Usage};
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -29,9 +29,7 @@ impl GatewayProvider {
             }
         };
         let mut provider = Self::new(key, &base)?;
-        if let Some(curl) = std::env::var_os(Self::CURL_ENV) {
-            provider.curl = curl;
-        }
+        provider.curl = crate::curl::curl_program();
         Ok(provider)
     }
 
@@ -43,6 +41,12 @@ impl GatewayProvider {
             base: base.trim_end_matches('/').into(),
             curl: "curl".into(),
         })
+    }
+
+    /// Select a curl executable without changing the process environment.
+    pub fn with_curl(mut self, program: impl AsRef<std::ffi::OsStr>) -> Self {
+        self.curl = program.as_ref().to_owned();
+        self
     }
 
     /// Use at the final output/log boundary as well as inside the HTTP client.
@@ -61,7 +65,8 @@ impl Provider for GatewayProvider {
         if let Some(effort) = &request.effort {
             body["reasoning_effort"] = json!(effort);
         }
-        let request = build_curl_request(&self.key, &self.base, &body)?;
+        let request =
+            build_curl_request_with_timeout(&self.key, &self.base, &body, request.timeout)?;
         let (status, text) = crate::curl::send(&self.curl, &request, &self.key)?;
         if !(200..300).contains(&status) {
             // Decode error JSON before scrubbing too, so escaped copies cannot survive.

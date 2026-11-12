@@ -8,6 +8,14 @@ pub enum Strength {
 }
 
 impl Strength {
+    pub fn timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            Self::Cheap => 60,
+            Self::Mid => 180,
+            Self::Frontier => 600,
+        })
+    }
+
     pub fn parse(text: &str) -> Result<Self, String> {
         match text {
             "cheap" => Ok(Self::Cheap),

@@ -23,6 +23,7 @@ pub fn config() -> ModelsConfig {
 
 pub fn request() -> ModelRequest {
     ModelRequest {
+        timeout: std::time::Duration::from_secs(60),
         model: ModelId::parse("acme/small").unwrap(),
         effort: Some("high".into()),
         system: "Return a JSON object.".into(),
