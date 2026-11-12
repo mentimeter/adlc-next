@@ -59,3 +59,47 @@ fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn prepare_without_test_first_cannot_override_a_behavior_signal() {
+        let top = crate::testutil::temp_repo("signals-prepare-required");
+        let dir = top.join("run-state");
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = "T-0000000000000000000000000A";
+        std::fs::write(dir.join("signals.json"), json!({
+            "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"changes behavior"}],
+            "steps":["plan","test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
+        }).to_string()).unwrap();
+        let changes = top.join(format!(".adlc/changes/{run}"));
+        std::fs::create_dir_all(&changes).unwrap();
+        let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
+            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(run);
+        ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
+        let edited = ticket.to_string();
+        std::fs::write(changes.join("ticket.json"), &edited).unwrap();
+        let ctx = CheckCtx {
+            top: &top,
+            run,
+            state_dir: &dir,
+            answers: &[],
+            on_done: true,
+        };
+        let outcome = prepare_without_test_first(&ctx);
+        assert!(
+            matches!(outcome, Outcome::NotReady {ref message, ..} if message.contains("tests.required is set by the core")),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(changes.join("ticket.json")).unwrap(),
+            edited
+        );
+        assert!(!dir.join("frozen.json").exists());
+    }
+}

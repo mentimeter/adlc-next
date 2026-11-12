@@ -959,3 +959,48 @@ fn failed_not_run_signing_never_falls_back_to_unsigned() {
     assert!(refs.status.success());
     assert!(refs.stdout.is_empty());
 }
+#[test]
+fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
+    if signing_fixture::isolated("behavior_change_cannot_skip_test_first_by_editing_the_ticket") {
+        return;
+    }
+    let mut r = Run::new("signals-core-owned-tests");
+    r.table = "builtin";
+    r.key.clear();
+    let started = r.call(&["start", "Improve it"]);
+    let id = started["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo, id);
+    assert_eq!(r.call(&["done"])["step"], "questions");
+    let approval = r.call(&["done"]);
+    r.call(&[
+        "answer",
+        approval["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    ]);
+    let opened = r.call(&["done"]);
+    assert_eq!(opened["step"], "test-first");
+    for question in opened["questions"].as_array().unwrap() {
+        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
+    }
+    let ticket_path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
+    ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
+    let edited = ticket.to_string();
+    std::fs::write(&ticket_path, &edited).unwrap();
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tests.required is set by the core"),
+        "{reply}"
+    );
+    assert_eq!(r.call(&["next"])["step"], "test-first");
+    assert_eq!(std::fs::read_to_string(ticket_path).unwrap(), edited);
+    assert!(
+        !r.repo
+            .join(format!(".git/adlc-next/runs/{id}/frozen.json"))
+            .exists()
+    );
+}
