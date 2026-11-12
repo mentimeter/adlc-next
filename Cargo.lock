@@ -16,6 +16,7 @@ dependencies = [
  "adlc-conformance",
  "adlc-evidence",
  "adlc-models",
+ "adlc-packs",
  "adlc-paths",
  "adlc-ticket",
  "serde",

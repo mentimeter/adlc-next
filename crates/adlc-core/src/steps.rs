@@ -72,6 +72,8 @@ pub struct CheckCtx<'a> {
     pub run: &'a str,
     pub state_dir: &'a Path,
     pub answers: &'a [Answer],
+    /// Commands and freeze writes are permitted only on an explicit `done`.
+    pub on_done: bool,
 }
 
 /// The result of a check.
@@ -82,7 +84,7 @@ pub enum Outcome {
     NotReady { message: String, next: String },
 }
 
-/// One step. The check is pure over the working tree.
+/// One step. A check may run commands only when `CheckCtx::on_done` is true.
 pub struct Step {
     pub id: &'static str,
     /// May hold `{run}`, which is replaced by the run's id.
@@ -219,6 +221,11 @@ pub fn builtin() -> StepTable {
     crate::planning::table().named("builtin")
 }
 
+/// Isolate build scenarios from planning, without bypassing the workflow engine.
+pub fn build_steps() -> StepTable {
+    crate::build_steps::table().named("build-steps")
+}
+
 pub fn stubs() -> StepTable {
     let steps = vec![
         Step {
@@ -348,6 +355,7 @@ mod tests {
             run,
             state_dir: &top,
             answers: &[],
+            on_done: true,
         };
         let first = &table.steps()[0];
         assert!(matches!(
@@ -381,6 +389,7 @@ mod tests {
             run: "T-0000000000000000000000000A",
             state_dir: &top,
             answers: &[],
+            on_done: false,
         };
         for hook in briefs {
             if let Some(dispatch) = hook(&ctx) {

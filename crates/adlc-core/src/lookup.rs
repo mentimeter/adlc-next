@@ -47,6 +47,8 @@ impl<'a> StoreLookup<'a> {
         let mut session = self.session.to_string();
         for _ in 0..32 {
             if let Some(run) = state::find_open_run_of(&self.repo.common_dir, &session) {
+                adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
+                    .map_err(|e| Refusal::new("state-unreadable", e.message, e.next))?;
                 return self
                     .table
                     .check_binding(&state::run_dir(&self.repo.common_dir, &run.run));
@@ -81,7 +83,12 @@ impl RunLookup for StoreLookup<'_> {
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
             may_write: step.may_write_for(&run.run),
-            frozen: Vec::new(),
+            // Corrupt freeze state denies all writes, even for direct RunLookup users.
+            frozen: adlc_packs::freeze::frozen_paths(&state::run_dir(
+                &self.repo.common_dir,
+                &run.run,
+            ))
+            .unwrap_or_else(|_| vec!["**".into()]),
             harness_owned,
         })
     }
