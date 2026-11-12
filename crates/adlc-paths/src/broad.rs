@@ -1,0 +1,691 @@
+//! Visible risks in shell commands whose write targets are unknown.
+
+use crate::normalise::normalise;
+use crate::resolve::resolve;
+use crate::shell::{DISCARDS, has_drive};
+
+const MAX_DISK_WORK: usize = 1024;
+const MAX_DIRECTORIES: usize = 32;
+
+#[derive(Clone, Copy)]
+enum Piece<'a> {
+    Word(&'a str),
+    Boundary,
+    Quote,
+}
+
+/// Braces never hide whitespace, quotes or command boundaries in code.
+fn pieces(text: &str) -> Vec<Piece<'_>> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    for (at, c) in text.char_indices() {
+        if !(c.is_whitespace() || ";&|()<>`\"'".contains(c)) {
+            continue;
+        }
+        if start < at {
+            push_word(&mut result, &text[start..at]);
+        }
+        if ";&|()\n`".contains(c) {
+            result.push(Piece::Boundary);
+        } else if matches!(c, '\'' | '"') {
+            result.push(Piece::Quote);
+        }
+        start = at + c.len_utf8();
+    }
+    if start < text.len() {
+        push_word(&mut result, &text[start..]);
+    }
+    result
+}
+
+fn push_word<'a>(pieces: &mut Vec<Piece<'a>>, word: &'a str) {
+    pieces.push(if matches!(word, "{" | "}") {
+        Piece::Boundary
+    } else {
+        Piece::Word(word)
+    });
+}
+
+/// Scan text, including quoted code, without running a shell.
+pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
+    if let Some(workdir) = workdir.filter(|dir| !dir.is_empty())
+        && (variable_path(workdir) || resolve(root, Some(workdir), ".").is_err())
+    {
+        return Some(format!(
+            "has a workdir `{workdir}` not known to be inside the worktree"
+        ));
+    }
+
+    // Check raw, unescaped and quote-joined spellings. Backslashes may hide
+    // command names as escapes or separate another interpreter's path parts.
+    let unescaped = command.replace('\\', "");
+    let joined = command.replace(['\'', '"'], "");
+    let joined_unescaped = unescaped.replace(['\'', '"'], "");
+    let mut disk_work = MAX_DISK_WORK;
+    let mut scanned = Vec::new();
+    for text in [command, &unescaped, &joined, &joined_unescaped] {
+        if scanned.contains(&text) {
+            continue;
+        }
+        scanned.push(text);
+        let pieces = pieces(text);
+        let mut directories = vec![workdir.map(str::to_string)];
+        let mut unknown_directory = false;
+        let mut directory_next = false;
+        let mut command_position = true;
+        let mut previous = "";
+        for (at, piece) in pieces.iter().enumerate() {
+            let word = match piece {
+                Piece::Boundary => {
+                    unknown_directory |= directory_next;
+                    directory_next = false;
+                    command_position = true;
+                    previous = "";
+                    continue;
+                }
+                Piece::Quote => {
+                    if previous == "-c" {
+                        command_position = true;
+                    }
+                    continue;
+                }
+                Piece::Word(word) => *word,
+            };
+            let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+            let call = name.rsplit(['.', ':']).next().unwrap_or(name);
+            if matches!(name, "ln" | "mklink")
+                || (name == "link" && command_position)
+                || matches!(
+                    call,
+                    "symlink" | "symlinkat" | "symlinkSync" | "symlink_sync" | "symlink_to"
+                )
+                || (name == "cp"
+                    && pieces[at + 1..]
+                        .iter()
+                        .take_while(|piece| !matches!(piece, Piece::Boundary))
+                        .any(|piece| matches!(piece, Piece::Word(word) if copy_link_option(word))))
+            {
+                return Some(format!("contains a link command `{word}`"));
+            }
+            for path in path_pieces(word) {
+                for cwd in &directories {
+                    if let Some(risk) = path_risk(
+                        path,
+                        cwd.as_deref(),
+                        root,
+                        unknown_directory,
+                        &mut disk_work,
+                    ) {
+                        return Some(risk);
+                    }
+                }
+            }
+            if directory_next {
+                directory_next = false;
+                if word.contains(['$', '*', '?', '[', '{', '~']) || word.starts_with(['-', '+']) {
+                    unknown_directory = true;
+                } else {
+                    // A failed cd can leave any earlier folder current. Pipes
+                    // and background commands can run from those folders too.
+                    let mut more = Vec::new();
+                    for cwd in &directories {
+                        let Ok(paths) = resolve(root, cwd.as_deref(), word) else {
+                            return Some(format!("has an unresolved directory change to `{word}`"));
+                        };
+                        more.extend(paths.written.into_iter().map(Some));
+                    }
+                    for cwd in more {
+                        if !directories.contains(&cwd) {
+                            directories.push(cwd);
+                        }
+                    }
+                    if directories.len() > MAX_DIRECTORIES {
+                        return Some("exceeds the directory-change scan limit".into());
+                    }
+                }
+            }
+            if command_position {
+                directory_next = matches!(name, "cd" | "pushd");
+                command_position = matches!(
+                    name,
+                    "command"
+                        | "env"
+                        | "sudo"
+                        | "xargs"
+                        | "exec"
+                        | "time"
+                        | "nohup"
+                        | "!"
+                        | "if"
+                        | "then"
+                        | "do"
+                        | "else"
+                        | "while"
+                        | "until"
+                        | "timeout"
+                        | "nice"
+                ) || word.starts_with('-')
+                    || word.contains('=')
+                    || (previous == "timeout" && word.starts_with(|c: char| c.is_ascii_digit()));
+            }
+            previous = word;
+        }
+    }
+    None
+}
+
+/// Options may glue a path after one letter, `=`, or `:`. Keep drive paths
+/// and brace expressions whole so their syntax does not hide a risk.
+fn path_pieces(word: &str) -> Vec<&str> {
+    let mut result = vec![word];
+    if let Some(option) = word.strip_prefix('-').filter(|s| !s.starts_with('-'))
+        && let Some(letter) = option.chars().next()
+    {
+        result.push(&option[letter.len_utf8()..]);
+    }
+    let mut start = 0;
+    let mut braces = 0_usize;
+    for (at, c) in word.char_indices() {
+        match c {
+            '{' => braces += 1,
+            '}' => braces = braces.saturating_sub(1),
+            _ => {}
+        }
+        if braces == 0
+            && matches!(c, '=' | ':' | ',')
+            && !(c == ':' && (has_drive(word) || word[at + 1..].starts_with("//")))
+        {
+            result.push(&word[start..at]);
+            start = at + c.len_utf8();
+        }
+    }
+    if start != 0 {
+        result.push(&word[start..]);
+    }
+    result
+}
+
+fn path_risk(
+    word: &str,
+    cwd: Option<&str>,
+    root: &str,
+    unknown_directory: bool,
+    disk_work: &mut usize,
+) -> Option<String> {
+    let paths = match brace_paths(word, disk_work) {
+        Ok(paths) => paths,
+        Err(why) => return Some(format!("contains a brace word `{word}` that {why}")),
+    };
+    paths
+        .into_iter()
+        .find_map(|path| plain_path_risk(&path, cwd, root, unknown_directory, disk_work))
+}
+
+/// Expand comma alternatives separately from the text scanner. An unmatched
+/// brace remains text; a parameter expression is not a brace alternative.
+fn brace_paths(word: &str, work: &mut usize) -> Result<Vec<String>, &'static str> {
+    let mut pending = vec![word.to_string()];
+    let mut result = Vec::new();
+    while let Some(word) = pending.pop() {
+        let mut opens = Vec::new();
+        let mut group = None;
+        for (at, c) in word.char_indices() {
+            match c {
+                '{' => opens.push(at),
+                '}' => {
+                    if let Some(start) = opens.pop()
+                        && !word[..start].ends_with('$')
+                        && word[start + 1..at].contains(',')
+                    {
+                        group = Some((start, at));
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((start, end)) = group {
+            for alternative in word[start + 1..end].split(',') {
+                *work = work
+                    .checked_sub(1)
+                    .ok_or("exceeds the brace expansion scan limit")?;
+                pending.push(format!(
+                    "{}{alternative}{}",
+                    &word[..start],
+                    &word[end + 1..]
+                ));
+            }
+        } else {
+            result.push(word);
+        }
+    }
+    Ok(result)
+}
+
+fn plain_path_risk(
+    word: &str,
+    cwd: Option<&str>,
+    root: &str,
+    unknown_directory: bool,
+    disk_work: &mut usize,
+) -> Option<String> {
+    if word.is_empty() || word.chars().all(|c| c == '/') || DISCARDS.contains(&word) {
+        return None;
+    }
+    if word.split(['/', '\\']).any(|part| part == "..") {
+        return Some(format!("contains a `..` path segment in `{word}`"));
+    }
+    if variable_path(word) {
+        return Some(format!(
+            "contains a path starting with a variable in `{word}`"
+        ));
+    }
+    let numeric_tilde =
+        word.starts_with('~') && word.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
+    if word.starts_with('~') && !numeric_tilde {
+        return Some(format!("contains a path starting with `~` in `{word}`"));
+    }
+    let path = if numeric_tilde {
+        format!("./{word}")
+    } else if has_drive(word) {
+        word.replace('\\', "/")
+    } else {
+        word.to_string()
+    };
+    let absolute = path.starts_with('/') || has_drive(&path);
+    if absolute && normalise(root, None, &path).is_err() {
+        return Some(format!(
+            "contains an absolute path `{word}` outside the worktree"
+        ));
+    }
+    if unknown_directory && !absolute && path.contains(['/', '\\']) {
+        return Some(format!(
+            "uses a relative path `{word}` after a non-literal directory change"
+        ));
+    }
+    // Parameter expansions without a path suffix are values, not disk globs.
+    let path = if path.contains('{') {
+        path.split('{').next().unwrap_or("")
+    } else {
+        &path
+    };
+    check_disk_path(root, cwd, path, disk_work)
+        .err()
+        .map(|why| format!("contains a path `{word}` that {why}"))
+}
+
+fn check_disk_path(
+    root: &str,
+    cwd: Option<&str>,
+    path: &str,
+    work: &mut usize,
+) -> Result<(), &'static str> {
+    const UNRESOLVED: &str = "is not known to be inside the worktree";
+    let prefix = path.split(['*', '?', '[']).next().unwrap_or("");
+    if prefix == path {
+        resolve(root, cwd, path).map_err(|_| UNRESOLVED)?;
+        return Ok(());
+    }
+    let parent = prefix.rsplit_once('/').map_or("", |(parent, _)| parent);
+    resolve(root, cwd, parent).map_err(|_| UNRESOLVED)?;
+    // Code operators and final glob segments do not name a folder to walk.
+    if !path[prefix.len()..].contains('/') {
+        return Ok(());
+    }
+    let absolute = path.starts_with('/') || has_drive(path);
+    let relative = if absolute {
+        normalise(root, None, path).map_err(|_| UNRESOLVED)?
+    } else {
+        path.to_string()
+    };
+    let mut places =
+        vec![std::path::Path::new(root).join(if absolute { "" } else { cwd.unwrap_or("") })];
+    let segments: Vec<_> = relative.split('/').filter(|s| !s.is_empty()).collect();
+    for (at, segment) in segments.iter().enumerate() {
+        if at + 1 == segments.len() && segment.contains(['*', '?', '[']) {
+            break;
+        }
+        let mut next = Vec::new();
+        for place in places {
+            if *segment == "**" {
+                next.extend(recursive_directories(root, place, work)?);
+            } else if segment.contains(['*', '?', '[']) {
+                // ? and bracket classes are conservatively widened to *. The
+                // path-rule matcher deliberately treats them as literals.
+                let pattern = wide_segment(segment);
+                let entries = match std::fs::read_dir(&place) {
+                    Ok(entries) => entries,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => return Err(UNRESOLVED),
+                };
+                for entry in entries {
+                    *work = work
+                        .checked_sub(1)
+                        .ok_or("exceeds the glob disk scan limit")?;
+                    let entry = entry.map_err(|_| UNRESOLVED)?;
+                    let name = entry.file_name();
+                    let name = name.to_str().ok_or(UNRESOLVED)?;
+                    if crate::glob::matches(&pattern, name) {
+                        next.push(entry.path());
+                    }
+                }
+            } else {
+                next.push(place.join(segment));
+            }
+        }
+        for place in &next {
+            *work = work
+                .checked_sub(1)
+                .ok_or("exceeds the glob disk scan limit")?;
+            resolve(root, None, place.to_str().ok_or(UNRESOLVED)?).map_err(|_| UNRESOLVED)?;
+        }
+        places = next;
+    }
+    Ok(())
+}
+
+/// Check every encountered link, but never descend through one. The shared
+/// budget bounds real entries and directories, even for a globstar walk.
+fn recursive_directories(
+    root: &str,
+    start: std::path::PathBuf,
+    work: &mut usize,
+) -> Result<Vec<std::path::PathBuf>, &'static str> {
+    const UNRESOLVED: &str = "is not known to be inside the worktree";
+    let mut pending = vec![start];
+    let mut result = Vec::new();
+    while let Some(place) = pending.pop() {
+        *work = work
+            .checked_sub(1)
+            .ok_or("exceeds the glob disk scan limit")?;
+        resolve(root, None, place.to_str().ok_or(UNRESOLVED)?).map_err(|_| UNRESOLVED)?;
+        let metadata = match std::fs::symlink_metadata(&place) {
+            Ok(metadata) => metadata,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return Err(UNRESOLVED),
+        };
+        result.push(place.clone());
+        if metadata.is_symlink() || !metadata.is_dir() {
+            continue;
+        }
+        let entries = std::fs::read_dir(place).map_err(|_| UNRESOLVED)?;
+        for entry in entries {
+            *work = work
+                .checked_sub(1)
+                .ok_or("exceeds the glob disk scan limit")?;
+            let entry = entry.map_err(|_| UNRESOLVED)?;
+            let path = entry.path();
+            resolve(root, None, path.to_str().ok_or(UNRESOLVED)?).map_err(|_| UNRESOLVED)?;
+            if entry.file_type().map_err(|_| UNRESOLVED)?.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn wide_segment(segment: &str) -> String {
+    let mut result = String::new();
+    let mut chars = segment.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '?' => result.push('*'),
+            '[' => {
+                result.push('*');
+                for c in chars.by_ref() {
+                    if c == ']' {
+                        break;
+                    }
+                }
+            }
+            c => result.push(c),
+        }
+    }
+    result
+}
+
+fn variable_path(word: &str) -> bool {
+    if word.starts_with("$HOME") || word.starts_with("${HOME}") {
+        return true;
+    }
+    let Some(rest) = word.strip_prefix('$') else {
+        return false;
+    };
+    let (name, suffix) = if let Some(rest) = rest.strip_prefix('{') {
+        let Some(parts) = rest.split_once('}') else {
+            return false;
+        };
+        let (expression, suffix) = parts;
+        let end = expression
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(expression.len());
+        let name = &expression[..end];
+        if name == "HOME" {
+            return true;
+        }
+        (name, suffix)
+    } else {
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        rest.split_at(end)
+    };
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && suffix.starts_with(['/', '\\'])
+}
+
+fn copy_link_option(word: &str) -> bool {
+    if word.starts_with("--") {
+        // The parser also treats these long-option abbreviations as links.
+        (word.starts_with("--s") && "--symbolic-link".starts_with(word))
+            || (word.starts_with("--l") && "--link".starts_with(word))
+    } else {
+        word.strip_prefix('-')
+            .is_some_and(|flags| flags.contains(['s', 'l']))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::risk;
+    use adlc_conformance::fixture::Scratch;
+
+    fn scratch_root() -> (Scratch, String) {
+        let scratch = Scratch::new(&std::env::temp_dir(), "broad-unit").unwrap();
+        let canonical = scratch.path.canonicalize().unwrap();
+        assert!(canonical.is_absolute());
+        // Use shell spelling, without Windows' verbatim-path prefix or escapes.
+        let root = canonical
+            .to_str()
+            .unwrap()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/");
+        (scratch, root)
+    }
+
+    #[test]
+    fn quoted_braces_and_adjacent_quotes_do_not_hide_paths() {
+        for command in [
+            "python3 -c \"print('{')\"; python3 gen.py ../x",
+            "python3 -c \"print('{')\"; python3 gen.py /outside/x",
+            "awk '{print > \"/outside/x\"}' a.txt",
+            "{ python3 gen.py /outside/x; }",
+            "python3 gen.py .''./x",
+            "python3 gen.py .\"\"./x",
+            "! link a b",
+            "if link a b; then :; fi",
+            "timeout 5 link a b",
+        ] {
+            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn urls_slash_operators_and_missing_recursive_globs_are_allowed() {
+        let (scratch, root) = scratch_root();
+        assert!(!scratch.path.join("src").exists());
+        for command in [
+            "python3 fetch.py https://example.com/a",
+            "pip install git+https://github.com/x/y",
+            "python3 -c \"x = 10 // 3\"",
+            "npx prettier --write 'src/**/*.ts'",
+            "awk '{print $1}' a.txt | python3 x.py",
+            "{ ls; }",
+        ] {
+            assert_eq!(risk(command, None, &root), None, "{command}");
+        }
+        std::fs::create_dir_all(scratch.path.join("src/deep")).unwrap();
+        std::fs::write(scratch.path.join("src/deep/a.ts"), "").unwrap();
+        assert_eq!(
+            risk("npx prettier --write 'src/**/*.ts'", None, &root),
+            None
+        );
+    }
+
+    #[test]
+    fn brace_expansion_uses_a_bounded_candidate_budget() {
+        let command = format!("python3 gen.py {}", "{a,b}".repeat(12));
+        let why = risk(&command, None, "/work/repo").expect("brace expansion must be bounded");
+        assert!(why.contains("limit"), "{why}");
+    }
+
+    #[test]
+    fn option_values_and_brace_paths_are_checked() {
+        for command in [
+            "python3 gen.py -o../x",
+            "python3 gen.py -o/outside/x",
+            "python3 gen.py -o~/x",
+            "python3 gen.py -o$HOME/x",
+            "python3 gen.py --out:../x",
+            "python3 gen.py ${HOME:-/tmp}/x",
+            "python3 gen.py ${OUT:-x}/y",
+            "python3 gen.py {/outside,x}/y",
+            "python3 gen.py {.,.}./x",
+        ] {
+            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn plain_link_words_copy_boundaries_and_operators_are_allowed() {
+        for command in [
+            "make link",
+            "python3 x.py --mode link",
+            "git commit -m \"Fix broken link in docs\"",
+            "cp .env.example .env && python3 -m pytest -sv",
+            "cp a b; make -s",
+            "cp a b && python3 manage.py runserver -l",
+            "python3 -c \"print(10 / 2)\"",
+            "python3 -c \"x = '/'\"",
+            "python3 -c \"print(~5)\"",
+        ] {
+            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn visible_risks_are_found_even_inside_quotes() {
+        for command in [
+            "bash -c 'ln -s a b'",
+            "command link a b",
+            "bash -c 'mklink a b'",
+            "bash -c 'cp -sl a b'",
+            "bash -c 'cp --symbolic-link a b'",
+            "bash -c 'cp --link a b'",
+            "python3 -c \"os.symlink('a', 'b')\"",
+            "node -e \"fs.symlinkSync('a', 'b')\"",
+            "python3 gen.py ../x",
+            r"python3 gen.py ..\x",
+            r"python3 gen.py a\..\x",
+            r"bash -c 'l\n -s a b'",
+            "python3 gen.py /outside/x",
+            "python3 gen.py /work/repo2/x",
+            "python3 gen.py /work/repo[2]/x",
+            "python3 gen.py /work/repo*/x",
+            "python3 gen.py /tmp/x",
+            "python3 gen.py /dev/null/x",
+            "python3 gen.py C:/outside/x",
+            r"python3 gen.py C:\outside\x",
+            "python3 gen.py ~/x",
+            "python3 gen.py ~user/x",
+            "python3 gen.py $HOME/x",
+            "python3 gen.py $HOME",
+            "python3 gen.py ${HOME}",
+            "python3 gen.py ${HOME}/x",
+            "python3 gen.py $TMPDIR/x",
+            r"python3 gen.py $TMPDIR\x",
+            r"python3 gen.py ${OUT}\x",
+            "python3 gen.py --out=${OUT}/x",
+            "python3 gen.py --out=$_OUT/x",
+        ] {
+            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn plain_paths_and_shell_values_are_not_risks() {
+        let (scratch, root) = scratch_root();
+        std::fs::create_dir_all(scratch.path.join("src")).unwrap();
+        std::fs::create_dir_all(scratch.path.join("a")).unwrap();
+        for command in [
+            "python3 -c 1",
+            "npm test",
+            "cargo build",
+            "python3 gen.py /work/repo/src/out.rs",
+            "python3 gen.py /work/repo",
+            "npm test > /dev/null 2>&1",
+            "python3 x.py > /dev/stdout 2> /dev/stderr",
+            "git diff HEAD..main | python3 fmt.py",
+            "awk '{print $1}' a.txt | python3 x.py",
+            "python3 -c \"print('a/b')\"",
+            "python3 x.py $?",
+            "python3 x.py a..b",
+            "eval \"$SCRIPT\"",
+            "eval \"${SCRIPT}\"",
+            "python3 gen.py $OUT",
+            "python3 gen.py ${OUT}",
+        ] {
+            let command = command.replace("/work/repo", &root);
+            assert_eq!(risk(&command, None, &root), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn workdirs_are_resolved_inside_the_worktree() {
+        for workdir in [
+            "/outside",
+            "/work/repo2",
+            "../outside",
+            "~/work",
+            "$HOME",
+            "${OUT}/x",
+        ] {
+            assert!(
+                risk("python3 -c 1", Some(workdir), "/work/repo").is_some(),
+                "{workdir}"
+            );
+        }
+        for workdir in ["", ".", "src", "/work/repo", "/work/repo/src"] {
+            assert_eq!(
+                risk("python3 -c 1", Some(workdir), "/work/repo"),
+                None,
+                "{workdir}"
+            );
+        }
+    }
+}

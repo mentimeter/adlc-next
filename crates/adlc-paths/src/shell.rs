@@ -1210,7 +1210,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
 }
 
 /// Files that discard what is written to them, or write to the terminal.
-const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"];
+pub(crate) const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"];
 
 /// The words of a command without its leading `NAME=value` assignments.
 fn skip_assignments(words: &[Word]) -> &[Word] {
@@ -1264,7 +1264,7 @@ fn change_directory(now: &Directories, args: &[Word]) -> Result<Directories, Str
     Ok(next)
 }
 
-fn has_drive(text: &str) -> bool {
+pub(crate) fn has_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }

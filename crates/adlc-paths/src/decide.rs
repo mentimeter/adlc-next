@@ -82,7 +82,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             {
                 return unreadable_link(&why);
             }
-            decide_unknown(ctx, tool, &why)
+            decide_unknown(ctx, tool, &why, args)
         }
         Access::Write(targets) => {
             let line = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
@@ -91,9 +91,26 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                     args["workdir"].as_str(),
                     Some(&ctx.root),
                 ) {
+                    // Known runners can write through their own code even
+                    // when the parser finds no explicit write targets.
+                    Ok(_)
+                        if !is_narrow(&ctx.may_write)
+                            && ctx.frozen.is_empty()
+                            && crate::broad::risk("", args["workdir"].as_str(), &ctx.root)
+                                .is_some() =>
+                    {
+                        return decide_unknown(
+                            ctx,
+                            tool,
+                            "the workdir is not inside the worktree",
+                            args,
+                        );
+                    }
                     Ok(line) => Some(line),
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
-                    Err(shell::ReadError::Unknown(why)) => return decide_unknown(ctx, tool, &why),
+                    Err(shell::ReadError::Unknown(why)) => {
+                        return decide_unknown(ctx, tool, &why, args);
+                    }
                 }
             } else {
                 None
@@ -255,11 +272,22 @@ fn unresolved_link_path(path: &str) -> Decision {
     )
 }
 
-/// A call that may write, with no way to tell where: allowed only when the
-/// step could not be harmed by it.
-fn decide_unknown(ctx: &StepContext, tool: &str, why: &str) -> Decision {
+/// A call with unknown writes: broad steps still check visible shell risks.
+fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Decision {
     let narrow = is_narrow(&ctx.may_write);
     if !narrow && ctx.frozen.is_empty() {
+        if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+            && let Some(command) = args["command"].as_str()
+            && let Some(risk) = crate::broad::risk(command, args["workdir"].as_str(), &ctx.root)
+        {
+            return deny(
+                format!(
+                    "Cannot find what this shell command writes ({why}), and it {risk}; step `{}` may write only inside {}.",
+                    ctx.step, ctx.root
+                ),
+                "Run the commands separately, or without bash -c.".into(),
+            );
+        }
         return Decision::Allow;
     }
     let what = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
