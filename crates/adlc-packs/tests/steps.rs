@@ -160,6 +160,54 @@ fn static_checks_require_a_saved_build_snapshot() {
     refusal(steps::static_checks(&s.ctx()), "built.json");
 }
 
+#[test]
+fn static_checks_retest_code_changed_by_a_static_command() {
+    let s = Scenario::new("static-rewrite", false, "cargo test --offline");
+    std::fs::write(
+        s.top.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+    if std::env::var("RUSTC_WORKSPACE_WRAPPER")
+        .unwrap_or_default()
+        .contains("clippy-driver")
+    {
+        let source = std::fs::read_to_string("src/lib.rs").unwrap();
+        std::fs::write("src/lib.rs", source.replace("else { 500 }", "else { 7 }")).unwrap();
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    refusal(steps::static_checks(&s.ctx()), "Test command");
+    assert!(
+        std::fs::read_to_string(s.top.join("src/lib.rs"))
+            .unwrap()
+            .contains("else { 7 }")
+    );
+}
+
+#[test]
+fn built_snapshot_includes_deleted_paths() {
+    let s = Scenario::new("built-deletion", false, "cargo test --offline");
+    std::fs::write(s.top.join("old.txt"), "old synthetic file").unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::remove_file(s.top.join("old.txt")).unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let built: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("built.json")).unwrap()).unwrap();
+    let deleted = built["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "old.txt")
+        .unwrap();
+    assert!(deleted["sha256"].is_null());
+}
+
 #[cfg(unix)]
 #[test]
 fn build_rechecks_frozen_files_and_freeze_bytes_after_commands() {
