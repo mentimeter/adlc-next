@@ -418,9 +418,12 @@ processes from earlier steps. This change does not handle those tools or forms.
   `cp -r src/a tests/unit/a` (**decided**, issue #55).
 - On Windows, a name with trailing dots or spaces is the same file as the name without them. On every host, the core
   checks each path part with its trailing dots and spaces removed, as well as the part as written. A frozen pattern or a
-  link made in the same call that matches either spelling denies the write. `mayWrite` must match both spellings. A part
-  made only of dots and spaces, other than `.` and `..`, is denied. This can deny a Unix name such as `a.` next to a frozen
-  `a`. Short 8.3 names and alternate data streams (`name::$DATA`) are known gaps (**decided**, issue #56).
+  link made in the same call that matches either spelling denies the write. Both spellings must be allowed for the step.
+  A written path part made only of dots and spaces, other than `.` and `..`, is denied. A frozen pattern with such a part
+  keeps its spelling as written. This can deny a Unix name such as `a.` next to a frozen `a`. The fold is text-only: the
+  extra spelling is checked against frozen patterns and links made in the same call, not against existing links on disk.
+  On a Windows host, the core does not follow existing links on disk at all; this is a known gap. Short 8.3 names and
+  alternate data streams (`name::$DATA`) are known gaps too (**decided**, issue #56).
 - Path rules are a guardrail against mistakes, not a sandbox. They do not inspect code run by a command or infer paths
   returned by command substitution (`$(...)`) or `mktemp`. A bare `cd` with its implicit home target is also a known gap.
   Isolation needs an OS sandbox, a later design point (**decided**).

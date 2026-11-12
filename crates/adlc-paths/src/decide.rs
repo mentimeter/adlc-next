@@ -474,14 +474,14 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
     check_target_kind(ctx, target, false)
 }
 
-fn frozen_spellings(ctx: &StepContext) -> Result<Vec<String>, PathError> {
+fn frozen_spellings(ctx: &StepContext) -> Vec<String> {
     let mut patterns = ctx.frozen.clone();
     for pattern in &ctx.frozen {
-        if let Some(folded) = fold_windows_names(pattern)? {
+        if let Ok(Some(folded)) = fold_windows_names(pattern) {
             patterns.push(folded);
         }
     }
-    Ok(patterns)
+    patterns
 }
 
 fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
@@ -489,10 +489,7 @@ fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Opt
         Ok(paths) => paths,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
-    let frozen = match frozen_spellings(ctx) {
-        Ok(patterns) => patterns,
-        Err(error) => return Some(resolution_denial(ctx, error.into())),
-    };
+    let frozen = frozen_spellings(ctx);
     for path in paths.text.iter().chain(&paths.written) {
         if !glob::any_match(&frozen, path) {
             continue;
@@ -566,10 +563,7 @@ fn check_subtree(ctx: &StepContext, target: &Target) -> Option<Decision> {
         Err(ResolveError::NotDirectory(_)) => return None,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
-    let frozen = match frozen_spellings(ctx) {
-        Ok(patterns) => patterns,
-        Err(error) => return Some(resolution_denial(ctx, error.into())),
-    };
+    let frozen = frozen_spellings(ctx);
     for path in paths.text.iter().chain(&paths.written) {
         if let Some(pattern) = frozen
             .iter()
