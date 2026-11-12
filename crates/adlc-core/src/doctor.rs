@@ -53,6 +53,10 @@ fn safe_config(path: &Path) -> bool {
     path.is_absolute() && !path.components().any(|c| c == Component::ParentDir)
 }
 
+fn config_alignment_advice(variable: &str) -> String {
+    format!("Unset {variable} or align the config folders, then run adlc-next doctor again")
+}
+
 const CONFIG_ACTION: &str = "Set HOME (or USERPROFILE on Windows) or XDG_CONFIG_HOME to an absolute folder without .. components, then run adlc-next doctor again";
 pub fn check_binary(path: Option<OsString>, running: &Path) -> BinaryCheck {
     if let Some(path) = path {
@@ -197,9 +201,10 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         && reads != config
     {
         let variable = opencode_reads_variable(&|name| std::env::var_os(name));
+        let advice = config_alignment_advice(variable);
         writeln!(
             out,
-            "opencode: warning: OpenCode reads {} ({variable}), not {} where doctor installs the plugin. Unset {variable} or align the config folders, then run adlc-next doctor again.",
+            "opencode: warning: OpenCode reads {} ({variable}), not {} where doctor installs the plugin. {advice}.",
             reads.display(),
             config.display()
         )?;
@@ -237,6 +242,21 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn userprofile_warning_aligns_home_with_opencode() {
+        assert_eq!(
+            config_alignment_advice("USERPROFILE"),
+            "Unset HOME or set it to USERPROFILE, then run adlc-next doctor again"
+        );
+        for variable in ["OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"] {
+            assert_eq!(
+                config_alignment_advice(variable),
+                format!(
+                    "Unset {variable} or align the config folders, then run adlc-next doctor again"
+                )
+            );
+        }
+    }
     #[test]
     fn opencode_reads_dir_matches_config_environment_precedence() {
         let root = crate::testutil::temp_dir("opencode-reads");
