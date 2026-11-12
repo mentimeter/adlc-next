@@ -35,6 +35,40 @@ fn fake(status: u16, body: String, echo: bool) -> (String, std::thread::JoinHand
 fn payload() -> serde_json::Value {
     serde_json::json!({"sha":"a".repeat(40),"commit":{"committer":{"email":"a@example.org"},"verification":{"verified":true,"reason":"valid"}}})
 }
+
+#[test]
+fn github_fails_closed_on_null_or_missing_fields() {
+    for (parent, field) in [
+        ("/commit/verification", "verified"),
+        ("/commit/verification", "reason"),
+        ("/commit/committer", "email"),
+        ("/commit", "committer"),
+    ] {
+        for missing in [false, true] {
+            let mut body = payload();
+            let object = body.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+            if missing {
+                object.remove(field);
+            } else {
+                object.insert(field.into(), serde_json::Value::Null);
+            }
+            // The server accepts exactly one request; joining also proves it was used.
+            let (api, task) = fake(200, body.to_string(), false);
+            let host = GitHub::new(
+                api,
+                "example/project".into(),
+                Secret::new("synthetic".into()),
+            )
+            .unwrap();
+            let error = host.verify(&"a".repeat(40)).unwrap_err();
+            assert_eq!(
+                error.message,
+                "GitHub returned missing or mistyped verification fields."
+            );
+            task.join().unwrap();
+        }
+    }
+}
 #[test]
 fn github_parses_200_and_fails_closed() {
     let good = payload();

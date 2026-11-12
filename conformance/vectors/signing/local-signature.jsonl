@@ -1,0 +1,7 @@
+{"id":"signing.local.pgp","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig -----BEGIN PGP SIGNATURE-----\n","expect":"signature-shaped"}
+{"id":"signing.local.ssh","section":"9.3","issue":49,"format":"sha256","headers":"gpgsig-sha256 -----BEGIN SSH SIGNATURE-----\n","expect":"signature-shaped"}
+{"id":"signing.local.junk","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig junk\n","expect":"no-signature"}
+{"id":"signing.local.two-headers","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig -----BEGIN PGP SIGNATURE-----\ngpgsig-sha256 -----BEGIN SSH SIGNATURE-----\n","expect":"no-signature"}
+{"id":"signing.local.wrong-format","section":"9.3","issue":49,"format":"sha256","headers":"gpgsig -----BEGIN SSH SIGNATURE-----\n","expect":"no-signature"}
+{"id":"signing.local.in-message","section":"9.3","issue":49,"format":"sha1","headers":"\ngpgsig -----BEGIN SSH SIGNATURE-----\n","expect":"no-signature"}
+{"id":"signing.local.empty","section":"9.3","issue":49,"format":"sha1","headers":"gpgsig \n","expect":"no-signature"}
