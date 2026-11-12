@@ -314,6 +314,28 @@ fn os_string(bytes: &[u8]) -> io::Result<OsString> {
         })
 }
 
+fn checked_join(top: &Path, path: &[u8]) -> io::Result<PathBuf> {
+    let relative = PathBuf::from(os_string(path)?);
+    let separator = |byte: &u8| *byte == b'/' || (cfg!(windows) && *byte == b'\\');
+    if path.is_empty()
+        || path
+            .split(separator)
+            .any(|part| part == b"." || part == b"..")
+        || relative.components().any(|part| match part {
+            std::path::Component::Normal(name) => {
+                name.as_encoded_bytes().eq_ignore_ascii_case(b".git")
+            }
+            _ => true,
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Git path is not allowed; repair the clone and retry the diff.",
+        ));
+    }
+    Ok(top.join(relative))
+}
+
 /// A disposable index and ignore worktree, with no clone-local attributes,
 /// configured excludes, filters or hooks. The object store is shared and
 /// info/exclude is copied for compatibility.
@@ -440,15 +462,19 @@ impl CommittedRules {
         }
         let index = self.git.top.join("working-index");
         std::fs::copy(path, &index)?;
-        let shared = reader.run(&["rev-parse", "--shared-index-path"])?;
+        let shared = reader.run(&["rev-parse", "--path-format=absolute", "--shared-index-path"])?;
         let shared = shared.strip_suffix(b"\n").unwrap_or(&shared);
         if !shared.is_empty() {
-            let shared = reader.top.join(os_string(shared)?);
+            let shared = PathBuf::from(os_string(shared)?);
             std::fs::copy(
                 &shared,
-                self.git
-                    .top
-                    .join(shared.file_name().expect("shared index name")),
+                checked_join(
+                    &self.git.top,
+                    shared
+                        .file_name()
+                        .expect("shared index name")
+                        .as_encoded_bytes(),
+                )?,
             )?;
         }
         // Avoid Git's racy-index re-cleaning of unchanged filtered files. The
@@ -487,18 +513,7 @@ impl CommittedRules {
             let oid = header.split_whitespace().nth(2).ok_or_else(|| {
                 io::Error::other("Invalid ignore blob; repair the clone and retry.")
             })?;
-            let relative = PathBuf::from(os_string(path)?);
-            if relative.components().any(|part| match part {
-                std::path::Component::Normal(name) => {
-                    name.as_encoded_bytes().eq_ignore_ascii_case(b".git")
-                }
-                _ => true,
-            }) {
-                return Err(io::Error::other(
-                    "Invalid committed ignore path; repair the clone and retry.",
-                ));
-            }
-            let path = self.git.top.join(relative);
+            let path = checked_join(&self.git.top, path)?;
             std::fs::create_dir_all(path.parent().expect("ignore parent"))?;
             std::fs::write(path, reader.run(&["cat-file", "blob", oid])?)?;
         }
@@ -583,7 +598,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         }
         let path = &entry[2..];
         let absent = if entry[0] == b'S' && sparse {
-            match std::fs::symlink_metadata(top.join(os_string(path)?)) {
+            match std::fs::symlink_metadata(checked_join(top, path)?) {
                 Ok(_) => false,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => true,
                 Err(e) => return Err(e),
@@ -745,7 +760,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             _ => old_mode != "000000" && new_mode != "000000" && old_mode != new_mode,
         };
         if old_mode == "160000" || new_mode == "160000" {
-            let directory = top.join(&path);
+            let directory = checked_join(top, path.as_bytes())?;
             if plain_directory(&directory)? {
                 // Its actual files are collected below, not an invented
                 // submodule HEAD inherited from the enclosing repository.
@@ -755,7 +770,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 None
             } else {
                 Some(submodule_heads.get(&path).cloned().unwrap_or_else(|| {
-                    Git::new(&top.join(&path))
+                    Git::new(&directory)
                         .and_then(|git| git.run(&["rev-parse", "--verify", "HEAD"]))
                         .ok()
                         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -847,7 +862,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 continue;
             };
             let path = &entry[tab + 1..];
-            let disk = top.join(os_string(path)?);
+            let disk = checked_join(top, path)?;
             if plain_directory(&disk)? && plain_links.insert(path.to_vec()) {
                 list_plain_files(top, &disk, &mut untracked)?;
             }
@@ -862,7 +877,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         let path = diff_path(bytes)?;
         if path.ends_with('/') {
             let path = path.trim_end_matches('/').to_string();
-            let new = Git::new(&top.join(&path))
+            let new = Git::new(&checked_join(top, path.as_bytes())?)
                 .and_then(|git| git.run(&["rev-parse", "--verify", "HEAD"]))
                 .ok()
                 .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -878,7 +893,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             continue;
         }
         let data = read_working(top, &path)?;
-        let mode_changed = executable(&top.join(&path))?;
+        let mode_changed = executable(&checked_join(top, path.as_bytes())?)?;
         let binary = data.contains(&0) || std::str::from_utf8(&data).is_err();
         files.push(FileChange {
             path,
@@ -943,7 +958,7 @@ fn complete_raw_diff(
                 "Cannot batch-hash a tracked path containing a newline. Rename the path without newlines, then retry the diff.",
             ));
         }
-        let disk_path = reader.top.join(os_string(path)?);
+        let disk_path = checked_join(&reader.top, path)?;
         let meta = match std::fs::symlink_metadata(&disk_path) {
             Ok(meta) => Some(meta),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -1009,7 +1024,7 @@ fn complete_raw_diff(
                 .ok_or_else(invalid)?;
             remaining = &remaining[end + 1..];
             let bytes = remaining.get(..size).ok_or_else(invalid)?;
-            let target = std::fs::read_link(reader.top.join(os_string(path)?))?;
+            let target = std::fs::read_link(checked_join(&reader.top, path)?)?;
             if target.as_os_str().as_encoded_bytes() != bytes {
                 let path = diff_path(path)?;
                 fallback.insert(path.clone());
@@ -1052,7 +1067,7 @@ fn complete_raw_diff(
             if !transformed.get(path).is_some_and(|a| a.transformed) {
                 if reader.autocrlf && !transformed.get(path).is_some_and(|a| a.binary) {
                     let old = reader.run(&["cat-file", "blob", oid])?;
-                    let new = std::fs::read(reader.top.join(os_string(path)?))?;
+                    let new = std::fs::read(checked_join(&reader.top, path)?)?;
                     if crlf_checkout(&old, &new) {
                         continue;
                     }
@@ -1136,7 +1151,7 @@ fn append_raw(raw: &mut Vec<u8>, mode: &str, old: &str, new: &str, path: &[u8]) 
 }
 
 fn working_mode(top: &Path, path: &str) -> io::Result<&'static str> {
-    let path = top.join(path);
+    let path = checked_join(top, path.as_bytes())?;
     match std::fs::symlink_metadata(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok("000000"),
         Err(e) => Err(e),
@@ -1167,7 +1182,7 @@ fn executable(_: &Path) -> io::Result<bool> {
     Ok(false)
 }
 fn read_path(top: &Path, path: &str) -> io::Result<Vec<u8>> {
-    let path = top.join(path);
+    let path = checked_join(top, path.as_bytes())?;
     if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
         Ok(std::fs::read_link(path)?
             .to_string_lossy()
@@ -1185,7 +1200,11 @@ mod tests {
     #[test]
     fn checked_join_accepts_normal_nested_paths() {
         let top = Path::new("clone");
-        for path in ["file.rs", "src/nested/file.rs", ".github/workflows/check.yml"] {
+        for path in [
+            "file.rs",
+            "src/nested/file.rs",
+            ".github/workflows/check.yml",
+        ] {
             assert_eq!(checked_join(top, path.as_bytes()).unwrap(), top.join(path));
         }
     }
