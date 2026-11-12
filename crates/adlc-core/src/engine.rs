@@ -229,6 +229,12 @@ impl Engine {
             questions: Vec::new(),
             answers: Vec::new(),
         };
+        if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
+            let path = repo.top.join(crate::steps::request_file(&st.run));
+            std::fs::create_dir_all(path.parent().expect("request files have a parent"))
+                .and_then(|()| std::fs::write(&path, st.request.as_bytes()))
+                .map_err(|e| state_io(&path, &e))?;
+        }
         self.probe(&mut st, repo);
         let reply = self.packet(&st);
         let request = Value::Object(obj.clone());
@@ -543,12 +549,8 @@ impl Engine {
             "instruction": instruction,
             "mayWrite": may_write,
             "dispatch": self.open_step(st).and_then(|s| s.dispatch.as_ref()).map(|d| {
-                // Requests can be arbitrarily long; reserve the template's word
-                // budget and truncate only the inserted request, never the task.
-                let budget = crate::steps::MAX_INSTRUCTION_WORDS.saturating_sub(crate::steps::word_count(d.brief));
-                let request = st.request.split_whitespace().take(budget).collect::<Vec<_>>().join(" ");
                 json!({ "role": d.role, "model": d.model, "effort": d.effort,
-                    "brief": crate::steps::fill(d.brief, &st.run).replace("{request}", &request) })
+                    "brief": d.brief_for(&st.run, &st.request) })
             }),
             "questions": questions,
             "waitingFor": st.waiting_for,

@@ -12,6 +12,48 @@ pub struct Dispatch {
     pub brief: &'static str,
 }
 
+impl Dispatch {
+    /// Preserve the request's whitespace; a bounded excerpt always names its source.
+    pub fn brief_for(&self, run: &str, request: &str) -> String {
+        let path = request_file(run);
+        let template = fill(self.brief, run).replace("{requestFile}", &path);
+        let full = template.replace("{request}", request);
+        if word_count(&full) <= MAX_INSTRUCTION_WORDS {
+            return full;
+        }
+
+        let marker = |count| format!("(request cut at {count} words; full text in `{path}`)");
+        let reserved = word_count(&template.replace("{request}", "")) + word_count(&marker(0));
+        let budget = MAX_INSTRUCTION_WORDS.saturating_sub(reserved);
+        let mut count = 0;
+        let mut in_word = false;
+        let end = request
+            .char_indices()
+            .find_map(|(i, c)| {
+                if c.is_whitespace() {
+                    in_word = false;
+                } else if !in_word {
+                    if count == budget {
+                        return Some(i);
+                    }
+                    count += 1;
+                    in_word = true;
+                }
+                None
+            })
+            .unwrap_or(request.len());
+        template.replace(
+            "{request}",
+            &format!("{}\n{}", &request[..end], marker(count)),
+        )
+    }
+}
+
+/// Like the ticket's request.text, this source text belongs to the change.
+pub fn request_file(run: &str) -> String {
+    format!(".adlc/changes/{run}/request.md")
+}
+
 /// The most words an instruction may have (contract 6).
 pub const MAX_INSTRUCTION_WORDS: usize = 300;
 

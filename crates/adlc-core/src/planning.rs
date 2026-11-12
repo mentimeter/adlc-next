@@ -9,7 +9,7 @@ use adlc_ticket::{
     program::Lookup,
 };
 
-const BRIEF: &str = "Plan run {run}. The owner's request: {request}\nWrite .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md with Intent, Done when, Out of scope, optional Behavior, and Appendix in order. Give each Done-when line a Check N: `<command>` in Appendix. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. Preserve every answer exactly. Link each decision to a changed specSection or mark noChange true with specSection null. Call done when the files are ready.";
+const BRIEF: &str = "Plan run {run}. Read the full request verbatim in `{requestFile}`. The owner's request: {request}\nWrite .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md with Intent, Done when, Out of scope, optional Behavior, and Appendix in order. Give each Done-when line a Check N: `<command>` in Appendix. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. Preserve every answer exactly. Link each decision to a changed specSection or mark noChange true with specSection null. Call done when the files are ready.";
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
