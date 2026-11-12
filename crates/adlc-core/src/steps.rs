@@ -233,9 +233,11 @@ pub fn build_steps() -> StepTable {
     crate::build_steps::table().named("build-steps")
 }
 
-/// Fixed planning table for planning lifecycle fixtures.
+/// Fixed planning and build table for planning lifecycle fixtures.
 pub fn planning() -> StepTable {
-    crate::planning::table().named("planning")
+    let mut table = crate::planning::table();
+    table.steps.extend(crate::build_steps::table().steps);
+    table.named("planning")
 }
 
 /// Exercise unavailable-step handling independently of the binary's current packs.
