@@ -1,12 +1,27 @@
 //! The engine: one request in, one reply out. It owns the four verbs, `status`
 //! and `why`, and the flail counter.
+//!
+//! Every request looks up the repository and the run again, so nothing lives
+//! in memory between requests: a killed process loses nothing.
 
-use crate::steps::StepTable;
-use serde_json::Value;
-use std::path::PathBuf;
+use crate::git::{self, Repo};
+use crate::ids;
+use crate::refusal::Refusal;
+use crate::state::{self, Answer, Question, RunState, RunStatus, WaitingFor};
+use crate::steps::{CheckCtx, Outcome, Step, StepTable};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
 pub const FLAIL_LIMIT: u32 = 3;
+
+/// The ops the engine answers.
+pub const OPS: [&str; 6] = ["start", "next", "done", "answer", "status", "why"];
+
+const HANDOVER_PREFIX: &str = "handover-";
 
 pub struct Engine {
     cwd: PathBuf,
@@ -19,10 +34,485 @@ impl Engine {
     }
 
     /// Answers one request. The reply has no `id`; the caller adds it.
-    pub fn handle(&self, _req: &Value) -> Value {
-        let _ = (&self.cwd, &self.table);
-        unimplemented!("engine")
+    pub fn handle(&self, req: &Value) -> Value {
+        match self.dispatch(req) {
+            Ok(reply) => reply,
+            Err(refusal) => refusal.to_json(),
+        }
     }
+
+    fn dispatch(&self, req: &Value) -> Result<Value, Refusal> {
+        let Some(obj) = req.as_object() else {
+            return Err(bad_request(
+                "A request must be a JSON object.",
+                "Send an object like {\"id\": \"1\", \"session\": \"s\", \"op\": \"next\"}.",
+            ));
+        };
+        let session = match obj.get("session").and_then(Value::as_str) {
+            Some(s) if !s.trim().is_empty() => s.to_string(),
+            _ => {
+                return Err(bad_request(
+                    "The request has no `session`.",
+                    "Add a `session` field with the harness session id, then repeat the request.",
+                ));
+            }
+        };
+        let op = match obj.get("op").and_then(Value::as_str) {
+            Some(op) => op,
+            None => {
+                return Err(bad_request(
+                    "The request has no `op`.",
+                    format!("Add an `op` field: one of {}.", OPS.join(", ")),
+                ));
+            }
+        };
+        if !OPS.contains(&op) {
+            return Err(Refusal::new(
+                "unknown-op",
+                format!("`{op}` is not an op."),
+                format!("Use one of: {}.", OPS.join(", ")),
+            ));
+        }
+        let repo = git::discover(&self.cwd)?;
+        if op == "start" {
+            return self.start(&repo, obj, &session);
+        }
+        let mut st = self.locate(&repo, obj)?;
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
+        if adopted.is_some() {
+            st.session = session;
+        }
+        let result = match op {
+            "next" => Ok(self.packet(&st)),
+            "done" => self.done(&mut st, &repo, obj),
+            "answer" => self.answer(&mut st, obj),
+            "status" => Ok(self.status(&st)),
+            _ => self.why(&st, obj),
+        };
+        let reply = result.unwrap_or_else(|refusal| refusal.to_json());
+        persist(&dir, &st, req, &reply, adopted)?;
+        Ok(reply)
+    }
+
+    /// Finds the run a request is about: the `run` field, else the run of the
+    /// current branch.
+    fn locate(&self, repo: &Repo, obj: &Map<String, Value>) -> Result<RunState, Refusal> {
+        match obj.get("run") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(run)) if ids::is_ticket_id(run) => {
+                return state::load(&repo.common_dir, run);
+            }
+            Some(_) => {
+                return Err(bad_request(
+                    "`run` is not a ticket id.",
+                    "Pass a run id like T-… as given by start, or leave `run` out to use the run of this branch.",
+                ));
+            }
+        }
+        let Some(branch) = &repo.branch else {
+            return Err(Refusal::new(
+                "detached-head",
+                "HEAD is detached, so the run of this branch cannot be found.",
+                "Check out the branch of the run, or pass the run id with `run`.",
+            ));
+        };
+        state::find_run(&repo.common_dir, branch).ok_or_else(|| {
+            Refusal::new(
+                "no-run",
+                format!("There is no run on branch `{branch}`."),
+                "Call start <request> to begin a run.",
+            )
+        })
+    }
+
+    fn start(
+        &self,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        session: &str,
+    ) -> Result<Value, Refusal> {
+        let request = match obj.get("request").and_then(Value::as_str) {
+            Some(r) if !r.trim().is_empty() => r.to_string(),
+            _ => {
+                return Err(bad_request(
+                    "start needs a `request`.",
+                    "Repeat start with the owner's request as the `request` text.",
+                ));
+            }
+        };
+        let Some(branch) = &repo.branch else {
+            return Err(Refusal::new(
+                "detached-head",
+                "HEAD is detached, so a run has no branch to belong to.",
+                "Check out a branch, then call start again.",
+            ));
+        };
+        if let Some(open) = state::find_run(&repo.common_dir, branch)
+            && open.status == RunStatus::Open
+        {
+            return Err(Refusal::new(
+                "run-open",
+                format!("Branch `{branch}` already has an open run, {}.", open.run),
+                format!("Call next to resume {}.", open.run),
+            ));
+        }
+        let (run, dir) = new_run_dir(&repo.common_dir)?;
+        let st = RunState {
+            run,
+            request,
+            branch: Some(branch.clone()),
+            session: session.to_string(),
+            open: 0,
+            status: RunStatus::Open,
+            flail: BTreeMap::new(),
+            waiting_for: WaitingFor::Agent,
+            questions: Vec::new(),
+            answers: Vec::new(),
+        };
+        let reply = self.packet(&st);
+        let request = Value::Object(obj.clone());
+        persist(&dir, &st, &request, &reply, None)?;
+        Ok(reply)
+    }
+
+    fn done(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+    ) -> Result<Value, Refusal> {
+        match st.status {
+            RunStatus::Finished => return Ok(self.packet(st)),
+            RunStatus::Stopped => {
+                return Err(Refusal::new(
+                    "run-stopped",
+                    "The owner stopped this run.",
+                    "Call start <request> to begin a new run.",
+                ));
+            }
+            RunStatus::Open => {}
+        }
+        match st.waiting_for {
+            WaitingFor::Agent => {}
+            other => {
+                let (code, who) = match other {
+                    WaitingFor::Owner => ("waiting-for-owner", "the owner"),
+                    WaitingFor::Ci => ("waiting-for-ci", "CI"),
+                    _ => ("waiting-for-engineer", "an engineer"),
+                };
+                return Err(Refusal::new(
+                    code,
+                    format!("The run is waiting for {who}, so done is not accepted."),
+                    "Call next to see the open question, ask it, and submit the reply with answer <question id> <text>.",
+                ));
+            }
+        }
+        let open = &self.table.steps()[st.open];
+        let named = match obj.get("step") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => Some(id.as_str()),
+            Some(_) => {
+                return Err(bad_request(
+                    "`step` must be a step id.",
+                    "Leave `step` out, or pass the id of the step you finished.",
+                ));
+            }
+        };
+        if let Some(id) = named {
+            match self.table.index_of(id) {
+                None => {
+                    return Err(self.flail(
+                        st,
+                        "unknown-step",
+                        format!("`{id}` is not a step."),
+                        format!(
+                            "Call done without a step, or with one of: {}.",
+                            self.table.ids().join(", ")
+                        ),
+                    ));
+                }
+                Some(index) if index < st.open => return Ok(self.packet(st)),
+                Some(index) if index > st.open => {
+                    return Err(self.flail(
+                        st,
+                        "wrong-step",
+                        format!("`{id}` is not the open step; `{}` is.", open.id),
+                        format!("Finish `{}` first, then call done.", open.id),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        let ctx = CheckCtx {
+            top: &repo.top,
+            run: &st.run,
+        };
+        match (open.check)(&ctx) {
+            Outcome::NotReady { message, next } => Err(self.flail(st, "not-ready", message, next)),
+            Outcome::Pass => {
+                st.flail.remove(open.id);
+                st.open += 1;
+                if st.open >= self.table.steps().len() {
+                    st.status = RunStatus::Finished;
+                    st.waiting_for = WaitingFor::Owner;
+                }
+                Ok(self.packet(st))
+            }
+        }
+    }
+
+    /// Counts a refused `done` against the open step. At the limit, the run
+    /// hands over to the owner.
+    fn flail(
+        &self,
+        st: &mut RunState,
+        code: &'static str,
+        message: String,
+        next: String,
+    ) -> Refusal {
+        let step = self.table.steps()[st.open].id;
+        let count = st.flail.entry(step.to_string()).or_insert(0);
+        *count += 1;
+        if *count < FLAIL_LIMIT {
+            return Refusal::new(code, message, next);
+        }
+        let id = format!("{HANDOVER_PREFIX}{step}");
+        let text = format!(
+            "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}"
+        );
+        st.waiting_for = WaitingFor::Owner;
+        st.questions.retain(|q| q.id != id);
+        st.questions.push(Question {
+            id: id.clone(),
+            text: text.clone(),
+            options: vec!["retry".into(), "stop".into()],
+        });
+        Refusal::new(
+            code,
+            message,
+            format!(
+                "Tell the owner: {text} Submit their reply (retry or stop) with: answer {id} <text>."
+            ),
+        )
+    }
+
+    fn answer(&self, st: &mut RunState, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+        let (Some(id), Some(text)) = (
+            obj.get("question").and_then(Value::as_str),
+            obj.get("text").and_then(Value::as_str),
+        ) else {
+            return Err(bad_request(
+                "answer needs a `question` and a `text`.",
+                "Repeat answer with the question id and the owner's reply, word for word.",
+            ));
+        };
+        let Some(index) = st.questions.iter().position(|q| q.id == id) else {
+            return Err(Refusal::new(
+                "unknown-question",
+                format!("There is no open question `{id}`."),
+                "Call next to see the open questions.",
+            ));
+        };
+        let options = &st.questions[index].options;
+        let choice = text.trim().to_lowercase();
+        if !options.is_empty() && !options.iter().any(|o| o.to_lowercase() == choice) {
+            return Err(Refusal::new(
+                "not-an-answer",
+                format!("`{}` is not one of the options.", text.trim()),
+                format!(
+                    "Ask the owner again; the reply must be one of: {}. The question stays open.",
+                    options.join(", ")
+                ),
+            ));
+        }
+        st.questions.remove(index);
+        st.answers.push(Answer {
+            question: id.to_string(),
+            text: text.to_string(),
+        });
+        if let Some(step) = id.strip_prefix(HANDOVER_PREFIX) {
+            match choice.as_str() {
+                "retry" => {
+                    st.flail.remove(step);
+                }
+                "stop" => st.status = RunStatus::Stopped,
+                _ => {}
+            }
+        }
+        if st.status == RunStatus::Open && st.questions.is_empty() {
+            st.waiting_for = WaitingFor::Agent;
+        }
+        Ok(self.packet(st))
+    }
+
+    fn why(&self, st: &RunState, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+        let steps = self.table.steps();
+        let step = match obj.get("step") {
+            None | Some(Value::Null) => &steps[st.open.min(steps.len() - 1)],
+            Some(Value::String(id)) => match self.table.index_of(id) {
+                Some(index) => &steps[index],
+                None => {
+                    return Err(Refusal::new(
+                        "unknown-step",
+                        format!("`{id}` is not a step."),
+                        format!("Ask about one of: {}.", self.table.ids().join(", ")),
+                    ));
+                }
+            },
+            Some(_) => {
+                return Err(bad_request(
+                    "`step` must be a step id.",
+                    "Leave `step` out, or pass a step id.",
+                ));
+            }
+        };
+        Ok(json!({ "ok": true, "step": step.id, "why": step.why }))
+    }
+
+    fn status(&self, st: &RunState) -> Value {
+        let step = self.open_step(st);
+        let count = step.map_or(0, |s| st.flail.get(s.id).copied().unwrap_or(0));
+        let handover = st
+            .questions
+            .iter()
+            .find(|q| q.id.starts_with(HANDOVER_PREFIX))
+            .map(|q| q.text.clone());
+        json!({
+            "ok": true,
+            "run": st.run,
+            "step": step.map(|s| s.id),
+            "position": self.position(st),
+            "waitingFor": st.waiting_for,
+            "session": st.session,
+            "status": st.status,
+            "flail": { "count": count, "limit": FLAIL_LIMIT },
+            "handover": handover,
+            "finished": st.status == RunStatus::Finished,
+        })
+    }
+
+    /// The open step, or `None` when the run is finished or stopped.
+    fn open_step(&self, st: &RunState) -> Option<&Step> {
+        if st.status == RunStatus::Open {
+            self.table.steps().get(st.open)
+        } else {
+            None
+        }
+    }
+
+    fn position(&self, st: &RunState) -> [usize; 2] {
+        let total = self.table.steps().len();
+        match st.status {
+            RunStatus::Finished => [total, total],
+            _ => [(st.open + 1).min(total), total],
+        }
+    }
+
+    /// The step packet of contract 7.2, with `ok: true`.
+    pub fn packet(&self, st: &RunState) -> Value {
+        let (step, instruction, may_write) = match self.open_step(st) {
+            Some(step) => (
+                json!(step.id),
+                step.instruction_for(&st.run),
+                step.may_write_for(&st.run),
+            ),
+            None if st.status == RunStatus::Stopped => (
+                Value::Null,
+                "The owner stopped this run. Tell the owner it is stopped and do no more work on it."
+                    .to_string(),
+                Vec::new(),
+            ),
+            None => (
+                Value::Null,
+                "Tell the owner the run is finished.".to_string(),
+                Vec::new(),
+            ),
+        };
+        let questions = if st.questions.is_empty() {
+            Value::Null
+        } else {
+            json!(st.questions)
+        };
+        json!({
+            "ok": true,
+            "run": st.run,
+            "step": step,
+            "position": self.position(st),
+            "instruction": instruction,
+            "mayWrite": may_write,
+            "dispatch": Value::Null,
+            "questions": questions,
+            "waitingFor": st.waiting_for,
+        })
+    }
+}
+
+fn bad_request(message: &str, next: impl Into<String>) -> Refusal {
+    Refusal::new("bad-request", message, next)
+}
+
+/// Makes the folder of a new run. A folder that exists means an id clash, so
+/// a new id is minted.
+fn new_run_dir(common_dir: &Path) -> Result<(String, PathBuf), Refusal> {
+    let runs = state::runs_dir(common_dir);
+    std::fs::create_dir_all(&runs).map_err(|e| state_io(&runs, &e))?;
+    for _ in 0..8 {
+        let run = ids::new_ticket_id();
+        let dir = runs.join(&run);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok((run, dir)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(state_io(&dir, &e)),
+        }
+    }
+    Err(Refusal::new(
+        "state-io",
+        "Could not find a free run id after 8 tries.",
+        "Repeat the request. If it fails again, tell the owner.",
+    ))
+}
+
+fn state_io(path: &Path, error: &io::Error) -> Refusal {
+    Refusal::new(
+        "state-io",
+        format!(
+            "Could not write the run state at {}: {error}.",
+            path.display()
+        ),
+        "Check that the folder is writable and the disk is not full, then repeat the request.",
+    )
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Saves the state, then logs the request and its reply. The reply goes out
+/// only after both are on disk.
+fn persist(
+    dir: &Path,
+    st: &RunState,
+    request: &Value,
+    reply: &Value,
+    adopted: Option<(String, String)>,
+) -> Result<(), Refusal> {
+    let write = || -> io::Result<()> {
+        state::save_atomic(dir, st)?;
+        if let Some((from, to)) = &adopted {
+            state::append_log(
+                dir,
+                &json!({ "ts": now_millis(), "event": "session-adopted", "from": from, "to": to }),
+            )?;
+        }
+        state::append_log(
+            dir,
+            &json!({ "ts": now_millis(), "request": request, "reply": reply }),
+        )
+    };
+    write().map_err(|e| state_io(dir, &e))
 }
 
 #[cfg(test)]
