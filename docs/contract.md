@@ -297,7 +297,7 @@ what was missing, and a policy can require capabilities where the gate enforces 
 
 | Ref | Points to |
 |---|---|
-| `refs/adlc/cert/<ticket id>` | A chain of commits, one per statement. Each commit holds `statement.json` and `statement.sig`. |
+| `refs/adlc/cert/<ticket id>` | A chain of commits, one per statement. Each commit holds `statement.json` and is itself signed (see 9.3). |
 | `refs/adlc/reviewed/<ticket id>` | The reviewed commit, so it stays fetchable after a squash merge |
 | `refs/adlc/evidence/<shard>/<ticket id>` | Raw evidence as content-addressed files |
 | `refs/adlc/runs/<ticket id>` | The state of a run in progress, for resuming on another machine |
@@ -344,11 +344,20 @@ The shape follows the in-toto statement format, so standard tools can read it (*
 - A statement is signed by the person who ran the step. It shows who ran it. It does not prove that the step ran
   correctly.
 - **The gate decides by identity, not by a list of keys** (**decided**). A policy names who may certify, for
-  example everyone with an account in the organisation's email domain. No keys are stored for this.
-- How a signature carries an identity without a stored key is **to verify**. The candidate is keyless signing: the
-  signer logs in, and a short-lived certificate that names their account is attached to the signature. The earlier
-  decision, each developer's own SSH key, would need a stored list of public keys, so it no longer fits.
-- **Fallback** if identity-based signing proves too hard: one shared signing key per organisation, as today's tool has.
+  example everyone whose committer email is in the organisation's email domain. We store no keys, in the repository or
+  anywhere else.
+- **How** (**decided**, spike 7): each statement commit is signed with the developer's normal git signing key (GPG or
+  SSH), which the git host already holds. The commit's own signature is the statement's signature; there is no separate
+  signature file. The gate asks the host's API whether the commit's signature is verified, and checks that the verified
+  committer email is in the allowed domain. This works for commits that only a `refs/adlc/...` ref reaches, and needs
+  only a read token in CI.
+- The core pushes each statement commit as soon as it is made, because the host records the verification when it first
+  sees a commit.
+- The first supported host is GitHub. Another host needs its own verification adapter.
+- Leavers: the gate checks the email domain only, with no membership check (**decided**). A person who leaves can certify
+  until their address is removed from their host account; removing it is part of offboarding.
+- Rejected: Sigstore keyless signing, because its public logs record the signer's email for every statement. The shared
+  organisation key is no longer needed as a fallback.
 - A statement from someone the policy does not allow, such as an outside contributor, is evidence only. The change is
   not certified until a maintainer runs the review and signs (**decided**).
 
@@ -492,7 +501,6 @@ and reporting happen outside it (**decided**).
 
 ## 16. To verify
 
-- Signing by identity with no stored keys, on a developer's machine and in CI.
 - The patch-id binding of a certificate across a rebase and a merge of the base branch.
 - The CI-only mirror, and protection of refs.
 - Pull requests from a fork.
