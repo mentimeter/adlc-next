@@ -60,11 +60,22 @@ fn opencode_shim_drives_a_run() {
             json!({"session":"s-2","args":{"action":"next"}}),
             json!({"kind":"turn","session":"s-1"}),
             json!({"kind":"turn","session":"s-2"}),
+            json!({"kind":"command"}),
         ],
     ) else {
         return;
     };
     assert!(r[0].is_array(), "command was not registered: {r:?}");
+    assert_eq!(
+        r[0][0]["text"],
+        adlc_core::engine::adapter::command_text("Synthetic request")
+    );
+    assert!(
+        r[0][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("adlc_next with action start")
+    );
     assert!(
         r[0][0]["text"]
             .as_str()
@@ -73,9 +84,21 @@ fn opencode_shim_drives_a_run() {
         "{r:?}"
     );
     assert_eq!(r[1]["result"]["step"], "stub-one", "{r:?}");
+    let engine = adlc_core::engine::Engine::new(repo.clone(), adlc_core::steps::builtin());
+    let denied = engine.handle(&json!({"session":"s-2","op":"tool-before","tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}));
+    assert_eq!(denied["decision"], "deny");
     for i in [2, 3] {
         assert_eq!(r[i]["decision"], "deny", "{r:?}");
         assert!(!r[i]["message"].as_str().unwrap().is_empty());
+        for field in ["reason", "next"] {
+            assert!(
+                r[i]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(denied[field].as_str().unwrap()),
+                "{r:?}"
+            );
+        }
     }
     assert_eq!(r[4]["decision"], "allow");
     assert_eq!(r[5][0]["sessionID"], "s-1");
@@ -84,6 +107,16 @@ fn opencode_shim_drives_a_run() {
     assert_eq!(r[7]["result"]["run"], r[1]["result"]["run"]);
     assert_eq!(r[8], json!([]));
     assert_eq!(r[9][0]["sessionID"], "s-2");
+    assert_eq!(
+        r[10][0]["text"],
+        adlc_core::engine::adapter::command_text("")
+    );
+    assert!(
+        r[10][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("adlc_next with action next")
+    );
     let state: Value = serde_json::from_str(
         &std::fs::read_to_string(
             repo.join(".git/adlc-next/runs")
@@ -129,21 +162,221 @@ fn opencode_done_waits_for_the_turns_other_calls() {
 }
 #[test]
 fn opencode_core_that_exits_blocks_writes() {
-    let repo = scratch_repo("shim-exit");
-    // `true serve` exits immediately after a successful spawn.
-    let Some(r) = drive(
-        "exited",
-        Path::new("/usr/bin/true"),
-        &repo,
+    broken_core("exit");
+}
+
+fn fake(mode: &str, actions: &[Value]) -> Option<Vec<Value>> {
+    let repo = scratch_repo("fake-core");
+    let mut actions = actions.to_vec();
+    actions[0]["harness"] = json!({"core":mode,"clockScale":0.01});
+    drive(mode, Path::new(BIN), &repo, &actions)
+}
+fn broken_core(mode: &str) {
+    let Some(r) = fake(
+        mode,
         &[
-            json!({"kind":"pause"}),
+            json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
             json!({"tool":"read","args":{}}),
             json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
         ],
     ) else {
         return;
     };
-    assert_eq!(r[1]["decision"], "allow");
-    assert_eq!(r[2]["decision"], "deny");
-    assert!(r[2]["message"].as_str().unwrap().contains("install"));
+    for i in [0, 2] {
+        assert_eq!(r[i]["decision"], "deny", "{r:?}");
+        assert!(
+            r[i]["message"].as_str().unwrap().contains("install"),
+            "{mode}: {r:?}"
+        );
+    }
+    assert_eq!(r[1]["decision"], "allow", "{r:?}");
+}
+#[test]
+fn opencode_core_that_prints_junk_blocks_writes() {
+    broken_core("junk");
+}
+#[test]
+fn opencode_core_with_unknown_reply_id_fails_closed() {
+    broken_core("unknown-id");
+}
+#[test]
+fn opencode_core_with_null_reply_id_fails_closed() {
+    broken_core("null-id");
+}
+#[test]
+fn opencode_silent_core_times_out_and_blocks_writes() {
+    broken_core("silent");
+}
+#[test]
+fn opencode_requires_an_explicit_allow() {
+    for mode in [
+        "missing-decision",
+        "unknown-decision",
+        "truthy-ok",
+        "missing-ok",
+    ] {
+        let Some(r) = fake(
+            mode,
+            &[json!({"tool":"write","args":{"filePath":"src/lib.rs"}})],
+        ) else {
+            return;
+        };
+        assert_eq!(r[0]["decision"], "deny", "{mode}: {r:?}");
+        assert!(!r[0]["message"].as_str().unwrap().is_empty());
+    }
+}
+#[test]
+fn opencode_command_and_turn_requests_time_out() {
+    let Some(r) = fake(
+        "silent-command",
+        &[json!({"kind":"command"}), json!({"tool":"write","args":{}})],
+    ) else {
+        return;
+    };
+    for reply in r {
+        assert!(
+            reply["message"].as_str().unwrap().contains("install"),
+            "{reply}"
+        );
+    }
+    let Some(r) = fake(
+        "silent-turn-ended",
+        &[json!({"kind":"turn"}), json!({"tool":"write","args":{}})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0], json!([]));
+    assert!(
+        r[1]["message"].as_str().unwrap().contains("install"),
+        "{r:?}"
+    );
+}
+#[test]
+fn opencode_done_has_a_longer_but_finite_request_deadline() {
+    let Some(r) = fake(
+        "silent-done",
+        &[
+            json!({"args":{"action":"done"},"deadline":12000}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert!(
+        r[0]["message"].as_str().unwrap().contains("install"),
+        "{r:?}"
+    );
+    let timers = r[1].as_array().unwrap();
+    assert!(timers.contains(&json!(600000)), "{r:?}");
+    assert!(timers.contains(&json!(10000)), "{r:?}");
+}
+#[test]
+fn opencode_later_hook_rejections_do_not_stall_done() {
+    let Some(r) = fake(
+        "valid",
+        &[
+            json!({"kind":"clock"}),
+            json!({"tool":"read","args":{"rejectAfterCheck":true}}),
+            json!({"args":{"action":"done"}}),
+            json!({"args":{"action":"done"}}),
+            json!({"kind":"clock"}),
+        ],
+    ) else {
+        return;
+    };
+    assert!(r[1]["message"].as_str().unwrap().contains("later hook"));
+    for reply in &r[2..4] {
+        assert_eq!(reply["result"]["step"], "stub-two", "{r:?}");
+    }
+    assert!(
+        r[4].as_u64().unwrap() - r[0].as_u64().unwrap() < 40000,
+        "stale call outlived the short bound: {r:?}"
+    );
+}
+#[test]
+fn opencode_execute_wrappers_do_not_deadlock_nested_done() {
+    let Some(r) = fake(
+        "valid",
+        &[
+            json!({"kind":"nested"}),
+            json!({"kind":"tool-options"}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["result"]["result"]["step"], "stub-two", "{r:?}");
+    assert_eq!(r[1]["codemode"], false, "{r:?}");
+    assert!(
+        !r[2].as_array().unwrap().contains(&json!(10)),
+        "done waited on its execute wrapper: {r:?}"
+    );
+}
+#[test]
+fn opencode_done_does_not_wait_for_other_messages_or_sessions() {
+    for slow in [
+        json!({"messageID":"other-message"}),
+        json!({"session":"other-session"}),
+    ] {
+        let Some(r) = fake(
+            "valid",
+            &[
+                json!({"kind":"isolated-done","slow":slow}),
+                json!({"kind":"timers"}),
+            ],
+        ) else {
+            return;
+        };
+        assert_eq!(r[0]["result"]["step"], "stub-two", "{r:?}");
+        assert!(
+            !r[1].as_array().unwrap().contains(&json!(10)),
+            "done polled an unrelated call: {r:?}"
+        );
+    }
+}
+#[test]
+fn opencode_allows_a_write_inside_the_core_packet() {
+    let repo = scratch_repo("allowed-write");
+    let Some(r) = drive(
+        "allowed-start",
+        Path::new(BIN),
+        &repo,
+        &[json!({"args":{"action":"start","request":"Synthetic change"}})],
+    ) else {
+        return;
+    };
+    let path = r[0]["result"]["mayWrite"][0].as_str().unwrap();
+    let Some(r) = drive(
+        "allowed-write",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"tool":"write","args":{"filePath":path,"content":"done"},"write":repo.join(path)}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "allow", "{r:?}");
+    assert_eq!(std::fs::read_to_string(repo.join(path)).unwrap(), "done\n");
+}
+#[test]
+fn opencode_queues_a_prompt_when_synthetic_delivery_fails() {
+    let repo = scratch_repo("nudge-fallback");
+    let Some(r) = drive(
+        "nudge-fallback",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"harness":{"syntheticFails":true},"args":{"action":"start","request":"Synthetic change"}}),
+            json!({"kind":"turn"}),
+            json!({"kind":"turn","session":"unrelated"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[1][0]["kind"], "prompt", "{r:?}");
+    assert_eq!(r[1][0]["sessionID"], "s-1");
+    assert_eq!(r[1][0]["delivery"], "queue");
+    assert!(r[1][0]["text"].as_str().unwrap().contains("stub-one"));
+    assert_eq!(r[2], json!([]));
 }

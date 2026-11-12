@@ -7,6 +7,7 @@ fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
     let mut c = Command::new(BIN);
     c.arg("doctor")
         .env("HOME", root)
+        .env_remove("USERPROFILE")
         .env("PATH", path)
         .env_remove("ADLC_NEXT_BIN");
     if xdg {
@@ -82,4 +83,44 @@ fn doctor_falls_back_to_home_config() {
         root.join(".config/opencode/plugins/adlc-next/index.ts")
             .is_file()
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn doctor_falls_back_to_userprofile_when_home_is_unset() {
+    let root = scratch_repo("doctor-userprofile");
+    let r = Command::new(BIN)
+        .arg("doctor")
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("ADLC_NEXT_BIN")
+        .env("USERPROFILE", &root)
+        .env("PATH", binary_dir())
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+    assert!(
+        root.join(".config/opencode/plugins/adlc-next/index.ts")
+            .is_file()
+    );
+}
+
+#[test]
+fn doctor_explains_how_to_fix_an_unsafe_config_folder() {
+    let root = scratch_repo("doctor-unsafe-home");
+    let r = Command::new(BIN)
+        .arg("doctor")
+        .env("HOME", root.join("nested/../home"))
+        .env_remove("USERPROFILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .env("PATH", binary_dir())
+        .output()
+        .unwrap();
+    assert!(!r.status.success());
+    let message = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        message.contains("absolute") && message.contains("..") && message.contains("Set"),
+        "{message}"
+    );
+    assert!(!root.join("nested").exists());
 }

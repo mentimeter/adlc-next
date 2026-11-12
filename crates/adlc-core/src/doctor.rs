@@ -151,17 +151,20 @@ mod tests {
     use super::*;
     #[test]
     fn config_folder_uses_xdg_then_home() {
+        let root = crate::testutil::temp_dir("doctor-config");
+        let xdg = root.join("config");
+        let home = root.join("home");
         assert_eq!(
             opencode_config_dir(|key| match key {
-                "XDG_CONFIG_HOME" => Some("/synthetic/config".into()),
-                "HOME" => Some("/synthetic/home".into()),
+                "XDG_CONFIG_HOME" => Some(xdg.clone().into_os_string()),
+                "HOME" => Some(home.clone().into_os_string()),
                 _ => None,
             }),
-            Some(PathBuf::from("/synthetic/config/opencode"))
+            Some(xdg.join("opencode"))
         );
         assert_eq!(
-            opencode_config_dir(|key| (key == "HOME").then(|| "/synthetic/home".into())),
-            Some(PathBuf::from("/synthetic/home/.config/opencode"))
+            opencode_config_dir(|key| (key == "HOME").then(|| home.clone().into_os_string())),
+            Some(home.join(".config/opencode"))
         );
         assert_eq!(opencode_config_dir(|_| None), None);
     }
@@ -169,7 +172,7 @@ mod tests {
     fn binary_check_requires_the_running_binary_on_path() {
         let running = std::env::current_exe().unwrap();
         let dir = crate::testutil::temp_dir("doctor-binary");
-        let binary = dir.join("adlc-next");
+        let binary = dir.join(format!("adlc-next{}", std::env::consts::EXE_SUFFIX));
         std::fs::copy(&running, &binary).unwrap();
         assert_eq!(
             check_binary(Some(dir.clone().into_os_string()), &binary),
@@ -180,5 +183,88 @@ mod tests {
             BinaryCheck::Different(binary)
         );
         assert_eq!(check_binary(None, &running), BinaryCheck::Missing);
+    }
+
+    #[test]
+    fn config_folder_ignores_relative_xdg_and_rejects_unsafe_home() {
+        let home = crate::testutil::temp_dir("doctor-safe-home");
+        assert_eq!(
+            opencode_config_dir(|key| match key {
+                "XDG_CONFIG_HOME" => Some("relative-config".into()),
+                "HOME" => Some(home.clone().into_os_string()),
+                _ => None,
+            }),
+            Some(home.join(".config/opencode"))
+        );
+        assert_eq!(
+            opencode_config_dir(|key| (key == "HOME").then(|| "relative-home".into())),
+            None
+        );
+        let unsafe_path = home.join("child/../config");
+        for variable in ["XDG_CONFIG_HOME", "HOME"] {
+            assert_eq!(
+                opencode_config_dir(
+                    |key| (key == variable).then(|| unsafe_path.clone().into_os_string())
+                ),
+                None
+            );
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn config_folder_uses_userprofile_without_home() {
+        let home = crate::testutil::temp_dir("doctor-userprofile");
+        for empty_home in [false, true] {
+            assert_eq!(
+                opencode_config_dir(|key| match key {
+                    "HOME" if empty_home => Some(OsString::new()),
+                    "USERPROFILE" => Some(home.clone().into_os_string()),
+                    _ => None,
+                }),
+                Some(home.join(".config/opencode"))
+            );
+        }
+    }
+    #[test]
+    fn install_rejects_relative_and_parent_components_before_writing() {
+        let root = crate::testutil::temp_dir("doctor-invalid-config");
+        for path in [
+            PathBuf::from("relative-config"),
+            root.join("nested/../config"),
+        ] {
+            let error = install_plugin(&path).expect_err("unsafe config path must be refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            let message = error.to_string();
+            assert!(
+                message.contains("absolute") && message.contains("..") && message.contains("Set"),
+                "{message}"
+            );
+        }
+        assert!(!root.join("nested").exists());
+    }
+    #[test]
+    fn install_does_not_overwrite_an_existing_temp_file() {
+        let root = crate::testutil::temp_dir("doctor-exclusive-temp");
+        let dir = plugin_path(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join(format!(".index.ts.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, "leave this file alone").unwrap();
+        install_plugin(&root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp).unwrap(),
+            "leave this file alone"
+        );
+    }
+    #[test]
+    fn install_removes_temp_files_after_a_failed_rename() {
+        let root = crate::testutil::temp_dir("doctor-temp-cleanup");
+        let dir = plugin_path(&root);
+        std::fs::create_dir_all(dir.join("index.ts")).unwrap();
+        assert!(install_plugin(&root).is_err());
+        let names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![OsString::from("index.ts")]);
     }
 }
