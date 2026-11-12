@@ -18,7 +18,6 @@ pub mod signing;
 pub mod state;
 pub mod steps;
 
-#[cfg(test)]
 mod statements;
 
 #[cfg(test)]

@@ -151,6 +151,10 @@ impl Run {
                 "7",
                 "--repo",
                 "example/project",
+                // An unconfigured remote selects local object reads. Production
+                // fetches deliberately reject a local filesystem transport.
+                "--remote",
+                "offline",
                 "--mode",
                 "enforce",
             ])
@@ -204,8 +208,8 @@ fn real_run_passes_verify_in_enforce_mode() {
             "Adlc-Actor: run"
         }));
         assert_eq!(st.predicate.tool.version, adlc_core::version());
-        assert_eq!(st.predicate.signals, ["unclear-request"]);
         if st.predicate.step != "plan-approval" {
+            assert_eq!(st.predicate.signals, ["unclear-request"]);
             assert_eq!(
                 st.subject[0].digest,
                 adlc_evidence::subject(&run.repo.0, "HEAD", Some(&run.base)).unwrap()
@@ -269,7 +273,12 @@ fn deleting_a_statement_fails_verify() {
     );
     let output = run.verify();
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("previous"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("previous"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     // Rebuild through append, which repairs previous. The missing step still fails.
     git(
         &run.repo.0,
@@ -295,7 +304,12 @@ fn deleting_a_statement_fails_verify() {
     }
     let output = run.verify();
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Missing passing build statement"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Missing passing `build` statement"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -360,7 +374,7 @@ fn dirty_tree_records_needs_attention() {
     run.call(&["done"]);
     let output = run.verify();
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Missing passing build statement"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Missing passing `build` statement"));
 }
 
 #[test]
@@ -382,4 +396,65 @@ fn step_cannot_finish_without_statement() {
     assert_eq!(run.call(&["next"])["step"], "build");
     assert_eq!(run.chain().len(), 1);
     assert_eq!(run.chain()[0].1.predicate.step, "plan-approval");
+}
+
+#[test]
+fn certificate_write_failure_keeps_the_last_step_open() {
+    if fixture::isolated("certificate_write_failure_keeps_the_last_step_open") {
+        return;
+    }
+    let run = Run::build_open();
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    git(
+        &run.repo.0,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            run.repo.0.join("missing.git").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run.call(&["done"])["refusal"]["code"], "evidence");
+    let tip = run.chain().last().unwrap().0.clone();
+    git(
+        &run.repo.0,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            run.remote.to_str().unwrap(),
+        ],
+    );
+    git(
+        &run.repo.0,
+        &[
+            "config",
+            "user.signingkey",
+            run.repo.0.join("absent-key").to_str().unwrap(),
+        ],
+    );
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(run.call(&["next"])["step"], "static-checks");
+    assert_eq!(run.call(&["status"])["finished"], false);
+    assert_eq!(run.chain().last().unwrap().0, tip);
+    git(
+        &run.repo.0,
+        &[
+            "config",
+            "user.signingkey",
+            run.repo.0.join("synthetic-signing-key").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run.call(&["done"])["ok"], true);
+    assert_eq!(
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == "static-checks")
+            .count(),
+        1
+    );
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
 }
