@@ -10,6 +10,9 @@ use std::process::{Command, Stdio};
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const HEADER_LIMIT: usize = 64 * 1024;
 const STDERR_LIMIT: usize = 16 * 1024;
+// Curl versions cap config lines near 10 MiB. Bound the complete escaped
+// config below that threshold, with headroom for version differences.
+const CONFIG_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Deliberately not Debug: the stdin config contains the bearer key and packet.
 pub struct CurlRequest {
@@ -85,6 +88,12 @@ pub fn build_curl_request(
         quote(&key.bearer()),
         quote(&body.to_string())
     );
+    if config.len() > CONFIG_LIMIT {
+        return Err(transport(
+            "The escaped curl config exceeds the 8 MiB safety limit.",
+            "Shorten the packet before calling the provider again.",
+        ));
+    }
     Ok(CurlRequest { argv, config })
 }
 

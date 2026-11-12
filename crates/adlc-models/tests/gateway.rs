@@ -131,6 +131,23 @@ fn curl_401_does_not_trace_authorization_to_stderr() {
 }
 
 #[test]
+fn oversized_escaped_config_names_the_packet_fix_before_spawning() {
+    let key = ApiKey::new(support::secret()).unwrap();
+    // JSON plus curl escaping expands a 3 MiB packet beyond curl's line limit.
+    let body = json!({"packet":"\\".repeat(3 * 1024 * 1024)});
+    let error = match gateway::build_curl_request(&key, "http://127.0.0.1/v1", &body) {
+        Ok(_) => panic!("oversized escaped config accepted"),
+        Err(error) => error,
+    };
+    assert!(matches!(error, ProviderError::Transport { .. }));
+    assert!(
+        error.next_action().contains("Shorten the packet"),
+        "{error}"
+    );
+    assert!(!error.next_action().contains("network"), "{error}");
+}
+
+#[test]
 fn curl_config_escapes_quotes_backslashes_and_controls_in_body() {
     let key = ApiKey::new(support::secret()).unwrap();
     let request = gateway::build_curl_request(
