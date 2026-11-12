@@ -137,3 +137,119 @@ fn secret_shaped_paths_are_refused_instead_of_renamed() {
         "do not echo the secret in the error"
     );
 }
+
+#[test]
+fn multiline_identity_preserves_lf_and_crlf_bytes() {
+    for input in [
+        "a\nb\nc",
+        "a\nb\nc\n",
+        "a\r\nb\r\nc",
+        "a\r\nb\r\nc\r\n",
+        "a\n\r\nb\n\nc\r\n",
+    ] {
+        assert_eq!(
+            adlc_review::scrub::scrub(input).as_bytes(),
+            input.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn secret_lines_and_unterminated_quotes_preserve_every_line_ending() {
+    let value = ["synthetic", "private", "value"].join("-");
+    for ending in ["\n", "\r\n"] {
+        for (before, after) in [
+            (
+                format!("password=\"{value}\""),
+                "password=\"<redacted:assignment>\"",
+            ),
+            (
+                format!("password=\"{value}"),
+                "password=\"<redacted:assignment>",
+            ),
+            (
+                format!("password='{value}"),
+                "password='<redacted:assignment>",
+            ),
+        ] {
+            let input = format!("first{ending}{ending}{before}{ending}third{ending}last{ending}");
+            let expected = format!("first{ending}{ending}{after}{ending}third{ending}last{ending}");
+            assert_eq!(
+                adlc_review::scrub::scrub(&input).as_bytes(),
+                expected.as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn packet_diff_line_count_is_unchanged_by_scrubbing() {
+    let repo = Repo::default();
+    let value = ["synthetic", "private", "value"].join("-");
+    repo.write("src/a.rs", &format!("first\npassword=\"{value}\"\nlast\n"));
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let original =
+        adlc_review::snapshot::unified_diff(&repo.top, &packet.from, &packet.to).unwrap();
+    assert_eq!(packet.files.len(), 1);
+    let scrubbed = &packet.files[0].diff;
+    assert_eq!(scrubbed.lines().count(), original.lines().count());
+    assert_eq!(scrubbed, &original.replace(&value, "<redacted:assignment>"));
+}
+
+#[test]
+fn unquoted_yaml_headers_and_diff_assignments_redact_but_types_survive() {
+    let value = ["synthetic", "private", "value"].join("-");
+    for key in ["password", "  api_key", "X-Api-Key", "+password"] {
+        let input = format!("{key}: {value}\n");
+        assert_eq!(
+            adlc_review::scrub::scrub(&input),
+            format!("{key}: <redacted:assignment>\n")
+        );
+    }
+    for input in [
+        "let tokens: Vec<Token> = x;",
+        "fn f(password: &str)",
+        "let tokens: Token = x;",
+        "let password: &Secret = x;",
+        "token: string;",
+        "password: bool,",
+        "token: Option<String>",
+        "password: number |",
+        "api_key: u128)",
+    ] {
+        assert_eq!(adlc_review::scrub::scrub(input), input);
+    }
+    // Primitive-looking prefixes are not types unless the next byte is a type delimiter.
+    for value in ["string-secret", "u8/path", "boolean_value", "Vec.value"] {
+        assert_eq!(
+            adlc_review::scrub::scrub(&format!("password: {value}")),
+            "password: <redacted:assignment>"
+        );
+    }
+    assert_eq!(
+        adlc_review::scrub::scrub("\"password\": string"),
+        "\"password\": <redacted:assignment>"
+    );
+}
+
+#[test]
+fn escaped_and_percent_encoded_boundaries_do_not_hide_tokens() {
+    for prefix in [["gh", "p_"], ["xox", "b-"]] {
+        let token = [prefix.concat(), "a".repeat(36)].concat();
+        for boundary in [
+            r"\n", r"\t", r"\r", r#"\""#, r"\\", "%3D", "%22", "%20", "%3d",
+        ] {
+            let input = format!(r#"{{"text":"before{boundary}{token}"}}"#);
+            let scrubbed = adlc_review::scrub::scrub(&input);
+            assert!(!scrubbed.contains(&token));
+            assert_eq!(scrubbed, input.replace(&token, "<redacted:token>"));
+        }
+        for non_boundary in ["x", "_", "-", "%3G"] {
+            let input = format!("{non_boundary}{token}");
+            assert_eq!(adlc_review::scrub::scrub(&input), input);
+        }
+    }
+    for input in ["task-a", "EURASIA_CODE"] {
+        assert_eq!(adlc_review::scrub::scrub(input), input);
+    }
+}

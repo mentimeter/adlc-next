@@ -54,9 +54,13 @@ pub fn scrub(text: &str) -> String {
             let end = text[start..]
                 .find(|c: char| !(c.is_ascii_alphanumeric() || "_-.".contains(c)))
                 .map_or(text.len(), |n| start + n);
+            let bytes = text.as_bytes();
             let boundary = start == 0
-                || !text.as_bytes()[start - 1].is_ascii_alphanumeric()
-                    && !b"_-".contains(&text.as_bytes()[start - 1]);
+                || !bytes[start - 1].is_ascii_alphanumeric() && !b"_-".contains(&bytes[start - 1])
+                || start >= 2 && bytes[start - 2] == b'\\'
+                || start >= 3
+                    && bytes[start - 3] == b'%'
+                    && bytes[start - 2..start].iter().all(u8::is_ascii_hexdigit);
             if !boundary || end - start - prefix.len() < 16 {
                 offset = start + prefix.len();
                 continue;
@@ -76,8 +80,7 @@ pub fn scrub(text: &str) -> String {
     }
     text.split_inclusive('\n')
         .map(scrub_assignments)
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect::<String>()
 }
 
 /// Do not archive an answer or error that echoes a diff, even as escaped JSON.
@@ -90,6 +93,14 @@ pub fn evidence_text(text: &str) -> String {
     }
 }
 fn scrub_assignments(line: &str) -> String {
+    // A missing closing quote must redact only the value, not its line ending.
+    let (line, ending) = if let Some(body) = line.strip_suffix("\r\n") {
+        (body, "\r\n")
+    } else if let Some(body) = line.strip_suffix('\n') {
+        (body, "\n")
+    } else {
+        (line, "")
+    };
     let mut result = line.to_string();
     let bytes = line.as_bytes();
     for (separator, _) in line.char_indices().filter(|(_, c)| *c == '=' || *c == ':') {
@@ -125,14 +136,21 @@ fn scrub_assignments(line: &str) -> String {
         {
             continue;
         }
+        // In `tokens: Token = value`, Token is a type, not the assigned key.
+        let key_start = left.len() - key.len();
+        let before_key = left[..key_start]
+            .trim_end()
+            .trim_end_matches('&')
+            .trim_end();
+        if bytes[separator] == b'=' && before_key.ends_with(':') && type_shaped(&left[key_start..])
+        {
+            continue;
+        }
         let mut start = separator + 1;
         while start < bytes.len() && bytes[start].is_ascii_whitespace() {
             start += 1;
         }
-        if bytes[separator] == b':'
-            && !quoted_key
-            && !bytes.get(start).is_some_and(|b| [b'\'', b'"'].contains(b))
-        {
+        if bytes[separator] == b':' && !quoted_key && type_shaped(&line[start..]) {
             continue;
         }
         let end = if start < bytes.len() && [b'\'', b'"'].contains(&bytes[start]) {
@@ -155,5 +173,34 @@ fn scrub_assignments(line: &str) -> String {
         }
         break;
     }
+    result.push_str(ending);
     result
+}
+
+fn type_shaped(value: &str) -> bool {
+    let value = value.strip_prefix('&').unwrap_or(value).trim_start();
+    let end = value
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    let identifier = &value[..end];
+    let primitive = [
+        "str", "u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128", "usize",
+        "isize", "bool", "f32", "f64", "string", "number", "boolean",
+    ]
+    .contains(&identifier);
+    if !primitive
+        && !identifier
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_uppercase)
+    {
+        return false;
+    }
+    let rest = value[end..].trim_start();
+    rest.is_empty()
+        || rest
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b"<,)=;>|[&".contains(b))
 }
