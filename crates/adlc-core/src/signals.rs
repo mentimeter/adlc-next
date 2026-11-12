@@ -276,6 +276,7 @@ pub fn after(
             .and_then(|t| RepoRules::from_config_json(t.as_deref()).ok());
         let rules =
             base_rules(&repo.top, run.base.as_deref())?.union(current.clone().unwrap_or_default());
+        added.extend(adlc_signals::request_rules(&st.request, &rules).raised);
         if current.is_none() {
             added.push(adlc_signals::config_unavailable());
         }
