@@ -19,6 +19,9 @@ pub mod state;
 pub mod steps;
 
 #[cfg(test)]
+mod statements;
+
+#[cfg(test)]
 mod testutil;
 
 /// Returns the version of this crate, as set in its `Cargo.toml`.
