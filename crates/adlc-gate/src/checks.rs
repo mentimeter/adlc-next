@@ -2,10 +2,24 @@ use crate::{
     git::{self, error},
     policy::BasePolicy,
 };
-use adlc_evidence::{Error, HostVerifier, Signer, Statement, StepResult, Verify};
-use adlc_signals::{Signal, SignalId, SignalSet, Source};
+use adlc_evidence::{Error, HostVerifier, Secret, Signer, Statement, StepResult, Verify};
+use adlc_signals::{Signal, SignalId, SignalSet, Source, Status};
 use serde_json::Value;
 use std::path::Path;
+
+// Contract 9.2 records these checks, not every workflow instruction in section 6.
+const CHECKED_STEPS: &[&str] = &[
+    "plan-approval",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion",
+];
+fn statement_kind(step: &str) -> bool {
+    CHECKED_STEPS.contains(&step) || matches!(step, "minimal" | "certificate")
+}
 
 pub(crate) fn check(
     view: &git::View,
@@ -14,7 +28,11 @@ pub(crate) fn check(
     policy: &BasePolicy,
     host: &dyn HostVerifier,
     diff: &adlc_signals::Diff,
+    secret: &Secret,
 ) -> Result<Vec<String>, Error> {
+    // Scrub before truncating or escaping names, so a long token cannot become
+    // an unrecognizable partial token in the public comment.
+    let report_name = |value: &str| crate::report::name(&secret.scrub(value));
     let top = view.path.as_path();
     let base = view.base.as_str();
     let head = view.head.as_str();
@@ -27,6 +45,14 @@ pub(crate) fn check(
         })
         .collect::<Result<_, _>>()?;
     let mut findings = vec![];
+    if statements
+        .iter()
+        .any(|st| !statement_kind(&st.predicate.step))
+    {
+        return Err(error(
+            "Unknown statement step; use only contract 9.2 statement kinds and regenerate the certificate.",
+        ));
+    }
     let rules = adlc_signals::diff_rules(diff, &policy.rules);
     let mut signals = SignalSet::default();
     signals.merge(rules.raised);
@@ -56,11 +82,16 @@ pub(crate) fn check(
             }]);
         } else {
             findings.push(format!(
-                "Unknown recorded signal {name}; upgrade the gate before certifying."
+                "Unknown recorded signal {}; upgrade the gate before certifying.",
+                report_name(name)
             ));
         }
     }
-    let mut required = adlc_signals::steps::derive(&signals, adlc_signals::steps::ORDER).steps;
+    let mut required: Vec<_> = adlc_signals::steps::derive(&signals, adlc_signals::steps::ORDER)
+        .steps
+        .into_iter()
+        .filter(|step| statement_kind(step))
+        .collect();
     if !required.iter().any(|s| s == "minimal") {
         required.push("certificate".into());
     }
@@ -71,7 +102,12 @@ pub(crate) fn check(
         .flatten()
         .filter_map(Value::as_str)
     {
-        if !required.iter().any(|s| s == step) {
+        if !statement_kind(step) && !adlc_signals::steps::ORDER.contains(&step) {
+            return Err(error(
+                "Unknown ticket step; use only supported workflow steps and regenerate the ticket.",
+            ));
+        }
+        if CHECKED_STEPS.contains(&step) && !required.iter().any(|s| s == step) {
             required.push(step.into());
         }
     }
@@ -98,14 +134,18 @@ pub(crate) fn check(
     for step in required {
         if !statements
             .iter()
-            .any(|s| s.predicate.step == step && s.predicate.result == StepResult::Pass)
+            .rev()
+            .find(|s| s.predicate.step == step)
+            .is_some_and(|s| s.predicate.result == StepResult::Pass)
         {
             findings.push(format!(
-                "Missing passing {step} statement; run this step and publish its certificate."
+                "Missing passing {} statement; run this step and publish its certificate.",
+                report_name(&step)
             ));
         }
     }
     let expected = adlc_evidence::subject(top, head, Some(base))?;
+    let merge_base = git::text(top, &["merge-base", base, head])?;
     for statement in &statements {
         let changes: Vec<_> = statement
             .subject
@@ -120,23 +160,43 @@ pub(crate) fn check(
         };
         let digest = &change.digest;
         // Resolve before invoking merge-base so a subject can never become an option.
-        let subject=git::resolve(top,&digest.git_commit).map_err(|_|error("Statement subject commit is missing; fetch its objects or regenerate the certificate."))?;
-        let ancestor = git::text(top, &["merge-base", &subject, head])?;
+        let subject = git::resolve(top, &digest.git_commit).map_err(|_| {
+            error("Statement subject commit is missing; fetch its objects or regenerate the certificate.")
+        })?;
+        let ancestor = git::is_ancestor(top, &subject, head)?;
+        let in_change = statement.predicate.step == "plan-approval"
+            || git::is_ancestor(top, &merge_base, &subject)?;
+        if digest.git_commit != subject || !ancestor || !in_change {
+            findings.push(format!(
+                "Wrong subject for {}; certify a commit in this pull request's history.",
+                report_name(&statement.predicate.step)
+            ));
+            continue;
+        }
         let actual = adlc_evidence::subject(top, &subject, Some(base))?;
-        if digest.git_commit != subject
-            || ancestor != subject
-            || actual.git_tree != digest.git_tree
+        if actual.git_tree != digest.git_tree
             || digest.patch_id.is_some() && actual.patch_id != digest.patch_id
         {
             findings.push(format!(
                 "Wrong subject for {}; certify the pull request's code.",
-                statement.predicate.step
+                report_name(&statement.predicate.step)
             ));
         }
-        if matches!(statement.predicate.step.as_str(), "certificate" | "minimal")
-            && digest.patch_id != expected.patch_id
+        if matches!(
+            statement.predicate.step.as_str(),
+            "build"
+                | "static-checks"
+                | "mutation"
+                | "review"
+                | "second-opinion"
+                | "certificate"
+                | "minimal"
+        ) && (digest.patch_id.is_none() || digest.patch_id != expected.patch_id)
         {
-            findings.push("Closing patch id differs from the pull request; review and certify the current change.".into());
+            findings.push(format!(
+                "Missing or different patch id for {}; review and certify the current pull request change.",
+                report_name(&statement.predicate.step),
+            ));
         }
         if statement.predicate.step == "test-first"
             && statement.predicate.result == StepResult::Pass
@@ -162,7 +222,9 @@ pub(crate) fn check(
                     digest: covered.hash(),
                 }]
             {
-                findings.push("Plan approval does not cover the current spec and decisions; ask the owner to approve the updated plan.".into());
+                findings.push(
+                    "Plan approval does not cover the current spec and decisions; ask the owner to approve the updated plan.".into(),
+                );
             }
         }
     }
@@ -182,7 +244,10 @@ fn frozen(
     let mut paths: Vec<_> = diff
         .files
         .iter()
-        .filter(|f| f.new.is_some() && globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)))
+        .filter(|f| {
+            f.status != Status::Deleted
+                && globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path))
+        })
         .map(|f| f.path.clone())
         .collect();
     if paths.is_empty() {
@@ -210,7 +275,8 @@ fn frozen(
     }
     for path in changed {
         findings.push(format!(
-            "Changed frozen file {path}; restart the run with the updated failing tests."
+            "Changed frozen file {}; restart the run with the updated failing tests.",
+            report_name(&path)
         ));
     }
     Ok(())
