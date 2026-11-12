@@ -132,25 +132,34 @@ fn unreadable_link(why: &str) -> Decision {
     )
 }
 
-/// Be conservative on disks that fold case, with a slash at the boundary.
+/// Non-ASCII names may fold case or normalize differently on disk. Without
+/// Unicode tables, treat those segments as aliases, not the whole path.
 fn at_or_below(path: &str, ancestor: &str) -> bool {
-    ancestor.is_empty()
-        || path.eq_ignore_ascii_case(ancestor)
-        || (path
-            .get(..ancestor.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ancestor))
-            && path.as_bytes().get(ancestor.len()) == Some(&b'/'))
+    if ancestor.is_empty() {
+        return true;
+    }
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    ancestor.split('/').all(|ancestor| {
+        parts.next().is_some_and(|part| {
+            part.eq_ignore_ascii_case(ancestor) || !part.is_ascii() || !ancestor.is_ascii()
+        })
+    })
 }
 
 /// Check all orders: pipes and background commands may run at the same time.
 fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
-    let links: Vec<_> = line.commands.iter().flat_map(|cmd| &cmd.links).collect();
+    let links: Vec<_> = line
+        .commands
+        .iter()
+        .enumerate()
+        .flat_map(|(command, cmd)| cmd.links.iter().map(move |link| (command, link)))
+        .collect();
     if links.is_empty() {
         return None;
     }
     let mut paths = Vec::new();
     let mut new_links = Vec::new();
-    for (owner, link) in links.iter().enumerate() {
+    for (owner, (command, link)) in links.iter().enumerate() {
         for place in &link.places {
             let directory_target = link.symbolic
                 && matches!(place.target.raw.rsplit('/').next(), Some("" | "." | ".."));
@@ -167,7 +176,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                     Err(_) => return Some(unresolved_link_path(&place.path.raw)),
                 };
                 for path in resolved.text.into_iter().chain(resolved.written) {
-                    new_links.push((owner, path));
+                    new_links.push((owner, *command, path));
                 }
             }
         }
@@ -188,7 +197,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
             .chain(&resolved.written)
             .chain(resolved.text.iter())
         {
-            for (maker, link) in &new_links {
+            for (maker, _, link) in &new_links {
                 if owner == Some(*maker) {
                     continue;
                 }
@@ -204,19 +213,27 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
             }
         }
     }
-    for source in line.commands.iter().flat_map(|cmd| &cmd.sources) {
+    for (command, source) in line
+        .commands
+        .iter()
+        .enumerate()
+        .flat_map(|(command, cmd)| cmd.sources.iter().map(move |source| (command, source)))
+    {
         let resolved = match resolve(&ctx.root, source.cwd.as_deref(), &source.raw) {
             Ok(paths) => paths,
             Err(_) => return Some(unresolved_link_path(&source.raw)),
         };
         for path in resolved.text.iter().chain(&resolved.written) {
-            if let Some((_, link)) = new_links.iter().find(|(_, link)| at_or_below(link, path)) {
+            if let Some((_, _, link)) = new_links
+                .iter()
+                .find(|(_, maker, link)| *maker != command && at_or_below(link, path))
+            {
                 return Some(deny(
                     format!(
                         "`{}` may move or copy the link `{link}` or its parent, which this command makes. Moving the folder can change where a relative link leads.",
                         source.raw
                     ),
-                    SEPARATE_LINK_COMMANDS.into(),
+                    "Make the link after the move or copy, in a separate command. Run the commands separately so the core can follow each path.".into(),
                 ));
             }
         }

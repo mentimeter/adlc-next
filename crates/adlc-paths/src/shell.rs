@@ -42,6 +42,8 @@ pub struct CommandWrites {
     pub links: Vec<Link>,
     /// Operands that may carry a folder's links to another place.
     pub(crate) sources: Vec<Target>,
+    /// Keep the public target list while checking files made inside a folder.
+    flat_targets: Option<Vec<Target>>,
 }
 
 pub(crate) enum ReadError {
@@ -83,7 +85,9 @@ impl Line {
         self.commands
             .iter()
             .flat_map(|cmd| {
-                cmd.targets
+                cmd.flat_targets
+                    .as_ref()
+                    .unwrap_or(&cmd.targets)
                     .iter()
                     .chain(cmd.links.iter().flat_map(|link| &link.targets))
             })
@@ -434,6 +438,7 @@ pub(crate) fn read_checked(command: &str, workdir: Option<&str>) -> Result<Line,
         let mut found = CommandWrites::default();
         let mut raws = Vec::new();
         let mut sources = Vec::new();
+        let mut flat_raws = None;
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -468,17 +473,40 @@ pub(crate) fn read_checked(command: &str, workdir: Option<&str>) -> Result<Line,
                 }
             } else if !is_link_command(words)? {
                 let paths = program_targets(words)?;
-                let program = program_name(program)?;
-                if matches!(program, "cp" | "mv" | "install")
-                    || (program == "git" && words.get(1).is_some_and(|word| word.text == "mv"))
-                {
-                    sources.extend(paths.iter().cloned());
+                if let Some(transfer) = transfer_operands(words)? {
+                    sources.extend(transfer.sources.iter().cloned());
+                    if transfer.folder {
+                        let mut flat = raws.clone();
+                        flat.extend(paths);
+                        flat_raws = Some(flat);
+                        raws.extend(transfer.sources.iter().cloned());
+                        for source in &transfer.sources {
+                            let name = source
+                                .trim_end_matches('/')
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or("");
+                            raws.push(format!(
+                                "{}/{name}",
+                                transfer.destination.trim_end_matches('/')
+                            ));
+                        }
+                    } else {
+                        raws.extend(paths);
+                    }
+                } else {
+                    raws.extend(paths);
                 }
-                raws.extend(paths);
             }
         }
 
         for cwd in &now {
+            if let Some(flat) = &flat_raws {
+                found
+                    .flat_targets
+                    .get_or_insert_with(Vec::new)
+                    .extend(flat.iter().map(|raw| target(raw, cwd)));
+            }
             for raw in &raws {
                 found.targets.push(Target {
                     raw: raw.clone(),
@@ -491,9 +519,9 @@ pub(crate) fn read_checked(command: &str, workdir: Option<&str>) -> Result<Line,
                     // Recursive hard-link copies can carry symlinks too. Their
                     // source operands are read from the working folder.
                     found.sources.extend(
-                        links.iter().flat_map(|link| {
-                            link.targets.iter().map(|path| target(&path.raw, cwd))
-                        }),
+                        links
+                            .iter()
+                            .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
                 }
                 found.links.extend(links);
@@ -505,6 +533,86 @@ pub(crate) fn read_checked(command: &str, workdir: Option<&str>) -> Result<Line,
         line.commands.push(found);
     }
     Ok(line)
+}
+
+struct TransferOperands {
+    sources: Vec<String>,
+    destination: String,
+    folder: bool,
+}
+
+/// Destination folders receive files; they do not carry their own contents away.
+fn transfer_operands(words: &[Word]) -> Result<Option<TransferOperands>, String> {
+    let program = program_name(&words[0])?;
+    let args = match program {
+        "cp" | "mv" | "install" => &words[1..],
+        "git" if words.get(1).is_some_and(|word| word.text == "mv") => &words[2..],
+        _ => return Ok(None),
+    };
+    let mut args = args.iter();
+    let mut files = Vec::new();
+    let mut directory = None;
+    let mut mkdir = false;
+    let mut options_end = false;
+    while let Some(word) = args.next() {
+        let text = word.text.as_str();
+        if options_end || !text.starts_with('-') || text == "-" {
+            files.push(word.literal()?.to_string());
+        } else if text == "--" {
+            options_end = true;
+        } else if text == "--target-directory" {
+            directory = Some(
+                args.next()
+                    .ok_or("a target directory is missing; name the folder")?
+                    .literal()?
+                    .to_string(),
+            );
+        } else if let Some(dir) = text.strip_prefix("--target-directory=") {
+            directory = Some(attached(word, dir)?);
+        } else if program == "install" && text == "--directory" {
+            mkdir = true;
+        } else if program == "install" && matches!(text, "--mode" | "--owner" | "--group") {
+            args.next();
+        } else if !text.starts_with("--") {
+            for (at, flag) in text[1..].char_indices() {
+                let rest = &text[at + 2..];
+                if program == "install" && flag == 'd' {
+                    mkdir = true;
+                } else if flag == 't' {
+                    directory = Some(if rest.is_empty() {
+                        args.next()
+                            .ok_or("a target directory is missing; name the folder")?
+                            .literal()?
+                            .to_string()
+                    } else {
+                        attached(word, rest)?
+                    });
+                    break;
+                } else if program == "install" && matches!(flag, 'm' | 'o' | 'g') {
+                    if rest.is_empty() {
+                        args.next();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if mkdir {
+        return Ok(None);
+    }
+    let (destination, folder) = if let Some(dir) = directory {
+        (dir, true)
+    } else if let Some(dest) = files.pop() {
+        let folder = matches!(dest.rsplit('/').next(), Some("" | "." | ".."));
+        (dest, folder)
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(TransferOperands {
+        sources: files,
+        destination,
+        folder,
+    }))
 }
 
 fn is_link_command(words: &[Word]) -> Result<bool, String> {
