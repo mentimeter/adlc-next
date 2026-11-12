@@ -15,6 +15,7 @@ version = "0.0.0"
 dependencies = [
  "adlc-conformance",
  "adlc-evidence",
+ "adlc-gate",
  "adlc-models",
  "adlc-packs",
  "adlc-paths",
@@ -31,6 +32,19 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "adlc-gate"
+version = "0.0.0"
+dependencies = [
+ "adlc-evidence",
+ "adlc-packs",
+ "adlc-paths",
+ "adlc-signals",
+ "adlc-ticket",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -65,6 +79,7 @@ name = "adlc-signals"
 version = "0.0.0"
 dependencies = [
  "adlc-conformance",
+ "adlc-evidence",
  "adlc-models",
  "adlc-paths",
  "serde",

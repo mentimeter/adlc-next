@@ -24,7 +24,12 @@ fn problem(message: String) -> Problem {
 pub fn load(path: &Path, run: &str) -> Result<Value, Vec<Problem>> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| vec![problem(format!("Cannot read ticket.json: {e}."))])?;
-    let value: Value = serde_json::from_str(&text)
+    from_bytes(text.as_bytes(), run)
+}
+
+/// Validates ticket data without opening a file from an untrusted tree.
+pub fn from_bytes(bytes: &[u8], run: &str) -> Result<Value, Vec<Problem>> {
+    let value: Value = serde_json::from_slice(bytes)
         .map_err(|e| vec![problem(format!("Invalid ticket.json: {e}."))])?;
     let mut problems: Vec<_> = schema::ticket()
         .validate(&value)

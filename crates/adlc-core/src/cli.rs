@@ -24,6 +24,9 @@ Verbs:
   approve [--run ID]      approve the covered plan in a person's terminal
   verify --chain TICKET [--mode warn|enforce] [--repo owner/name]
                           check one statement chain's links and identities
+  verify --base REF --head REF --pr N [--repo owner/name]
+         [--mode off|warn|enforce] [--remote origin]
+                          check the pull request with trusted-base policy
   conformance <area>      JSON Lines for glob, tool-before, signing or signals checks
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
   doctor                  install or update the user-level OpenCode plugin
@@ -121,7 +124,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 }
             });
         }
-        "verify" => return verify_chain(&rest),
+        "verify" => {
+            return if rest.iter().any(|arg| arg == "--chain") {
+                verify_chain(&rest)
+            } else {
+                adlc_gate::cli::run(&rest).map_err(Usage)
+            };
+        }
         "conformance" => {
             let [area] = rest.as_slice() else {
                 return Err(usage(&format!(
@@ -221,7 +230,11 @@ fn verify_chain(args: &[String]) -> Result<i32, Usage> {
             "--chain" => chain = Some(value.as_str()),
             "--mode" => mode = value.as_str(),
             "--repo" => repository = Some(value.clone()),
-            _ => return Err(usage("Unknown verify option.")),
+            _ => {
+                return Err(usage(
+                    "Unknown verify option. Use --chain, --mode or --repo.",
+                ));
+            }
         }
     }
     let chain = chain.ok_or_else(|| usage("verify needs --chain TICKET."))?;

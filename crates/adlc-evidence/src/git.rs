@@ -4,7 +4,15 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output, Error> {
-    let mut command = Command::new("git");
+    let object_read = matches!(
+        args.first().copied(),
+        Some("cat-file" | "ls-tree" | "show" | "rev-parse" | "merge-base" | "diff" | "patch-id")
+    ) || args.first() == Some(&"-c") && args.contains(&"diff");
+    let mut command = if object_read {
+        crate::git_read_command(repo)?
+    } else {
+        Command::new("git")
+    };
     command
         .current_dir(repo)
         .env("GIT_NO_REPLACE_OBJECTS", "1")

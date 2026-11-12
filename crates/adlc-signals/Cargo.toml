@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+adlc-evidence = { path = "../adlc-evidence" }
 adlc-paths = { path = "../adlc-paths" }
 adlc-models = { path = "../adlc-models" }
 serde = { version = "1", features = ["derive"] }

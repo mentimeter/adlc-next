@@ -5,6 +5,7 @@ pub mod judge;
 mod rules;
 pub mod steps;
 pub use adlc_paths::config::ConfigError;
+pub use diff::diff_between;
 pub use diff::read_diff;
 pub use rules::{
     config_unavailable, diff_rules, ignored, plan_rules, planner_signals, request_rules,

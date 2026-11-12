@@ -46,6 +46,121 @@ fn invalid(message: &str) -> Error {
     )
 }
 impl GitHub {
+    pub fn repository(&self) -> &str {
+        &self.repo
+    }
+    /// Shared GitHub transport. Credentials and JSON travel only over stdin.
+    pub fn api_call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, Error> {
+        if !["GET", "POST", "PATCH"].contains(&method)
+            || !path.starts_with('/')
+            || !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/-_.?=&".contains(&b))
+        {
+            return Err(invalid("Invalid GitHub API operation."));
+        }
+        let url = format!("{}{path}", self.api);
+        let quote = |text: &str| serde_json::to_string(text).expect("JSON string");
+        let mut config = format!(
+            "header = {}\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\n",
+            quote(&format!("Authorization: Bearer {}", self.token.0))
+        );
+        if let Some(body) = body {
+            config.push_str(&format!(
+                "header = \"Content-Type: application/json\"\ndata-binary = {}\n",
+                quote(&body.to_string())
+            ));
+        } else {
+            config = format!(
+                "Authorization: Bearer {}\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28\n",
+                self.token.0
+            );
+        }
+        // curl's personal config is disabled. A relative PATH or a shim in the
+        // current checkout is not allowed to intercept the authorization data.
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let root = cwd
+            .ancestors()
+            .find(|p| p.join(".git").exists())
+            .unwrap_or(&cwd);
+        let executable = {
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .filter(|p| p.is_absolute())
+                .filter_map(|p| {
+                    p.join(if cfg!(windows) { "curl.exe" } else { "curl" })
+                        .canonicalize()
+                        .ok()
+                })
+                .find(|p| !p.starts_with(root) && p.is_file())
+                .ok_or_else(|| {
+                    invalid("Cannot find a trusted curl; install curl outside the checkout.")
+                })?
+        };
+        let mut child = Command::new(executable)
+            .args([
+                "-q",
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "30",
+                "--max-filesize",
+                "1048576",
+                "--proto",
+                "=https,http",
+                if body.is_some() {
+                    "--config"
+                } else {
+                    "--header"
+                },
+                if body.is_some() { "-" } else { "@-" },
+                "--request",
+                method,
+                "--write-out",
+                "\n%{http_code}",
+                "--url",
+                &url,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| invalid("Cannot run curl; install curl before checking GitHub."))?;
+        let written = child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(config.as_bytes());
+        let output = child
+            .wait_with_output()
+            .map_err(|_| invalid("Cannot read curl's result."))?;
+        if !output.status.success() || written.is_err() {
+            return Err(invalid("GitHub request failed; check access and retry."));
+        }
+        let text = std::str::from_utf8(&output.stdout)
+            .map_err(|_| invalid("GitHub returned non-UTF-8 data."))?;
+        let (body, status) = text
+            .rsplit_once('\n')
+            .ok_or_else(|| invalid("GitHub returned no HTTP status."))?;
+        let expected = if method == "POST" { "201" } else { "200" };
+        if status != expected {
+            // Keep only numeric status, never an untrusted body excerpt.
+            let status = status.parse::<u16>().unwrap_or_default();
+            return Err(invalid(&format!(
+                "GitHub returned HTTP {status}; check access and retry."
+            )));
+        }
+        if !self.token.0.is_empty() && body.contains(&self.token.0) {
+            return Err(invalid(
+                "GitHub returned authorization data; no result was accepted.",
+            ));
+        }
+        serde_json::from_str(body).map_err(|_| invalid("GitHub returned invalid JSON."))
+    }
     pub fn new(api: String, repo: String, token: Secret) -> Result<Self, Error> {
         // Restrict the URL before handing it to curl: no credentials, URL options,
         // query strings, fragments, escapes or header-control characters.
@@ -101,63 +216,7 @@ impl HostVerifier for GitHub {
         if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid("Use the full statement commit SHA."));
         }
-        let url = format!("{}/repos/{}/commits/{sha}", self.api, self.repo);
-        let mut child = Command::new("curl")
-            .args([
-                "-q",
-                "--silent",
-                "--show-error",
-                "--max-time",
-                "30",
-                "--max-filesize",
-                "1048576",
-                "--proto",
-                "=https,http",
-                "--header",
-                "@-",
-                "--write-out",
-                "\n%{http_code}",
-                "--url",
-                &url,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| {
-                invalid("Cannot run curl; install curl before checking GitHub signatures.")
-            })?;
-        let header = format!(
-            "Authorization: Bearer {}\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28\n",
-            self.token.0
-        );
-        let written = child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(header.as_bytes());
-        let output = child
-            .wait_with_output()
-            .map_err(|_| invalid("Cannot read curl's result."))?;
-        if !output.status.success() || written.is_err() {
-            return Err(invalid(
-                "GitHub request failed; no signature was certified.",
-            ));
-        }
-        // Never return response bodies or curl stderr, even when a server echoes
-        // Authorization. JSON parser diagnostics can quote the input too.
-        let text = std::str::from_utf8(&output.stdout)
-            .map_err(|_| invalid("GitHub returned non-UTF-8 data."))?;
-        let (body, status) = text
-            .rsplit_once('\n')
-            .ok_or_else(|| invalid("GitHub returned no HTTP status."))?;
-        if status != "200" {
-            return Err(invalid(
-                "GitHub returned an unexpected HTTP status; no signature was certified.",
-            ));
-        }
-        let v: serde_json::Value =
-            serde_json::from_str(body).map_err(|_| invalid("GitHub returned invalid JSON."))?;
+        let v = self.api_call("GET", &format!("/repos/{}/commits/{sha}", self.repo), None)?;
         let parsed = || -> Option<HostVerification> {
             Some(HostVerification {
                 sha: v["sha"].as_str()?.into(),
