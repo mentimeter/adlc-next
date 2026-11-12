@@ -216,8 +216,12 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     frozen.verify(ctx.top, ctx.run_dir)?;
     if issues.is_empty() {
         result?;
-        if changes::snapshot(ctx.top, ctx.run_dir)? != before {
-            return Err(code_changed("The test command or a done-when check"));
+        let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
+        if !paths.is_empty() {
+            return Err(code_changed(
+                "The test command or a done-when check",
+                &paths,
+            ));
         }
         Ok(before)
     } else {
@@ -229,10 +233,17 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
         Err(error)
     }
 }
-fn code_changed(what: &str) -> PackError {
+fn code_changed(what: &str, paths: &[String]) -> PackError {
     PackError::new(
-        format!("{what} changed the code while it ran, so the result is not for the code on disk."),
-        "Remove whatever edits files during the checks (see git diff), then call done again.",
+        format!(
+            "{what} changed the code while it ran, so the result is not for the code on disk. Changed paths: {}.",
+            paths
+                .iter()
+                .map(|p| format!("`{p}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        "If a check creates a file such as a lock file, keep it and call done again. Otherwise stop the check from editing files, then call done again.",
     )
 }
 pub fn static_checks(ctx: &Ctx) -> Verdict {
@@ -264,8 +275,9 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     }
     let result = run_checks(ctx, "static-checks", checks);
     frozen.verify(ctx.top, ctx.run_dir)?;
-    if changes::snapshot(ctx.top, ctx.run_dir)? != built {
-        return Err(code_changed("A static check"));
+    let paths = changes::differ(&built, &changes::snapshot(ctx.top, ctx.run_dir)?);
+    if !paths.is_empty() {
+        return Err(code_changed("A static check", &paths));
     }
     result
 }

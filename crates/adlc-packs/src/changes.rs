@@ -3,7 +3,7 @@ use crate::PackError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     process::{Command, Output, Stdio},
 };
@@ -62,6 +62,26 @@ pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
         files.push(json!({"path":path, "sha256":sha256}));
     }
     Ok(json!({"files":files}))
+}
+
+/// Paths whose content or presence changed, independent of snapshot entry order.
+pub fn differ(before: &Value, after: &Value) -> Vec<String> {
+    let files = |snapshot: &Value| -> BTreeMap<String, Value> {
+        snapshot["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| Some((file["path"].as_str()?.into(), file["sha256"].clone())))
+            .collect()
+    };
+    let before = files(before);
+    let after = files(after);
+    let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    paths
+        .into_iter()
+        .filter(|path| before.get(*path) != after.get(*path))
+        .cloned()
+        .collect()
 }
 
 pub(crate) fn load_built(run_dir: &Path) -> Result<Value, PackError> {
