@@ -25,9 +25,6 @@ impl Run {
         Self::open_with_command(test_first, None)
     }
     fn open_with_command(test_first: bool, command: Option<&str>) -> Self {
-        Self::open_with_settings(test_first, command, json!({}))
-    }
-    fn open_with_settings(test_first: bool, command: Option<&str>, signals: Value) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         if test_first {
@@ -40,7 +37,6 @@ impl Run {
             ".adlc/config.json",
             &json!({
                 "signing":{"mode":"git","emailDomain":"example.org"},
-                "signals":signals,
                 "test":{"command": command.unwrap_or(if test_first {
                     "git diff --no-index --exit-code tests/expected.rs actual.txt"
                 } else {
@@ -371,10 +367,11 @@ fn late_signal_does_not_dirty_committed_ticket_and_run_passes_verify() {
     if fixture::isolated("late_signal_does_not_dirty_committed_ticket_and_run_passes_verify") {
         return;
     }
-    let run = Run::open_with_settings(
-        false,
-        None,
-        json!({"sensitive-code":{"paths":["guide.md"]}}),
+    let run = Run::build_open();
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo.commit(
+        ".github/workflows/README.md",
+        "# Synthetic workflow documentation\n",
     );
     let ticket = run
         .repo
@@ -395,21 +392,21 @@ fn late_signal_does_not_dirty_committed_ticket_and_run_passes_verify() {
             true
         );
     }
-    // The builtin has no provider-backed reviews yet. Supply signed synthetic
-    // results so verify exercises the full chain rather than missing providers.
-    for step in ["review", "second-opinion"] {
-        let mut opinion = run.chain().last().unwrap().1.clone();
-        opinion.predicate.step = step.into();
-        opinion.predicate.result = StepResult::Pass;
-        assert!(
-            opinion
-                .predicate
-                .signals
-                .iter()
-                .any(|signal| signal == "sensitive-code")
-        );
-        adlc_evidence::append(&run.repo.0, &run.id, opinion, &adlc_evidence::Signer::Git).unwrap();
-    }
+    // The builtin has no provider-backed second-opinion yet. Supply a signed
+    // synthetic result so verify exercises the chain rather than missing providers.
+    let mut opinion = run.chain().last().unwrap().1.clone();
+    opinion.predicate.step = "second-opinion".into();
+    opinion.predicate.result = StepResult::Pass;
+    opinion.subject[0].digest =
+        adlc_evidence::subject(&run.repo.0, "HEAD", Some(&run.base)).unwrap();
+    assert!(
+        opinion
+            .predicate
+            .signals
+            .iter()
+            .any(|signal| signal == "trust-root-change")
+    );
+    adlc_evidence::append(&run.repo.0, &run.id, opinion, &adlc_evidence::Signer::Git).unwrap();
     let packet = run.call(&["done"]);
     assert_eq!(packet["ok"], true, "{packet}");
     assert!(packet["step"].is_null(), "{packet}");

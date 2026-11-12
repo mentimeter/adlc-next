@@ -533,6 +533,7 @@ fn diff_uses_removed_base_patterns_and_adds_steps() {
     )
     .unwrap();
     std::fs::write(r.repo.join("auth/README.md"), "New docs\n").unwrap();
+    r.commit_all();
     let p = r.call(&["done"]);
     assert_eq!(p["step"], "plan", "{p}");
     assert_eq!(p["waitingFor"], "owner");
@@ -599,6 +600,7 @@ fn minimal_checks_scripts_under_the_run_directory() {
     let dir = r.repo.join(".adlc/changes/x");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("hook.sh"), "execute\n").unwrap();
+    r.commit_all();
     let p = r.call(&["done"]);
     assert_eq!(p["ok"], true, "{p}");
     assert_eq!(p["step"], "plan");
@@ -704,6 +706,7 @@ fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     assert_eq!(r.saved(id)["base"], base);
     // This run must make its own change before checking the whole branch.
     std::fs::write(r.repo.join("README.md"), "Run's own change\n").unwrap();
+    r.commit_all();
     let done = r.call(&["done"]);
     assert_eq!(done["step"], "plan", "{done}");
     assert!(
@@ -883,6 +886,7 @@ fn remote_main_and_master_fallbacks_record_start_head_and_classify_branch() {
         assert_eq!(saved["baseRef"], format!("origin/{name}"));
         assert_eq!(saved["startHead"], head);
         std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
+        r.commit_all();
         let done = r.call(&["done"]);
         assert_eq!(done["step"], "plan", "{done}");
         assert!(
@@ -966,6 +970,7 @@ fn local_origin_named_branches_cannot_shadow_remote_base_candidates() {
         let id = p["run"].as_str().unwrap();
         assert_eq!(r.saved(id)["base"], base);
         std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
+        r.commit_all();
         let done = r.call(&["done"]);
         assert_eq!(done["step"], "plan", "{done}");
         assert!(
@@ -1046,6 +1051,7 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
         assert!(question["id"].as_str().unwrap().starts_with("not-run-"));
         r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
     }
+    r.commit_all();
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
     assert!(
@@ -1224,6 +1230,8 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
     let edited = ticket.to_string();
     std::fs::write(&ticket_path, &edited).unwrap();
+    assert_eq!(r.call(&["done"])["refusal"]["code"], "uncommitted-changes");
+    r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
     assert!(
@@ -1306,8 +1314,11 @@ fn minimal_static_checks_still_require_a_non_ignored_change() {
     r.table = "builtin";
     r.call(&["start", "Edit README.md"]);
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
+    r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     std::fs::remove_file(r.repo.join("README.md")).unwrap();
+    assert_eq!(r.call(&["done"])["refusal"]["code"], "uncommitted-changes");
+    r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
     assert!(
@@ -1548,7 +1559,10 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
         "approve",
     ]);
     assert_eq!(r.call(&["done"])["step"], "build");
-    r.commit_all();
+    assert_eq!(
+        signing_fixture::git(&r.repo, &["status", "--porcelain"]),
+        ""
+    );
     assert_eq!(r.call(&["done"])["step"], "static-checks");
     let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");
