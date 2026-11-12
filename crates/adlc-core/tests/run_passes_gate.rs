@@ -331,6 +331,27 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
 }
 
 #[test]
+fn sparse_checkout_run_finishes_with_an_absent_index_entry() {
+    if fixture::isolated("sparse_checkout_run_finishes_with_an_absent_index_entry") {
+        return;
+    }
+    let run = Run::build_open();
+    fixture::git_bytes(
+        &run.repo.0,
+        &["sparse-checkout", "set", "--no-cone", "--stdin"],
+        b"/*\n!/base.txt\n",
+    );
+    assert!(!run.repo.0.join("base.txt").exists());
+    assert_eq!(
+        git(&run.repo.0, &["ls-files", "-v", "base.txt"]),
+        "S base.txt"
+    );
+    run.finish();
+    assert_eq!(run.call(&["status"])["finished"], true);
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+}
+
+#[test]
 fn ignored_dirty_submodule_refuses_done() {
     if fixture::isolated("ignored_dirty_submodule_refuses_done") {
         return;

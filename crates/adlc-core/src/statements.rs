@@ -9,6 +9,7 @@ use adlc_evidence::{
     PREDICATE_TYPE, Predicate, STATEMENT_TYPE, Statement, StepResult, Subject, Tool,
 };
 use std::path::Path;
+use std::{io::Write, process::Stdio};
 
 pub(crate) fn checked(step: &str) -> bool {
     matches!(
@@ -22,18 +23,33 @@ fn failure(error: adlc_evidence::Error) -> Refusal {
 }
 
 fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
-    let output = adlc_evidence::git_read_command(top)
-        .map_err(failure)?
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .args(args)
-        .output()
-        .map_err(|error| {
-            Refusal::new(
-                "evidence",
-                format!("Cannot run git: {error}."),
-                "Install git and put it on PATH, then retry done.",
-            )
-        })?;
+    git_with_input(top, args, None)
+}
+
+fn git_with_input(top: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String, Refusal> {
+    let mut command = adlc_evidence::git_read_command(top).map_err(failure)?;
+    command.env("GIT_NO_REPLACE_OBJECTS", "1").args(args);
+    let output = (|| -> std::io::Result<_> {
+        let Some(input) = input else {
+            return command.output();
+        };
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let write = child.stdin.take().expect("piped stdin").write_all(input);
+        let output = child.wait_with_output();
+        write?;
+        output
+    })()
+    .map_err(|error| {
+        Refusal::new(
+            "evidence",
+            format!("Cannot run git: {error}."),
+            "Install git and put it on PATH, then retry done.",
+        )
+    })?;
     if !output.status.success() {
         return Err(Refusal::new(
             "evidence",
@@ -47,7 +63,7 @@ fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
 /// Checked and closing statements must describe the committed working tree.
 pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
     let index = git(&repo.top, &["ls-files", "-v", "-z"])?;
-    let hidden: Vec<_> = index
+    let flagged: Vec<_> = index
         .split('\0')
         .filter(|entry| {
             entry
@@ -57,6 +73,63 @@ pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
         })
         .map(|entry| &entry[2..])
         .collect();
+    let mut hidden = Vec::new();
+    if !flagged.is_empty() {
+        let staged = git(&repo.top, &["ls-files", "-s", "-z"])?;
+        let blobs: std::collections::BTreeMap<_, _> = staged
+            .split('\0')
+            .filter_map(|entry| {
+                let (metadata, path) = entry.split_once('\t')?;
+                let mut fields = metadata.split_whitespace();
+                Some((path, (fields.next()?, fields.next()?)))
+            })
+            .collect();
+        for path in flagged {
+            let metadata = match std::fs::symlink_metadata(repo.top.join(path)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(Refusal::new(
+                        "uncommitted-changes",
+                        format!("Cannot read flagged path {path}: {error}."),
+                        "Make the path readable, then retry done.",
+                    ));
+                }
+                Ok(metadata) => metadata,
+            };
+            let Some(&(mode, expected)) = blobs.get(path) else {
+                hidden.push(path);
+                continue;
+            };
+            // Gitlinks are directories, not blobs. Status below inspects them
+            // with ignore settings disabled; other directory replacements differ.
+            if mode == "160000" && metadata.is_dir() {
+                continue;
+            }
+            let actual = if metadata.is_symlink() {
+                let target = std::fs::read_link(repo.top.join(path)).map_err(|error| {
+                    Refusal::new(
+                        "uncommitted-changes",
+                        format!("Cannot read flagged link {path}: {error}."),
+                        "Make the link readable, then retry done.",
+                    )
+                })?;
+                // Hash the link text, not the contents of the file it points to.
+                git_with_input(
+                    &repo.top,
+                    &["hash-object", "--stdin"],
+                    Some(target.as_os_str().as_encoded_bytes()),
+                )?
+            } else if metadata.is_file() {
+                git(&repo.top, &["hash-object", "--", path])?
+            } else {
+                hidden.push(path);
+                continue;
+            };
+            if actual != expected {
+                hidden.push(path);
+            }
+        }
+    }
     if !hidden.is_empty() {
         return Err(Refusal::new(
             "uncommitted-changes",
@@ -293,6 +366,31 @@ mod tests {
         let refusal = super::require_clean(&repo, "build").unwrap_err();
         assert_eq!(refusal.code, "uncommitted-changes");
         assert!(refusal.message.contains("base.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn flagged_links_compare_link_text_and_directories_do_not_hide_edits() {
+        let repo = flagged_repo("flagged-link-content");
+        std::os::unix::fs::symlink("base.txt", repo.top.join("link")).unwrap();
+        super::git(&repo.top, &["add", "link"]).unwrap();
+        super::git(
+            &repo.top,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic link"],
+        )
+        .unwrap();
+        super::git(&repo.top, &["update-index", "--skip-worktree", "link"]).unwrap();
+        super::require_clean(&repo, "build").unwrap();
+        std::fs::remove_file(repo.top.join("link")).unwrap();
+        std::os::unix::fs::symlink("missing", repo.top.join("link")).unwrap();
+        let refusal = super::require_clean(&repo, "build").unwrap_err();
+        assert_eq!(refusal.code, "uncommitted-changes");
+        assert!(refusal.message.contains("link"));
+        std::fs::remove_file(repo.top.join("link")).unwrap();
+        std::fs::create_dir(repo.top.join("link")).unwrap();
+        let refusal = super::require_clean(&repo, "build").unwrap_err();
+        assert_eq!(refusal.code, "uncommitted-changes");
+        assert!(refusal.message.contains("link"));
     }
 
     #[test]

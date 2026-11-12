@@ -562,7 +562,9 @@ The core writes a checked-step or closing statement only from a clean working tr
 untracked files. Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Ignored
 files and run state under `.git/adlc-next` do not count as changes. Files under `.adlc/changes/<run>/` are not exempt.
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
-Skip-worktree or assume-unchanged flags on tracked paths are refused, even when git status hides their changes.
+For skip-worktree or assume-unchanged paths present in the working tree, the core compares the file's content hash
+with the indexed blob and refuses a mismatch, even when git status hides it. Matching content and absent sparse
+entries pass this clean-tree check.
 Submodule changes count regardless of configured ignore settings. Before running a checked-step or minimal check,
 the core requires a clean tree and records HEAD. After the check, it refuses a changed HEAD or dirty tree before
 writing a statement, even when the check itself reports failure. Planning checks retain their exemptions.
