@@ -15,6 +15,7 @@ fn missing_statement_identity_names_git_configuration_not_signal_state() {
         .output()
         .unwrap();
     assert!(commit.status.success());
+    assert!(Command::new("git").args(["config", "user.useConfigOnly", "true"]).current_dir(&repo).status().unwrap().success());
     for key in ["user.name", "user.email"] {
         let _ = Command::new("git").args(["config", "--local", "--unset-all", key]).current_dir(&repo).output().unwrap();
     }
