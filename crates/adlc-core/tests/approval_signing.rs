@@ -124,6 +124,87 @@ fn plan_approval_tool_before_denies_pytest_runner() {
 }
 
 #[test]
+fn unparsable_config_approval_signs_in_git_mode_and_warns() {
+    let name = "unparsable_config_approval_signs_in_git_mode_and_warns";
+    if std::env::var_os("ADLC_APPROVAL_WARNING_CHILD").is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("ADLC_APPROVAL_WARNING_CHILD", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("running 1 test"),
+            "stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        if stderr.contains("Skipping signed approval: install ssh-keygen.") {
+            eprint!("{stderr}");
+            return;
+        }
+        let parse_error = serde_json::from_str::<Value>("{").unwrap_err().to_string();
+        assert!(
+            stderr.contains("warning")
+                && stderr.contains(".adlc/config.json")
+                && stderr.contains(&parse_error),
+            "{stderr}"
+        );
+        assert!(
+            !stdout.contains(&parse_error),
+            "warnings belong on stderr: {stdout}"
+        );
+        return;
+    }
+    if signing_fixture::isolated(name) {
+        return;
+    }
+    let (_, repo, run, _) = setup();
+    if !support::signing::ssh(&repo) {
+        return;
+    }
+    std::fs::write(repo.join(".adlc/config.json"), "{").unwrap();
+    let commit = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    assert!(has_signature(&repo, &commit).unwrap());
+    git_cmd(&repo, &["verify-commit", &commit]);
+    let message = git_cmd(&repo, &["show", "-s", "--format=%B", &commit]);
+    assert!(message.contains("Adlc-Signer: git") && message.contains("Adlc-Actor: person"));
+    assert!(planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn parsable_invalid_signing_config_still_refuses_approval() {
+    for config in [
+        r#"{"signing":{"mode":"bogus"}}"#,
+        r#"{"signing":{"mode":"git","emailDomain":"github.com"}}"#,
+        r#"{"signing":{"emailDomain":42}}"#,
+        r#"{"signing":[]}"#,
+        r#"{"signing":"unsigned"}"#,
+        "[]",
+    ] {
+        let (_, repo, run, _) = setup();
+        std::fs::write(repo.join(".adlc/config.json"), config).unwrap();
+        let refusal = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap_err();
+        assert_eq!(refusal.code, "signing-config", "{config}: {refusal:?}");
+        assert_eq!(
+            planning::has_approval(&repo, &run).unwrap_err().code,
+            "signing-config"
+        );
+        assert!(
+            read_chain(&repo, &run).unwrap().is_empty(),
+            "invalid signing settings must not write a statement"
+        );
+    }
+}
+
+#[test]
+fn unparsable_config_does_not_accept_unsigned_person_approval() {
+    let (_, repo, run, _) = setup();
+    approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    std::fs::write(repo.join(".adlc/config.json"), "{").unwrap();
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
 fn agent_answer_cannot_approve_and_names_terminal_command() {
     let (engine, _, _, reply) = setup();
     let reply = ask(

@@ -1,3 +1,5 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod signing_fixture;
 mod support;
 use serde_json::{Value, json};
 use support::model::{Call, Model, assert_packet, assert_refusal};
@@ -158,7 +160,15 @@ fn broken_models_config_does_not_block_handover_stop_or_specific_refusals() {
 
 #[test]
 fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
+    if signing_fixture::isolated(
+        "broken_models_config_is_not_needed_for_approval_or_finished_packets",
+    ) {
+        return;
+    }
     let mut model = Model::builtin("planning-config-no-dispatch");
+    if !support::signing::ssh(&model.repo) {
+        return;
+    }
     let reply = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
@@ -181,11 +191,14 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     assert_packet(&reply, "plan-approval", [3, 6]);
     assert!(reply["dispatch"].is_null());
     assert_packet(&model.one(Call::send("next")), "plan-approval", [3, 6]);
-    let reply = answer(
+    let refused = answer(
         &mut model,
         reply["questions"][0]["id"].as_str().unwrap(),
         "approve",
     );
+    assert_refusal(&refused, "person-approval-required");
+    approve(&mut model, &reply);
+    let reply = model.one(Call::send("next"));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_packet(&reply, "plan-approval", [3, 6]);
     assert!(reply["dispatch"].is_null(), "{reply}");

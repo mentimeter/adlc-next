@@ -5,6 +5,39 @@ use adlc_evidence::*;
 use evidence_support::*;
 use std::process::Command;
 #[test]
+fn unparsable_config_verify_refuses_in_both_modes() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    std::fs::write(repo.0.join(".adlc/config.json"), "{").unwrap();
+    for mode in ["warn", "enforce"] {
+        let output = Command::new(support::BIN)
+            .current_dir(&repo.0)
+            .env_remove("ADLC_NEXT_BIN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .args([
+                "verify",
+                "--chain",
+                "T-00000000000000000000000001",
+                "--mode",
+                mode,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{mode}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(".adlc/config.json") && stderr.contains("Set signing"),
+            "{stderr}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "a setup error must not emit a report"
+        );
+    }
+}
+
+#[test]
 fn warn_verify_invalid_config_fails_with_next_action() {
     let repo = Repo::new();
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
