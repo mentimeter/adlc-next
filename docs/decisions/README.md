@@ -1,0 +1,8 @@
+# Decisions
+
+Durable decisions and the reasons for them. The formats and commands are in [the contract](../contract.md); a record
+here says why. A newer record replaces an older one where they disagree.
+
+- [Foundations](foundations.md): the decisions the design started from.
+- [Four add-only signals](005-signals.md)
+- [Signing by identity](0011-signing-by-identity.md)
