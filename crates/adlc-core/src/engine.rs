@@ -330,6 +330,14 @@ impl Engine {
                 if st.open >= self.table.steps().len() {
                     st.status = RunStatus::Finished;
                     st.waiting_for = WaitingFor::Owner;
+                    let certificate = adlc_evidence::close_run(&adlc_evidence::CloseRun {
+                        repo: &repo.top,
+                        ticket: &st.run,
+                        signals: &[],
+                        signer: &adlc_evidence::Signer::Unsigned,
+                    });
+                    let dir = state::run_dir(&repo.common_dir, &st.run);
+                    state::append_log(&dir, &json!(certificate)).map_err(|e| state_io(&dir, &e))?;
                 }
                 self.probe(st, repo);
                 Ok(self.packet(st, repo))
