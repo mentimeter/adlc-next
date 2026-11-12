@@ -95,3 +95,38 @@ fn executable_bit_change_is_not_formatting() {
         SignalId::BehaviorChange
     );
 }
+fn oid(top: &Path) -> String {
+    let out=Command::new("git").args(["rev-parse","HEAD"]).current_dir(top).output().unwrap();
+    assert!(out.status.success()); String::from_utf8(out.stdout).unwrap().trim().into()
+}
+#[test]
+fn gitlink_add_move_and_nested_repo_are_binary_changes() {
+    let top=repo("signals-gitlink"); commit(&top);
+    let nested=top.join("module"); std::fs::create_dir(&nested).unwrap(); git(&nested,&["init","--quiet"]);commit(&nested);
+    let sha=oid(&nested);
+    let untracked=read_diff(&top,Some("HEAD")).unwrap();
+    assert!(untracked.files.iter().any(|f|f.binary && f.path.trim_end_matches('/')=="module"));
+    git(&top,&["update-index","--add","--cacheinfo",&format!("160000,{sha},module")]);
+    let added=read_diff(&top,Some("HEAD")).unwrap();
+    assert!(added.files.iter().any(|f|f.binary && f.new.as_deref()==Some(&sha)));
+    commit(&top);
+    git(&top,&["config","diff.ignoreSubmodules","all"]);
+    std::fs::write(nested.join("x.rs"),"fn x() {}\n").unwrap();commit(&nested);
+    let changed=read_diff(&top,Some("HEAD")).unwrap();
+    assert!(changed.files.iter().any(|f|f.binary && f.old.as_deref()==Some(&sha) && f.new.as_deref()==Some(oid(&nested).as_str())));
+    git(&top,&["update-index","--force-remove","module"]);
+    std::fs::rename(&nested,top.join("moved")).unwrap();
+    git(&top,&["update-index","--add","--cacheinfo",&format!("160000,{sha},moved")]);
+    let moved=read_diff(&top,Some("HEAD")).unwrap();
+    assert!(moved.files.iter().any(|f|f.binary && matches!(&f.status,Status::Renamed{from} if from=="module")));
+    for diff in [untracked,added,changed,moved] {
+        assert!(diff_rules(&diff,&RepoRules::default()).raised.iter().any(|s|s.id==SignalId::BehaviorChange));
+    }
+}
+#[test]
+fn git_errors_name_command_repository_and_next_action() {
+    let top=repo("signals-diff-error");commit(&top);
+    let error=read_diff(&top,Some("not-a-base")).unwrap_err().to_string();
+    assert!(error.contains("git") && error.contains("diff") && error.contains(top.to_str().unwrap()),"{error}");
+    assert!(error.contains("Check"),"{error}");
+}
