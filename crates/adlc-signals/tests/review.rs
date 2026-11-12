@@ -163,3 +163,12 @@ fn significant_carriage_return_positions_are_not_formatting() {
         deterministic_behavior(path, new, old);
     }
 }
+#[test]
+fn blank_line_edits_next_to_continuations_are_not_formatting() {
+    for path in ["x.sh", ".bashrc"] {
+        for (old, new) in [("a \\\nb\n", "a \\\n\nb\n"), ("a\nb \\\nc\n", "a\n\nb \\\nc\n")] {
+            deterministic_behavior(path, old, new);
+            deterministic_behavior(path, new, old);
+        }
+    }
+}
