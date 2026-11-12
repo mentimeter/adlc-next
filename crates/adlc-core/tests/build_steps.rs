@@ -188,6 +188,17 @@ fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen
             .contains("tests/free.rs"),
         "{reply}"
     );
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Frozen test or config"),
+        "{reply}"
+    );
+    assert!(
+        !s.state().join("output/build").exists(),
+        "drift must refuse before commands run"
+    );
     std::fs::write(s.top.join("tests/free.rs"), failing).unwrap();
     let config = s.top.join(".adlc/config.json");
     let original = std::fs::read(&config).unwrap();
@@ -263,4 +274,28 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
     std::fs::write(s.top.join("NOTES.md"), "Synthetic notes.\n").unwrap();
     assert_eq!(s.done()["step"], "static-checks");
     assert!(s.done()["step"].is_null());
+}
+
+#[test]
+fn build_attempts_other_checks_when_a_program_is_missing() {
+    let mut s = Scenario::new(
+        "build-missing-program",
+        false,
+        "Synthetic check-only change",
+    );
+    assert_eq!(s.done()["step"], "build");
+    s.spec("adlc-fixture-no-such-program", "touch checked");
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("adlc-fixture-no-such-program")
+    );
+    assert!(
+        s.top.join("checked").exists(),
+        "a missing program must not stop the remaining checks"
+    );
+    assert!(s.state().join("output/build/test.log").exists());
 }

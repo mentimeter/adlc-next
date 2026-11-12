@@ -187,9 +187,6 @@ fn build_check(ctx: &Ctx) -> Result<(), PackError> {
     })?;
     let spec = spec::parse(&text).map_err(problems)?;
     let issues = spec.check(&Lookup::from_env(ctx.top));
-    if !issues.is_empty() {
-        return Err(problems(issues));
-    }
     let mut checks = vec![("test".into(), "Test command".into(), command)];
     checks.extend(spec.checks().into_iter().map(|c| {
         (
@@ -198,7 +195,19 @@ fn build_check(ctx: &Ctx) -> Result<(), PackError> {
             c.command,
         )
     }));
-    run_checks(ctx, "build", checks)
+    // Still run every command when one program is missing. Keep coverage errors
+    // too, so removing a Check cannot turn a broken Appendix into a pass.
+    let result = run_checks(ctx, "build", checks);
+    if issues.is_empty() {
+        result
+    } else {
+        let mut error = problems(issues);
+        if let Err(failed) = result {
+            error.message.push_str(&format!("\n{}", failed.message));
+            error.next.push_str(&format!("\n{}", failed.next));
+        }
+        Err(error)
+    }
 }
 pub fn static_checks(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx))
