@@ -1,13 +1,13 @@
 //! Read existing links without following them, then place their text anew.
 
-use crate::shell::{Carried, Link, has_drive, make_link};
+use crate::shell::{Carried, Link, ReadError, has_drive, logical_cwd, make_link};
 use std::{fs, io::ErrorKind, path::Path};
 
 pub(crate) fn carried_links(
     root: &str,
     carried: &Carried,
     budget: &mut usize,
-) -> Result<Vec<Link>, String> {
+) -> Result<Vec<Link>, ReadError> {
     // Match resolve's text-only behaviour for other hosts and synthetic roots.
     if root.starts_with("\\\\") || has_drive(root) || fs::canonicalize(root).is_err() {
         return Ok(Vec::new());
@@ -16,9 +16,7 @@ pub(crate) fn carried_links(
         .join(carried.source.cwd.as_deref().unwrap_or(""))
         .join(&carried.source.raw);
     let mut sources = vec![source];
-    if let Some(cwd) = carried.source.cwd.as_deref()
-        && let Ok(logical) = crate::normalise::normalise(root, None, cwd)
-    {
+    if let Some(logical) = logical_cwd(root, carried.source.cwd.as_deref())? {
         let logical = Path::new(root).join(logical).join(&carried.source.raw);
         if !sources.contains(&logical) {
             sources.push(logical);
@@ -36,7 +34,7 @@ pub(crate) fn carried_links(
                 {
                     continue;
                 }
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.to_string().into()),
             };
             let suffix = path.strip_prefix(&source).expect("walk stays below source");
             let suffix = suffix.to_str().ok_or("a carried path is not UTF-8")?;
