@@ -1,3 +1,5 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod signing_fixture;
 mod support;
 use serde_json::{Value, json};
 use support::model::{Call, Model, assert_packet, assert_refusal};
@@ -158,7 +160,15 @@ fn broken_models_config_does_not_block_handover_stop_or_specific_refusals() {
 
 #[test]
 fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
+    if signing_fixture::isolated(
+        "broken_models_config_is_not_needed_for_approval_or_finished_packets",
+    ) {
+        return;
+    }
     let mut model = Model::builtin("planning-config-no-dispatch");
+    if !support::signing::ssh(&model.repo) {
+        return;
+    }
     let reply = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
@@ -181,11 +191,14 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     assert_packet(&reply, "plan-approval", [3, 6]);
     assert!(reply["dispatch"].is_null());
     assert_packet(&model.one(Call::send("next")), "plan-approval", [3, 6]);
-    let reply = answer(
+    let refused = answer(
         &mut model,
         reply["questions"][0]["id"].as_str().unwrap(),
         "approve",
     );
+    assert_refusal(&refused, "person-approval-required");
+    approve(&mut model, &reply);
+    let reply = model.one(Call::send("next"));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_packet(&reply, "plan-approval", [3, 6]);
     assert!(reply["dispatch"].is_null(), "{reply}");
@@ -390,11 +403,20 @@ fn approval(model: &mut Model, run: &str) -> Value {
     reply
 }
 fn approve(model: &mut Model, reply: &Value) {
-    answer(
-        model,
-        reply["questions"][0]["id"].as_str().unwrap(),
-        "approve",
+    struct Yes;
+    impl adlc_core::approve::Confirm for Yes {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            true
+        }
+    }
+    let run = reply["run"].as_str().unwrap();
+    let result = adlc_core::approve::approve(
+        &adlc_core::git::discover(&model.repo).unwrap(),
+        run,
+        &mut Yes,
     );
+    assert!(result.is_ok(), "{result:?}");
+    model.one(Call::send("next"));
 }
 
 #[test]
@@ -514,11 +536,8 @@ fn plan_approval_dispatches_the_planner_for_changes() {
     );
     let reply = model.one(Call::send("done"));
     assert!(reply["dispatch"].is_null(), "{reply}");
-    let reply = answer(
-        &mut model,
-        reply["questions"][0]["id"].as_str().unwrap(),
-        "approve",
-    );
+    approve(&mut model, &reply);
+    let reply = model.one(Call::send("next"));
     assert!(reply["dispatch"].is_null(), "{reply}");
 }
 
@@ -629,7 +648,34 @@ fn edited_answer_after_questions_is_refused_at_approval() {
     let mut value = ticket(&model, &run);
     value["decisions"][0]["answer"] = json!("TSV");
     save_ticket(&mut model, &run, &value);
-    approve(&mut model, &reply);
+    let refused = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    );
+    assert_refusal(&refused, "person-approval-required");
+    struct Yes;
+    impl adlc_core::approve::Confirm for Yes {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            true
+        }
+    }
+    let result = adlc_core::approve::approve(
+        &adlc_core::git::discover(&model.repo).unwrap(),
+        &run,
+        &mut Yes,
+    );
+    assert_eq!(
+        result.unwrap_err().code,
+        "no-open-approval",
+        "an edited decision must not be approved"
+    );
+    assert!(
+        adlc_evidence::read_chain(&model.repo, &run)
+            .unwrap()
+            .is_empty(),
+        "a refused approval must write no statement"
+    );
     let reply = model.one(Call::send("done"));
     assert_refusal(&reply, "not-ready");
     assert!(reply["refusal"]["message"].as_str().unwrap().contains("D1"));

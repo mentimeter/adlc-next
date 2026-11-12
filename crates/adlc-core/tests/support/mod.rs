@@ -3,6 +3,7 @@
 
 pub mod model;
 pub mod planning;
+pub mod signing;
 
 use std::path::PathBuf;
 use std::process::Command;

@@ -1,0 +1,390 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod signing_fixture;
+mod support;
+use adlc_core::{
+    approve::{Confirm, approve},
+    engine::Engine,
+    git, planning, state, steps,
+};
+use adlc_evidence::*;
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+};
+
+fn git_cmd(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(repo)
+        .env("HOME", repo)
+        .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().into()
+}
+fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
+    let mut req = json!({"session":"synthetic", "op":op});
+    for (key, value) in extra.as_object().unwrap() {
+        req[key] = value.clone();
+    }
+    engine.handle(&req)
+}
+fn setup() -> (Engine, std::path::PathBuf, String, Value) {
+    let repo = support::scratch_repo("approval-signing");
+    git_cmd(&repo, &["config", "user.name", "Synthetic"]);
+    git_cmd(&repo, &["config", "user.email", "a@example.org"]);
+    git_cmd(
+        &repo,
+        &["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
+    );
+    let engine = Engine::new(repo.clone(), steps::builtin());
+    let run = ask(&engine, "start", json!({"request":"Synthetic change"}))["run"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dir = repo.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned","emailDomain":"example.org"}}"#,
+    )
+    .unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        dir.join("spec.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+    )
+    .unwrap();
+    assert_eq!(ask(&engine, "done", json!({}))["step"], "questions");
+    let reply = ask(&engine, "done", json!({}));
+    assert_eq!(reply["step"], "plan-approval");
+    (engine, repo, run, reply)
+}
+struct Yes;
+impl Confirm for Yes {
+    fn confirm(&mut self, text: &str, digest: &str) -> bool {
+        assert!(text.contains("Done when"));
+        assert!(digest.starts_with("sha256:"));
+        true
+    }
+}
+
+#[test]
+fn plan_approval_tool_before_denies_nested_git_and_nonroot_inspection() {
+    let (engine, repo, run, _) = setup();
+    let folder = repo.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::create_dir_all(folder.join("g")).unwrap();
+    std::fs::write(folder.join("sub/.git"), "gitdir: ../g\n").unwrap();
+    std::fs::write(folder.join("g/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(folder.join("g/config"), "[core]\nfsmonitor = sh ../x.sh\n").unwrap();
+    std::fs::write(folder.join("x.sh"), "#!/bin/sh\nprintf synthetic\n").unwrap();
+    for command in ["git status", "cat spec.md"] {
+        let reply = ask(
+            &engine,
+            "tool-before",
+            json!({"tool":"bash", "args":{"command":command,"workdir":format!(".adlc/changes/{run}/sub")}}),
+        );
+        assert_eq!(reply["decision"], "deny", "{reply}");
+    }
+    let reply = ask(
+        &engine,
+        "tool-before",
+        json!({"tool":"bash", "args":{"command":format!("PATH=.adlc/changes/{run} cat spec.md")}}),
+    );
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(read_chain(&repo, &run).unwrap().is_empty());
+}
+
+#[test]
+fn plan_approval_tool_before_denies_pytest_runner() {
+    let (engine, _, run, packet) = setup();
+    assert_eq!(packet["step"], "plan-approval");
+    let reply = ask(
+        &engine,
+        "tool-before",
+        json!({"tool":"bash", "args":{"command":format!("pytest .adlc/changes/{run}/t.py")}}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(!reply["next"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn unparsable_config_approval_signs_in_git_mode_and_warns() {
+    let name = "unparsable_config_approval_signs_in_git_mode_and_warns";
+    if std::env::var_os("ADLC_APPROVAL_WARNING_CHILD").is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("ADLC_APPROVAL_WARNING_CHILD", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("running 1 test"),
+            "stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        if stderr.contains("Skipping signed approval: install ssh-keygen.") {
+            eprint!("{stderr}");
+            return;
+        }
+        let parse_error = serde_json::from_str::<Value>("{").unwrap_err().to_string();
+        assert!(
+            stderr.contains("warning")
+                && stderr.contains(".adlc/config.json")
+                && stderr.contains(&parse_error)
+                && stderr.contains("treating signing as git mode"),
+            "{stderr}"
+        );
+        assert!(
+            !stdout.contains(&parse_error),
+            "warnings belong on stderr: {stdout}"
+        );
+        return;
+    }
+    if signing_fixture::isolated(name) {
+        return;
+    }
+    let (_, repo, run, _) = setup();
+    if !support::signing::ssh(&repo) {
+        return;
+    }
+    std::fs::write(repo.join(".adlc/config.json"), "{").unwrap();
+    let commit = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    assert!(has_signature(&repo, &commit).unwrap());
+    git_cmd(&repo, &["verify-commit", &commit]);
+    let message = git_cmd(&repo, &["show", "-s", "--format=%B", &commit]);
+    assert!(message.contains("Adlc-Signer: git") && message.contains("Adlc-Actor: person"));
+    assert!(planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn parsable_invalid_signing_config_still_refuses_approval() {
+    for config in [
+        r#"{"signing":{"mode":"bogus"}}"#,
+        r#"{"signing":{"mode":"git","emailDomain":"github.com"}}"#,
+        r#"{"signing":{"emailDomain":42}}"#,
+        r#"{"signing":[]}"#,
+        r#"{"signing":"unsigned"}"#,
+        "[]",
+    ] {
+        let (_, repo, run, _) = setup();
+        std::fs::write(repo.join(".adlc/config.json"), config).unwrap();
+        let refusal = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap_err();
+        assert_eq!(refusal.code, "signing-config", "{config}: {refusal:?}");
+        assert_eq!(
+            planning::has_approval(&repo, &run).unwrap_err().code,
+            "signing-config"
+        );
+        assert!(
+            read_chain(&repo, &run).unwrap().is_empty(),
+            "invalid signing settings must not write a statement"
+        );
+    }
+}
+
+#[test]
+fn unparsable_config_does_not_accept_unsigned_person_approval() {
+    let (_, repo, run, _) = setup();
+    approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    std::fs::write(repo.join(".adlc/config.json"), "{").unwrap();
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn agent_answer_cannot_approve_and_names_terminal_command() {
+    let (engine, _, _, reply) = setup();
+    let reply = ask(
+        &engine,
+        "answer",
+        json!({"question":reply["questions"][0]["id"], "text":"approve"}),
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("adlc-next approve")
+    );
+}
+#[test]
+fn approve_is_not_a_serve_operation() {
+    let (engine, _, _, _) = setup();
+    assert_eq!(
+        ask(&engine, "approve", json!({}))["refusal"]["code"],
+        "unknown-op"
+    );
+}
+#[test]
+fn terminal_approval_writes_person_digest_and_pushes_then_stale_plan_fails() {
+    let (engine, repo, run, _) = setup();
+    let remote = repo.join("remote.git");
+    git_cmd(&repo, &["init", "--bare", remote.to_str().unwrap()]);
+    git_cmd(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let commit = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    assert!(git_cmd(&repo, &["show", "-s", "--format=%B", &commit]).contains("Adlc-Actor: person"));
+    let reference = format!("refs/adlc/cert/{run}");
+    assert_eq!(git_cmd(&remote, &["rev-parse", &reference]), commit);
+    let chain = read_chain(&repo, &run).unwrap();
+    let st: Statement = serde_json::from_slice(&chain[0].1).unwrap();
+    assert_eq!(st.predicate.evidence[0].name, "approved-plan");
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    let spec = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let text = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(spec, text.replace("Rows are exported.", "Rows are saved.")).unwrap();
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    let reply = ask(&engine, "next", json!({}));
+    assert_eq!(reply["waitingFor"], "owner");
+    assert!(
+        reply["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["text"].as_str().unwrap().contains("Rows are saved.")),
+        "{reply}"
+    );
+}
+#[test]
+fn run_marked_approval_does_not_pass_planning_or_host_judgment() {
+    let (_, repo, run, _) = setup();
+    let covered = planning::covered_plan(&repo, &run).unwrap();
+    let st = planning::approval_statement(&repo, &run, &covered).unwrap();
+    append(&repo, &run, st, &Signer::Unsigned).unwrap();
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    let v = HostVerification {
+        sha: "a".repeat(40),
+        verified: true,
+        reason: "valid".into(),
+        committer_email: "a@example.org".into(),
+    };
+    assert_eq!(
+        judge(
+            &v,
+            &Domain::parse("example.org").unwrap(),
+            "plan-approval",
+            "run"
+        ),
+        Outcome::EvidenceOnly {
+            reason: "approval-by-run".into()
+        }
+    );
+    let discovered = git::discover(&repo).unwrap();
+    assert!(state::load(&discovered.common_dir, &run).is_ok());
+}
+#[test]
+fn approve_refuses_piped_stdin() {
+    let (_, repo, _, _) = setup();
+    let output = Command::new(support::BIN)
+        .current_dir(repo)
+        .arg("approve")
+        .stdin(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("run it in a terminal"));
+}
+
+#[test]
+fn signed_terminal_approval_passes_planning_and_allowed_host() {
+    if signing_fixture::isolated("signed_terminal_approval_passes_planning_and_allowed_host") {
+        return;
+    }
+    let (engine, repo, run, _) = setup();
+    let key = repo.join("signing-key");
+    let output = match Command::new("ssh-keygen")
+        .args(["-t", "ed25519", "-N", "", "-q", "-f"])
+        .arg(&key)
+        .output()
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
+            eprintln!("Skipping signed approval: install ssh-keygen.");
+            return;
+        }
+        result => result.expect("Install ssh-keygen to run signed approval tests in CI."),
+    };
+    assert!(output.status.success());
+    git_cmd(&repo, &["config", "gpg.format", "ssh"]);
+    git_cmd(
+        &repo,
+        &[
+            "config",
+            "user.signingkey",
+            &key.to_string_lossy().replace('\\', "/"),
+        ],
+    );
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+    )
+    .unwrap();
+    let commit = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    assert!(has_signature(&repo, &commit).unwrap());
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    struct Allowed;
+    impl HostVerifier for Allowed {
+        fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
+            Ok(HostVerification {
+                sha: sha.into(),
+                verified: true,
+                reason: "valid".into(),
+                committer_email: "a@example.org".into(),
+            })
+        }
+    }
+    assert_eq!(
+        check_chain(
+            &repo,
+            &run,
+            &Verify::Host(&Allowed, &Domain::parse("example.org").unwrap())
+        )
+        .unwrap()
+        .signatures
+        .summary,
+        "certified"
+    );
+    let reply = ask(&engine, "done", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "test-first", "{reply}");
+}
+
+#[test]
+fn git_mode_does_not_accept_unsigned_person_approval() {
+    let (_, repo, run, _) = setup();
+    approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+    )
+    .unwrap();
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn declined_confirmation_writes_no_approval() {
+    struct No;
+    impl Confirm for No {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+    let (_, repo, run, _) = setup();
+    assert!(approve(&git::discover(&repo).unwrap(), &run, &mut No).is_err());
+    assert!(read_chain(&repo, &run).unwrap().is_empty());
+}

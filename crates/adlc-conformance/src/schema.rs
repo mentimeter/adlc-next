@@ -75,6 +75,32 @@ const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "signing/identity.jsonl",
+        id_prefix: "signing.",
+        fields: &[
+            req("domain", Ty::Str),
+            req("verification", Ty::Obj),
+            req("step", Ty::NonEmptyStr),
+            req("actor", Ty::Str),
+            req(
+                "expect",
+                Ty::OneOf(&["certified", "evidence-only", "unsigned", "config-error"]),
+            ),
+        ],
+        check: |v| {
+            check_fields(
+                &v["verification"],
+                &[
+                    req("sha", Ty::NonEmptyStr),
+                    req("verified", Ty::Bool),
+                    req("reason", Ty::NonEmptyStr),
+                    req("committer_email", Ty::Str),
+                ],
+                "verification",
+            )
+        },
+    },
+    Spec {
         file: "path-rules/glob.jsonl",
         id_prefix: "glob.",
         fields: &[

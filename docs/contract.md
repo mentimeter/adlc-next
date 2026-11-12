@@ -132,7 +132,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 |---|---|---|---|
 | `plan` | Writes the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run | Any signal |
 | `questions` | Relays the core's questions; submits the answers | Every answer is linked to a spec change or marked no change | `unclear-request`, or the planner needs a decision |
-| `plan-approval` | Shows the approval request | A signed approval for the covered text | Approval signals; technical ones go to an engineer when the owner is not one |
+| `plan-approval` | Shows the approval request | A `plan-approval` statement from `adlc-next approve` whose digest matches the covered text | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
 | `test-first` | Writes the failing test | The test command fails; the test files are then frozen | `behavior-change` |
@@ -166,6 +166,10 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 | `/adlc-next settings` | Personal settings |
 | `/adlc-next bug-report` | Reports a bug, a wrong result, a slow run, an idea or a question |
 
+`adlc-next approve`, typed in a terminal, approves the open plan. It shows the covered text and its digest, asks the
+person to type `approve`, and writes a signed `plan-approval` statement. It works only while `plan-approval` is open.
+It is not an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
+
 ### 7.2 For the agent
 
 Four verbs (**decided**), on the command line or over the adapter:
@@ -178,6 +182,8 @@ Four verbs (**decided**), on the command line or over the adapter:
 | `answer <question id> <text>` | Submit an owner's answer, word for word. |
 
 Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
+
+No verb writes a `plan-approval` statement. `answer` with `approve` is refused; ask the owner to run `adlc-next approve`.
 
 A **step packet**, the answer to `start`, `next` and a successful `done`:
 
@@ -221,6 +227,13 @@ Rules for `done` (**decided**, spike 6):
 | `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (**decided**, spike 4) |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine |
+
+`adlc-next verify --chain <ticket> [--mode warn|enforce] [--repo owner/name]` checks one chain's links and signatures.
+It reads signing settings from the working tree's `.adlc/config.json`, not the trusted base branch. It does not yet
+require a person plan approval with the current covered-text digest; the full gate is issue #12.
+When it produces a JSON signature report, warn exits zero; enforce exits one unless every statement is certified.
+An error that prevents a report, including bad settings, a missing token or a host error, exits one in both modes and
+names the next action. It never turns a failed verification request into a certified report.
 
 Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
 
@@ -270,6 +283,27 @@ tools. The core calls it, not the main agent, at three points:
 ## 8. The adapter
 
 An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in spike 4). It does four things:
+
+For governed tool calls in every step, the core makes a best-effort check that denies the direct forms of
+`adlc-next approve`, `git commit-tree`, and git plumbing or push/fetch refspecs that write `refs/adlc/`. It also checks
+supported wrappers and refuses inline git aliases. This is not a shell sandbox or an exhaustive check of executable
+code. A harness without `toolHook`, or a parser bypass, can still use the person's signing key.
+
+In the planning steps `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
+list, with no git and no leading `NAME=value` assignments. Their working directory must resolve to the repository
+root. Git can run configured helpers even for inspection, so read tools replace git inspection in these steps.
+Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`. The normal path
+rules still apply to writes and redirects. `approve` works only while `plan-approval` is open.
+
+**The terminal check is not a security boundary.** A process the agent started earlier, in a build step, in the
+background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens. Only a signing key
+that requires a person's touch or passphrase for each signature stops that attack. The host cannot report whether
+that happened. Command indirection and processes started earlier need further protection; the direct-form rules
+do not claim to cover them.
+
+Known gaps to file as follow-ups: tools outside the known shell/read/write mappings; `eval`, piping into `sh`,
+`python -c`, `$VAR` indirection, `git notes --ref`, `hash-object -w`, direct writes to `.git/refs`, and background
+processes from earlier steps. This change does not handle those tools or forms.
 
 | Duty | Request to the core | The core answers |
 |---|---|---|
@@ -388,6 +422,16 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   organisation key is no longer needed as a fallback.
 - A statement from someone the policy does not allow, such as an outside contributor, is evidence only. The change is
   not certified until a maintainer runs the review and signs (**decided**).
+- Outcomes are `certified`, `evidence-only`, and `unsigned`. Unsigned mode is available and always reported. An unsigned
+  chain needs no host token. A mixed chain is evidence only; every statement must be certified to certify a chain.
+- An allowed email has exactly one `@`, a non-empty local part, and an exact, case-insensitive domain match. Subdomains,
+  look-alikes, and trailing dots do not match. Policy domains are lowercase ASCII; `github.com` and its subdomains
+  cannot be allowed. `verified: true` alone is never enough: a host-signed commit with a noreply email is evidence only.
+- Each statement commit carries `Adlc-Actor: run`, or `Adlc-Actor: person` when written by terminal approval. A
+  `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`). Approval binds the ticket,
+  the preceding statement, and `{name: "approved-plan", digest: Covered::hash()}`. Changed covered text voids it.
+- GitHub verification uses the commits API with only `contents: read`. Unexpected status, payload, or commit SHA fails
+  closed. A read token is never stored in statements or logs.
 
 ### 9.4 Raw evidence
 
@@ -483,7 +527,7 @@ Three levels (**decided**). A lower level cannot change what a higher level lock
 | Level | File | Examples |
 |---|---|---|
 | Organisation | A policy file, named by `policy` in the repository's `.adlc/config.json` (**decided**) | Release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate mode |
-| Repository | `.adlc/config.json` | Language packs and test commands, signals added or relaxed per directory, review rounds, rule packs, gate mode |
+| Repository | `.adlc/config.json` | Language packs and test commands, signals added or relaxed per directory, review rounds, rule packs, gate mode, `signing: { mode: "git" \| "unsigned", emailDomain }` |
 | Personal | `~/.config/adlc/settings.json` | Session title, how many decisions to ask, team review of a plan, visual check, keep the pull request a draft, notifications, worktree per run |
 
 Finding the policy (**decided**): the repository's `.adlc/config.json` names the policy file with `policy`. The gate
@@ -493,6 +537,12 @@ gate at a weaker policy. A repository that drops the setting has no organisation
 
 Defaults (**decided**): gate mode `warn`; consent guard off; no allowed-models list; no spend limit; a worktree per run;
 the tool does not merge.
+
+Signing defaults to `git`, using the person's normal GPG or SSH git signing configuration without overriding it.
+When `.adlc/config.json` cannot be parsed as JSON, `adlc-next approve`, the run's closing statement and the approval
+check treat signing as `git` mode and warn on stderr, naming the file and parse error.
+A file that parses with an invalid `signing` section is refused; `verify` refuses an unparsable file rather than
+falling back; the full gate reads the protected base branch's config.
 
 Models (**decided**): the core names roles (`planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`,
 `second-opinion`, `judge`). A role points to a strength (`cheap`, `mid`, `frontier`) or to a model. The policy maps each

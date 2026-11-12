@@ -17,7 +17,7 @@ pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: "Dispatch the planner. Write .adlc/changes/{run}/ticket.json and spec.md. Give every Done-when outcome a runnable check in Appendix, then call done.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: "Relay the core's questions. Submit each owner's answer word for word with answer. Dispatch the planner to link each answer to a changed specSection or noChange: true, then call done.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
-        Step { id: "plan-approval", instruction: "Show the core's approval request. Submit the owner's approve or change answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, then call done for a new approval request. After approval, call done.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves Done when, Out of scope and the decision answers, not unrelated prose.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan-approval", instruction: "Show the core's approval request. Ask the owner to run adlc-next approve in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, then call done for a new approval request. After terminal approval, call done.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves Done when, Out of scope and the decision answers, not unrelated prose.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(_: &CheckCtx) -> Option<Dispatch> {
@@ -60,15 +60,37 @@ fn check_plan(ctx: &CheckCtx) -> Outcome {
 fn check_questions(ctx: &CheckCtx) -> Outcome {
     check(ctx, Stage::Questions)
 }
-fn check_approval(ctx: &CheckCtx) -> Outcome {
+pub fn check_approval(ctx: &CheckCtx) -> Outcome {
     check(ctx, Stage::Approval)
 }
 fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
-    let answers: Vec<_> = ctx
+    let mut answers: Vec<_> = ctx
         .answers
         .iter()
         .map(|a| (a.question.as_str(), a.text.as_str()))
         .collect();
+    let current;
+    if matches!(stage, Stage::Approval) {
+        match covered_plan(ctx.top, ctx.run)
+            .and_then(|covered| Ok((covered, has_approval(ctx.top, ctx.run)?)))
+        {
+            Ok((covered, valid)) => {
+                current = format!("approval-{}", &covered.hash()[7..19]);
+                answers.retain(|(id, text)| {
+                    *id != current || !text.trim().eq_ignore_ascii_case("approve")
+                });
+                if valid {
+                    answers.push((&current, "approve"));
+                }
+            }
+            Err(e) => {
+                return Outcome::NotReady {
+                    message: e.message,
+                    next: e.next,
+                };
+            }
+        }
+    }
     match plan::check_step(
         ctx.top,
         ctx.run,
@@ -108,6 +130,92 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
                 .join("\n"),
         },
     }
+}
+
+pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> crate::refusal::Refusal {
+    crate::refusal::Refusal::new(
+        "not-ready",
+        problems
+            .iter()
+            .map(|p| p.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        problems
+            .iter()
+            .map(|p| p.next.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+pub fn covered_plan(
+    top: &std::path::Path,
+    run: &str,
+) -> Result<adlc_ticket::approval::Covered, crate::refusal::Refusal> {
+    let plan = plan::check_plan(top, run, &Lookup::from_env(top)).map_err(problems)?;
+    Ok(adlc_ticket::approval::covered(
+        &plan.spec,
+        &adlc_ticket::ticket::decisions(&plan.ticket),
+    ))
+}
+
+pub fn approval_statement(
+    top: &std::path::Path,
+    run: &str,
+    covered: &adlc_ticket::approval::Covered,
+) -> Result<adlc_evidence::Statement, crate::refusal::Refusal> {
+    use adlc_evidence::*;
+    Ok(Statement {
+        _type: STATEMENT_TYPE.into(),
+        predicate_type: PREDICATE_TYPE.into(),
+        subject: vec![Subject {
+            name: "change".into(),
+            digest: subject(top, "HEAD", None).map_err(crate::signing::evidence_error)?,
+        }],
+        predicate: Predicate {
+            ticket: run.into(),
+            step: "plan-approval".into(),
+            result: StepResult::Pass,
+            signals: vec![],
+            reviewers: vec![],
+            missing_capabilities: vec![],
+            evidence: vec![EvidenceRef {
+                name: "approved-plan".into(),
+                digest: covered.hash(),
+            }],
+            tool: Tool {
+                version: crate::version().into(),
+                policy: None,
+            },
+            previous: None,
+            time: adlc_evidence::timestamp(),
+        },
+    })
+}
+
+pub fn has_approval(top: &std::path::Path, run: &str) -> Result<bool, crate::refusal::Refusal> {
+    use adlc_evidence::*;
+    let digest = covered_plan(top, run)?.hash();
+    let signer = crate::signing::load_for_approval(top)?.signer;
+    check_chain(top, run, &Verify::Unsigned).map_err(crate::signing::evidence_error)?;
+    for (commit, bytes) in read_chain(top, run).map_err(crate::signing::evidence_error)? {
+        let st: Statement =
+            serde_json::from_slice(&bytes).expect("check_chain decoded canonical statements");
+        if st.predicate.step == "plan-approval"
+            && st.predicate.result == StepResult::Pass
+            && st.predicate.evidence
+                == [EvidenceRef {
+                    name: "approved-plan".into(),
+                    digest: digest.clone(),
+                }]
+            && actor(top, &commit).map_err(crate::signing::evidence_error)? == "person"
+            && (matches!(signer, Signer::Unsigned)
+                || has_signature(top, &commit).map_err(crate::signing::evidence_error)?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

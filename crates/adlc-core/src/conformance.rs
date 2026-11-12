@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 /// The conformance areas supported by the command line and JSON Lines runner.
-pub const AREAS: &[&str] = &["glob", "tool-before"];
+pub const AREAS: &[&str] = &["glob", "tool-before", "signing"];
 
 /// The next action for a missing or unknown conformance area.
 pub fn area_hint() -> String {
@@ -35,6 +35,7 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
     let reply = match area {
         "glob" => glob_reply,
         "tool-before" => tool_before_reply,
+        "signing" => signing_reply,
         _ => unreachable!("every conformance area has a handler"),
     };
     for line in input.lines() {
@@ -52,4 +53,26 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         output.flush()?;
     }
     Ok(())
+}
+
+fn signing_reply(input: &Value) -> Value {
+    let result = (|| {
+        let domain = adlc_evidence::Domain::parse(input["domain"].as_str().unwrap_or_default())
+            .map_err(|_| "config-error")?;
+        let v: adlc_evidence::HostVerification =
+            serde_json::from_value(input["verification"].clone())
+                .map_err(|_| "invalid-verification")?;
+        Ok::<_, &str>(adlc_evidence::judge(
+            &v,
+            &domain,
+            input["step"].as_str().unwrap_or_default(),
+            input["actor"].as_str().unwrap_or_default(),
+        ))
+    })();
+    let mut reply = match result {
+        Ok(outcome) => serde_json::to_value(outcome).expect("serializable outcome"),
+        Err(error) => json!({"outcome": error}),
+    };
+    reply["id"] = input["id"].clone();
+    reply
 }

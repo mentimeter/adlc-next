@@ -3,14 +3,23 @@ mod chain;
 mod close;
 mod evidence;
 mod git;
+mod github;
+mod identity;
 mod sha;
 mod sign;
 mod statement;
 mod time;
 
-pub use chain::{append, check_chain, read_chain};
+pub use chain::{append, append_person, check_chain, read_chain};
 pub use close::close_run;
 pub use evidence::{push, put_evidence, set_reviewed};
 pub use git::subject;
+pub use github::{GitHub, Secret};
+pub use identity::*;
 pub use sha::shard;
+pub use sign::{actor, has_signature};
 pub use statement::*;
+/// Current statement timestamp in UTC.
+pub fn timestamp() -> String {
+    time::now()
+}

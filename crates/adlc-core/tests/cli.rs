@@ -306,7 +306,9 @@ fn conformance_usage_errors_exit_2() {
         );
         if args.len() == 2 {
             assert!(
-                error.contains("`x` is not a conformance area. Use `glob` or `tool-before`."),
+                error.contains(
+                    "`x` is not a conformance area. Use `glob` or `tool-before` or `signing`."
+                ),
                 "{error}"
             );
         }
@@ -314,8 +316,26 @@ fn conformance_usage_errors_exit_2() {
 }
 
 #[test]
+fn signing_conformance_vectors_run_through_binary() {
+    let text = include_str!("../../../conformance/vectors/signing/identity.jsonl");
+    let replies = conformance("signing", text);
+    let vectors: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), vectors.len());
+    for (reply, vector) in replies.iter().zip(vectors) {
+        assert_eq!(reply["id"], vector["id"]);
+        assert_eq!(reply["outcome"], vector["expect"]);
+    }
+}
+
+#[test]
 fn every_conformance_area_has_a_handler() {
-    assert_eq!(adlc_core::conformance::AREAS, &["glob", "tool-before"]);
+    assert_eq!(
+        adlc_core::conformance::AREAS,
+        &["glob", "tool-before", "signing"]
+    );
     for area in adlc_core::conformance::AREAS {
         let replies = conformance(area, "{\"id\":\"probe\"}\n");
         assert_eq!(replies.len(), 1, "{area}");
@@ -325,6 +345,6 @@ fn every_conformance_area_has_a_handler() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         error.to_string(),
-        "`x` is not a conformance area. Use `glob` or `tool-before`."
+        "`x` is not a conformance area. Use `glob` or `tool-before` or `signing`."
     );
 }

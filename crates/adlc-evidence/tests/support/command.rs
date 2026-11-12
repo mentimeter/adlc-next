@@ -1,0 +1,100 @@
+//! Bounded test children. Files avoid pipe-buffer and inherited-pipe deadlocks.
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+pub const ISOLATED_TIMEOUT: Duration = Duration::from_secs(180);
+
+struct Capture(PathBuf);
+impl Capture {
+    fn new() -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "adlc-test-command-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        let file = File::open(self.0.join(name))?;
+        // A descendant may still be writing after its parent was killed.
+        // Read a finite snapshot rather than waiting for its end of output.
+        let mut bytes = Vec::new();
+        let length = file.metadata()?.len();
+        file.take(length).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+impl Drop for Capture {
+    fn drop(&mut self) {
+        // A timed-out descendant can still hold these files open on Windows.
+        // Cleanup must not hide the command's timeout with another panic.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn output(command: &mut Command, input: &[u8], timeout: Duration) -> io::Result<Output> {
+    let capture = Capture::new()?;
+    fs::write(capture.0.join("stdin"), input)?;
+    command
+        .stdin(Stdio::from(File::open(capture.0.join("stdin"))?))
+        .stdout(Stdio::from(File::create(capture.0.join("stdout"))?))
+        .stderr(Stdio::from(File::create(capture.0.join("stderr"))?));
+    let label = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|s| s.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let spawned = command.spawn();
+    // Close the parent's file handles even when spawning fails.
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = spawned?;
+    let started = Instant::now();
+    let (status, timed_out) = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break (status, false),
+            Ok(None) if started.elapsed() >= timeout => {
+                child.kill()?;
+                break (child.wait()?, true);
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+    };
+    let stdout = capture.read("stdout")?;
+    let stderr = capture.read("stderr")?;
+    if timed_out {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "Command `{label}` exceeded its {timeout:?} timeout; killed and reaped the child."
+            ),
+        ));
+    }
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}

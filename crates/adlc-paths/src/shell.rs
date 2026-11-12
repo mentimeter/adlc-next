@@ -104,6 +104,286 @@ pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
     }
 }
 
+/// Best-effort protection of the direct signing and certificate commands in
+/// every step. Only an unreadable command falls back to reserved text markers.
+pub fn reserved_signing(command: &str) -> bool {
+    signing_denial(command).is_some()
+}
+
+pub(crate) enum SigningDenial {
+    Command,
+    ParseError,
+}
+
+pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
+    fn reserved_text(command: &str) -> bool {
+        (command.contains("adlc-next") && command.contains("approve"))
+            || ["refs/adlc", "commit-tree", "update-ref"]
+                .iter()
+                .any(|text| command.contains(text))
+    }
+    fn reserved(command: &str, depth: usize, parse_error: &mut bool) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        let Ok(tokens) = tokenise(command) else {
+            let blocked = reserved_text(command);
+            *parse_error |= blocked;
+            return blocked;
+        };
+        let Ok(commands) = split_commands(tokens) else {
+            let blocked = reserved_text(command);
+            *parse_error |= blocked;
+            return blocked;
+        };
+        commands
+            .iter()
+            .any(|cmd| program(&cmd.words, depth, parse_error))
+    }
+    fn program(mut words: &[Word], depth: usize, parse_error: &mut bool) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        // Control words are shell syntax, not the executable. Keep quoted
+        // words literal, and allow assignments before or after a prefix.
+        loop {
+            let before = words.len();
+            words = skip_assignments(words);
+            let prefix = words
+                .iter()
+                .take_while(|w| {
+                    w.plain
+                        && [
+                            "if", "then", "elif", "else", "do", "while", "until", "!", "time", "{",
+                            "}",
+                        ]
+                        .contains(&w.text.as_str())
+                })
+                .count();
+            words = &words[prefix..];
+            if words.len() == before {
+                break;
+            }
+        }
+        let Some(first) = words.first() else {
+            return false;
+        };
+        let name = first.text.rsplit('/').next().unwrap_or_default();
+        let args = &words[1..];
+        match name {
+            "adlc-next" | "adlc-next.exe" => args.iter().any(|w| w.text == "approve"),
+            "git" | "git.exe" => {
+                let mut i = 0;
+                while i < args.len() && args[i].text.starts_with('-') {
+                    let config = if matches!(args[i].text.as_str(), "-c" | "--config-env") {
+                        args.get(i + 1).map(|w| w.text.as_str())
+                    } else {
+                        args[i]
+                            .text
+                            .strip_prefix("-c")
+                            .or_else(|| args[i].text.strip_prefix("--config-env="))
+                    };
+                    if config.is_some_and(|value| {
+                        value.split_once('=').is_some_and(|(key, _)| {
+                            key.get(..6)
+                                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("alias."))
+                        })
+                    }) {
+                        return true;
+                    }
+                    if [
+                        "-c",
+                        "-C",
+                        "--git-dir",
+                        "--work-tree",
+                        "--namespace",
+                        "--config-env",
+                    ]
+                    .contains(&args[i].text.as_str())
+                    {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                let Some(sub) = args.get(i) else {
+                    return false;
+                };
+                sub.text == "commit-tree"
+                    || matches!(sub.text.as_str(), "update-ref" | "symbolic-ref")
+                        && args[i + 1..]
+                            .iter()
+                            .any(|w| w.text.starts_with("refs/adlc/") || w.text == "--stdin")
+                    || matches!(sub.text.as_str(), "push" | "fetch")
+                        && args[i + 1..].iter().any(|w| w.text.contains("refs/adlc/"))
+            }
+            "sh" | "bash" | "zsh" | "dash" | "script"
+                if args.windows(2).any(|a| {
+                    (a[0].text == "--command"
+                        || a[0].text.starts_with('-')
+                            && !a[0].text.starts_with("--")
+                            && a[0].text.contains('c'))
+                        && reserved(&a[1].text, depth + 1, parse_error)
+                }) =>
+            {
+                true
+            }
+            "env"
+                if args.windows(2).any(|a| {
+                    matches!(a[0].text.as_str(), "-S" | "--split-string")
+                        && reserved(&a[1].text, depth + 1, parse_error)
+                }) || args.iter().any(|a| {
+                    a.text
+                        .strip_prefix("--split-string=")
+                        .is_some_and(|text| reserved(text, depth + 1, parse_error))
+                }) =>
+            {
+                true
+            }
+            "env" | "command" | "exec" | "sudo" | "nice" | "timeout" | "nohup" | "xargs"
+            | "script" | "stdbuf" | "arch" | "caffeinate" => {
+                let wrapped = wrapped_program(name, args);
+                // xargs supplies additional arguments from stdin, which the
+                // guard cannot inspect. Do not accept either protected program.
+                name == "xargs"
+                    && wrapped.first().is_some_and(|w| {
+                        matches!(
+                            w.text.rsplit('/').next(),
+                            Some("adlc-next" | "adlc-next.exe" | "git" | "git.exe")
+                        )
+                    })
+                    || program(wrapped, depth + 1, parse_error)
+            }
+            _ => false,
+        }
+    }
+    let mut parse_error = false;
+    reserved(command, 0, &mut parse_error).then_some(if parse_error {
+        SigningDenial::ParseError
+    } else {
+        SigningDenial::Command
+    })
+}
+
+/// The literal program after a supported wrapper's options. Command strings
+/// passed to shells or script are checked separately by reserved_signing.
+fn wrapped_program<'a>(name: &str, args: &'a [Word]) -> &'a [Word] {
+    let valued: &[&str] = match name {
+        "env" => &[
+            "-u",
+            "--unset",
+            "-C",
+            "--chdir",
+            "-a",
+            "--argv0",
+            "-S",
+            "--split-string",
+        ],
+        "exec" => &["-a"],
+        "sudo" => &[
+            "-u",
+            "--user",
+            "-g",
+            "--group",
+            "-C",
+            "--close-from",
+            "-D",
+            "--chdir",
+            "-h",
+            "--host",
+            "-p",
+            "--prompt",
+            "-U",
+            "--other-user",
+        ],
+        "stdbuf" => &["-i", "--input", "-o", "--output", "-e", "--error"],
+        "arch" => &["-arch"],
+        "caffeinate" => &["-t", "-w"],
+        "nice" => &["-n", "--adjustment"],
+        "timeout" => &["-k", "--kill-after", "-s", "--signal"],
+        "xargs" => &[
+            "-a",
+            "--arg-file",
+            "-d",
+            "--delimiter",
+            "-E",
+            "--eof",
+            "-I",
+            "--replace",
+            "-L",
+            "--max-lines",
+            "-n",
+            "--max-args",
+            "-P",
+            "--max-procs",
+            "-s",
+            "--max-chars",
+            "--process-slot-var",
+        ],
+        "script" => &[
+            "-c",
+            "--command",
+            "-O",
+            "--log-out",
+            "-I",
+            "--log-in",
+            "-B",
+            "--log-io",
+            "-T",
+            "--log-timing",
+            "-m",
+            "--logging-format",
+        ],
+        _ => &[],
+    };
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        if word.text == "--" {
+            i += 1;
+            break;
+        }
+        if !word.text.starts_with('-') || word.text == "-" {
+            break;
+        }
+        i += if valued.contains(&word.text.as_str()) {
+            2
+        } else {
+            1
+        };
+    }
+    // timeout takes a duration; BSD script takes an output file before its
+    // command. Neither operand is the program that will execute.
+    if matches!(name, "timeout" | "script") {
+        i += 1;
+    }
+    if name == "env" {
+        while args.get(i).is_some_and(|w| w.text.contains('=')) {
+            i += 1;
+        }
+    }
+    args.get(i..).unwrap_or_default()
+}
+
+/// Planning may inspect files, but may not execute code from the plan folder
+/// through git, assignments or a runner. Writes and redirects still go through targets.
+pub(crate) fn read_only_programs(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    commands.iter().all(|cmd| {
+        let words = &cmd.words;
+        if words.first().is_some_and(|w| w.assignment) {
+            return false;
+        }
+        let Some(first) = words.first() else {
+            return true;
+        };
+        let Ok(name) = program_name(first) else {
+            return false;
+        };
+        READ_ONLY.contains(&name)
+    })
+}
+
 /// The most working directories one command line may leave possible. A line
 /// with more `cd` commands than this is not worth reading.
 const MAX_DIRECTORIES: usize = 8;
@@ -112,6 +392,8 @@ const MAX_DIRECTORIES: usize = 8;
 #[derive(Debug, Default, Clone)]
 struct Word {
     text: String,
+    /// The NAME= prefix was unquoted; quoting its value does not change this.
+    assignment: bool,
     /// No quote or escape was used in the word.
     plain: bool,
     /// A `$` the shell would expand.
@@ -350,6 +632,13 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                     _ => Redirect::Read,
                 };
                 tokens.push(Token::Redirect(kind));
+            }
+            '=' => {
+                let w = word.get_or_insert_with(Word::new);
+                if w.plain && assignment_name(&w.text) {
+                    w.assignment = true;
+                }
+                w.text.push('=');
             }
             other => word.get_or_insert_with(Word::new).text.push(other),
         }
@@ -1214,17 +1503,14 @@ pub(crate) const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"
 
 /// The words of a command without its leading `NAME=value` assignments.
 fn skip_assignments(words: &[Word]) -> &[Word] {
-    let is_assignment = |w: &Word| {
-        let Some((name, _)) = w.text.split_once('=') else {
-            return false;
-        };
-        w.plain
-            && !name.is_empty()
-            && !name.starts_with(|c: char| c.is_ascii_digit())
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
-    let skip = words.iter().take_while(|w| is_assignment(w)).count();
+    let skip = words.iter().take_while(|w| w.assignment).count();
     &words[skip..]
+}
+
+fn assignment_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
 /// The program a command word names. A path is allowed only for the system

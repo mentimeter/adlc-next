@@ -62,6 +62,33 @@ impl Model {
 
     fn with_table(label: &str, table: &'static str) -> Model {
         let repo = scratch_repo(label);
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        std::fs::write(
+            repo.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"}}"#,
+        )
+        .unwrap();
+        // Person approval statements bind to a real, synthetic commit.
+        for args in [
+            vec!["config", "user.name", "Synthetic"],
+            vec!["config", "user.email", "a@example.org"],
+            vec!["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
+        ] {
+            let output = std::process::Command::new("git")
+                .current_dir(&repo)
+                .env("HOME", &repo)
+                .env("GNUPGHOME", repo.join("no-keyring"))
+                .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         let mut model = Model {
             repo,
             session: "s-1".into(),

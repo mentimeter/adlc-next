@@ -107,8 +107,16 @@ impl Engine {
         if adopted.is_some() {
             st.session = session;
         }
+        let refresh_approval = matches!(op, "next" | "done")
+            && self.open_step(&st).is_some_and(|s| s.id == "plan-approval");
+        if refresh_approval {
+            st.questions.clear();
+            st.waiting_for = WaitingFor::Agent;
+            self.probe(&mut st, &repo);
+        }
         let result = match op {
             "next" => self.packet(&st, &repo),
+            "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
             "done" => self.done(&mut st, &repo, obj),
             "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st)),
@@ -369,7 +377,7 @@ impl Engine {
                             ticket: &st.run,
                             branch: st.branch.as_deref(),
                             signals: &[],
-                            signer: &adlc_evidence::Signer::Unsigned,
+                            signer: &crate::signing::load_for_approval(&repo.top)?.signer,
                         }));
                     certificate["ts"] = json!(now_millis());
                     let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -431,6 +439,13 @@ impl Engine {
                 "Repeat answer with the question id and the owner's reply, word for word.",
             ));
         };
+        if id.starts_with("approval-") && text.trim().eq_ignore_ascii_case("approve") {
+            return Err(Refusal::new(
+                "person-approval-required",
+                "An agent answer cannot approve a plan.",
+                "Ask the owner to run `adlc-next approve` in their terminal.",
+            ));
+        }
         let Some(index) = st.questions.iter().position(|q| q.id == id) else {
             return Err(Refusal::new(
                 "unknown-question",

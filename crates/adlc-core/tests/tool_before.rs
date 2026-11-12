@@ -146,3 +146,31 @@ fn a_stopped_run_no_longer_governs_its_session() {
     let reply = tool_before(&mut model, "s-1", None, "src/lib.rs");
     assert_eq!(reply["decision"], "allow", "{reply}");
 }
+#[test]
+fn signing_commands_are_denied_even_with_broad_writes() {
+    use adlc_paths::decide::{Decision, StepContext, decide};
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: "/repo".into(),
+        step: "build".into(),
+        may_write: vec!["**".into()],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    for command in [
+        "adlc-next approve",
+        "adlc-next --run T-x approve",
+        "sh -c 'adlc-next approve'",
+        "git commit-tree -S tree",
+        "git update-ref refs/adlc/cert/T-x HEAD",
+        "git update-ref --stdin",
+    ] {
+        assert!(
+            matches!(
+                decide(&ctx, "bash", &serde_json::json!({"command":command})),
+                Decision::Deny { .. }
+            ),
+            "{command}"
+        );
+    }
+}

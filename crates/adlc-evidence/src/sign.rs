@@ -16,31 +16,51 @@ pub(crate) fn commit(
     parent: Option<&str>,
     message: &str,
     signer: &Signer,
+    actor: &str,
 ) -> Result<String, Error> {
-    let (config, mode) = match signer {
-        Signer::Unsigned => (vec![], "unsigned"),
-        Signer::LocalKey { key } => (
-            vec![
-                "-c".to_string(),
-                "gpg.format=ssh".into(),
-                "-c".into(),
-                format!("user.signingkey={}", config_path(key)),
-            ],
-            "local-key",
-        ),
+    let mode = match signer {
+        Signer::Unsigned => "unsigned",
+        Signer::Git => "git",
     };
-    let mut args: Vec<&str> = config.iter().map(String::as_str).collect();
-    args.extend(["commit-tree", tree]);
+    let mut args = vec!["commit-tree", tree];
     if let Some(parent) = parent {
         args.extend(["-p", parent]);
     }
     args.push(match signer {
         Signer::Unsigned => "--no-gpg-sign",
-        Signer::LocalKey { .. } => "-S",
+        Signer::Git => "-S",
     });
-    let message = format!("{message}\n\nAdlc-Signer: {mode}\n");
+    let message = format!("{message}\n\nAdlc-Actor: {actor}\nAdlc-Signer: {mode}\n");
     args.extend(["-F", "-"]);
-    git::text(repo, &args, message.as_bytes())
+    git::text(repo, &args, message.as_bytes()).map_err(|e| match signer {
+        Signer::Unsigned => e,
+        Signer::Git => Error::new(e.message, "Set git user.signingkey and gpg.format for your GPG or SSH key, or set signing.mode to unsigned in .adlc/config.json, then retry."),
+    })
+}
+
+/// Reads only commit headers: a trailer or statement field is not a signature.
+pub fn has_signature(repo: &Path, commit: &str) -> Result<bool, Error> {
+    let raw = git::run(repo, &["cat-file", "commit", commit], &[])?;
+    Ok(raw
+        .split(|b| *b == b'\n')
+        .take_while(|line| !line.is_empty())
+        .any(|line| line.starts_with(b"gpgsig ") || line.starts_with(b"gpgsig-sha256 ")))
+}
+
+/// Exactly one actor trailer is required; ambiguous or missing actors are runs.
+pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
+    let message = git::run(repo, &["show", "-s", "--format=%B", commit], &[])?;
+    let text = String::from_utf8_lossy(&message);
+    let values: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("Adlc-Actor: "))
+        .collect();
+    Ok(if values == ["person"] {
+        "person"
+    } else {
+        "run"
+    }
+    .into())
 }
 
 pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), Error> {

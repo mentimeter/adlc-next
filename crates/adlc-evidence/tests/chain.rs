@@ -50,6 +50,9 @@ fn changed_byte_in_first_or_middle_fails() {
 
 #[test]
 fn changed_byte_in_last_fails_in_key_mode() {
+    if isolated("changed_byte_in_last_fails_in_key_mode") {
+        return;
+    }
     let repo = Repo::new();
     let Some((signer, verify)) = key(&repo.0) else {
         return;
@@ -57,10 +60,7 @@ fn changed_byte_in_last_fails_in_key_mode() {
     let entries = chain(&repo.0, &signer);
     assert!(check_chain(&repo.0, TICKET, &verify).unwrap().signed);
     for (commit, _) in &entries {
-        assert!(
-            git(&repo.0, &["show", "-s", "--format=%B", commit])
-                .ends_with("Adlc-Signer: local-key")
-        );
+        assert!(git(&repo.0, &["show", "-s", "--format=%B", commit]).ends_with("Adlc-Signer: git"));
     }
     let changed = rewrite(&repo.0, &entries, 2, false);
     let error = check_chain(&repo.0, TICKET, &verify).unwrap_err();
@@ -69,19 +69,13 @@ fn changed_byte_in_last_fails_in_key_mode() {
 
 #[test]
 fn unsigned_tip_reports_unsigned() {
+    if isolated("unsigned_tip_reports_unsigned") {
+        return;
+    }
     let repo = Repo::new();
-    let Some((Signer::LocalKey { key: signing_key }, _)) = key(&repo.0) else {
+    let Some(_) = key(&repo.0) else {
         return;
     };
-    git(&repo.0, &["config", "gpg.format", "ssh"]);
-    git(
-        &repo.0,
-        &[
-            "config",
-            "user.signingkey",
-            &signing_key.to_str().unwrap().replace('\\', "/"),
-        ],
-    );
     git(&repo.0, &["config", "commit.gpgsign", "true"]);
     let entries = chain(&repo.0, &Signer::Unsigned);
     for (commit, _) in &entries {
@@ -287,6 +281,9 @@ fn statement_refuses_another_type() {
 
 #[test]
 fn second_ssh_key_cannot_resign_a_tampered_tip() {
+    if isolated("second_ssh_key_cannot_resign_a_tampered_tip") {
+        return;
+    }
     let repo = Repo::new();
     let Some((signer, verify)) = key(&repo.0) else {
         return;
@@ -294,9 +291,10 @@ fn second_ssh_key_cannot_resign_a_tampered_tip() {
     chain(&repo.0, &signer);
     assert!(check_chain(&repo.0, TICKET, &verify).unwrap().signed);
     let other = Repo::new();
-    let Some((Signer::LocalKey { key: second_key }, second_verify)) = key(&other.0) else {
+    let Some((_, second_verify)) = key(&other.0) else {
         return;
     };
+    let second_key = other.0.join("test signing key");
     let signing_key = format!(
         "user.signingkey={}",
         second_key.to_str().unwrap().replace('\\', "/")
@@ -347,6 +345,9 @@ fn missing_gpg(required: bool) {
 #[cfg(unix)]
 #[test]
 fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
+    if isolated("gpg_signature_cannot_bypass_allowed_ssh_signers") {
+        return;
+    }
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     let available = Command::new("gpg").arg("--version").output();
@@ -380,7 +381,7 @@ fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
             "--passphrase",
             "",
             "--quick-generate-key",
-            "Test <test@example.invalid>",
+            "Synthetic <test@example.org>",
             "ed25519",
             "sign",
             "0",
@@ -411,7 +412,7 @@ fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
             "-c",
             "gpg.format=openpgp",
             "-c",
-            "user.signingkey=test@example.invalid",
+            "user.signingkey=test@example.org",
         ],
     );
     let Verify::AllowedSigners(file) = &verify else {
@@ -480,6 +481,9 @@ fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
 
 #[test]
 fn ssh_chain_verifies_in_sha256_repository() {
+    if isolated("ssh_chain_verifies_in_sha256_repository") {
+        return;
+    }
     let owner = Repo::empty();
     let path = owner.0.join("sha256");
     let initialized = output(
@@ -502,7 +506,7 @@ fn ssh_chain_verifies_in_sha256_repository() {
     }
     for (key, value) in [
         ("user.name", "Test Author"),
-        ("user.email", "author@example.test"),
+        ("user.email", "author@example.org"),
         ("commit.gpgsign", "false"),
         ("core.autocrlf", "false"),
     ] {
