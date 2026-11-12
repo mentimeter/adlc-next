@@ -159,3 +159,32 @@ fn git_environment_is_removed_even_from_leading_assignments() {
         );
     }
 }
+
+#[test]
+fn a_command_that_leaves_a_process_holding_its_output_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let top = support::scratch("left-holder");
+    let script = top.join("wait");
+    std::fs::write(&script, "#!/bin/sh\n(sleep 2; touch escaped) &\nexit 0\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    let result = run(
+        &top,
+        "./wait",
+        &Limits {
+            timeout: Duration::from_secs(10),
+            ..Limits::default()
+        },
+    );
+    let elapsed = start.elapsed();
+    // Wait even on the unfixed implementation, so the assertion also detects
+    // the child's late write and leaves no live fixture process behind.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        !top.join("escaped").exists(),
+        "the output-holding child must be stopped"
+    );
+    let error = result.unwrap_err();
+    assert!(error.message.contains("holding its output"), "{error}");
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}

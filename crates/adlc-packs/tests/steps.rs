@@ -180,6 +180,10 @@ fn static_checks_retest_code_changed_by_a_static_command() {
     .unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    refusal(
+        steps::static_checks(&s.ctx()),
+        "A static check changed the code",
+    );
     refusal(steps::static_checks(&s.ctx()), "Test command");
     assert!(
         std::fs::read_to_string(s.top.join("src/lib.rs"))
@@ -282,4 +286,182 @@ fn test_first_requires_a_changed_test_file() {
         "No test file changed since the run started",
     );
     assert!(!s.state.join("output/test-first").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn build_refuses_code_changed_by_a_later_check() {
+    let s = Scenario::new("check-edits-code", false, "cargo test --offline");
+    s.script("sed -i.bak 's/else { 500 }/else { 7 }/' src/lib.rs\nrm -f src/lib.rs.bak");
+    s.spec("test -f Cargo.toml", "./check");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    refusal(steps::build(&s.ctx()), "changed the code while it ran");
+    assert!(!s.state.join("built.json").exists());
+}
+
+#[test]
+fn static_checks_refuse_code_unformatted_by_a_static_command() {
+    let s = Scenario::new("static-unformats", false, "cargo test --offline");
+    std::fs::write(
+        s.top.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+    if std::env::var("RUSTC_WORKSPACE_WRAPPER")
+        .unwrap_or_default()
+        .contains("clippy-driver")
+    {
+        let source = std::fs::read_to_string("src/lib.rs").unwrap();
+        let (from, to) = ("else { 500 }", "else {     500     }");
+        std::fs::write("src/lib.rs", source.replace(from, to)).unwrap();
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    refusal(
+        steps::static_checks(&s.ctx()),
+        "A static check changed the code",
+    );
+    refusal(steps::static_checks(&s.ctx()), "rust/format");
+}
+
+#[cfg(unix)]
+#[test]
+fn build_accepts_a_changed_symlink_to_a_directory() {
+    let s = Scenario::new("dir-symlink", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::os::unix::fs::symlink("src", s.top.join("linkdir")).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let before = std::fs::read(s.state.join("built.json")).unwrap();
+    std::fs::remove_file(s.top.join("linkdir")).unwrap();
+    std::os::unix::fs::symlink("tests", s.top.join("linkdir")).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_ne!(std::fs::read(s.state.join("built.json")).unwrap(), before);
+}
+
+#[test]
+fn build_snapshots_a_nested_repository_by_its_commit() {
+    let s = Scenario::new("nested-repo", false, "cargo test --offline");
+    let nested = s.top.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    support::git(&nested, &["init", "--quiet"]);
+    std::fs::write(nested.join("note"), "one").unwrap();
+    support::commit(&nested);
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let before = std::fs::read(s.state.join("built.json")).unwrap();
+    std::fs::write(nested.join("note"), "two").unwrap();
+    support::commit(&nested);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_ne!(std::fs::read(s.state.join("built.json")).unwrap(), before);
+}
+
+#[test]
+fn cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks() {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .expect("scenario must override CARGO_TARGET_DIR");
+    assert_eq!(target.file_name().unwrap(), "isolated-cargo-target");
+    let s = Scenario::new("cargo-env", false, "cargo test --offline");
+    std::fs::write(
+        s.top.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+    let clippy = std::env::var("RUSTC_WORKSPACE_WRAPPER")
+        .unwrap_or_default()
+        .contains("clippy-driver");
+    let path = if clippy {
+        ".git/static-target"
+    } else {
+        ".git/test-target"
+    };
+    std::fs::write(path, std::env::var("CARGO_TARGET_DIR").unwrap()).unwrap();
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
+    for path in [".git/test-target", ".git/static-target"] {
+        assert_eq!(
+            PathBuf::from(std::fs::read_to_string(s.top.join(path)).unwrap()),
+            target
+        );
+    }
+}
+
+#[test]
+fn saved_state_errors_ask_the_owner_to_restart_the_run() {
+    let s = Scenario::new("restart-state", false, "cargo test --offline");
+    let expected = "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.";
+    for verdict in [steps::build(&s.ctx()), steps::static_checks(&s.ctx())] {
+        let Verdict::NotReady { next, .. } = verdict else {
+            panic!("missing freeze must refuse");
+        };
+        assert_eq!(next, expected);
+    }
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let Verdict::NotReady { next, .. } = steps::static_checks(&s.ctx()) else {
+        panic!("missing built.json must refuse");
+    };
+    assert_eq!(next, expected);
+    std::fs::write(s.state.join("built.json"), "broken").unwrap();
+    let Verdict::NotReady { next, .. } = steps::static_checks(&s.ctx()) else {
+        panic!("invalid built.json must refuse");
+    };
+    assert_eq!(next, expected);
+    std::fs::write(s.state.join("frozen.json"), "broken").unwrap();
+    let Verdict::NotReady { next, .. } = steps::build(&s.ctx()) else {
+        panic!("invalid frozen.json must refuse");
+    };
+    assert_eq!(next, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_freeze_records_ask_the_owner_to_restart_the_run() {
+    let s = Scenario::new("changed-state", false, "./check");
+    s.script("exit 0");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    s.script(&format!(
+        "printf '%s' '{{\"files\":[]}}' > .git/adlc-next/runs/{RUN}/frozen.json"
+    ));
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("changed frozen.json must refuse");
+    };
+    assert!(
+        message.contains("frozen.json changed while commands ran"),
+        "{message}"
+    );
+    assert_eq!(
+        next,
+        "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next."
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scenario::new("unreadable", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let file = s.top.join("unreadable");
+    std::fs::write(&file, "synthetic file").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let verdict = steps::build(&s.ctx());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("an unreadable changed file must refuse");
+    };
+    assert!(
+        message.contains("Cannot hash changed file `unreadable`"),
+        "{message}"
+    );
+    assert!(
+        next.contains("readable") && !next.contains("built.json"),
+        "{next}"
+    );
 }

@@ -135,4 +135,30 @@ mod tests {
         let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":{"filePath":top.join(path), "content":"{\"files\":[]}"}}));
         assert_eq!(reply["decision"], "deny", "{reply}");
     }
+
+    #[test]
+    fn tool_before_denies_moving_or_deleting_the_run_state_folders() {
+        let top = temp_repo("protect-run-parents");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.open = 1;
+        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, run), &state).unwrap();
+        for command in [
+            "rm -rf .git/adlc-next",
+            "rm -rf .git",
+            "mv .git/adlc-next moved",
+            "mv .git g",
+            "cp -R fake/adlc-next .git",
+            "cd .git && rm -rf adlc-next",
+        ] {
+            let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
+            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        }
+        let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":"cargo test"}}));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
 }
