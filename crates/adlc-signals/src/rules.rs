@@ -212,14 +212,43 @@ fn lines(text: &str, sensitive: bool) -> Vec<&str> {
         .collect()
 }
 // Only closed, single-line literals may hide their contents from the rules.
-fn mask(text: &str) -> String {
-    text.split_inclusive('\n').map(mask_line).collect()
+fn mask(text: &str, rust: bool) -> String {
+    text.split_inclusive('\n').map(|line| mask_line(line,rust)).collect()
 }
-fn mask_line(line: &str) -> String {
+fn rust_char_literal(text: &str) -> bool {
+    let mut chars=text.chars();
+    if chars.next()!=Some('\'') {return false;}
+    match chars.next() {
+        Some('\\') => {
+            match chars.next() {
+                Some('x') => {
+                    if !(0..2).all(|_|chars.next().is_some_and(|c|c.is_ascii_hexdigit())) {return false;}
+                },
+                Some('u') => {
+                    if chars.next()!=Some('{') {return false;}
+                    let mut digits=0;
+                    loop {
+                        match chars.next() {
+                            Some('}') if digits>0 => break,
+                            Some(c) if c.is_ascii_hexdigit() && digits<6 => digits+=1,
+                            _ => return false,
+                        }
+                    }
+                },
+                Some('n'|'r'|'t'|'0'|'\\'|'\''|'"') => {},
+                _ => return false,
+            }
+            chars.next()==Some('\'')
+        },
+        Some(c) if !['\'','\n','\r'].contains(&c) => chars.next()==Some('\''),
+        _ => false,
+    }
+}
+fn mask_line(line: &str, rust: bool) -> String {
     let mut out = String::new();
     let mut quote = None;
     let mut escape = false;
-    for c in line.chars() {
+    for (index,c) in line.char_indices() {
         if let Some(q) = quote {
             if escape {
                 escape = false;
@@ -231,7 +260,7 @@ fn mask_line(line: &str) -> String {
             }
         } else {
             out.push(c);
-            if ['"', '\'', '`'].contains(&c) {
+            if ['"', '`'].contains(&c) || (c=='\'' && (!rust || rust_char_literal(&line[index..]))) {
                 quote = Some(c);
             }
         }
@@ -337,7 +366,8 @@ fn behavior(file: &FileChange) -> Behavior {
             Behavior::None
         };
     }
-    if mask(old) == mask(new) {
+    let rust = file.path.rsplit('.').next().is_some_and(|ext|ext.eq_ignore_ascii_case("rs"));
+    if mask(old,rust) == mask(new,rust) {
         Behavior::Judge
     } else {
         Behavior::Add
