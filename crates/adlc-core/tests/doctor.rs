@@ -30,7 +30,7 @@ fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
         std::fs::write(&curl, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    Command::new(BIN)
+    support::command()
         .arg("doctor")
         .env("HOME", &root)
         .env("XDG_CONFIG_HOME", root.join("config"))
