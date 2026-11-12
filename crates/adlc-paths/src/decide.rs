@@ -184,9 +184,14 @@ enum Origin {
 }
 
 fn restored_link_denial(path: &str, place: &str) -> Decision {
+    let place = if place.is_empty() {
+        "the whole worktree".into()
+    } else {
+        format!("`{place}`")
+    };
     deny(
         format!(
-            "`{path}` may go through `{place}`, which `git restore`/`checkout` in this call may bring back as a link."
+            "`{path}` may go through {place}, which `git restore`/`checkout` in this call may bring back as a link."
         ),
         SEPARATE_RESTORE_COMMANDS.into(),
     )

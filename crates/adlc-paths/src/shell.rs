@@ -2689,67 +2689,166 @@ struct GitRestore {
     worktree: bool,
 }
 
+#[derive(Clone, Copy)]
+enum GitRestoreOption {
+    Flag,
+    Value,
+    OptionalValue,
+}
+
+/// Git 2.56's checkout/restore option lists, including their negated forms.
+/// Keep the complete lists: an omitted name could make a prefix falsely unique.
+fn git_restore_long_option(
+    checkout: bool,
+    option: &str,
+) -> Result<(&'static str, GitRestoreOption, bool), String> {
+    use GitRestoreOption::*;
+    const COMMON: &[(&str, GitRestoreOption)] = &[
+        ("quiet", Flag),
+        ("recurse-submodules", OptionalValue),
+        ("progress", Flag),
+        ("merge", Flag),
+        ("conflict", Value),
+        ("ours", Flag),
+        ("theirs", Flag),
+        ("patch", Flag),
+        ("unified", Value),
+        ("inter-hunk-context", Value),
+        ("ignore-skip-worktree-bits", Flag),
+        ("pathspec-from-file", Value),
+        ("pathspec-file-nul", Flag),
+    ];
+    const CHECKOUT: &[(&str, GitRestoreOption)] = &[
+        ("guess", Flag),
+        ("overlay", Flag),
+        ("auto-advance", Flag),
+        ("detach", Flag),
+        ("track", OptionalValue),
+        ("force", Flag),
+        ("orphan", Value),
+        ("overwrite-ignore", Flag),
+        ("ignore-other-worktrees", Flag),
+    ];
+    const RESTORE: &[(&str, GitRestoreOption)] = &[
+        ("source", Value),
+        ("staged", Flag),
+        ("worktree", Flag),
+        ("ignore-unmerged", Flag),
+        ("overlay", Flag),
+    ];
+    let name = option.strip_prefix("--").unwrap_or(option);
+    let (name, negated) = name
+        .strip_prefix("no-")
+        .map_or((name, false), |name| (name, true));
+    let options = COMMON
+        .iter()
+        .chain(if checkout { CHECKOUT } else { RESTORE });
+    let mut found = None;
+    let mut ambiguous = false;
+    for &(candidate, kind) in options {
+        if negated
+            && matches!(
+                candidate,
+                "ours" | "theirs" | "unified" | "inter-hunk-context"
+            )
+        {
+            continue;
+        }
+        if candidate == name {
+            return Ok((candidate, if negated { Flag } else { kind }, negated));
+        }
+        if candidate.starts_with(name) {
+            ambiguous |= found.is_some();
+            found = Some((candidate, if negated { Flag } else { kind }, negated));
+        }
+    }
+    if ambiguous {
+        return Err(format!(
+            "ambiguous git option {option}; spell out the option"
+        ));
+    }
+    found.ok_or_else(|| format!("unknown git option {option}; use a supported plain option"))
+}
+
+fn git_restore_value(
+    sub: &str,
+    name: &str,
+    attached: Option<&str>,
+    args: &mut std::slice::Iter<'_, Word>,
+) -> Result<(), String> {
+    let value = match attached {
+        Some(value) => value,
+        None => args
+            .next()
+            .ok_or_else(|| format!("git {sub} {name} needs a value"))?
+            .literal()?,
+    };
+    if value.is_empty() || value.starts_with('-') {
+        return Err(format!("git {sub} {name} needs a plain nonempty value"));
+    }
+    Ok(())
+}
+
 /// Git pathspecs may restore links absent from disk, not just ordinary files.
 fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
     let checkout = sub == "checkout";
     let mut restore = GitRestore::default();
     let mut args = args.iter();
     let mut options_end = false;
+    let mut branch_without_start = false;
+    let mut ref_before_end = false;
     while let Some(word) = args.next() {
         let text = word.literal()?;
         if !options_end && text == "--" {
             options_end = true;
             if checkout {
                 // The last operand before -- is a ref, never a pathspec.
-                restore.targets.pop();
+                ref_before_end = restore.targets.pop().is_some();
             }
-        } else if !options_end && text.starts_with('-') && text != "-" {
+        } else if !options_end && text.starts_with("--") {
             let (name, attached) = text
                 .split_once('=')
                 .map_or((text, None), |(name, value)| (name, Some(value)));
-            if name == "--pathspec-from-file" {
+            let (name, kind, negated) = git_restore_long_option(checkout, name)?;
+            if name == "pathspec-from-file" && !negated {
                 return Err(format!(
                     "git {sub} --pathspec-from-file has unknown paths; name the paths directly"
                 ));
             }
-            let short_value = if checkout {
-                ["-b", "-B"].as_slice()
-            } else {
-                ["-s"].as_slice()
+            branch_without_start |= checkout && !negated && matches!(name, "orphan" | "detach");
+            match kind {
+                GitRestoreOption::Value => git_restore_value(sub, name, attached, &mut args)?,
+                GitRestoreOption::Flag if attached.is_some() => {
+                    return Err(format!("git {sub} --{name} takes no value"));
+                }
+                _ => {}
             }
-            .iter()
-            .find_map(|option| text.strip_prefix(option).map(|value| (*option, value)));
-            let (name, value) = match short_value {
-                Some((name, "")) => (name, None),
-                Some((name, value)) => (name, Some(value)),
-                None => (name, attached),
-            };
-            let branch = checkout && matches!(name, "-b" | "-B" | "--orphan" | "--detach");
-            restore.worktree |= branch;
-            if name == "--conflict"
-                || checkout && matches!(name, "-b" | "-B" | "--orphan")
-                || !checkout && matches!(name, "-s" | "--source")
-            {
-                let value = match value {
-                    Some(value) => value,
-                    None => args
-                        .next()
-                        .ok_or_else(|| format!("git {sub} {name} needs a value"))?
-                        .literal()?,
-                };
-                if value.is_empty() || value.starts_with('-') {
-                    return Err(format!("git {sub} {name} needs a plain nonempty value"));
+        } else if !options_end && text.starts_with('-') && text != "-" {
+            for (at, flag) in text[1..].char_indices() {
+                branch_without_start |= checkout && matches!(flag, 'b' | 'B' | 'd');
+                if flag == 'U' || checkout && matches!(flag, 'b' | 'B') || !checkout && flag == 's'
+                {
+                    let value = &text[1 + at + flag.len_utf8()..];
+                    git_restore_value(
+                        sub,
+                        &format!("-{flag}"),
+                        (!value.is_empty()).then_some(value),
+                        &mut args,
+                    )?;
+                    break;
                 }
             }
         } else {
             restore.targets.push(text.into());
         }
     }
-    restore.worktree |= checkout && !options_end && restore.targets.len() == 1;
+    restore.worktree = checkout
+        && ((!options_end && restore.targets.len() == 1)
+            || (restore.targets.is_empty() && (!branch_without_start || ref_before_end)));
     for path in &restore.targets {
         if path.starts_with(':') {
             restore.worktree = true;
-        } else if let Some(glob) = path.find(['*', '?', '[']) {
+        } else if let Some(glob) = path.find(['*', '?', '[', '\\']) {
             let folder = path[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
                 if folder.is_empty() { "/" } else { folder }
             });
