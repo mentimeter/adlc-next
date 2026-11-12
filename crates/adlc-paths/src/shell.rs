@@ -409,13 +409,20 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
-    read_checked(command, workdir).map_err(|error| match error {
+    read_checked(command, workdir, None).map_err(|error| match error {
         ReadError::Unknown(why) | ReadError::Link(why) => why,
     })
 }
 
-pub(crate) fn read_checked(command: &str, workdir: Option<&str>) -> Result<Line, ReadError> {
+pub(crate) fn read_checked(
+    command: &str,
+    workdir: Option<&str>,
+    root: Option<&str>,
+) -> Result<Line, ReadError> {
     let commands = split_commands(tokenise(command)?)?;
+    if commands.iter().any(sets_backup_environment) {
+        return Err("backup naming depends on an environment assignment; use explicit simple backup options in a separate command".into());
+    }
     // An unknown program must not hide a malformed link elsewhere in the line.
     for cmd in &commands {
         let words = skip_assignments(&cmd.words);
@@ -439,6 +446,7 @@ pub(crate) fn read_checked(command: &str, workdir: Option<&str>) -> Result<Line,
         let mut raws = Vec::new();
         let mut sources = Vec::new();
         let mut flat_raws = None;
+        let mut backup_transfer = None;
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -480,19 +488,12 @@ pub(crate) fn read_checked(command: &str, workdir: Option<&str>) -> Result<Line,
                         flat.extend(paths);
                         flat_raws = Some(flat);
                         raws.extend(transfer.sources.iter().cloned());
-                        for source in &transfer.sources {
-                            let name = source
-                                .trim_end_matches('/')
-                                .rsplit('/')
-                                .next()
-                                .unwrap_or("");
-                            raws.push(format!(
-                                "{}/{name}",
-                                transfer.destination.trim_end_matches('/')
-                            ));
-                        }
+                        raws.extend(transfer.destinations());
                     } else {
                         raws.extend(paths);
+                    }
+                    if transfer.backup_suffix.is_some() {
+                        backup_transfer = Some(transfer);
                     }
                 } else {
                     raws.extend(paths);
@@ -512,6 +513,19 @@ pub(crate) fn read_checked(command: &str, workdir: Option<&str>) -> Result<Line,
                     raw: raw.clone(),
                     cwd: cwd.clone(),
                 });
+            }
+            if let Some(transfer) = &backup_transfer
+                && let Some(suffix) = &transfer.backup_suffix
+            {
+                for destination in transfer.backup_destinations(root, cwd) {
+                    // Renaming a destination to its backup can carry new links.
+                    found.sources.push(target(&destination, cwd));
+                    let backup = target(&format!("{destination}{suffix}"), cwd);
+                    found.targets.push(backup.clone());
+                    if let Some(flat) = &mut found.flat_targets {
+                        flat.push(backup);
+                    }
+                }
             }
             if !words.is_empty() && is_link_command(words)? {
                 let links = links(words, cwd.clone()).map_err(ReadError::Link)?;
@@ -539,6 +553,120 @@ struct TransferOperands {
     sources: Vec<String>,
     destination: String,
     folder: bool,
+    no_directory: bool,
+    backup_suffix: Option<String>,
+}
+
+impl TransferOperands {
+    fn destinations(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        if !self.folder {
+            paths.push(self.destination.clone());
+        }
+        if !self.no_directory {
+            for source in &self.sources {
+                let name = source
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("");
+                paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+            }
+        }
+        paths
+    }
+
+    fn backup_destinations(&self, root: Option<&str>, cwd: &Option<String>) -> Vec<String> {
+        if !self.folder
+            && !self.no_directory
+            && let Some(root) = root
+            && let Ok(meta) = std::fs::metadata(
+                std::path::Path::new(root)
+                    .join(cwd.as_deref().unwrap_or(""))
+                    .join(&self.destination),
+            )
+        {
+            if !meta.is_dir() {
+                return vec![self.destination.clone()];
+            }
+            return self
+                .sources
+                .iter()
+                .map(|source| {
+                    let name = source
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("");
+                    format!("{}/{name}", self.destination.trim_end_matches('/'))
+                })
+                .collect();
+        }
+        // No root or no entry on disk: either file or folder form may run.
+        self.destinations()
+    }
+}
+
+fn sets_backup_environment(command: &Command) -> bool {
+    let words = if command
+        .words
+        .first()
+        .is_some_and(|word| word.text == "export")
+    {
+        &command.words[1..]
+    } else {
+        &command.words[..]
+    };
+    for word in words {
+        let Some((name, _)) = word.text.split_once('=') else {
+            break;
+        };
+        if matches!(
+            name.trim_end_matches('+'),
+            "SIMPLE_BACKUP_SUFFIX" | "VERSION_CONTROL"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Default)]
+struct Backups {
+    requested: bool,
+    control: Option<bool>,
+    suffix: Option<String>,
+}
+
+impl Backups {
+    fn control(&mut self, value: Option<&str>) -> Result<(), String> {
+        self.control = Some(match value {
+            None | Some("" | "simple" | "never") => true,
+            Some("none" | "off") => false,
+            _ => return Err("backup numbers depend on disk contents; use --backup=simple with an explicit suffix".into()),
+        });
+        Ok(())
+    }
+
+    fn suffix(&mut self, value: String) -> Result<(), String> {
+        if value.is_empty() {
+            return Err("the backup suffix is empty; give --suffix a plain nonempty value".into());
+        }
+        self.requested = true;
+        // GNU uses the default suffix when a supplied suffix contains a slash.
+        self.suffix = Some(if value.contains('/') {
+            "~".into()
+        } else {
+            value
+        });
+        Ok(())
+    }
+
+    fn simple_suffix(self) -> Option<String> {
+        self.control
+            .unwrap_or(self.requested)
+            .then(|| self.suffix.unwrap_or_else(|| "~".into()))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -592,7 +720,7 @@ fn long_transfer_option(program: &str, option: &str) -> Option<TransferOption> {
         "--context" if matches!(program, "cp" | "install") => Some(OptionalValue),
         "--directory" if program == "install" => Some(Mkdir),
         "--mode" | "--owner" | "--group" | "--strip-program" if program == "install" => Some(Value),
-        "--compare" | "--preserve-timestamps" | "--strip" | "--preserve-context"
+        "--compare" | "--preserve-timestamps" | "--strip" | "--preserve-context" | "--debug"
             if program == "install" =>
         {
             Some(Flag)
@@ -614,7 +742,7 @@ fn short_transfer_option(program: &str, flag: char) -> Option<TransferOption> {
         'm' | 'o' | 'g' if program == "install" => Some(Value),
         c if program == "cp" && "aRrfinpdHLPuxZ".contains(c) => Some(Flag),
         c if program == "mv" && "finuZ".contains(c) => Some(Flag),
-        c if program == "install" && "cDpsZ".contains(c) => Some(Flag),
+        c if program == "install" && "cCDpsZ".contains(c) => Some(Flag),
         _ => None,
     }
 }
@@ -647,6 +775,8 @@ fn conservative_transfer(args: &[Word], paths: &[String]) -> TransferOperands {
         sources,
         destination: String::new(),
         folder: false,
+        no_directory: false,
+        backup_suffix: None,
     }
 }
 
@@ -665,6 +795,9 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
     let mut mkdir = false;
     let mut options_end = false;
     let mut uncertain = false;
+    let mut no_directory = false;
+    let mut parents = false;
+    let mut backups = Backups::default();
     while let Some(word) = args.next() {
         let text = word.text.as_str();
         if options_end || !text.starts_with('-') || text == "-" {
@@ -679,12 +812,30 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
                 .split_once('=')
                 .map_or((text, None), |(name, value)| (name, Some(value)));
             let Some(kind) = long_transfer_option(program, name) else {
+                if program != "git"
+                    && ["--backup", "--suffix"]
+                        .iter()
+                        .any(|option| option.starts_with(name))
+                {
+                    return Err("the backup option is abbreviated; spell out --backup and --suffix so their writes can be checked".into());
+                }
                 uncertain = true;
                 continue;
             };
             if value.is_some() && matches!(kind, TransferOption::Flag | TransferOption::Mkdir) {
                 uncertain = true;
                 continue;
+            }
+            if program != "git" {
+                match name {
+                    "--backup" => {
+                        word.literal()?;
+                        backups.control(value)?;
+                    }
+                    "--no-target-directory" => no_directory = true,
+                    "--parents" => parents = true,
+                    _ => {}
+                }
             }
             match kind {
                 TransferOption::Mkdir => mkdir = true,
@@ -698,12 +849,30 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
                     };
                     uncertain |= directory.as_deref().is_none_or(str::is_empty);
                 }
+                TransferOption::Value if name == "--suffix" => {
+                    let suffix = match value {
+                        Some(value) => attached(word, value)?,
+                        None => args
+                            .next()
+                            .ok_or("the backup suffix is missing; give --suffix a plain value")?
+                            .literal()?
+                            .to_string(),
+                    };
+                    backups.suffix(suffix)?;
+                }
                 TransferOption::Value if value.is_none() => uncertain |= args.next().is_none(),
                 _ => {}
             }
         } else if let Some(cluster) = text.strip_prefix('-') {
             for (at, flag) in cluster.char_indices() {
                 let rest = &cluster[at + flag.len_utf8()..];
+                if program != "git" {
+                    match flag {
+                        'b' => backups.control(None)?,
+                        'T' => no_directory = true,
+                        _ => {}
+                    }
+                }
                 match short_transfer_option(program, flag) {
                     Some(TransferOption::Mkdir) => mkdir = true,
                     Some(TransferOption::Directory) => {
@@ -715,6 +884,18 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
                             attached(word, rest).ok()
                         };
                         uncertain |= directory.as_deref().is_none_or(str::is_empty);
+                        break;
+                    }
+                    Some(TransferOption::Value) if flag == 'S' => {
+                        let suffix = if rest.is_empty() {
+                            args.next()
+                                .ok_or("the backup suffix is missing; give -S a plain value")?
+                                .literal()?
+                                .to_string()
+                        } else {
+                            attached(word, rest)?
+                        };
+                        backups.suffix(suffix)?;
                         break;
                     }
                     Some(TransferOption::Value) => {
@@ -729,6 +910,10 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
             }
         }
     }
+    let backup_suffix = backups.simple_suffix();
+    if backup_suffix.is_some() && (uncertain || parents) {
+        return Err("the backup destinations are not known; use plain copy or move options with an explicit simple suffix".into());
+    }
     if uncertain {
         return Ok(Some(conservative_transfer(operands, paths)));
     }
@@ -738,15 +923,20 @@ fn transfer_operands(words: &[Word], paths: &[String]) -> Result<Option<Transfer
     let (destination, folder) = if let Some(dir) = directory {
         (dir, true)
     } else if let Some(dest) = files.pop() {
-        let folder = matches!(dest.rsplit('/').next(), Some("" | "." | ".."));
+        let folder = files.len() > 1 || matches!(dest.rsplit('/').next(), Some("" | "." | ".."));
         (dest, folder)
     } else {
         return Ok(None);
     };
+    if no_directory && folder {
+        return Err("the destination is both a folder and -T; name one file or remove -T".into());
+    }
     Ok(Some(TransferOperands {
         sources: files,
         destination,
         folder,
+        no_directory,
+        backup_suffix,
     }))
 }
 

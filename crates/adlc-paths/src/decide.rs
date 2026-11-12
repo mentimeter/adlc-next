@@ -78,7 +78,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 && let Some(command) = args["command"].as_str()
                 && let Err(shell::ReadError::Link(why)) =
-                    shell::read_checked(command, args["workdir"].as_str())
+                    shell::read_checked(command, args["workdir"].as_str(), Some(&ctx.root))
             {
                 return unreadable_link(&why);
             }
@@ -89,6 +89,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                 match shell::read_checked(
                     args["command"].as_str().unwrap_or(""),
                     args["workdir"].as_str(),
+                    Some(&ctx.root),
                 ) {
                     Ok(line) => Some(line),
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
