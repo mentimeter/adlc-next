@@ -18,6 +18,18 @@ fn rust_pack_is_glob_only_and_mutator_fields_are_optional() {
     assert!(rust.grammars.is_empty());
     assert!(rust.rules.is_none());
     assert!(rust.syntax_check.as_ref().unwrap().contains("cargo check"));
+    let expected: std::collections::BTreeSet<_> = packs
+        .iter()
+        .flat_map(|pack| pack.test_files.iter().map(String::as_str))
+        .collect();
+    let actual: std::collections::BTreeSet<_> = adlc_packs::steps::may_write_test_first()
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "test-first mayWrite is exactly the union of testFiles"
+    );
 }
 
 #[test]

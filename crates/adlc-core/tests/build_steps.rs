@@ -52,7 +52,11 @@ impl Scenario {
                     .success()
             );
         }
-        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("build-step-target");
+        // Share artifacts across this scenario's commands, not across different
+        // fixture roots with the same package name and different source text.
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("build-step-target")
+            .join(top.file_name().unwrap());
         let serve = Serve::start_with_env(
             Path::new(support::BIN),
             &top,
@@ -110,6 +114,8 @@ impl Scenario {
 fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen_edits() {
     let mut s = Scenario::new("build-red-green", true, "");
     std::fs::copy(s.top.join("tests/passing.rs"), s.top.join("tests/free.rs")).unwrap();
+    s.ask("next", json!({}));
+    assert!(!s.state().join("output/test-first").exists());
     let reply = s.done();
     assert_refusal(&reply, "not-ready");
     assert!(
@@ -119,6 +125,26 @@ fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen
             .contains("passed; it must fail first"),
         "{reply}"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = s.top.join("signal");
+        std::fs::write(&script, "#!/bin/sh\nkill -TERM $$\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = s.top.join(".adlc/config.json");
+        let original = std::fs::read(&config).unwrap();
+        std::fs::write(&config, r#"{"test":{"command":"./signal"}}"#).unwrap();
+        let reply = s.done();
+        assert_refusal(&reply, "not-ready");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Signal"),
+            "{reply}"
+        );
+        std::fs::write(config, original).unwrap();
+    }
     let failing = "use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_free() {\n    assert_eq!(shipping_fee(0, false), 0);\n}\n";
     std::fs::write(s.top.join("tests/free.rs"), failing).unwrap();
     s.spec("cargo test --offline", "test -f Cargo.toml");
@@ -163,6 +189,28 @@ fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen
         "{reply}"
     );
     std::fs::write(s.top.join("tests/free.rs"), failing).unwrap();
+    let config = s.top.join(".adlc/config.json");
+    let original = std::fs::read(&config).unwrap();
+    std::fs::write(&config, r#"{"test":{"command":"test -f Cargo.toml"}}"#).unwrap();
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".adlc/config.json"),
+        "{reply}"
+    );
+    std::fs::write(config, original).unwrap();
+    let saved = std::fs::read(s.state().join("frozen.json")).unwrap();
+    std::fs::write(s.state().join("frozen.json"), "broken").unwrap();
+    let denied = s.ask(
+        "tool-before",
+        json!({"tool":"write","args":{"filePath":s.top.join("src/lib.rs"),"content":"changed"}}),
+    );
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    assert!(denied["reason"].as_str().unwrap().contains("frozen.json"));
+    std::fs::write(s.state().join("frozen.json"), saved).unwrap();
     let file = s.top.join("src/lib.rs");
     let implementation = std::fs::read_to_string(&file).unwrap().replace(
         "    if weight_kg > 30 {",
@@ -193,6 +241,15 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
     assert!(!s.state().join("frozen.json").exists());
     s.ask("next", json!({}));
     assert!(!s.state().join("output/build").exists());
+    s.spec("test -f FIRST.md", "test -f NOTES.md");
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Check 1") && message.contains("Check 2"),
+        "all checks must run after a failure: {message}"
+    );
+    s.spec("cargo test --offline", "test -f NOTES.md");
     let reply = s.done();
     assert_refusal(&reply, "not-ready");
     let message = reply["refusal"]["message"].as_str().unwrap();
