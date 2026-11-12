@@ -1501,6 +1501,85 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
 /// Files that discard what is written to them, or write to the terminal.
 pub(crate) const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"];
 
+#[cfg(test)]
+mod carry_tests {
+    use super::*;
+
+    fn transfer(command: &str) -> TransferOperands {
+        let commands = split_commands(tokenise(command).unwrap()).unwrap();
+        let words = &commands[0].words;
+        transfer_operands(words, &program_targets(words).unwrap())
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn transfer_options_choose_whether_links_are_kept() {
+        for (options, expected) in [
+            ("", false),
+            ("-P", true),
+            ("-d", true),
+            ("-a", true),
+            ("-R", true),
+            ("-r", true),
+            ("-H", true),
+            ("--no-dereference", true),
+            ("--archive", true),
+            ("--recursive", true),
+            ("-RL", false),
+            ("-PL", false),
+            ("-LP", true),
+            ("-LH", true),
+            ("-HL", false),
+            ("-L -R", false),
+            ("-L -a", true),
+            ("-a --dereference", false),
+            ("--dereference --no-dereference", true),
+            ("--mystery -L", true),
+            ("-S L", false),
+        ] {
+            assert_eq!(
+                transfer(&format!("cp {options} a b")).keeps_links,
+                expected,
+                "{options}"
+            );
+        }
+        for command in ["mv a b", "git mv a b", "mv --mystery a b"] {
+            assert!(transfer(command).keeps_links, "{command}");
+        }
+        assert!(!transfer("install a b").keeps_links);
+    }
+
+    #[test]
+    fn transfer_places_include_file_and_folder_forms() {
+        for (command, expected) in [
+            ("cp -P a b", vec!["b", "b/a"]),
+            ("cp -P a dir/", vec!["dir/a"]),
+            ("cp -Pt dir a", vec!["dir/a"]),
+            ("mv --target-directory=dir a", vec!["dir/a"]),
+            ("cp -PT a b", vec!["b"]),
+            ("cp -P a other dir", vec!["dir/a"]),
+        ] {
+            assert_eq!(transfer(command).places("a"), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn shell_records_carried_operands_without_disk_access_on_all_hosts() {
+        let line = read("cp -P a b", Some("src")).unwrap();
+        let carried = &line.commands[0].carried;
+        assert_eq!(carried.len(), 1);
+        assert_eq!(carried[0].source, target("a", &Some("src".into())));
+        assert_eq!(
+            carried[0].places,
+            vec![
+                target("b", &Some("src".into())),
+                target("b/a", &Some("src".into()))
+            ]
+        );
+    }
+}
+
 /// The words of a command without its leading `NAME=value` assignments.
 fn skip_assignments(words: &[Word]) -> &[Word] {
     let skip = words.iter().take_while(|w| w.assignment).count();
