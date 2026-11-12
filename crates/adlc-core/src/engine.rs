@@ -141,7 +141,9 @@ impl Engine {
             }
         };
         let runs = StoreLookup::new(repo, &self.table, session, parent);
-        runs.check_table_binding()?;
+        if let Err(refusal) = runs.check_table_binding() {
+            return Ok(json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}));
+        }
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
