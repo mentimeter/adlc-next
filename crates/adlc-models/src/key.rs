@@ -18,6 +18,10 @@ impl ApiKey {
     }
 
     pub fn from_env() -> Option<Self> {
+        #[cfg(feature = "stub")]
+        if crate::stub::provider_env_disabled() {
+            return None;
+        }
         std::env::var(Self::ENV).ok().and_then(Self::new)
     }
 

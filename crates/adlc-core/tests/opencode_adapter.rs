@@ -92,7 +92,10 @@ fn opencode_shim_drives_a_run() {
     );
     assert_eq!(r[1]["result"]["step"], "plan", "{r:?}");
     let engine = adlc_core::engine::Engine::new(repo.clone(), adlc_core::steps::builtin());
-    let denied = engine.handle(&json!({"session":"s-2","op":"tool-before","tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}));
+    let denied = support::handle(
+        &engine,
+        &json!({"session":"s-2","op":"tool-before","tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}),
+    );
     assert_eq!(denied["decision"], "deny");
     for i in [2, 3] {
         assert_eq!(r[i]["decision"], "deny", "{r:?}");

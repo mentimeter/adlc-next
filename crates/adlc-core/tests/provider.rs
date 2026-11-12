@@ -5,11 +5,11 @@ use adlc_models::{
 };
 use serde_json::{Value, json};
 use std::path::Path;
-use std::process::{Command, Output};
-use support::{BIN, scratch_repo};
+use std::process::Output;
+use support::scratch_repo;
 
 fn run(repo: &Path, args: &[&str], key: Option<&str>, base: Option<&str>) -> Output {
-    let mut cmd = Command::new(BIN);
+    let mut cmd = support::command();
     cmd.current_dir(repo)
         .args(args)
         .env_remove(ApiKey::ENV)
@@ -44,7 +44,7 @@ fn missing_curl_names_the_install_action() {
     let repo = scratch_repo("provider-missing-curl");
     let stub = Stub::start(vec![]);
     let raw = secret();
-    let out = Command::new(BIN)
+    let out = support::command()
         .current_dir(&repo)
         .args(["debug", "provider", "--role", "judge", "ping"])
         .env_remove(ApiKey::ENV)

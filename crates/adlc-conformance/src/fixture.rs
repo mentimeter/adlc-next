@@ -3,7 +3,6 @@
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -219,7 +218,7 @@ pub fn run_test_command(command: &str, dir: &Path, target_dir: &Path) -> Result<
         ));
     };
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = Command::new(&cargo)
+    let output = crate::core::isolated_command(&cargo)
         .arg("test")
         .args(args)
         .current_dir(dir)

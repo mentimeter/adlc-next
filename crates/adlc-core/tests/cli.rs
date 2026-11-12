@@ -4,12 +4,11 @@ mod support;
 
 use serde_json::Value;
 use std::path::Path;
-use std::process::Command;
 use support::{BIN, scratch_repo};
 
 /// Runs `adlc-next args` in `repo`; returns the exit code and the parsed reply.
 fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
-    let out = Command::new(BIN)
+    let out = support::command()
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
         .args(args)
         .current_dir(repo)
@@ -24,7 +23,7 @@ fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
 #[test]
 fn binary_table_starts_with_plan() {
     let repo = scratch_repo("cli-builtin");
-    let out = Command::new(BIN)
+    let out = support::command()
         .args(["start", "Export rows"])
         .env_remove("ADLC_NEXT_STEP_TABLE")
         .current_dir(repo)
@@ -39,7 +38,7 @@ fn binary_table_starts_with_plan() {
 fn stubs_cannot_finish_a_planning_run() {
     let repo = scratch_repo("cli-table-binding");
     let default = |args: &[&str]| {
-        let out = Command::new(BIN)
+        let out = support::command()
             .args(args)
             .env_remove("ADLC_NEXT_STEP_TABLE")
             .current_dir(&repo)
@@ -71,7 +70,7 @@ fn stubs_cannot_finish_a_planning_run() {
 #[test]
 fn table_mismatch_is_refused_for_tool_before() {
     let repo = scratch_repo("cli-tool-table-binding");
-    let out = Command::new(BIN)
+    let out = support::command()
         .args(["start", "Export rows"])
         .env_remove("ADLC_NEXT_STEP_TABLE")
         .current_dir(&repo)
@@ -115,7 +114,7 @@ fn missing_table_binding_is_unknown_not_a_planning_run() {
     std::fs::remove_file(dir.join("step-table.json")).unwrap();
     for table in ["builtin", "stubs"] {
         for op in ["status", "done"] {
-            let out = Command::new(BIN)
+            let out = support::command()
                 .arg(op)
                 .env("ADLC_NEXT_STEP_TABLE", table)
                 .current_dir(&repo)
@@ -133,7 +132,7 @@ fn missing_table_binding_is_unknown_not_a_planning_run() {
 
 #[test]
 fn unknown_step_table_exits_2() {
-    let out = Command::new(BIN)
+    let out = support::command()
         .current_dir(scratch_repo("cli-unknown-table"))
         .args(["start", "Export rows"])
         .env("ADLC_NEXT_STEP_TABLE", "unknown")
@@ -196,7 +195,7 @@ fn cli_verbs_round_trip() {
 fn usage_errors_exit_2() {
     let repo = scratch_repo("cli-usage");
     for args in [&[][..], &["frobnicate"], &["start"], &["answer", "q"]] {
-        let out = Command::new(BIN)
+        let out = support::command()
             .args(args)
             .current_dir(&repo)
             .output()
@@ -212,7 +211,7 @@ fn usage_errors_exit_2() {
 #[test]
 fn version_flag_prints_the_crate_version() {
     for flag in ["-V", "--version"] {
-        let out = Command::new(BIN)
+        let out = support::command()
             .arg(flag)
             .current_dir(env!("CARGO_TARGET_TMPDIR"))
             .output()
@@ -229,7 +228,7 @@ fn version_flag_prints_the_crate_version() {
 fn conformance(area: &str, input: &str) -> Vec<Value> {
     use std::io::Write;
     use std::process::Stdio;
-    let mut child = Command::new(BIN)
+    let mut child = support::command()
         .args(["conformance", area])
         .current_dir(env!("CARGO_TARGET_TMPDIR"))
         .stdin(Stdio::piped())
@@ -293,7 +292,7 @@ fn conformance_tool_before_answers() {
 #[test]
 fn conformance_usage_errors_exit_2() {
     for args in [&["conformance"][..], &["conformance", "x"]] {
-        let out = Command::new(BIN)
+        let out = support::command()
             .args(args)
             .current_dir(env!("CARGO_TARGET_TMPDIR"))
             .output()

@@ -781,7 +781,7 @@ mod tests {
         for (k, v) in extra.as_object().unwrap() {
             req[k] = v.clone();
         }
-        engine.handle(&req)
+        adlc_models::stub::without_provider_env(|| engine.handle(&req))
     }
 
     fn write_note(repo: &Path, run: &str, step: &str) {

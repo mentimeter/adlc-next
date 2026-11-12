@@ -41,7 +41,7 @@ impl Run {
         }
     }
     fn call(&self, args: &[&str]) -> Value {
-        let out = Command::new(support::BIN)
+        let out = support::command()
             .args(args)
             .current_dir(&self.repo)
             .env("ADLC_NEXT_SESSION", "signals-test")
