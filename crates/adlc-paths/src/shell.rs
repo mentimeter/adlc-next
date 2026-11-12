@@ -2024,6 +2024,71 @@ mod carry_tests {
     }
 
     #[test]
+    fn forced_branch_only_checkouts_restore_the_whole_worktree() {
+        for args in [
+            "-f -b feat",
+            "-fb feat",
+            "-bfeat -f",
+            "--force -b feat",
+            "--for --det",
+            "-f --detach",
+            "-fd",
+            "-f --orphan z",
+            "-B x -f",
+            "-b feat -f --",
+        ] {
+            let command = format!("cd src && git checkout {args}");
+            let line = read(&command, None).unwrap();
+            assert!(line.commands[1].restores_worktree, "{command}");
+            assert!(line.commands[1].restored.is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn branch_option_values_and_negated_force_do_not_force_checkout() {
+        for args in [
+            "-b y1",
+            "-m -b y1",
+            "-bfeat",
+            "-bf",
+            "-Bf",
+            "--orphan f",
+            "--no-force -b y1",
+            "-f --no-force -b y1",
+            "--no-for --det",
+        ] {
+            let command = format!("git checkout {args}");
+            let line = read(&command, Some("src")).unwrap();
+            assert!(!line.commands[0].restores_worktree, "{command}");
+        }
+    }
+
+    #[test]
+    fn pathless_restore_only_covers_the_worktree_in_patch_mode() {
+        for args in ["-p", "--patch", "--patc -s main", "-qp", "-p --"] {
+            let command = format!("cd src && git restore {args}");
+            let line = read(&command, None).unwrap();
+            assert!(line.commands[1].restores_worktree, "{command}");
+            assert!(line.commands[1].restored.is_empty(), "{command}");
+        }
+        for args in [
+            "",
+            "--worktree",
+            "--no-patch",
+            "-p --no-patch",
+            "-s patch",
+            "-sp",
+        ] {
+            let command = format!("git restore {args}");
+            let line = read(&command, Some("src")).unwrap();
+            assert!(!line.commands[0].restores_worktree, "{command}");
+        }
+        let line = read("git restore -p src/a.rs", None).unwrap();
+        assert!(!line.commands[0].restores_worktree);
+        assert_eq!(line.commands[0].restored, vec![target("src/a.rs", &None)]);
+    }
+
+    #[test]
     fn backslash_pathspec_places_start_before_the_escape() {
         for (command, place) in [
             (r"git restore -s main 'src\/t'", "."),

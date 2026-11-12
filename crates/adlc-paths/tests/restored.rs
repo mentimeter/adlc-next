@@ -118,6 +118,57 @@ fn branch_creation_without_a_start_point_allows_unrelated_writes() {
 }
 
 #[test]
+fn forced_checkout_and_pathless_patch_vectors_name_the_whole_worktree() {
+    let (_scratch, mut ctx) = context();
+    let cases = adlc_conformance::vectors::load("path-rules/tool-before.jsonl").unwrap();
+    let mut checked = 0;
+    let mut failures = Vec::new();
+    for case in cases
+        .iter()
+        .filter(|case| case.id().starts_with("tool-before.git-pathless-"))
+    {
+        checked += 1;
+        ctx.may_write = serde_json::from_value(case.value["context"]["mayWrite"].clone()).unwrap();
+        ctx.frozen = serde_json::from_value(case.value["context"]["frozen"].clone()).unwrap();
+        let decision = decide(&ctx, "bash", &case.value["request"]["args"]);
+        let passed = match (
+            &decision,
+            case.value["expect"]["decision"].as_str().unwrap(),
+        ) {
+            (Decision::Allow, "allow") => true,
+            (Decision::Deny { reason, next }, "deny") => {
+                reason.contains("may bring back as a link")
+                    && reason.contains("the whole worktree")
+                    && next
+                        == "Run the commands separately: restore or check out in one command, then write in the next, so the core can follow any link it brings back."
+            }
+            _ => false,
+        };
+        if !passed {
+            failures.push(format!("{}: {decision:?}", case.id()));
+        }
+    }
+    assert!(checked > 0);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn pathless_patch_restore_covers_other_commands_in_every_order() {
+    let (_scratch, mut ctx) = context();
+    ctx.may_write = vec!["**".into()];
+    for command in [
+        "echo x > src/l/a | git restore -p",
+        "git restore -p && cd src && echo x > l/a",
+        "cd src && git restore -p && echo x > ../a.rs",
+        "cd src && git checkout -fb feat && echo x > ../a.rs",
+        "git restore -p > src/log",
+        "git checkout -fb feat > src/log",
+    ] {
+        restored_denied(&ctx, command);
+    }
+}
+
+#[test]
 fn whole_worktree_denial_names_the_place() {
     let (_scratch, mut ctx) = context();
     ctx.may_write = vec!["**".into()];
