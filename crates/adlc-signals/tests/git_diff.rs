@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::{path::Path, process::Command};
 static N: AtomicU32 = AtomicU32::new(0);
 fn git(top: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = git_command(top)
         .args(args)
         .current_dir(top)
         .output()
@@ -13,6 +13,22 @@ fn git(top: &Path, args: &[&str]) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+fn git_command(top: &Path) -> Command {
+    let mut command = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    command
+        .current_dir(top)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    command
 }
 #[test]
 fn submodule_ignore_settings_do_not_hide_a_committed_bump() {
@@ -271,7 +287,7 @@ fn executable_bit_change_is_not_formatting() {
     );
 }
 fn oid(top: &Path) -> String {
-    let out = Command::new("git")
+    let out = git_command(top)
         .args(["rev-parse", "HEAD"])
         .current_dir(top)
         .output()
@@ -501,4 +517,294 @@ fn deleting_executable_or_symlink_docs_preserves_behavior_detection() {
             );
         }
     }
+}
+
+#[test]
+fn filter_names_with_equals_cannot_run_or_hide_edits() {
+    let top = repo("signals-equals-filter");
+    std::fs::write(top.join("a.rs"), "a\n").unwrap();
+    commit(&top);
+    std::fs::write(top.join(".git/info/attributes"), "a.rs filter=x=y\n").unwrap();
+    git(
+        &top,
+        &[
+            "config",
+            "filter.x=y.clean",
+            "echo ran > .git/filter-ran; sed s/b/a/",
+        ],
+    );
+    git(&top, &["config", "filter.x=y.required", "true"]);
+    std::fs::write(top.join("a.rs"), "b\n").unwrap();
+    let result = read_diff(&top, Some("HEAD"));
+    assert!(!top.join(".git/filter-ran").exists());
+    let diff = result.unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].new.as_deref(), Some("b\n"));
+}
+
+#[test]
+fn minimal_stat_with_restored_mtime_cannot_hide_raw_edits() {
+    let top = repo("signals-stat-cache");
+    let path = top.join("a.rs");
+    std::fs::write(&path, "a\n").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(old))
+        .unwrap();
+    commit(&top);
+    git(&top, &["config", "core.trustctime", "false"]);
+    git(&top, &["config", "core.checkStat", "minimal"]);
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, "b\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(mtime))
+        .unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].new.as_deref(), Some("b\n"));
+}
+
+#[test]
+fn local_and_worktree_config_cannot_redirect_the_worktree() {
+    for per_worktree in [false, true] {
+        let top = repo("signals-worktree-config");
+        std::fs::write(top.join("a.rs"), "a\n").unwrap();
+        commit(&top);
+        let decoy = repo("signals-decoy");
+        std::fs::write(decoy.join("a.rs"), "a\n").unwrap();
+        if per_worktree {
+            git(&top, &["config", "extensions.worktreeConfig", "true"]);
+            git(
+                &top,
+                &[
+                    "config",
+                    "--worktree",
+                    "core.worktree",
+                    decoy.to_str().unwrap(),
+                ],
+            );
+        } else {
+            git(&top, &["config", "core.worktree", decoy.to_str().unwrap()]);
+        }
+        std::fs::write(top.join("a.rs"), "b\n").unwrap();
+        let diff = read_diff(&top, Some("HEAD")).unwrap();
+        assert_eq!(diff.files.len(), 1, "per-worktree={per_worktree}");
+        assert_eq!(diff.files[0].new.as_deref(), Some("b\n"));
+    }
+}
+
+#[test]
+fn submodule_dirty_and_untracked_changes_raise_signals_without_running_filters() {
+    for untracked in [false, true] {
+        let source = repo("signals-submodule-filter-source");
+        std::fs::write(source.join("a.rs"), "a\n").unwrap();
+        commit(&source);
+        let top = repo("signals-submodule-filter");
+        git(
+            &top,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                source.to_str().unwrap(),
+                "module",
+            ],
+        );
+        commit(&top);
+        let module = top.join("module");
+        let gitdir = top.join(".git/modules/module");
+        std::fs::write(gitdir.join("info/attributes"), "*.rs filter=fixture\n").unwrap();
+        git(
+            &module,
+            &[
+                "config",
+                "filter.fixture.clean",
+                "echo ran > filter-ran; cat",
+            ],
+        );
+        std::fs::write(
+            module.join(if untracked { "new.rs" } else { "a.rs" }),
+            "b\n",
+        )
+        .unwrap();
+        let diff = read_diff(&top, Some("HEAD")).unwrap();
+        assert!(!module.join("filter-ran").exists(), "untracked={untracked}");
+        assert!(
+            diff.files.iter().any(|f| f.path == "module" && f.binary),
+            "untracked={untracked}"
+        );
+        assert!(
+            diff_rules(&diff, &RepoRules::default())
+                .raised
+                .iter()
+                .any(|s| s.id == SignalId::BehaviorChange)
+        );
+    }
+}
+
+#[test]
+fn builtin_attributes_cannot_hide_raw_worktree_bytes() {
+    for attributes in [".git/info/attributes", ".gitattributes"] {
+        for (attribute, before, after) in [
+            (
+                "ident",
+                b"$Id$\n".as_slice(),
+                b"$Id: synthetic $\n".as_slice(),
+            ),
+            ("text", b"a\n".as_slice(), b"a\r\n".as_slice()),
+            ("text eol=lf", b"a\n".as_slice(), b"a\r\n".as_slice()),
+            (
+                "working-tree-encoding=UTF-16LE",
+                b"a\n".as_slice(),
+                b"a\0\n\0".as_slice(),
+            ),
+        ] {
+            let top = repo("signals-builtin-attributes");
+            std::fs::write(top.join("a.rs"), before).unwrap();
+            commit(&top);
+            std::fs::write(top.join(attributes), format!("a.rs {attribute}\n")).unwrap();
+            std::fs::write(top.join("a.rs"), after).unwrap();
+            let diff = read_diff(&top, Some("HEAD")).unwrap();
+            let file = diff
+                .files
+                .iter()
+                .find(|f| f.path == "a.rs")
+                .unwrap_or_else(|| panic!("{attributes}: {attribute}"));
+            assert_eq!(file.new.as_deref().map(str::as_bytes), Some(after));
+        }
+    }
+}
+
+#[test]
+fn local_excludes_file_cannot_hide_untracked_files() {
+    let top = repo("signals-excludes");
+    commit(&top);
+    std::fs::write(top.join(".git/ignored"), "*.rs\n").unwrap();
+    git(&top, &["config", "core.excludesFile", ".git/ignored"]);
+    std::fs::write(top.join("a.rs"), "a\n").unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "a.rs");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unchanged_non_utf8_index_paths_do_not_block_other_changes() {
+    use std::os::unix::ffi::OsStrExt;
+    let top = repo("signals-non-utf8");
+    let path = std::ffi::OsStr::from_bytes(b"non-utf8-\xff.rs");
+    std::fs::write(top.join(path), "a\n").unwrap();
+    commit(&top);
+    std::fs::write(top.join("a.rs"), "b\n").unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "a.rs");
+    let out = git_command(&top)
+        .args([
+            std::ffi::OsStr::new("update-index"),
+            std::ffi::OsStr::new("--assume-unchanged"),
+            path,
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let error = read_diff(&top, Some("HEAD")).unwrap_err().to_string();
+    assert!(
+        error.contains("git update-index --no-assume-unchanged --no-skip-worktree"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn flagged_non_utf8_index_paths_name_the_recovery_command() {
+    use std::{io::Write, os::unix::ffi::OsStrExt, process::Stdio};
+    let top = repo("signals-non-utf8-flag");
+    commit(&top);
+    // A synthetic gitlink needs no filename that the host filesystem can store.
+    let mut child = git_command(&top)
+        .args(["update-index", "-z", "--index-info"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut record = format!("160000 {}\t", oid(&top)).into_bytes();
+    record.extend_from_slice(b"non-utf8-\xff\0");
+    child.stdin.take().unwrap().write_all(&record).unwrap();
+    assert!(child.wait().unwrap().success());
+    let output = git_command(&top)
+        .args([
+            std::ffi::OsStr::new("update-index"),
+            std::ffi::OsStr::new("--assume-unchanged"),
+            std::ffi::OsStr::from_bytes(b"non-utf8-\xff"),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let error = read_diff(&top, Some("HEAD")).unwrap_err().to_string();
+    assert!(
+        error.contains("git update-index --no-assume-unchanged --no-skip-worktree"),
+        "{error}"
+    );
+}
+
+#[test]
+fn diff_does_not_refresh_or_write_the_index() {
+    let top = repo("signals-index-read-only");
+    let path = top.join("a.rs");
+    std::fs::write(&path, "a\n").unwrap();
+    commit(&top);
+    // Change only stat data. An ordinary diff refreshes this cache entry.
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(future))
+        .unwrap();
+    let index = top.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    let mtime = std::fs::metadata(&index).unwrap().modified().unwrap();
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    assert_eq!(
+        std::fs::metadata(&index).unwrap().modified().unwrap(),
+        mtime
+    );
+}
+
+#[test]
+fn sparse_checkout_preserves_committed_changes_in_omitted_paths() {
+    let top = repo("signals-sparse-committed");
+    std::fs::create_dir_all(top.join("kept")).unwrap();
+    std::fs::create_dir_all(top.join("omitted")).unwrap();
+    std::fs::write(top.join("kept/a.rs"), "a\n").unwrap();
+    std::fs::write(top.join("omitted/a.rs"), "a\n").unwrap();
+    commit(&top);
+    let base = oid(&top);
+    std::fs::write(top.join("omitted/a.rs"), "b\n").unwrap();
+    commit(&top);
+    git(&top, &["sparse-checkout", "set", "kept"]);
+    let diff = read_diff(&top, Some(&base)).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "omitted/a.rs");
+    assert_eq!(diff.files[0].new.as_deref(), Some("b\n"));
+}
+
+#[test]
+fn tracked_newline_paths_have_an_actionable_error() {
+    let top = repo("signals-newline-path");
+    std::fs::write(top.join("line\nbreak.rs"), "a\n").unwrap();
+    commit(&top);
+    let error = read_diff(&top, Some("HEAD")).unwrap_err().to_string();
+    assert!(
+        error.contains("Rename") && error.contains("newline"),
+        "{error}"
+    );
 }
