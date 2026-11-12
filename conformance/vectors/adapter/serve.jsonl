@@ -5,3 +5,4 @@
 {"id":"serve.turn-ended-without-run-no-nudge","section":"8","issue":13,"note":"A nudge goes only to the session that owns a run; with no run, nothing.","exchange":[{"send":{"id":"e-1","session":"s-1","op":"turn-ended"},"expect":{"ok":true,"nudge":null}}]}
 {"id":"serve.unknown-op-refused","section":"7.2","issue":13,"note":"A refusal always names the next action.","exchange":[{"send":{"id":"u-1","session":"s-1","op":"no-such-op"},"expect":{"ok":false,"refusal":true}}]}
 {"id":"serve.bad-json-refused-and-alive","section":"7.3","issue":13,"note":"A line that is not JSON gets a refusal with a null id, and the process keeps serving.","exchange":[{"raw":"{not json","expect":{"ok":false,"refusal":true,"idNull":true}},{"send":{"id":"b-2","session":"s-1","op":"command"},"expect":{"ok":true}}]}
+{"id":"serve.approve-not-an-op","section":"7.2","issue":11,"exchange":[{"send":{"id":"approve","session":"synthetic","op":"approve"},"expect":{"ok":false,"refusal":true}}]}
