@@ -91,21 +91,64 @@ fn workdir_risk(workdir: Option<&str>, root: &str) -> Option<String> {
     None
 }
 
-/// Check a known runner's visible paths, not names of commands in its arguments.
-pub(crate) fn runner_risk(
+#[cfg(test)]
+fn runner_risk(program: &str, words: &[String], cwd: Option<&str>, root: &str) -> Option<String> {
+    let mut disk_work = MAX_DISK_WORK;
+    runner_risk_with_budget(program, words, 0, cwd, root, &mut disk_work)
+}
+
+/// Check runner paths, sharing one call's budget across commands and folders.
+pub(crate) fn runner_risk_with_budget(
     program: &str,
     words: &[String],
+    program_word: usize,
     cwd: Option<&str>,
     root: &str,
+    disk_work: &mut usize,
 ) -> Option<String> {
     if let Some(risk) = workdir_risk(cwd, root) {
         return Some(risk);
     }
-    let mut disk_work = MAX_DISK_WORK;
-    for word in words {
-        for path in path_pieces(word) {
-            if let Some(risk) = path_risk(path, cwd, root, false, &mut disk_work, program == "go") {
-                return Some(risk);
+    for (at, word) in words.iter().enumerate() {
+        if at == program_word {
+            continue;
+        }
+        // The shell reader keeps the `$` before dollar-prefixed quotes. Scan
+        // without that marker too, but keep named variables for path checks.
+        let mut unprefixed = String::new();
+        let mut chars = word.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '$'
+                || chars
+                    .peek()
+                    .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '_' | '{'))
+            {
+                unprefixed.push(c);
+            }
+        }
+        let joined = word.replace(['\'', '"'], "");
+        let joined_unprefixed = unprefixed.replace(['\'', '"'], "");
+        let mut scanned = Vec::new();
+        for text in [word.as_str(), &unprefixed, &joined, &joined_unprefixed] {
+            // Keep the whole word's disk checks, including names with spaces,
+            // as well as quoted and whitespace-separated option values.
+            let mut fragments = vec![text];
+            fragments.extend(pieces(text).into_iter().filter_map(|piece| match piece {
+                Piece::Word(word) => Some(word),
+                Piece::Boundary | Piece::Quote => None,
+            }));
+            for fragment in fragments {
+                for path in path_pieces(fragment) {
+                    if scanned.contains(&path) {
+                        continue;
+                    }
+                    scanned.push(path);
+                    if let Some(risk) =
+                        path_risk(path, cwd, root, false, disk_work, program == "go")
+                    {
+                        return Some(risk);
+                    }
+                }
             }
         }
     }

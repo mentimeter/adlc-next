@@ -14,10 +14,9 @@
 //!
 //! A command that only reads, or that runs a test runner, has no targets.
 //! What a program writes through its own code (the tests of `cargo test`) is
-//! content and is not read. Runner words and working folders are kept for
-//! visible path checks. The one exception is `sed`
-//! without `-i`: a script that has a `w` or `e` command is Unknown, because it
-//! can write a file or run a command.
+//! content and is not read. The one exception is `sed` without `-i`: a script
+//! that has a `w` or `e` command is Unknown, because it can write a file or run
+//! a command. Runner words and working folders are kept for visible path checks.
 
 use crate::tools::Target;
 
@@ -66,6 +65,8 @@ pub struct CommandWrites {
 pub(crate) struct Runner {
     pub program: String,
     pub words: Vec<String>,
+    /// The executable is not a written path; leading assignments still are checked.
+    pub program_word: usize,
     pub folders: Directories,
 }
 
@@ -854,6 +855,7 @@ pub(crate) fn read_checked(
                     found.runner = Some(Runner {
                         program: name.into(),
                         words: cmd.words.iter().map(|word| word.text.clone()).collect(),
+                        program_word: cmd.words.len() - words.len(),
                         folders: before.clone(),
                     });
                 }

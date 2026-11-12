@@ -386,7 +386,10 @@ processes from earlier steps. This change does not handle those tools or forms.
   own code, so the core finds no targets for it. In every step, each word of the runner command gets the path checks
   of the broad-step bullet above: `..` segments, absolute paths outside the worktree, `~`, `$HOME` or variable paths,
   glued, `=` and `:` values, braces, and existing links on disk. This includes leading `NAME=value` words and words
-  after `--`. Each folder the runner may run from, after a literal `cd`, must be inside the worktree. Link-command
+  after `--`, but not the executable word itself. Quoted text, whitespace-separated values within a word, and
+  `$'…'`/`$"…"` spellings are checked too; ANSI-C escapes inside `$'…'` remain a known gap.
+  All runners and their possible folders share one scan budget per call.
+  Each folder the runner may run from, after a literal `cd`, must be inside the worktree. Link-command
   names and `CDPATH` words are not checked in runner words, so `cargo test symlink` stays allowed. Visible program
   arguments count too: `cargo run -- ../x` is denied. In Go runner words, a segment spelled exactly `...` is a package
   wildcard exempt only from the dots-only check; every other path and disk check still applies to the word.

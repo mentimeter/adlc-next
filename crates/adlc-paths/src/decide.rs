@@ -134,13 +134,16 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                         );
                     }
                     Ok(line) => {
+                        let mut disk_work = crate::broad::MAX_DISK_WORK;
                         for runner in line.commands.iter().filter_map(|cmd| cmd.runner.as_ref()) {
                             for folder in &runner.folders {
-                                if let Some(risk) = crate::broad::runner_risk(
+                                if let Some(risk) = crate::broad::runner_risk_with_budget(
                                     &runner.program,
                                     &runner.words,
+                                    runner.program_word,
                                     folder.as_deref(),
                                     &ctx.root,
+                                    &mut disk_work,
                                 ) {
                                     return deny(
                                         format!(
