@@ -183,3 +183,16 @@ fn git_errors_name_command_repository_and_next_action() {
     );
     assert!(error.contains("Check"), "{error}");
 }
+#[cfg(unix)]
+#[test]
+fn making_a_docs_named_file_executable_is_a_behavior_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let top=repo("signals-docs-mode");
+    std::fs::write(top.join("README.md"),"execute\n").unwrap();commit(&top);
+    std::fs::set_permissions(top.join("README.md"),std::fs::Permissions::from_mode(0o755)).unwrap();
+    let diff=read_diff(&top,Some("HEAD")).unwrap();
+    assert_eq!(diff.files[0].status,Status::ModeOnly);
+    let outcome=diff_rules(&diff,&RepoRules::default());
+    assert!(outcome.undecided.is_empty());
+    assert!(outcome.raised.iter().any(|s|s.id==SignalId::BehaviorChange));
+}
