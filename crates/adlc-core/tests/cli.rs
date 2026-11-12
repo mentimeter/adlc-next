@@ -10,6 +10,7 @@ use support::{BIN, scratch_repo};
 /// Runs `adlc-next args` in `repo`; returns the exit code and the parsed reply.
 fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
     let out = Command::new(BIN)
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
         .args(args)
         .current_dir(repo)
         .output()
@@ -18,6 +19,36 @@ fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
     let text = String::from_utf8_lossy(&out.stdout);
     let reply = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
     (code, reply)
+}
+
+#[test]
+fn binary_table_starts_with_plan() {
+    let repo = scratch_repo("cli-builtin");
+    let out = Command::new(BIN)
+        .args(["start", "Export rows"])
+        .env_remove("ADLC_NEXT_STEP_TABLE")
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["step"], "plan");
+}
+
+#[test]
+fn unknown_step_table_exits_2() {
+    let out = Command::new(BIN)
+        .current_dir(scratch_repo("cli-unknown-table"))
+        .args(["start", "Export rows"])
+        .env("ADLC_NEXT_STEP_TABLE", "unknown")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("builtin") && error.contains("stubs"),
+        "{error}"
+    );
 }
 
 #[test]

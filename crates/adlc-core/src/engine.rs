@@ -301,8 +301,11 @@ impl Engine {
         let ctx = CheckCtx {
             top: &repo.top,
             run: &st.run,
+            state_dir: &state::run_dir(&repo.common_dir, &st.run),
+            answers: &st.answers,
         };
         match (open.check)(&ctx) {
+            Outcome::Ask { .. } => todo!("apply questions without advancing"),
             Outcome::NotReady { message, next } => Err(self.flail(st, "not-ready", message, next)),
             Outcome::Pass => {
                 st.flail.remove(open.id);
@@ -572,13 +575,13 @@ fn persist(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::steps::builtin;
+    use crate::steps::stubs;
     use crate::testutil::temp_repo;
     use serde_json::json;
     use std::path::Path;
 
     fn engine(repo: &Path) -> Engine {
-        Engine::new(repo.to_path_buf(), builtin())
+        Engine::new(repo.to_path_buf(), stubs())
     }
 
     fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
@@ -593,6 +596,68 @@ mod tests {
         let dir = repo.join(".adlc").join("changes").join(run);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{step}.md")), "done\n").unwrap();
+    }
+
+    fn asks(_: &CheckCtx) -> Outcome {
+        Outcome::Ask {
+            questions: vec![Question {
+                id: "D1".into(),
+                text: "Format?".into(),
+                options: vec![],
+            }],
+        }
+    }
+    fn passes(_: &CheckCtx) -> Outcome {
+        Outcome::Pass
+    }
+    fn custom(repo: &Path, check: fn(&CheckCtx) -> Outcome) -> Engine {
+        Engine::new(
+            repo.to_path_buf(),
+            StepTable::new(vec![Step {
+                id: "custom",
+                instruction: "Answer, then call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check,
+                dispatch: None,
+            }])
+            .unwrap(),
+        )
+    }
+    #[test]
+    fn probe_applies_ask_on_open() {
+        let repo = temp_repo("probe-ask");
+        let e = custom(&repo, asks);
+        let reply = ask(&e, "start", json!({"request":"x"}));
+        assert_eq!(reply["questions"][0]["id"], "D1");
+        assert_eq!(reply["waitingFor"], "owner");
+    }
+    #[test]
+    fn probe_never_advances() {
+        let repo = temp_repo("probe-pass");
+        let e = custom(&repo, passes);
+        assert_eq!(ask(&e, "start", json!({"request":"x"}))["step"], "custom");
+    }
+    #[test]
+    fn ask_opens_questions_without_flail() {
+        let repo = temp_repo("ask-no-flail");
+        let e = custom(&repo, asks);
+        ask(&e, "start", json!({"request":"x"}));
+        // Simulate a question first appearing after the step has opened.
+        let discovered = git::discover(&repo).unwrap();
+        let mut st = state::find_run(
+            &discovered.common_dir,
+            discovered.branch.as_deref().unwrap(),
+        )
+        .unwrap();
+        st.questions.clear();
+        st.waiting_for = WaitingFor::Agent;
+        state::save_atomic(&state::run_dir(&discovered.common_dir, &st.run), &st).unwrap();
+        let reply = ask(&e, "done", json!({}));
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["step"], "custom");
+        assert_eq!(reply["questions"][0]["id"], "D1");
+        assert_eq!(ask(&e, "status", json!({}))["flail"]["count"], 0);
     }
 
     #[test]

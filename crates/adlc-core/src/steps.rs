@@ -1,6 +1,14 @@
 //! The steps of a run: instruction, what may be written, a check, and why.
 
+use crate::state::{Answer, Question};
 use std::path::Path;
+
+pub struct Dispatch {
+    pub role: &'static str,
+    pub model: Option<&'static str>,
+    pub effort: Option<&'static str>,
+    pub brief: &'static str,
+}
 
 /// The most words an instruction may have (contract 6).
 pub const MAX_INSTRUCTION_WORDS: usize = 300;
@@ -9,12 +17,15 @@ pub const MAX_INSTRUCTION_WORDS: usize = 300;
 pub struct CheckCtx<'a> {
     pub top: &'a Path,
     pub run: &'a str,
+    pub state_dir: &'a Path,
+    pub answers: &'a [Answer],
 }
 
 /// The result of a check.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Pass,
+    Ask { questions: Vec<Question> },
     NotReady { message: String, next: String },
 }
 
@@ -27,6 +38,7 @@ pub struct Step {
     pub may_write: &'static [&'static str],
     pub why: &'static str,
     pub check: fn(&CheckCtx) -> Outcome,
+    pub dispatch: Option<Dispatch>,
 }
 
 /// An ordered, validated list of steps.
@@ -92,6 +104,10 @@ impl StepTable {
 
 /// The table the binary uses: three stubs. Later issues replace it.
 pub fn builtin() -> StepTable {
+    stubs()
+}
+
+pub fn stubs() -> StepTable {
     let steps = vec![
         Step {
             id: "stub-one",
@@ -99,6 +115,7 @@ pub fn builtin() -> StepTable {
             may_write: &[".adlc/changes/{run}/stub-one.md"],
             why: "A placeholder step. It proves the loop: the core hands out a step, the agent works, the core checks the work before it moves on.",
             check: stub_one,
+            dispatch: None,
         },
         Step {
             id: "stub-two",
@@ -106,6 +123,7 @@ pub fn builtin() -> StepTable {
             may_write: &[".adlc/changes/{run}/stub-two.md"],
             why: "A placeholder step. It proves that steps come in order and that none can be skipped.",
             check: stub_two,
+            dispatch: None,
         },
         Step {
             id: "stub-three",
@@ -113,6 +131,7 @@ pub fn builtin() -> StepTable {
             may_write: &[".adlc/changes/{run}/stub-three.md"],
             why: "A placeholder step. The last one: when its check passes, the run is finished.",
             check: stub_three,
+            dispatch: None,
         },
     ];
     StepTable::new(steps).expect("the builtin steps are valid; a test checks them")
@@ -163,15 +182,16 @@ mod tests {
 
     #[test]
     fn every_builtin_instruction_is_at_most_300_words() {
-        let table = builtin();
-        assert!(!table.steps().is_empty());
-        for step in table.steps() {
-            let words = word_count(step.instruction);
-            assert!(
-                words <= MAX_INSTRUCTION_WORDS,
-                "step {} has {words} words",
-                step.id
-            );
+        for table in [builtin(), stubs()] {
+            assert!(!table.steps().is_empty());
+            for step in table.steps() {
+                let words = word_count(step.instruction);
+                assert!(
+                    words <= MAX_INSTRUCTION_WORDS,
+                    "step {} has {words} words",
+                    step.id
+                );
+            }
         }
     }
 
@@ -184,6 +204,7 @@ mod tests {
             may_write: &[],
             why: "test",
             check: always_pass,
+            dispatch: None,
         };
         let Err(message) = StepTable::new(vec![step]) else {
             panic!("a 301-word instruction must be refused");
@@ -198,16 +219,22 @@ mod tests {
             may_write: &[],
             why: "test",
             check: always_pass,
+            dispatch: None,
         };
         assert!(StepTable::new(vec![ok]).is_ok());
     }
 
     #[test]
     fn stub_check_not_ready_then_pass() {
-        let table = builtin();
+        let table = stubs();
         let top = temp_dir("stub-check");
         let run = "T-0000000000000000000000000A";
-        let ctx = CheckCtx { top: &top, run };
+        let ctx = CheckCtx {
+            top: &top,
+            run,
+            state_dir: &top,
+            answers: &[],
+        };
         let first = &table.steps()[0];
         assert!(matches!(
             (first.check)(&ctx),
@@ -223,5 +250,19 @@ mod tests {
         );
         std::fs::write(&file, "done\n").unwrap();
         assert_eq!((first.check)(&ctx), Outcome::Pass);
+    }
+
+    #[test]
+    fn dispatch_brief_at_most_300_words() {
+        let table = builtin();
+        let briefs: Vec<_> = table
+            .steps()
+            .iter()
+            .filter_map(|s| s.dispatch.as_ref())
+            .collect();
+        assert_eq!(briefs.len(), 2);
+        for dispatch in briefs {
+            assert!(word_count(dispatch.brief) <= 300);
+        }
     }
 }

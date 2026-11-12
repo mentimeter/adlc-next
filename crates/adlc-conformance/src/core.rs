@@ -150,7 +150,25 @@ pub struct Serve {
 impl Serve {
     /// Starts `bin serve` in `cwd`.
     pub fn start(bin: &Path, cwd: &Path) -> Result<Self, String> {
-        let mut child = spawn(bin, &["serve"], Some(cwd))?;
+        let child = spawn(bin, &["serve"], Some(cwd))?;
+        Self::from_owned_child(child)
+    }
+
+    /// Starts `serve` with explicit child-only environment overrides.
+    pub fn start_with_env(bin: &Path, cwd: &Path, env: &[(&str, &str)]) -> Result<Self, String> {
+        let child = Command::new(bin)
+            .arg("serve")
+            .current_dir(cwd)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Cannot start serve: {e}. Check the binary path."))?;
+        Self::from_owned_child(child)
+    }
+
+    fn from_owned_child(mut child: Child) -> Result<Self, String> {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("no stdout")?;
         // Stderr is drained so a chatty binary cannot block on a full pipe.

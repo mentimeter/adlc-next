@@ -47,24 +47,39 @@ pub struct Model {
     session: String,
     serve: Option<Serve>,
     sent: u32,
+    table: &'static str,
 }
 
 impl Model {
     /// A new model in a new repository, with session `s-1`.
     pub fn new(label: &str) -> Model {
+        Self::with_table(label, "stubs")
+    }
+
+    pub fn builtin(label: &str) -> Model {
+        Self::with_table(label, "builtin")
+    }
+
+    fn with_table(label: &str, table: &'static str) -> Model {
         let repo = scratch_repo(label);
         let mut model = Model {
             repo,
             session: "s-1".into(),
             serve: None,
             sent: 0,
+            table,
         };
         model.start_process();
         model
     }
 
     fn start_process(&mut self) {
-        let serve = Serve::start(Path::new(BIN), &self.repo).unwrap_or_else(|e| panic!("{e}"));
+        let serve = Serve::start_with_env(
+            Path::new(BIN),
+            &self.repo,
+            &[("ADLC_NEXT_STEP_TABLE", self.table)],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         self.serve = Some(serve);
     }
 
