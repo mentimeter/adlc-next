@@ -698,3 +698,205 @@ fn unknown_statement_kind_is_rejected_without_echoing_it() {
     assert!(r.text.contains("Unknown statement step"), "{}", r.text);
     assert!(!r.text.contains("@team"));
 }
+
+#[test]
+fn clean_base_merge_preserves_pre_merge_statements() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    let original_patch = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().patch_id;
+    git(
+        &f.repo.0,
+        &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+    );
+    f.base = f.repo.commit("upstream.md", "# Independent base change\n");
+    git(&f.repo.0, &["checkout", "--quiet", "main"]);
+    git(
+        &f.repo.0,
+        &[
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "--no-gpg-sign",
+            "-m",
+            "Merge synthetic base",
+            &f.base,
+        ],
+    );
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    assert_eq!(git(&f.repo.0, &["merge-base", &f.base, &f.head]), f.base);
+    assert_eq!(
+        repo::output(
+            &f.repo.0,
+            &["merge-base", "--is-ancestor", &f.base, &f.first],
+            &[]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    assert_eq!(
+        subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().patch_id,
+        original_patch
+    );
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn superseded_build_at_earlier_commit_passes() {
+    let mut f = Fixture::standard();
+    let built = f.head.clone();
+    f.head = f.repo.commit("src.rs", "fn answer() -> u8 { 43 }\n");
+    let mut steps = STEPS.to_vec();
+    steps.insert(2, "build");
+    f.chain_steps(&steps, true, |index, st| {
+        if index == 1 {
+            st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn superseded_stale_patch_id_is_ignored() {
+    let f = Fixture::standard();
+    let mut steps = STEPS.to_vec();
+    steps.insert(2, "build");
+    f.chain_steps(&steps, true, |index, st| {
+        if index == 1 {
+            st.subject[0].digest.patch_id = subject(&f.repo.0, &f.first, Some(&f.base))
+                .unwrap()
+                .patch_id;
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn last_build_with_wrong_patch_id_still_fails() {
+    let f = Fixture::standard();
+    let mut steps = STEPS.to_vec();
+    steps.insert(2, "build");
+    f.chain_steps(&steps, true, |index, st| {
+        if index == 2 {
+            st.subject[0].digest.patch_id = subject(&f.repo.0, &f.first, Some(&f.base))
+                .unwrap()
+                .patch_id;
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    assert!(
+        r.text.contains("build") && r.text.contains("patch"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn last_passing_test_first_supersedes_failed_base_subject() {
+    let f = Fixture::standard();
+    let mut steps = STEPS.to_vec();
+    steps.insert(1, "test-first");
+    f.chain_steps(&steps, true, |index, st| {
+        if index == 0 {
+            st.predicate.result = StepResult::Fail;
+            st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+            // An earlier failed attempt cannot dictate the latest subject's tree.
+            st.subject[0].digest.git_tree = subject(&f.repo.0, &f.first, None).unwrap().git_tree;
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn last_failed_test_first_overrides_prior_pass() {
+    let f = Fixture::standard();
+    let mut steps = STEPS.to_vec();
+    steps.insert(1, "test-first");
+    f.chain_steps(&steps, true, |index, st| {
+        if index == 1 {
+            st.predicate.result = StepResult::Fail;
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.exit_code(), 1);
+    assert!(
+        r.text.contains("Missing passing") && r.text.contains("test-first"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn only_latest_test_first_freezes_files() {
+    let mut f = Fixture::standard();
+    let old_first = f.first.clone();
+    f.first = f.repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn revised_behavior() { assert!(false); }\n",
+    );
+    f.head = f.repo.commit("src.rs", "fn answer() -> u8 { 43 }\n");
+    let mut steps = STEPS.to_vec();
+    steps.insert(1, "test-first");
+    f.chain_steps(&steps, true, |index, st| {
+        if index == 0 {
+            st.subject[0].digest = subject(&f.repo.0, &old_first, Some(&f.base)).unwrap();
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn superseded_statement_identity_is_still_checked() {
+    struct HostWithOutsideSigner {
+        bad: String,
+        calls: RefCell<Vec<String>>,
+    }
+    impl HostVerifier for HostWithOutsideSigner {
+        fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
+            self.calls.borrow_mut().push(sha.into());
+            Host(if sha == self.bad {
+                "outside@elsewhere.org"
+            } else {
+                "author@example.org"
+            })
+            .verify(sha)
+        }
+    }
+    let f = Fixture::standard();
+    let mut steps = STEPS.to_vec();
+    steps.insert(2, "build");
+    f.chain_steps(&steps, true, |_, _| {});
+    let entries = read_chain(&f.repo.0, ID).unwrap();
+    let host = HostWithOutsideSigner {
+        bad: entries[1].0.clone(),
+        calls: RefCell::new(vec![]),
+    };
+    let secret = Secret::new(String::new());
+    let r = verify(
+        Input {
+            base: &f.base,
+            head: &f.head,
+            pr: 7,
+            mode: Some(Mode::Enforce),
+            secret: &secret,
+        },
+        &SafeGit(f.repo.0.clone()),
+        &host,
+        &f.comments,
+    );
+    assert_eq!(r.exit_code(), 1);
+    assert!(r.text.contains("evidence-only"), "{}", r.text);
+    assert_eq!(
+        *host.calls.borrow(),
+        entries
+            .iter()
+            .map(|(sha, _)| sha.clone())
+            .collect::<Vec<_>>()
+    );
+}
