@@ -62,13 +62,22 @@ pub fn ignored(path: &str) -> bool {
         && run != ".."
         && !file.contains('/')
         && (file.ends_with(".json") || file.ends_with(".md"))
+        && !["agents.md", "claude.md", "gemini.md"].contains(&fold_case(file).as_str())
 }
 fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))
 }
 fn built_in(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    TRUST.iter().any(|p| matches(p, &path))
+    let path = fold_case(path);
+    TRUST
+        .iter()
+        .any(|p| matches(p, &path) || p.strip_suffix("/**") == Some(path.as_str()))
+}
+fn fold_case(path: &str) -> String {
+    path.chars()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 fn signal(id: SignalId, from: Source, reason: impl Into<String>) -> Signal {
     Signal {
@@ -125,6 +134,14 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
             .trim_matches(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
             .trim_end_matches(['.', ',', ':', ';']);
         raised.extend(path_rules(path, repo, true));
+        for piece in
+            word.split(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
+        {
+            let piece = piece.trim_end_matches(['.', ',', ':', ';']);
+            if !piece.is_empty() && piece != path {
+                raised.extend(path_rules(piece, repo, true));
+            }
+        }
     }
     RuleOutcome {
         raised,

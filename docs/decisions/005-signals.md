@@ -7,16 +7,19 @@ for undecided signals. An unavailable or uncertain judgment adds the signal. A j
 drop a rule's result. Keep the first source and reason for every signal.
 
 Repository path settings only add sensitive and trust-root paths. Use both the base and working
-settings so deleting a pattern cannot bypass it. Ignore `.adlc/changes/**`, which holds run data.
+settings so deleting a pattern cannot bypass it. Ignore only the run-data files defined in
+[contract §5](../contract.md#5-signals), not agent instructions in run folders.
 
 No signal takes the minimal path. Signals add only steps this binary has. Record each unavailable
 step as `not-run`, with a reason, and ask the owner whether to continue. Never substitute a pass.
 
 Issue #60 extends the built-in roots to agent instructions, commit hooks, Git and build config,
 and setup scripts, as listed in [contract §5](../contract.md#5-signals). All built-in roots match
-regardless of ASCII letter case; repository-configured paths stay case-sensitive. Nested copies
-count only where the listed pattern allows them. The run-data exemption still applies first,
+using Unicode simple case folding; repository-configured paths stay case-sensitive. Nested copies
+count only where the listed pattern allows them. Directory roots also match the bare directory.
+The run-data exemption still applies first, except for agent instruction filenames;
 deleted and renamed-away roots still count, and repository settings cannot remove built-in roots.
+Request rules also test path pieces inside links, line references and possessives.
 
 The proposed contract text and its vectors ship together. The executable rules are
 `conformance/vectors/signals/rules.jsonl` and `steps.jsonl` in that directory.
