@@ -407,6 +407,10 @@ impl Engine {
             }
         }
         match outcome {
+            Outcome::Continue => {
+                st.flail.remove(open.id);
+                self.packet(st, repo)
+            }
             Outcome::Ask { questions } => {
                 self.apply_questions(st, questions);
                 self.packet(st, repo)
@@ -697,7 +701,7 @@ impl Engine {
 
     /// The step packet of contract 7.2, with `ok: true`.
     pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
-        let (step, instruction, may_write) = match self.open_step(st,repo) {
+        let (step, instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
                 step.instruction_for(&st.run),
@@ -728,6 +732,9 @@ impl Engine {
             answers: &st.answers,
             on_done: false,
         };
+        if step == "review" {
+            may_write = crate::review_step::may_write(&ctx);
+        }
         let dispatch = self
             .open_step(st, repo)
             .and_then(|s| s.dispatch)

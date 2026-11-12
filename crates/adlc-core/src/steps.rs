@@ -80,6 +80,7 @@ pub struct CheckCtx<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Pass,
+    Continue,
     Ask { questions: Vec<Question> },
     NotReady { message: String, next: String },
 }
@@ -224,6 +225,7 @@ impl StepTable {
 pub fn builtin() -> StepTable {
     let mut table = crate::planning::table();
     table.steps.extend(crate::build_steps::table().steps);
+    table.steps.push(crate::review_step::step());
     table.steps.push(minimal_step());
     table.named("builtin")
 }
@@ -414,7 +416,7 @@ mod tests {
             .iter()
             .filter_map(|s| s.dispatch.as_ref())
             .collect();
-        assert_eq!(briefs.len(), 5);
+        assert_eq!(briefs.len(), 6); // Review adds a verifier/fixer dispatch hook.
         let top = temp_dir("dispatch-briefs");
         let ctx = CheckCtx {
             top: &top,

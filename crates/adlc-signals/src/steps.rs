@@ -102,15 +102,29 @@ pub fn explain(
 }
 pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     let mut wanted = vec![];
-    let mut reviewers = vec![];
     for s in signals.iter() {
         wanted.extend_from_slice(added_by(s.id));
-        match s.id {
-            SignalId::BehaviorChange => reviewers.extend(["correctness".into(), "tests".into()]),
-            SignalId::SensitiveCode => reviewers.push("security".into()),
-            _ => {}
-        }
     }
+    // The review crate owns this data. Read it here too so standalone signal
+    // vectors retain their reviewer projection without a dependency cycle.
+    #[derive(Deserialize)]
+    struct Entry {
+        id: String,
+        signals: Vec<String>,
+    }
+    let data: Vec<Entry> =
+        serde_json::from_str(include_str!("../../adlc-review/reviewers/reviewers.json"))
+            .expect("embedded reviewer data");
+    let mut reviewers: Vec<String> = data
+        .into_iter()
+        .filter(|r| {
+            r.signals
+                .iter()
+                .any(|id| SignalId::parse(id).is_some_and(|id| signals.contains(id)))
+        })
+        .map(|r| r.id)
+        .collect();
+    reviewers.sort();
     let mut out = RunSteps {
         steps: vec![],
         not_run: vec![],

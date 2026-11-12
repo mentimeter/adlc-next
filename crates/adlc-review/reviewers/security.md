@@ -1,0 +1,1 @@
+Find concrete security regressions introduced by the changed lines. Check trust boundaries and data handling against the spec and base review rules. Cite a changed path and new-side line. Return only the required findings JSON; do not invent finding ids.

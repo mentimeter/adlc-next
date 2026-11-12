@@ -19,6 +19,7 @@ dependencies = [
  "adlc-models",
  "adlc-packs",
  "adlc-paths",
+ "adlc-review",
  "adlc-signals",
  "adlc-ticket",
  "serde",

@@ -1,0 +1,5 @@
+[
+  { "id": "correctness", "signals": ["behavior-change"], "prompt": "correctness.md" },
+  { "id": "security", "signals": ["sensitive-code"], "prompt": "security.md" },
+  { "id": "tests", "signals": ["behavior-change"], "prompt": "tests.md" }
+]
