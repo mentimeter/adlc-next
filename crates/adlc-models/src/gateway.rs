@@ -94,7 +94,8 @@ impl Provider for GatewayProvider {
             .read_to_string()
             .map_err(|_| {
                 if (200..300).contains(&status) {
-                    bad("Cannot read the AI Gateway reply (limit 2 MiB).", None)
+                    bad_with_next("Cannot read the AI Gateway reply (limit 2 MiB).", None,
+                        "Check the connection and keep replies within the 2 MiB read limit. Recover billing information before another paid call.")
                 } else {
                     ProviderError::Transport(
                         "Cannot read the AI Gateway reply (limit 2 MiB).".into(),
@@ -114,18 +115,25 @@ impl Provider for GatewayProvider {
         // A 2xx can be billed even if the answer is unusable. Preserve usage before
         // parsing content or metadata so the caller can still write spend evidence.
         let usage = read_usage(&value);
-        let bad = |message| bad(message, usage.clone());
+        let bad_metadata = |message| bad(message, usage.clone());
+        let bad_answer = |message| {
+            bad_with_next(
+                message,
+                usage.clone(),
+                "Use a model that supports the requested JSON schema.",
+            )
+        };
         let parsed_usage = usage
             .clone()
-            .ok_or_else(|| bad("The AI Gateway reply has no readable usage."))?;
+            .ok_or_else(|| bad_metadata("The AI Gateway reply has no readable usage."))?;
         let content = value["choices"][0]["message"]["content"]
             .as_str()
-            .ok_or_else(|| bad("The AI Gateway reply has no JSON message content."))?;
-        let answer: Value =
-            serde_json::from_str(content).map_err(|_| bad("The model's answer is not JSON."))?;
+            .ok_or_else(|| bad_answer("The AI Gateway reply has no JSON message content."))?;
+        let answer: Value = serde_json::from_str(content)
+            .map_err(|_| bad_answer("The model's answer is not JSON."))?;
         let model = value["model"]
             .as_str()
-            .ok_or_else(|| bad("The AI Gateway reply has no model id."))?;
+            .ok_or_else(|| bad_metadata("The AI Gateway reply has no model id."))?;
         Ok(ModelReply {
             answer: self.key.scrub_value(&answer),
             usage: parsed_usage,
@@ -149,8 +157,17 @@ fn read_usage(value: &Value) -> Option<Usage> {
 }
 
 fn bad(message: &str, usage: Option<Usage>) -> ProviderError {
+    bad_with_next(
+        message,
+        usage,
+        "Check that the gateway returns JSON with usage and model metadata. Recover billing information before another paid call.",
+    )
+}
+
+fn bad_with_next(message: &str, usage: Option<Usage>, next: &'static str) -> ProviderError {
     ProviderError::BadReply {
         message: message.into(),
         usage,
+        next,
     }
 }

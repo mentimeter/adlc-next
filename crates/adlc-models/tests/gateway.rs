@@ -6,6 +6,31 @@ use adlc_models::{
 use serde_json::{Value, json};
 
 #[test]
+fn bad_reply_next_actions_match_the_failure() {
+    let mut no_usage = support::completion();
+    no_usage.as_object_mut().unwrap().remove("usage");
+    let mut no_model = support::completion();
+    no_model.as_object_mut().unwrap().remove("model");
+    let stub = Stub::start(vec![
+        Response::json(200, no_usage),
+        Response::json(200, no_model),
+        Response::text(200, "x".repeat(2 * 1024 * 1024 + 1)),
+    ]);
+    let provider =
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    for fix in [
+        "usage and model metadata",
+        "usage and model metadata",
+        "2 MiB",
+    ] {
+        let error = provider.send(&support::request()).unwrap_err();
+        assert!(error.next_action().contains(fix), "{error}");
+        assert!(error.to_string().contains(fix), "{error}");
+        assert!(!error.next_action().contains("JSON schema"), "{error}");
+    }
+}
+
+#[test]
 fn gateway_sends_typed_request_and_reads_usage_and_cost() {
     let stub = Stub::start(vec![Response::json(200, support::completion())]);
     let raw = support::secret();

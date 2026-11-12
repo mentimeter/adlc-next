@@ -3,6 +3,39 @@ use adlc_models::*;
 use serde_json::json;
 
 #[test]
+fn spend_error_keeps_io_and_unusable_reply_causes() {
+    let raw = support::secret();
+    let mut completion = support::completion();
+    completion["choices"][0]["message"]["content"] = serde_json::Value::Null;
+    completion["id"] = json!(raw);
+    let stub = stub::Stub::start(vec![stub::Response::json(200, completion)]);
+    let provider = GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), &stub.url()).unwrap();
+    let path = support::spend_path();
+    std::fs::create_dir(&path).unwrap();
+    let cause = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .unwrap_err()
+        .to_string();
+    let error = call_role(
+        &provider,
+        &resolve(&support::config(), &Role::Judge),
+        "review",
+        "packet",
+        json!({}),
+        Some(&path),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains(&cause), "{message}");
+    assert!(message.contains("no JSON message content"), "{message}");
+    assert!(!message.contains("Retry with a model"), "{message}");
+    assert!(!format!("{error:?} {error}").contains(&raw));
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
 fn error_next_actions() {
     let provider = ScriptedProvider::new(vec![Ok(support::reply(Some(0.1)))]);
     let error = call_role(
@@ -52,7 +85,7 @@ fn error_next_actions() {
             "Make the run folder writable and save the paid reply. Do not repeat the provider call.",
         ]
     );
-    let ProviderError::Spend { result } = error else {
+    let ProviderError::Spend { result, .. } = error else {
         panic!("expected spend error");
     };
     let reply = result.unwrap();

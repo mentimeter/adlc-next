@@ -74,6 +74,21 @@ fn paid_reply_survives_evidence_failure(file: &str) {
     );
     assert_eq!(out.status.code(), Some(1));
     let output: Value = serde_json::from_slice(&out.stdout).unwrap();
+    if file == "spend.jsonl" {
+        let cause = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            output["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&cause),
+            "{output}"
+        );
+    }
     assert_eq!(
         output["reply"]["answer"],
         json!({"answer":"pong <redacted>"})

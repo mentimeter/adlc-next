@@ -62,6 +62,7 @@ impl DebugCall {
                         "The debug answer must be an object with one string field named answer."
                             .into(),
                     usage: Some(reply.usage),
+                    next: "Use a model that supports the requested JSON schema.",
                 })
             }
         });
@@ -73,7 +74,7 @@ impl DebugCall {
             }
             Err(error) => {
                 let mut output = serde_json::json!({"ok":false,"refusal":{"code":"provider","message":error.to_string(),"next":error.next_action()}});
-                if let ProviderError::Spend { result } = &error
+                if let ProviderError::Spend { result, .. } = &error
                     && let Ok(reply) = result.as_ref()
                 {
                     output["reply"] = reply.to_json();
@@ -134,10 +135,11 @@ pub fn call_role(
         Err(_) => None,
     };
     if let (Some(path), Some(usage)) = (spend, usage)
-        && record(path, step, resolution, usage).is_err()
+        && let Err(cause) = record(path, step, resolution, usage)
     {
         return Err(ProviderError::Spend {
             result: Box::new(result),
+            cause: cause.to_string(),
         });
     }
     result

@@ -43,6 +43,7 @@ pub enum ProviderError {
     /// Retain the paid result so evidence can be recovered without another call.
     Spend {
         result: Box<Result<ModelReply, ProviderError>>,
+        cause: String,
     },
     Http {
         status: u16,
@@ -52,14 +53,23 @@ pub enum ProviderError {
     BadReply {
         message: String,
         usage: Option<Usage>,
+        next: &'static str,
     },
 }
 
 impl fmt::Display for ProviderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::HarnessRole => f.write_str("Dispatch this role through the harness, not a provider."),
-            Self::Spend { .. } => f.write_str("Cannot append spend.jsonl. Make the run folder writable and recover the saved result. Do not retry the call; it was already paid."),
+            Self::HarnessRole => {
+                f.write_str("Dispatch this role through the harness, not a provider.")
+            }
+            Self::Spend { result, cause } => {
+                write!(f, "Cannot append spend.jsonl ({cause}). ")?;
+                if let Err(Self::BadReply { message, .. }) = result.as_ref() {
+                    write!(f, "The paid reply was unusable: {message} ")?;
+                }
+                f.write_str("Make the run folder writable and recover the saved result. Do not retry the call; it was already paid.")
+            }
             Self::NoKey => f.write_str(
                 "Set AI_GATEWAY_API_KEY to call the AI Gateway, or use the harness route.",
             ),
@@ -71,10 +81,7 @@ impl fmt::Display for ProviderError {
                 f,
                 "{message} Check the AI Gateway URL and connection, then retry."
             ),
-            Self::BadReply { message, .. } => write!(
-                f,
-                "{message} Retry with a model that supports the requested JSON schema."
-            ),
+            Self::BadReply { message, .. } => write!(f, "{message} {}", self.next_action()),
         }
     }
 }
@@ -90,7 +97,7 @@ impl ProviderError {
             Self::NoKey => "Set AI_GATEWAY_API_KEY or use the harness route.",
             Self::Http { .. } => "Check AI_GATEWAY_API_KEY and the model id, then retry.",
             Self::Transport(_) => "Check the AI Gateway URL and connection, then retry.",
-            Self::BadReply { .. } => "Retry with a model that supports the requested JSON schema.",
+            Self::BadReply { next, .. } => next,
         }
     }
 }
@@ -124,6 +131,7 @@ impl Provider for ScriptedProvider {
             Err(ProviderError::BadReply {
                 message: "Add another reply to the scripted provider.".into(),
                 usage: None,
+                next: "Add another reply to the scripted provider.",
             })
         })
     }
