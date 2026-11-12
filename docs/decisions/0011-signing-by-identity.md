@@ -19,6 +19,10 @@ Tools outside the known shell/read/write mappings are a known gap to file as a f
 `eval`, piping into `sh`, `python -c`, `$VAR` indirection, `git notes --ref`, `hash-object -w`, direct `.git/refs` writes,
 and background processes from earlier steps. This change does not attempt those forms or unknown-tool handling.
 
+If `.adlc/config.json` cannot be parsed as JSON, `approve`, the run's closing statement and the approval check treat
+signing as `git` mode and warn on stderr, naming the file and error. A parsed but invalid `signing` section is refused.
+`verify` refuses an unparsable file; the full gate reads the protected base branch's config.
+
 `verify --chain` reads signing settings from the working tree. It checks links and identities, but does not yet require
 a person approval with the current covered-text digest. The full gate is issue #12. A produced report exits zero in
 warn; enforce exits one unless certified. Errors that prevent a report exit one in either mode and name the next action.

@@ -12,8 +12,8 @@ pub fn load(top: &Path) -> Result<Settings, Refusal> {
     load_config(top, false)
 }
 
-/// Local approval and its closing statement must still sign when the config
-/// is unparsable. Verification deliberately uses the strict loader above.
+/// Approval, its check and the run's closing statement use git mode when the
+/// config is unparsable. Verification deliberately uses the strict loader above.
 pub(crate) fn load_for_approval(top: &Path) -> Result<Settings, Refusal> {
     load_config(top, true)
 }
@@ -31,7 +31,7 @@ fn load_config(top: &Path, allow_unparsable: bool) -> Result<Settings, Refusal> 
             Ok(value) => value,
             Err(error) if allow_unparsable => {
                 eprintln!(
-                    "adlc-next: warning: cannot parse .adlc/config.json: {error}; using git signing for local approval statements. Fix .adlc/config.json before verification."
+                    "adlc-next: warning: .adlc/config.json cannot be parsed ({error}); treating signing as git mode. Fix .adlc/config.json before verification."
                 );
                 return Ok(Settings {
                     signer: Signer::Git,

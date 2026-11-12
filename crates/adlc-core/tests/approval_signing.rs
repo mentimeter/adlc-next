@@ -146,7 +146,8 @@ fn unparsable_config_approval_signs_in_git_mode_and_warns() {
         assert!(
             stderr.contains("warning")
                 && stderr.contains(".adlc/config.json")
-                && stderr.contains(&parse_error),
+                && stderr.contains(&parse_error)
+                && stderr.contains("treating signing as git mode"),
             "{stderr}"
         );
         assert!(
