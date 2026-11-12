@@ -81,7 +81,7 @@ impl ModelsConfig {
             return Ok(config);
         };
         let models = object(models)?;
-        keys(models, &["strengths", "roles", "effort"])?;
+        keys(models, "models", &["strengths", "roles", "effort"])?;
         if let Some(strengths) = models.get("strengths") {
             for (name, value) in object(strengths)? {
                 let strength = Strength::parse(name)
@@ -115,7 +115,11 @@ impl ModelsConfig {
                         effort: None,
                     },
                     Value::Object(obj) => {
-                        keys(obj, &["strength", "model", "effort"])?;
+                        keys(
+                            obj,
+                            &format!("models.roles.{name}"),
+                            &["strength", "model", "effort"],
+                        )?;
                         let choice = match (obj.get("strength"), obj.get("model")) {
                             (Some(v), None) => {
                                 Choice::Strength(Strength::parse(string(v)?).map_err(|_| {
@@ -171,9 +175,12 @@ fn object(value: &Value) -> Result<&Map<String, Value>, ConfigError> {
         .as_object()
         .ok_or_else(|| error("use JSON objects for the file and models sections."))
 }
-fn keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), ConfigError> {
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(error("remove unknown keys from the models section."));
+fn keys(object: &Map<String, Value>, path: &str, allowed: &[&str]) -> Result<(), ConfigError> {
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(error(&format!(
+            "remove unknown key {path}.{key}; allowed keys are {}.",
+            allowed.join(", ")
+        )));
     }
     Ok(())
 }

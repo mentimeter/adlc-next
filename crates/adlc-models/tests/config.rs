@@ -38,26 +38,60 @@ fn strength_role_and_effort_overrides_apply() {
 
 #[test]
 fn invalid_models_name_the_file_and_fix() {
-    for text in [
-        "[",
-        "[]",
-        r#"{"models":null}"#,
-        r#"{"models":{"baseUrl":"http://example.test"}}"#,
-        r#"{"models":{"strengths":{"huge":"acme/a"}}}"#,
-        r#"{"models":{"strengths":{"mid":[]}}}"#,
-        r#"{"models":{"strengths":{"mid":"missing-family"}}}"#,
-        r#"{"models":{"roles":{"advisor":"mid"}}}"#,
-        r#"{"models":{"roles":{"reviewer.":"mid"}}}"#,
-        r#"{"models":{"roles":{"judge":{"model":"acme/a","strength":"mid"}}}}"#,
-        r#"{"models":{"roles":{"judge":{"strength":"mid","extra":true}}}}"#,
-        r#"{"models":{"effort":{"mid":3}}}"#,
-        r#"{"models":{"roles":{"judge":"unknown"}}}"#,
-        r#"{"models":{"roles":[]}}"#,
+    for (text, fix) in [
+        ("[", "use valid JSON"),
+        ("[]", "use JSON objects"),
+        (r#"{"models":null}"#, "use JSON objects"),
+        (
+            r#"{"models":{"rolez":{}}}"#,
+            "remove unknown key models.rolez",
+        ),
+        (
+            r#"{"models":{"baseUrl":"http://example.test"}}"#,
+            "remove unknown key models.baseUrl",
+        ),
+        (
+            r#"{"models":{"strengths":{"huge":"acme/a"}}}"#,
+            "strengths must be cheap, mid or frontier",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":[]}}}"#,
+            "nonempty list of model ids",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":"missing-family"}}}"#,
+            "use family/name model ids",
+        ),
+        (
+            r#"{"models":{"roles":{"advisor":"mid"}}}"#,
+            "Remove advisor",
+        ),
+        (
+            r#"{"models":{"roles":{"reviewer.":"mid"}}}"#,
+            "reviewers need reviewer.<id>",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"model":"acme/a","strength":"mid"}}}}"#,
+            "exactly one of strength or model",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"strength":"mid","extra":true}}}}"#,
+            "remove unknown key models.roles.judge.extra",
+        ),
+        (
+            r#"{"models":{"effort":{"mid":3}}}"#,
+            "use a nonempty string",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":"unknown"}}}"#,
+            "choose cheap, mid, frontier or a family/name model id",
+        ),
+        (r#"{"models":{"roles":[]}}"#, "use JSON objects"),
     ] {
         let error = ModelsConfig::from_config_json(Some(text))
             .unwrap_err()
             .to_string();
         assert!(error.contains(".adlc/config.json"), "{error}");
-        assert!(error.contains("Fix") || error.contains("Change"), "{error}");
+        assert!(error.contains(fix), "expected {fix:?} in {error:?}");
     }
 }
