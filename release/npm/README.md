@@ -27,5 +27,6 @@ can publish. Before the first release:
 - Restrict creation of `v*` tags to maintainers.
 
 The workflow uses npm trusted publishing, not a stored npm token. It never creates that setup.
+A release needs approval of the `release` environment for the `release`, `npm-publish` and `publish-release` jobs.
 The tag must point to a commit on `main`. Approval stages a draft GitHub Release, then npm publishing
 runs. A final approved job publishes the draft only after npm succeeds.
