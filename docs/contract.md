@@ -127,7 +127,8 @@ Rules (**decided**):
 `conformance/vectors/signals/`. All rules ignore `.adlc/changes/**`. Built-in trust roots are
 `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`, `.buildkite/**`,
 `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
-`docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/install*.sh` and `**/install*.ps1`.
+`docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`,
+`.gitlab/ci/**`, `**/install*.sh` and `**/install*.ps1`. Install-script matching is case-insensitive.
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason,
 and the run asks a person.
 
