@@ -342,3 +342,48 @@ fn basic(text: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod test_repo;
+
+#[cfg(test)]
+mod tests {
+    use super::test_repo as repo;
+    use super::*;
+
+    #[test]
+    fn many_long_frozen_paths_pass_without_argv_limit() {
+        let repo = repo::Repo::new();
+        std::fs::create_dir(repo.0.join("tests")).unwrap();
+        let paths: Vec<_> = (0..2000)
+            .map(|index| format!("tests/{index:04}_{}.rs", "synthetic".repeat(22)))
+            .collect();
+        for path in &paths {
+            std::fs::write(repo.0.join(path), "// Synthetic frozen file\n").unwrap();
+        }
+        repo::git(&repo.0, &["add", "--", "tests"]);
+        repo::git(
+            &repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic frozen files",
+            ],
+        );
+        let first = repo::git(&repo.0, &["rev-parse", "HEAD"]);
+        let head = repo.commit("source.rs", "// Unrelated change\n");
+        assert!(
+            changed_frozen_paths(&repo.0, &first, &head, &paths)
+                .unwrap()
+                .is_empty()
+        );
+        let head = repo.commit(&paths[1999], "// Changed frozen file\n");
+        assert_eq!(
+            changed_frozen_paths(&repo.0, &first, &head, &paths).unwrap(),
+            BTreeSet::from([paths[1999].clone()])
+        );
+    }
+}

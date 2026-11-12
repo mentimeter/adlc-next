@@ -19,7 +19,9 @@ const STEPS: &[&str] = &[
 struct FakeComments {
     entries: RefCell<Vec<Comment>>,
     calls: RefCell<Vec<String>>,
+    edited: RefCell<Vec<u64>>,
     hidden_author: bool,
+    fail_edit: bool,
     failure: Option<String>,
     reads: RefCell<usize>,
 }
@@ -60,6 +62,13 @@ impl Comments for FakeComments {
     }
     fn edit(&self, id: u64, body: &str) -> Result<(), Error> {
         self.calls.borrow_mut().push("PATCH".into());
+        self.edited.borrow_mut().push(id);
+        if self.fail_edit {
+            return Err(Error {
+                message: "Synthetic edit failure".into(),
+                next: "Create a new comment.".into(),
+            });
+        }
         self.check_failure()?;
         self.entries
             .borrow_mut()
@@ -152,6 +161,9 @@ impl Fixture {
         );
     }
     fn rewrite_first(&mut self) {
+        self.rewrite_first_with("#[test] fn rewritten_behavior() { assert!(false); }\n");
+    }
+    fn rewrite_first_with(&mut self, content: &str) {
         let old_head = self.head.clone();
         git(
             &self.repo.0,
@@ -163,10 +175,7 @@ impl Fixture {
             ],
         );
         std::fs::create_dir_all(self.repo.0.join("tests")).unwrap();
-        self.repo.commit(
-            "tests/behavior.rs",
-            "#[test] fn rewritten_behavior() { assert!(false); }\n",
-        );
+        self.repo.commit("tests/behavior.rs", content);
         git(&self.repo.0, &["cherry-pick", &old_head]);
         git(&self.repo.0, &["checkout", "--quiet", "-B", "main"]);
         self.head = git(&self.repo.0, &["rev-parse", "HEAD"]);
@@ -395,6 +404,7 @@ fn second_run_edits_same_comment() {
     assert_eq!(f.report(Mode::Enforce).exit_code(), 0);
     assert_eq!(*f.comments.calls.borrow(), ["POST", "PATCH"]);
     assert_eq!(f.comments.entries.borrow().len(), 1);
+    assert_eq!(*f.comments.edited.borrow(), [42]);
 }
 #[test]
 fn change_cannot_weaken_policy() {
@@ -1338,8 +1348,6 @@ fn frozen_history_uses_one_diff_tree_call() {
         "-r",
         "--raw",
         "--no-renames",
-        "tests/behavior.rs",
-        ".adlc/config.json",
     ] {
         assert!(
             calls[0].iter().any(|a| a == arg),
@@ -1347,4 +1355,177 @@ fn frozen_history_uses_one_diff_tree_call() {
             calls[0]
         );
     }
+    for path in ["tests/behavior.rs", ".adlc/config.json"] {
+        assert!(
+            !calls[0].iter().any(|a| a == path),
+            "frozen paths must be filtered in Rust, not passed in argv: {:?}",
+            calls[0]
+        );
+    }
+}
+
+#[test]
+fn whitespace_rewrite_with_old_subject_present_fails() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    let old_patch = subject(&f.repo.0, &f.first, Some(&f.base))
+        .unwrap()
+        .patch_id;
+    f.rewrite_first_with("#[test] fn behavior() {    assert!(false); }\n");
+    f.rebase();
+    let candidate = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+    assert_eq!(
+        subject(&f.repo.0, &candidate, Some(&f.base))
+            .unwrap()
+            .patch_id,
+        old_patch
+    );
+    assert!(
+        repo::output(&f.repo.0, &["cat-file", "-e", &f.first], &[])
+            .status
+            .success()
+    );
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Wrong subject for `test-first`"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn rebase_finds_matching_patch_among_other_commits() {
+    let mut f = Fixture::standard();
+    f.head = f.repo.commit("extra.txt", "Synthetic extra change\n");
+    f.chain(None, None, true);
+    f.rebase();
+    let candidates = git(
+        &f.repo.0,
+        &[
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            &f.head,
+            &format!("^{}", f.base),
+        ],
+    );
+    let patch = subject(&f.repo.0, &f.first, Some(&f.base))
+        .unwrap()
+        .patch_id;
+    let matches: Vec<_> = candidates
+        .lines()
+        .map(|sha| subject(&f.repo.0, sha, Some(&f.base)).unwrap().patch_id == patch)
+        .collect();
+    assert_eq!(matches, [false, true, false, false]);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn pruned_rebase_duplicate_patch_uses_earliest_candidate() {
+    let mut f = Fixture::standard();
+    let source = f.head.clone();
+    git(&f.repo.0, &["reset", "--hard", &f.first]);
+    f.repo
+        .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
+    let duplicate = f.repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn behavior() { assert!(false); }\n",
+    );
+    assert_eq!(
+        subject(&f.repo.0, &duplicate, Some(&f.base))
+            .unwrap()
+            .patch_id,
+        subject(&f.repo.0, &f.first, Some(&f.base))
+            .unwrap()
+            .patch_id
+    );
+    git(&f.repo.0, &["cherry-pick", &source]);
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    f.chain(None, None, true);
+    f.rebase();
+    f.prune_old_objects();
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Changed frozen file `tests/behavior.rs`"),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("Wrong subject"), "{}", r.text);
+}
+
+#[test]
+fn hidden_author_prefers_last_github_actions_marker() {
+    let comments = FakeComments {
+        hidden_author: true,
+        ..Default::default()
+    };
+    for (id, author, bot) in [
+        (8, "github-actions[bot]", true),
+        (9, "github-actions[bot]", true),
+        (10, "synthetic-ci[bot]", true),
+        (11, "github-actions[bot]", false),
+    ] {
+        comments.entries.borrow_mut().push(Comment {
+            id,
+            author: author.into(),
+            bot,
+            body: adlc_gate::comment::MARKER.into(),
+        });
+    }
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(*comments.calls.borrow(), ["PATCH"]);
+    assert_eq!(*comments.edited.borrow(), [9]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries[1].body, "new status");
+    for index in [0, 2, 3] {
+        assert_eq!(entries[index].body, adlc_gate::comment::MARKER);
+    }
+}
+
+#[test]
+fn hidden_author_creates_comment_after_edit_failure() {
+    let comments = FakeComments {
+        hidden_author: true,
+        fail_edit: true,
+        ..Default::default()
+    };
+    comments.entries.borrow_mut().push(Comment {
+        id: 9,
+        author: "synthetic-ci[bot]".into(),
+        bot: true,
+        body: adlc_gate::comment::MARKER.into(),
+    });
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(*comments.calls.borrow(), ["PATCH", "POST"]);
+    assert_eq!(*comments.edited.borrow(), [9]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].body, adlc_gate::comment::MARKER);
+    assert_eq!(entries[1].body, "new status");
+}
+
+#[test]
+fn frozen_file_replaced_by_directory_preserves_findings() {
+    let mut f = Fixture::standard();
+    std::fs::remove_file(f.repo.0.join("tests/behavior.rs")).unwrap();
+    std::fs::create_dir(f.repo.0.join("tests/behavior.rs")).unwrap();
+    std::fs::write(
+        f.repo.0.join("tests/behavior.rs/child.rs"),
+        "// Synthetic child\n",
+    )
+    .unwrap();
+    git(&f.repo.0, &["add", "--all", "--", "tests"]);
+    f.commit_index();
+    f.chain(Some("review"), None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Changed frozen file `tests/behavior.rs`"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("Missing passing `review`"), "{}", r.text);
 }
