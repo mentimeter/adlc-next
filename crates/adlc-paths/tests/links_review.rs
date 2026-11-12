@@ -243,3 +243,15 @@ fn disk_alias_of_a_moved_links_parent_is_denied() {
     ));
     assert!(next.contains("separately"), "{next}");
 }
+#[test]
+fn hard_link_copy_cannot_carry_a_new_symlink() {
+    let scratch = repo();
+    let ctx = context(&scratch, false);
+    for flag in ["-rl", "--link -r"] {
+        let command = format!(
+            "mkdir -p src/a && ln -s ../../tests/unit src/a/t && cp {flag} src/a src/b && echo x > src/b/t/fee_test.rs"
+        );
+        let (_, next) = denied(decide(&ctx, "bash", &json!({"command":command})));
+        assert!(next.contains("separately"), "{next}");
+    }
+}
