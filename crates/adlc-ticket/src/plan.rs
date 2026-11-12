@@ -286,7 +286,7 @@ pub fn check_step(
         return match approval::decide(state_dir, &covered, answers).map_err(|e| io_problem("approvals", e))? {
             approval::State::Approved => Ok(Progress::Pass),
             approval::State::Ask { id, text } => Ok(Progress::Ask(vec![Question { id, text, options: vec!["approve".into(), "change".into()] }])),
-            approval::State::ChangeAsked => Err(vec![problem("spec.md", "The owner asked for a change to the covered plan.".into(), "Edit Done when, Out of scope or an owner's decision, then call done for a new approval request.".into())]),
+            approval::State::ChangeAsked => Err(vec![problem("spec.md", "The owner asked for a change to the covered plan.".into(), "Dispatch the planner with the owner's requested change, then call done for a new approval request.".into())]),
         };
     }
     Ok(Progress::Pass)
