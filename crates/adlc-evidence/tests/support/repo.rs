@@ -4,15 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// MSYS gpg treats a backslashed Windows GNUPGHOME as relative. Keep the
-/// native PathBuf for filesystem operations, and normalize only the env value.
-pub fn gpg_home_path(path: &Path) -> std::ffi::OsString {
-    if cfg!(windows) {
-        path.to_string_lossy().replace('\\', "/").into()
-    } else {
-        path.as_os_str().to_owned()
-    }
-}
+#[path = "gpg.rs"]
+pub mod gpg;
+pub use gpg::home as gpg_home_path;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 pub struct Repo(pub PathBuf);
@@ -99,7 +93,7 @@ impl Drop for Repo {
 }
 pub fn output(repo: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
     let keyring = if std::env::var_os("ADLC_SIGNING_TEST").is_some() {
-        PathBuf::from(std::env::var_os("GNUPGHOME").expect("isolated keyring"))
+        PathBuf::from(std::env::var_os("ADLC_SIGNING_KEYRING").expect("native isolated keyring"))
     } else {
         repo.join("isolated-keyring")
     };
@@ -144,6 +138,7 @@ pub fn isolated(name: &str) -> bool {
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("ADLC_SIGNING_TEST", name)
+        .env("ADLC_SIGNING_KEYRING", &keyring)
         .env("HOME", &home.0)
         .env("GNUPGHOME", &gpg_home)
         .env("GIT_CONFIG_GLOBAL", home.0.join("no-global"))

@@ -25,13 +25,24 @@ fn git_gpg_signs_verifies_without_overriding_user_config() {
     }
     let repo = Repo::new();
     let home = std::env::var_os("GNUPGHOME").expect("isolated keyring");
-    assert!(std::path::Path::new(&home).is_absolute());
-    assert!(std::path::Path::new(&home).is_dir());
+    let native_home = std::env::var_os("ADLC_SIGNING_KEYRING").expect("native isolated keyring");
+    assert!(std::path::Path::new(&native_home).is_absolute());
+    assert!(std::path::Path::new(&native_home).is_dir());
+    assert_eq!(home, gpg_home_path(std::path::Path::new(&native_home)));
     if cfg!(windows) {
+        let text = home.to_string_lossy();
+        let bytes = text.as_bytes();
         assert!(
-            !home.to_string_lossy().contains('\\'),
-            "MSYS gpg needs a forward-slashed absolute GNUPGHOME: {home:?}"
+            bytes.len() >= 3
+                && bytes[0] == b'/'
+                && bytes[1].is_ascii_lowercase()
+                && bytes[2] == b'/'
+                && !text.contains([':', '\\']),
+            "MSYS gpg needs a POSIX absolute GNUPGHOME such as /c/Temp/sg-1-2: {home:?}"
         );
+    } else {
+        assert!(std::path::Path::new(&home).is_absolute());
+        assert!(std::path::Path::new(&home).is_dir());
     }
     let mut command = Command::new("gpg");
     command
