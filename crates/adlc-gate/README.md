@@ -18,6 +18,9 @@ config, `--mode`, then `warn`. Invalid base settings refuse verification.
 Modes are `off`, `warn` and `enforce`. Off prints one line and makes no API calls.
 Warn always reports but exits zero. Enforce exits one for failed checks. A refusal
 to read the trusted policy exits one in either reporting mode. Usage errors exit two.
+Refusals post no comment: the mode is unknown and may be off. A failed comment
+request never changes the verdict or exit code. The report ends with the scrubbed
+comment error, whether enforce passes or fails or warn reports a warning.
 
 `--remote` defaults to `origin`. Certificate fetches accept GitHub HTTPS remotes
 (also the `git@github.com:` spelling). Initial ref and remote discovery reads
@@ -30,14 +33,39 @@ A clone without that remote can use a local
 `refs/adlc/cert/<ticket>` ref, which keeps tests offline. Missing objects fail closed.
 
 The status comment uses a hidden marker and the authenticated author. The next run
-edits that comment. GitHub Actions job tokens use `github-actions[bot]` when GitHub
-denies their `/user` lookup. Every output and comment passes through `Secret::scrub`.
+edits the last matching comment. When GitHub denies `/user` with HTTP 403, the gate
+prefers the last marker comment from exactly `github-actions[bot]` with type `Bot`.
+Otherwise it edits the last marker comment whose author has type `Bot` and a login
+ending in `[bot]`. It creates a comment if none matches or that edit fails.
+It never uses that fallback to edit a human's comment, even if the login looks
+like a bot's. The check status is the
+signal, not the comment: any workflow with the job token can edit the comment.
+Every output and comment passes through `Secret::scrub`.
 
 The gate makes no model calls and runs no check command from the change. It reads
 git objects only. Code-state checks use the last statement for each step;
 signature and identity checks cover every statement. Frozen tests come from the
 last `test-first` subject commit; later edits, including edits restored before
-head, fail. The CI-only statement-removal
+head, fail. Frozen-file checks compare modes and object ids in one batched
+`git diff-tree --stdin` call over the ancestry-path commits. Raw NUL-delimited
+paths are filtered in Rust against the frozen set, without passing that set in
+argv. A child path under a frozen file replaced by a directory counts as a change
+to that frozen file. Unrelated paths are ignored.
+
+For a subject that still exists in head's ancestry, the recorded tree and patch id
+must match; a subject in base history fails, except for plan approval. Only if the
+subject is missing or no longer an ancestor does the gate search
+`rev-list --reverse --topo-order head ^base` for the first commit with the recorded
+stable patch id. If the old subject still resolves, the candidate must also match
+its whitespace-exact `git patch-id --verbatim`. Each diff uses that commit's own
+merge base with base. The search takes the first candidate satisfying both checks.
+This rule applies to every step. A pruned subject is bound only by the
+whitespace-insensitive patch id: accepting a whitespace-only rewrite in that case
+is a known limit. No recorded patch id or no match gives `Wrong subject`. Frozen
+checks start at the equivalent `test-first` commit. Hand-resolved conflicts are
+outside this rule.
+
+The CI-only statement-removal
 store in contract 9.5 is reported as `not-checked`. Inline threads, fork pull
 requests and other hosts are outside this version.
 

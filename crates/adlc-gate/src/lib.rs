@@ -77,14 +77,6 @@ pub fn verify(
                 .secret
                 .scrub(&format!("Cannot update status comment: {e}")),
         );
-        return Report {
-            verdict: if policy.mode == Mode::Warn {
-                Verdict::Warn
-            } else {
-                Verdict::Refused
-            },
-            text,
-        };
     }
     Report { verdict, text }
 }

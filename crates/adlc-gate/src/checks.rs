@@ -178,31 +178,20 @@ pub(crate) fn check(
                 report_name(&statement.predicate.step),
             ));
         }
-        // Resolve before invoking merge-base so a subject can never become an option.
-        let subject = git::resolve(top, &digest.git_commit).map_err(|_| {
-            error("Statement subject commit is missing; fetch its objects or regenerate the certificate.")
-        })?;
-        let ancestor = git::is_ancestor(top, &subject, head)?;
-        // A clean merge advances the merge base past earlier PR subjects. Reject
-        // base history instead of requiring subjects to descend from that tip.
-        let in_change =
-            statement.predicate.step == "plan-approval" || !git::is_ancestor(top, &subject, base)?;
-        if digest.git_commit != subject || !ancestor || !in_change {
+        let Some(subject) = matching_subject(
+            top,
+            base,
+            head,
+            digest,
+            statement.predicate.step == "plan-approval",
+        )?
+        else {
             findings.push(format!(
                 "Wrong subject for {}; certify a commit in this pull request's history.",
                 report_name(&statement.predicate.step)
             ));
             continue;
-        }
-        let actual = adlc_evidence::subject(top, &subject, Some(base))?;
-        if actual.git_tree != digest.git_tree
-            || digest.patch_id.is_some() && actual.patch_id != digest.patch_id
-        {
-            findings.push(format!(
-                "Wrong subject for {}; certify the pull request's code.",
-                report_name(&statement.predicate.step)
-            ));
-        }
+        };
         if statement.predicate.step == "test-first"
             && statement.predicate.result == StepResult::Pass
         {
@@ -235,6 +224,62 @@ pub(crate) fn check(
     }
     Ok(findings)
 }
+
+fn matching_subject(
+    top: &Path,
+    base: &str,
+    head: &str,
+    digest: &adlc_evidence::Digest,
+    allow_base: bool,
+) -> Result<Option<String>, Error> {
+    // Resolve before invoking merge-base so a subject can never become an option.
+    let recorded = git::resolve(top, &digest.git_commit).ok();
+    if let Some(subject) = recorded.as_deref()
+        && git::is_ancestor(top, subject, head)?
+    {
+        // A clean merge advances the merge base past earlier PR subjects. Reject
+        // base history instead of requiring subjects to descend from that tip.
+        if digest.git_commit != subject || !allow_base && git::is_ancestor(top, subject, base)? {
+            return Ok(None);
+        }
+        let actual = adlc_evidence::subject(top, subject, Some(base))?;
+        return Ok((actual.git_tree == digest.git_tree
+            && (digest.patch_id.is_none() || actual.patch_id == digest.patch_id))
+            .then(|| subject.into()));
+    }
+    // Rebase changes commit and tree ids. When old objects remain, also require
+    // their whitespace-exact diff; a pruned subject has only the signed stable id.
+    let Some(patch_id) = &digest.patch_id else {
+        return Ok(None);
+    };
+    let verbatim = recorded
+        .as_deref()
+        .map(|subject| git::verbatim_patch_id(top, subject, base))
+        .transpose()?;
+    let candidates = git::text(
+        top,
+        &[
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            head,
+            &format!("^{base}"),
+        ],
+    )?;
+    for candidate in candidates.lines() {
+        let actual = adlc_evidence::subject(top, candidate, Some(base))?;
+        if actual.patch_id.as_ref() == Some(patch_id) {
+            if let Some(expected) = &verbatim
+                && git::verbatim_patch_id(top, candidate, base)? != *expected
+            {
+                continue;
+            }
+            return Ok(Some(candidate.into()));
+        }
+    }
+    Ok(None)
+}
+
 fn frozen(
     top: &Path,
     base: &str,
@@ -263,23 +308,7 @@ fn frozen(
         );
     }
     paths.push(".adlc/config.json".into());
-    let history = git::text(
-        top,
-        &["rev-list", "--ancestry-path", &format!("{first}..{head}")],
-    )?;
-    let mut changed = std::collections::BTreeSet::new();
-    for commit in history.lines() {
-        let later = adlc_signals::diff_between(top, first, commit).map_err(|_| {
-            error("Cannot compare frozen test objects; fetch the full head history.")
-        })?;
-        for path in &paths {
-            // Compare modes and bytes, including transient edits later restored.
-            if later.files.iter().any(|f| f.path == *path) {
-                changed.insert(path.clone());
-            }
-        }
-    }
-    for path in changed {
+    for path in git::changed_frozen_paths(top, first, head, &paths)? {
         findings.push(format!(
             "Changed frozen file {}; restart the run with the updated failing tests.",
             crate::report::name(&secret.scrub(&path))

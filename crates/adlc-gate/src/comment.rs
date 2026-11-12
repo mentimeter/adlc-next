@@ -5,10 +5,11 @@ pub const MARKER: &str = "<!-- adlc-next:verify -->";
 pub struct Comment {
     pub id: u64,
     pub author: String,
+    pub bot: bool,
     pub body: String,
 }
 pub trait Comments {
-    fn author(&self) -> Result<String, Error>;
+    fn author(&self) -> Result<Option<String>, Error>;
     fn list(&self, pr: u64) -> Result<Vec<Comment>, Error>;
     fn create(&self, pr: u64, body: &str) -> Result<(), Error>;
     fn edit(&self, id: u64, body: &str) -> Result<(), Error>;
@@ -16,29 +17,49 @@ pub trait Comments {
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
     let entries = comments.list(pr)?;
-    if let Some(comment) = entries
-        .iter()
-        .find(|c| c.author == author && c.body.lines().any(|line| line == MARKER))
-    {
-        comments.edit(comment.id, body)
-    } else {
-        comments.create(pr, body)
+    let mut eligible = entries.iter().rev().filter(|c| {
+        let matches_author = match &author {
+            Some(author) => c.author == *author,
+            None => c.bot && c.author.ends_with("[bot]"),
+        };
+        matches_author && c.body.lines().any(|line| line == MARKER)
+    });
+    if author.is_some() {
+        return match eligible.next() {
+            Some(comment) => comments.edit(comment.id, body),
+            None => comments.create(pr, body),
+        };
     }
+    let ordered = eligible
+        .clone()
+        .filter(|c| c.author == "github-actions[bot]")
+        .chain(eligible.filter(|c| c.author != "github-actions[bot]"));
+    for comment in ordered {
+        match comments.edit(comment.id, body) {
+            Err(e)
+                if matches!(
+                    e.message.as_str(),
+                    "GitHub returned HTTP 403; check access and retry."
+                        | "GitHub returned HTTP 404; check access and retry."
+                ) => {}
+            result => return result,
+        }
+    }
+    comments.create(pr, body)
 }
 pub struct GitHubComments(pub GitHub);
 impl Comments for GitHubComments {
-    fn author(&self) -> Result<String, Error> {
-        // Installation job tokens cannot call /user. Their comments are authored
-        // by the fixed GitHub Actions bot. User tokens return their own login.
+    fn author(&self) -> Result<Option<String>, Error> {
+        // Job tokens may not call /user. Comment metadata identifies bots without
+        // assuming a fixed login. User tokens return their own login.
         match self.0.api_call("GET", "/user", None) {
             Ok(user) => user["login"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
+                .map(Some)
                 .ok_or_else(|| error("GitHub returned no comment author; check the job token.")),
-            Err(e) if e.message == "GitHub returned HTTP 403; check access and retry." => {
-                Ok("github-actions[bot]".into())
-            }
+            Err(e) if e.message == "GitHub returned HTTP 403; check access and retry." => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -58,6 +79,7 @@ impl Comments for GitHubComments {
                 .ok_or_else(|| error("GitHub returned invalid comments; retry the job."))?;
             for v in entries {
                 comments.push(Comment {
+                    bot: v["user"]["type"] == "Bot",
                     id: v["id"]
                         .as_u64()
                         .ok_or_else(|| error("Invalid comment id; retry."))?,

@@ -19,12 +19,20 @@ const STEPS: &[&str] = &[
 struct FakeComments {
     entries: RefCell<Vec<Comment>>,
     calls: RefCell<Vec<String>>,
+    edited: RefCell<Vec<u64>>,
+    hidden_author: bool,
+    fail_edit: bool,
+    edit_failures: Vec<(u64, u16)>,
+    failure: Option<String>,
+    reads: RefCell<usize>,
 }
 impl Comments for FakeComments {
-    fn author(&self) -> Result<String, Error> {
-        Ok("gate-bot".into())
+    fn author(&self) -> Result<Option<String>, Error> {
+        *self.reads.borrow_mut() += 1;
+        Ok((!self.hidden_author).then(|| "gate-bot".into()))
     }
     fn list(&self, _: u64) -> Result<Vec<Comment>, Error> {
+        *self.reads.borrow_mut() += 1;
         Ok(self
             .entries
             .borrow()
@@ -32,24 +40,62 @@ impl Comments for FakeComments {
             .map(|c| Comment {
                 id: c.id,
                 author: c.author.clone(),
+                bot: c.bot,
                 body: c.body.clone(),
             })
             .collect())
     }
     fn create(&self, _: u64, body: &str) -> Result<(), Error> {
         self.calls.borrow_mut().push("POST".into());
+        self.check_failure()?;
         self.entries.borrow_mut().push(Comment {
             id: 42,
-            author: "gate-bot".into(),
+            author: if self.hidden_author {
+                "synthetic-ci[bot]"
+            } else {
+                "gate-bot"
+            }
+            .into(),
+            bot: true,
             body: body.into(),
         });
         Ok(())
     }
     fn edit(&self, id: u64, body: &str) -> Result<(), Error> {
-        assert_eq!(id, 42);
         self.calls.borrow_mut().push("PATCH".into());
-        self.entries.borrow_mut()[0].body = body.into();
+        self.edited.borrow_mut().push(id);
+        let status = if self.fail_edit {
+            Some(403)
+        } else {
+            self.edit_failures
+                .iter()
+                .find_map(|(comment, status)| (*comment == id).then_some(*status))
+        };
+        if let Some(status) = status {
+            return Err(Error {
+                message: format!("GitHub returned HTTP {status}; check access and retry."),
+                next: "Create a new comment.".into(),
+            });
+        }
+        self.check_failure()?;
+        self.entries
+            .borrow_mut()
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap()
+            .body = body.into();
         Ok(())
+    }
+}
+impl FakeComments {
+    fn check_failure(&self) -> Result<(), Error> {
+        match &self.failure {
+            Some(message) => Err(Error {
+                message: message.clone(),
+                next: "Retry the comment request.".into(),
+            }),
+            None => Ok(()),
+        }
     }
 }
 struct Host(&'static str);
@@ -96,6 +142,64 @@ impl Fixture {
     }
     fn standard() -> Self {
         Self::new(r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#)
+    }
+    fn rebase(&mut self) {
+        let old_base = self.base.clone();
+        git(
+            &self.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &old_base],
+        );
+        self.base = self
+            .repo
+            .commit("upstream.md", "# Independent base change\n");
+        git(&self.repo.0, &["checkout", "--quiet", "main"]);
+        git(
+            &self.repo.0,
+            &["rebase", "--quiet", "--onto", &self.base, &old_base],
+        );
+        self.head = git(&self.repo.0, &["rev-parse", "HEAD"]);
+    }
+    fn prune_old_objects(&self) {
+        git(&self.repo.0, &["reflog", "expire", "--expire=now", "--all"]);
+        git(&self.repo.0, &["prune", "--expire=now"]);
+        assert!(
+            !repo::output(&self.repo.0, &["cat-file", "-e", &self.first], &[])
+                .status
+                .success()
+        );
+    }
+    fn rewrite_first(&mut self) {
+        self.rewrite_first_with("#[test] fn rewritten_behavior() { assert!(false); }\n");
+    }
+    fn rewrite_first_with(&mut self, content: &str) {
+        let old_head = self.head.clone();
+        git(
+            &self.repo.0,
+            &[
+                "checkout",
+                "--quiet",
+                "--detach",
+                &format!("{}^", self.first),
+            ],
+        );
+        std::fs::create_dir_all(self.repo.0.join("tests")).unwrap();
+        self.repo.commit("tests/behavior.rs", content);
+        git(&self.repo.0, &["cherry-pick", &old_head]);
+        git(&self.repo.0, &["checkout", "--quiet", "-B", "main"]);
+        self.head = git(&self.repo.0, &["rev-parse", "HEAD"]);
+    }
+    fn commit_index(&mut self) {
+        git(
+            &self.repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic mode change",
+            ],
+        );
+        self.head = git(&self.repo.0, &["rev-parse", "HEAD"]);
     }
     fn chain(&self, omit: Option<&str>, wrong: Option<&str>, signed: bool) {
         let steps: Vec<_> = STEPS.iter().copied().filter(|s| Some(*s) != omit).collect();
@@ -308,6 +412,7 @@ fn second_run_edits_same_comment() {
     assert_eq!(f.report(Mode::Enforce).exit_code(), 0);
     assert_eq!(*f.comments.calls.borrow(), ["POST", "PATCH"]);
     assert_eq!(f.comments.entries.borrow().len(), 1);
+    assert_eq!(*f.comments.edited.borrow(), [42]);
 }
 #[test]
 fn change_cannot_weaken_policy() {
@@ -453,6 +558,7 @@ fn foreign_marker_comment_is_not_edited() {
     f.comments.entries.borrow_mut().push(Comment {
         id: 9,
         author: "outside-author".into(),
+        bot: false,
         body: adlc_gate::comment::MARKER.into(),
     });
     assert_eq!(f.report(Mode::Enforce).exit_code(), 0);
@@ -899,4 +1005,619 @@ fn superseded_statement_identity_is_still_checked() {
             .map(|(sha, _)| sha.clone())
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn clean_rebase_preserves_all_statements() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    let old_head = f.head.clone();
+    f.rebase();
+    assert_ne!(f.head, old_head);
+    assert_eq!(
+        repo::output(
+            &f.repo.0,
+            &["merge-base", "--is-ancestor", &old_head, &f.head],
+            &[]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn clean_rebase_with_pruned_subjects_passes() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    f.rebase();
+    f.prune_old_objects();
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn frozen_edit_after_rebase_fails() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    f.rebase();
+    f.head = f
+        .repo
+        .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Changed frozen file") && r.text.contains("tests/behavior.rs"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn rewritten_test_first_after_rebase_fails() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    f.rewrite_first();
+    f.rebase();
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Wrong subject for `test-first`"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn rebase_requires_recorded_patch_id() {
+    let mut f = Fixture::standard();
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "test-first" {
+            st.subject[0].digest.patch_id = None;
+        }
+    });
+    f.rebase();
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Wrong subject for `test-first`"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn hidden_author_edits_last_bot_marker_on_second_run() {
+    let mut f = Fixture::standard();
+    f.comments.hidden_author = true;
+    f.chain(None, None, true);
+    f.comments.entries.borrow_mut().push(Comment {
+        id: 9,
+        author: "earlier-ci[bot]".into(),
+        bot: true,
+        body: adlc_gate::comment::MARKER.into(),
+    });
+    assert_eq!(f.report(Mode::Enforce).verdict, Verdict::Pass);
+    // Add a later eligible comment; the next run must edit this one, not the first.
+    f.comments.entries.borrow_mut().push(Comment {
+        id: 10,
+        author: "synthetic-ci[bot]".into(),
+        bot: true,
+        body: adlc_gate::comment::MARKER.into(),
+    });
+    assert_eq!(f.report(Mode::Enforce).verdict, Verdict::Pass);
+    assert_eq!(*f.comments.calls.borrow(), ["PATCH", "PATCH"]);
+    let entries = f.comments.entries.borrow();
+    assert!(entries[0].body.contains("verify: Pass"));
+    assert!(entries[1].body.contains("verify: Pass"));
+}
+
+#[test]
+fn hidden_author_creates_then_edits_same_comment() {
+    let mut f = Fixture::standard();
+    f.comments.hidden_author = true;
+    f.chain(None, None, true);
+    assert_eq!(f.report(Mode::Enforce).verdict, Verdict::Pass);
+    assert_eq!(f.report(Mode::Enforce).verdict, Verdict::Pass);
+    assert_eq!(*f.comments.calls.borrow(), ["POST", "PATCH"]);
+    assert_eq!(f.comments.entries.borrow().len(), 1);
+}
+
+#[test]
+fn hidden_author_skips_human_marker() {
+    let comments = FakeComments {
+        hidden_author: true,
+        ..Default::default()
+    };
+    comments.entries.borrow_mut().push(Comment {
+        id: 9,
+        author: "synthetic-human".into(),
+        bot: false,
+        body: adlc_gate::comment::MARKER.into(),
+    });
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(*comments.calls.borrow(), ["POST"]);
+    assert_eq!(
+        comments.entries.borrow()[0].body,
+        adlc_gate::comment::MARKER
+    );
+}
+
+#[test]
+fn hidden_author_skips_user_named_like_bot() {
+    let comments = FakeComments {
+        hidden_author: true,
+        ..Default::default()
+    };
+    comments.entries.borrow_mut().push(Comment {
+        id: 9,
+        author: "synthetic-ci[bot]".into(),
+        bot: false,
+        body: adlc_gate::comment::MARKER.into(),
+    });
+    comments.entries.borrow_mut().push(Comment {
+        id: 10,
+        author: "synthetic-app".into(),
+        bot: true,
+        body: adlc_gate::comment::MARKER.into(),
+    });
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(*comments.calls.borrow(), ["POST"]);
+    assert_eq!(
+        comments.entries.borrow()[0].body,
+        adlc_gate::comment::MARKER
+    );
+    assert_eq!(
+        comments.entries.borrow()[1].body,
+        adlc_gate::comment::MARKER
+    );
+}
+
+#[test]
+fn comment_failure_keeps_enforce_pass_and_scrubs_error() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    let secret = ["synthetic", "-private-value"].concat();
+    f.comments.failure = Some(format!("Comment request failed: {secret}"));
+    let r = f.run(
+        Mode::Enforce,
+        &Host("author@example.org"),
+        &Secret::new(secret.clone()),
+    );
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert_eq!(r.exit_code(), 0);
+    assert!(
+        r.text.contains("Cannot update status comment") && r.text.contains("***"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.ends_with("Retry the comment request."), "{}", r.text);
+    assert!(!r.text.contains(&secret));
+}
+
+#[test]
+fn comment_failure_keeps_enforce_fail() {
+    let mut f = Fixture::standard();
+    f.chain(Some("review"), None, true);
+    f.comments.failure = Some("Synthetic comment failure".into());
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert_eq!(r.exit_code(), 1);
+    assert!(r.text.contains("Missing passing `review`"), "{}", r.text);
+    assert!(
+        r.text.contains("Cannot update status comment"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn comment_failure_keeps_warn_and_reports_error() {
+    let mut f = Fixture::standard();
+    f.chain(Some("review"), None, true);
+    f.comments.failure = Some("Synthetic comment failure".into());
+    let r = f.report(Mode::Warn);
+    assert_eq!(r.verdict, Verdict::Warn, "{}", r.text);
+    assert_eq!(r.exit_code(), 0);
+    assert!(
+        r.text.contains("Missing passing `review`") && r.text.contains("Synthetic comment failure"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn refusal_makes_no_comment_calls() {
+    let f = Fixture::new("{");
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Refused);
+    assert!(f.comments.calls.borrow().is_empty());
+    assert_eq!(*f.comments.reads.borrow(), 0);
+}
+
+#[test]
+fn restored_frozen_mode_change_fails() {
+    let mut f = Fixture::standard();
+    git(
+        &f.repo.0,
+        &["update-index", "--chmod=+x", "tests/behavior.rs"],
+    );
+    f.commit_index();
+    git(
+        &f.repo.0,
+        &["update-index", "--chmod=-x", "tests/behavior.rs"],
+    );
+    f.commit_index();
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Changed frozen file `tests/behavior.rs`"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn unrelated_history_changes_pass() {
+    let mut f = Fixture::standard();
+    for index in 0..16 {
+        f.head = f
+            .repo
+            .commit("unrelated.txt", &format!("Synthetic revision {index}\n"));
+    }
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn frozen_path_glob_characters_are_literal() {
+    let mut f = Fixture::standard();
+    f.first = f.repo.commit(
+        "tests/[ab].rs",
+        "#[test] fn literal() { assert!(false); }\n",
+    );
+    f.head = f.repo.commit("tests/a.rs", "#[test] fn unrelated() {}\n");
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    f.head = f.repo.commit("tests/[ab].rs", "#[test] fn literal() {}\n");
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Changed frozen file `tests/[ab].rs`"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn frozen_history_uses_one_diff_tree_call() {
+    const CHILD: &str = "ADLC_GATE_TRACE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut f = Fixture::standard();
+        for index in 0..12 {
+            f.head = f
+                .repo
+                .commit("unrelated.txt", &format!("Synthetic revision {index}\n"));
+        }
+        f.chain(None, None, true);
+        std::fs::write(std::env::var_os("GIT_TRACE2_EVENT").unwrap(), "").unwrap();
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+        return;
+    }
+    let home = Repo::new();
+    let trace = home.0.join("trace.jsonl");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "frozen_history_uses_one_diff_tree_call",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("GIT_TRACE2_EVENT", &trace);
+    let out = repo::run_command(&mut child, &[], repo::command::ISOLATED_TIMEOUT).unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed;"));
+    let events: Vec<serde_json::Value> = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "start")
+        .filter_map(|e| e["argv"].as_array())
+        .filter(|args| args.iter().any(|a| a == "diff-tree"))
+        .collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "frozen history must use one batched diff-tree call"
+    );
+    for arg in [
+        "--literal-pathspecs",
+        "--stdin",
+        "-z",
+        "-r",
+        "--raw",
+        "--no-renames",
+    ] {
+        assert!(
+            calls[0].iter().any(|a| a == arg),
+            "missing {arg}: {:?}",
+            calls[0]
+        );
+    }
+    for path in ["tests/behavior.rs", ".adlc/config.json"] {
+        assert!(
+            !calls[0].iter().any(|a| a == path),
+            "frozen paths must be filtered in Rust, not passed in argv: {:?}",
+            calls[0]
+        );
+    }
+}
+
+#[test]
+fn whitespace_rewrite_with_old_subject_present_fails() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    let old_patch = subject(&f.repo.0, &f.first, Some(&f.base))
+        .unwrap()
+        .patch_id;
+    f.rewrite_first_with("#[test] fn behavior() {    assert!(false); }\n");
+    f.rebase();
+    let candidate = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+    assert_eq!(
+        subject(&f.repo.0, &candidate, Some(&f.base))
+            .unwrap()
+            .patch_id,
+        old_patch
+    );
+    assert!(
+        repo::output(&f.repo.0, &["cat-file", "-e", &f.first], &[])
+            .status
+            .success()
+    );
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Wrong subject for `test-first`"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn rebase_finds_matching_patch_among_other_commits() {
+    let mut f = Fixture::standard();
+    f.head = f.repo.commit("extra.txt", "Synthetic extra change\n");
+    f.chain(None, None, true);
+    f.rebase();
+    let candidates = git(
+        &f.repo.0,
+        &[
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            &f.head,
+            &format!("^{}", f.base),
+        ],
+    );
+    let patch = subject(&f.repo.0, &f.first, Some(&f.base))
+        .unwrap()
+        .patch_id;
+    let matches: Vec<_> = candidates
+        .lines()
+        .map(|sha| subject(&f.repo.0, sha, Some(&f.base)).unwrap().patch_id == patch)
+        .collect();
+    assert_eq!(matches, [false, true, false, false]);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn pruned_rebase_duplicate_patch_uses_earliest_candidate() {
+    let mut f = Fixture::standard();
+    let source = f.head.clone();
+    git(&f.repo.0, &["reset", "--hard", &f.first]);
+    f.repo
+        .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
+    let duplicate = f.repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn behavior() { assert!(false); }\n",
+    );
+    assert_eq!(
+        subject(&f.repo.0, &duplicate, Some(&f.base))
+            .unwrap()
+            .patch_id,
+        subject(&f.repo.0, &f.first, Some(&f.base))
+            .unwrap()
+            .patch_id
+    );
+    git(&f.repo.0, &["cherry-pick", &source]);
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    f.chain(None, None, true);
+    f.rebase();
+    f.prune_old_objects();
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Changed frozen file `tests/behavior.rs`"),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("Wrong subject"), "{}", r.text);
+}
+
+#[test]
+fn hidden_author_prefers_last_github_actions_marker() {
+    let comments = FakeComments {
+        hidden_author: true,
+        ..Default::default()
+    };
+    for (id, author, bot) in [
+        (8, "github-actions[bot]", true),
+        (9, "github-actions[bot]", true),
+        (10, "synthetic-ci[bot]", true),
+        (11, "github-actions[bot]", false),
+    ] {
+        comments.entries.borrow_mut().push(Comment {
+            id,
+            author: author.into(),
+            bot,
+            body: adlc_gate::comment::MARKER.into(),
+        });
+    }
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(*comments.calls.borrow(), ["PATCH"]);
+    assert_eq!(*comments.edited.borrow(), [9]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries[1].body, "new status");
+    for index in [0, 2, 3] {
+        assert_eq!(entries[index].body, adlc_gate::comment::MARKER);
+    }
+}
+
+#[test]
+fn hidden_author_creates_comment_after_edit_failure() {
+    let comments = FakeComments {
+        hidden_author: true,
+        fail_edit: true,
+        ..Default::default()
+    };
+    comments.entries.borrow_mut().push(Comment {
+        id: 9,
+        author: "synthetic-ci[bot]".into(),
+        bot: true,
+        body: adlc_gate::comment::MARKER.into(),
+    });
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(*comments.calls.borrow(), ["PATCH", "POST"]);
+    assert_eq!(*comments.edited.borrow(), [9]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].body, adlc_gate::comment::MARKER);
+    assert_eq!(entries[1].body, "new status");
+}
+
+#[test]
+fn hidden_author_tries_other_bot_after_denied_github_actions_edit() {
+    let comments = FakeComments {
+        hidden_author: true,
+        edit_failures: vec![(9, 403)],
+        ..Default::default()
+    };
+    for (id, author) in [(9, "github-actions[bot]"), (10, "synthetic-ci[bot]")] {
+        comments.entries.borrow_mut().push(Comment {
+            id,
+            author: author.into(),
+            bot: true,
+            body: adlc_gate::comment::MARKER.into(),
+        });
+    }
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(*comments.calls.borrow(), ["PATCH", "PATCH"]);
+    assert_eq!(*comments.edited.borrow(), [9, 10]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].body, adlc_gate::comment::MARKER);
+    assert_eq!(entries[1].body, "new status");
+}
+
+#[test]
+fn hidden_author_creates_once_after_all_eligible_edits_are_denied() {
+    let comments = FakeComments {
+        hidden_author: true,
+        edit_failures: vec![(8, 403), (9, 404), (10, 403), (11, 404)],
+        ..Default::default()
+    };
+    for (id, author) in [
+        (8, "github-actions[bot]"),
+        (9, "github-actions[bot]"),
+        (10, "synthetic-ci[bot]"),
+        (11, "synthetic-ci[bot]"),
+    ] {
+        comments.entries.borrow_mut().push(Comment {
+            id,
+            author: author.into(),
+            bot: true,
+            body: adlc_gate::comment::MARKER.into(),
+        });
+    }
+    adlc_gate::comment::upsert(&comments, 7, "new status").unwrap();
+    assert_eq!(
+        *comments.calls.borrow(),
+        ["PATCH", "PATCH", "PATCH", "PATCH", "POST"]
+    );
+    assert_eq!(*comments.edited.borrow(), [9, 8, 11, 10]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries.len(), 5);
+    for entry in &entries[..4] {
+        assert_eq!(entry.body, adlc_gate::comment::MARKER);
+    }
+    assert_eq!(entries[4].body, "new status");
+}
+
+#[test]
+fn hidden_author_returns_server_edit_error_without_creating() {
+    let comments = FakeComments {
+        hidden_author: true,
+        edit_failures: vec![(9, 500)],
+        ..Default::default()
+    };
+    for (id, author) in [(9, "github-actions[bot]"), (10, "synthetic-ci[bot]")] {
+        comments.entries.borrow_mut().push(Comment {
+            id,
+            author: author.into(),
+            bot: true,
+            body: adlc_gate::comment::MARKER.into(),
+        });
+    }
+    let error = adlc_gate::comment::upsert(&comments, 7, "new status").unwrap_err();
+    assert_eq!(
+        error.message,
+        "GitHub returned HTTP 500; check access and retry."
+    );
+    assert_eq!(error.next, "Create a new comment.");
+    assert_eq!(*comments.calls.borrow(), ["PATCH"]);
+    assert_eq!(*comments.edited.borrow(), [9]);
+    let entries = comments.entries.borrow();
+    assert_eq!(entries.len(), 2);
+    for entry in entries.iter() {
+        assert_eq!(entry.body, adlc_gate::comment::MARKER);
+    }
+}
+
+#[test]
+fn frozen_file_replaced_by_directory_preserves_findings() {
+    let mut f = Fixture::standard();
+    std::fs::remove_file(f.repo.0.join("tests/behavior.rs")).unwrap();
+    std::fs::create_dir(f.repo.0.join("tests/behavior.rs")).unwrap();
+    std::fs::write(
+        f.repo.0.join("tests/behavior.rs/child.rs"),
+        "// Synthetic child\n",
+    )
+    .unwrap();
+    git(&f.repo.0, &["add", "--all", "--", "tests"]);
+    f.commit_index();
+    f.chain(Some("review"), None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Changed frozen file `tests/behavior.rs`"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("Missing passing `review`"), "{}", r.text);
 }

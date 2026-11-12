@@ -1,6 +1,7 @@
 //! Git object reads run in a disposable bare view, without repository config.
 use adlc_evidence::Error;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -41,10 +42,20 @@ pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| error("Cannot run git; install git and retry verify."))?;
-    let written = child.stdin.take().expect("piped stdin").write_all(input);
-    let out = child
-        .wait_with_output()
-        .map_err(|_| error("Cannot read git's result."))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let (written, out) = if input.is_empty() {
+        drop(stdin);
+        (Ok(()), child.wait_with_output())
+    } else {
+        // A large diff-tree batch can fill both pipes. Drain output while feeding
+        // stdin instead of waiting for the entire input to fit in the pipe.
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(input));
+            let out = child.wait_with_output();
+            (writer.join().expect("git input writer"), out)
+        })
+    };
+    let out = out.map_err(|_| error("Cannot read git's result."))?;
     if !out.status.success() || written.is_err() {
         let operation = args.first().copied().unwrap_or("git");
         let next = match operation {
@@ -102,6 +113,97 @@ pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Resul
             "Cannot compare statement ancestry; fetch the base, head and subject history, then retry.",
         )),
     }
+}
+
+pub(crate) fn verbatim_patch_id(top: &Path, commit: &str, base: &str) -> Result<String, Error> {
+    let merge_base = text(top, &["merge-base", base, commit])?;
+    // Match adlc_evidence::subject's diff exactly, but retain whitespace in the id.
+    let diff = run(
+        top,
+        &[
+            "-c",
+            "core.quotePath=true",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--binary",
+            "--text",
+            "--submodule=short",
+            "--ignore-submodules=none",
+            "--full-index",
+            "--diff-algorithm=myers",
+            "--unified=3",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--inter-hunk-context=0",
+            "--indent-heuristic",
+            &merge_base,
+            commit,
+            "--",
+        ],
+        &[],
+    )?;
+    let id = run(top, &["patch-id", "--verbatim"], &diff)?;
+    let id = std::str::from_utf8(&id).map_err(|_| error("Git returned non-UTF-8 data."))?;
+    // An empty diff has no patch id and cannot equal a non-empty candidate diff.
+    Ok(id.split_whitespace().next().unwrap_or_default().into())
+}
+
+pub(crate) fn changed_frozen_paths(
+    top: &Path,
+    first: &str,
+    head: &str,
+    paths: &[String],
+) -> Result<BTreeSet<String>, Error> {
+    let history = text(
+        top,
+        &["rev-list", "--ancestry-path", &format!("{first}..{head}")],
+    )?;
+    // Compare each snapshot to test-first, not just head. This also catches a
+    // transient edit or mode change that a later commit restores, across merges.
+    let input: String = history
+        .lines()
+        .map(|commit| format!("{first} {commit}\n"))
+        .collect();
+    let args = [
+        "diff-tree",
+        "--stdin",
+        "-z",
+        "-r",
+        "--raw",
+        "--no-renames",
+        "--no-commit-id",
+        "--",
+    ];
+    // Filter raw paths here so the frozen set cannot exceed the OS argv limit.
+    let frozen: BTreeMap<_, _> = paths.iter().map(|p| (p.as_bytes(), p)).collect();
+    let raw = run(top, &args, input.as_bytes())?;
+    let mut fields = raw.split(|b| *b == 0);
+    let mut changed = BTreeSet::new();
+    while let Some(header) = fields.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let path = fields.next().filter(|_| header.starts_with(b":")).ok_or_else(|| {
+            error("Invalid frozen-file diff; check git and fetch the full head history, then retry.")
+        })?;
+        let mut ancestor = path;
+        loop {
+            if let Some(path) = frozen.get(ancestor) {
+                changed.insert((*path).clone());
+                break;
+            }
+            // A frozen file replaced by a directory is still that frozen path's
+            // change. Compare whole components, never a textual prefix or glob.
+            let Some(slash) = ancestor.iter().rposition(|b| *b == b'/') else {
+                break;
+            };
+            ancestor = &ancestor[..slash];
+        }
+    }
+    Ok(changed)
 }
 
 pub(crate) struct View {
@@ -283,4 +385,49 @@ fn basic(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod test_repo;
+
+#[cfg(test)]
+mod tests {
+    use super::test_repo as repo;
+    use super::*;
+
+    #[test]
+    fn many_frozen_paths_pass_without_argv_limit() {
+        let repo = repo::Repo::new();
+        std::fs::create_dir(repo.0.join("tests")).unwrap();
+        let paths: Vec<_> = (0..2000)
+            .map(|index| format!("tests/{index:04}_synthetic_frozen_file_name.rs"))
+            .collect();
+        for path in &paths {
+            std::fs::write(repo.0.join(path), "// Synthetic frozen file\n").unwrap();
+        }
+        repo::git(&repo.0, &["add", "--", "tests"]);
+        repo::git(
+            &repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic frozen files",
+            ],
+        );
+        let first = repo::git(&repo.0, &["rev-parse", "HEAD"]);
+        let head = repo.commit("source.rs", "// Unrelated change\n");
+        assert!(
+            changed_frozen_paths(&repo.0, &first, &head, &paths)
+                .unwrap()
+                .is_empty()
+        );
+        let head = repo.commit(&paths[1999], "// Changed frozen file\n");
+        assert_eq!(
+            changed_frozen_paths(&repo.0, &first, &head, &paths).unwrap(),
+            BTreeSet::from([paths[1999].clone()])
+        );
+    }
 }

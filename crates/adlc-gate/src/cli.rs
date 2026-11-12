@@ -28,7 +28,7 @@ impl HostVerifier for Client {
     }
 }
 impl Comments for Client {
-    fn author(&self) -> Result<String, Error> {
+    fn author(&self) -> Result<Option<String>, Error> {
         GitHubComments(self.github()?).author()
     }
     fn list(&self, pr: u64) -> Result<Vec<crate::Comment>, Error> {
