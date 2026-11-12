@@ -1004,3 +1004,77 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
             .exists()
     );
 }
+#[test]
+fn minimal_static_checks_accept_a_later_docs_edit_without_a_plan() {
+    if signing_fixture::isolated("minimal_static_checks_accept_a_later_docs_edit_without_a_plan") {
+        return;
+    }
+    let mut r = Run::new("signals-minimal-static-retry");
+    r.table = "builtin";
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
+    assert_eq!(r.call(&["done"])["step"], "static-checks");
+    std::fs::write(r.repo.join("README.md"), "Second change\n").unwrap();
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    assert!(!r.repo.join(format!(".adlc/changes/{id}")).exists());
+    assert_eq!(r.chain(id).last().unwrap()["predicate"]["step"], "minimal");
+    assert_eq!(r.stub.requests().len(), 1);
+}
+
+#[test]
+fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
+    if signing_fixture::isolated(
+        "minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing",
+    ) {
+        return;
+    }
+    let mut r = Run::new("signals-minimal-static-code");
+    r.table = "builtin";
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
+    assert_eq!(r.call(&["done"])["step"], "static-checks");
+    std::fs::write(r.repo.join("app.js"), "function answer() { return 42; }\n").unwrap();
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "plan", "{reply}");
+    let saved = r.saved(id);
+    assert!(
+        saved["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "behavior-change")
+    );
+    for step in ["plan", "test-first", "build", "static-checks"] {
+        assert!(saved["steps"].as_array().unwrap().contains(&json!(step)));
+    }
+    assert_eq!(r.call(&["status"])["finished"], false);
+    assert!(r.chain(id).iter().all(|s| s["predicate"]["step"] != "minimal" && s["predicate"]["step"] != "certificate"));
+}
+
+#[test]
+fn minimal_static_checks_still_require_a_non_ignored_change() {
+    if signing_fixture::isolated("minimal_static_checks_still_require_a_non_ignored_change") {
+        return;
+    }
+    let mut r = Run::new("signals-minimal-static-empty");
+    r.table = "builtin";
+    r.call(&["start", "Edit README.md"]);
+    std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
+    assert_eq!(r.call(&["done"])["step"], "static-checks");
+    std::fs::remove_file(r.repo.join("README.md")).unwrap();
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("The diff is empty"),
+        "{reply}"
+    );
+    assert_eq!(r.call(&["next"])["step"], "static-checks");
+}
