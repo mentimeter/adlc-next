@@ -1,5 +1,129 @@
 use crate::{Diff, FileChange, Status};
 use std::{io, path::Path, process::Command};
+
+/// Reads two committed trees only. No index, worktree, filters or submodule programs.
+pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
+    fn read(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+        let out = Command::new(if cfg!(windows) { "git" } else { "/usr/bin/git" })
+            .current_dir(top)
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.attributesFile=/dev/null",
+            ])
+            .args(args)
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(
+                "Cannot read committed diff objects; fetch the base and head, then retry.",
+            ));
+        }
+        Ok(out.stdout)
+    }
+    let base = String::from_utf8(read(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )?)
+    .map_err(io::Error::other)?;
+    let head = String::from_utf8(read(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{head}^{{commit}}"),
+        ],
+    )?)
+    .map_err(io::Error::other)?;
+    let raw = read(
+        top,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            base.trim(),
+            head.trim(),
+            "--",
+        ],
+    )?;
+    let mut fields = raw.split(|b| *b == 0).filter(|b| !b.is_empty());
+    let mut files = vec![];
+    while let Some(header) = fields.next() {
+        let header = std::str::from_utf8(header).map_err(io::Error::other)?;
+        let parts: Vec<_> = header.split_whitespace().collect();
+        if parts.len() != 5 {
+            return Err(io::Error::other(
+                "Invalid raw diff; repair the clone and retry.",
+            ));
+        }
+        let path = String::from_utf8(
+            fields
+                .next()
+                .ok_or_else(|| io::Error::other("Missing diff path; retry."))?
+                .to_vec(),
+        )
+        .map_err(io::Error::other)?;
+        let before = parts[0].trim_start_matches(':');
+        let after = parts[1];
+        let status = match parts[4] {
+            "A" => Status::Added,
+            "D" => Status::Deleted,
+            _ if before != after && parts[2] == parts[3] => Status::ModeOnly,
+            _ => Status::Modified,
+        };
+        let submodule = before == "160000" || after == "160000";
+        let blob = |mode: &str, oid: &str| -> io::Result<Option<Vec<u8>>> {
+            if mode == "000000" {
+                Ok(None)
+            } else if mode == "160000" {
+                Ok(Some(oid.as_bytes().to_vec()))
+            } else {
+                Ok(Some(read(top, &["cat-file", "blob", oid])?))
+            }
+        };
+        let old = blob(before, parts[2])?;
+        let new = blob(after, parts[3])?;
+        let binary = submodule
+            || old
+                .iter()
+                .chain(new.iter())
+                .any(|b| b.contains(&0) || std::str::from_utf8(b).is_err());
+        let mode_changed = match status {
+            Status::Added => after == "100755" || after == "120000",
+            Status::Deleted => before == "100755" || before == "120000",
+            _ => before != after,
+        };
+        files.push(FileChange {
+            path,
+            status,
+            old: old.and_then(|b| String::from_utf8(b).ok()),
+            new: new.and_then(|b| String::from_utf8(b).ok()),
+            binary,
+            mode_changed,
+        });
+    }
+    Ok(Diff { files })
+}
 fn git(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     let context = |error: &dyn std::fmt::Display| {
         io::Error::other(format!(

@@ -4,7 +4,35 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output, Error> {
-    let mut command = Command::new("git");
+    let object_read = matches!(
+        args.first().copied(),
+        Some("cat-file" | "ls-tree" | "show" | "rev-parse" | "merge-base" | "diff" | "patch-id")
+    ) || args.first() == Some(&"-c") && args.contains(&"diff");
+    let mut command = Command::new(if object_read && !cfg!(windows) {
+        "/usr/bin/git"
+    } else {
+        "git"
+    });
+    if object_read {
+        command
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.attributesFile=/dev/null",
+            ]);
+        if let Some(trace) = std::env::var_os("GIT_TRACE2_EVENT") {
+            command.env("GIT_TRACE2_EVENT", trace);
+        }
+    }
     command
         .current_dir(repo)
         .env("GIT_NO_REPLACE_OBJECTS", "1")
