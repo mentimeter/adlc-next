@@ -10,7 +10,7 @@ fn serve(repo: &Path, stub: &Stub, key: &str) -> Serve {
         Path::new(support::BIN),
         repo,
         &[
-            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_STEP_TABLE", "signals-fixture"),
             ("ADLC_AI_GATEWAY_URL", &stub.url()),
             ("AI_GATEWAY_API_KEY", key),
         ],

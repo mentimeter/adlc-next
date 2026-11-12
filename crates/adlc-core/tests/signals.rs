@@ -8,6 +8,7 @@ struct Run {
     repo: PathBuf,
     stub: Stub,
     key: String,
+    table: &'static str,
 }
 impl Run {
     fn new(label: &str) -> Self {
@@ -45,6 +46,7 @@ impl Run {
             repo,
             stub,
             key: ["test", "key"].join("-"),
+            table: "signals-fixture",
         }
     }
     fn call(&self, args: &[&str]) -> Value {
@@ -52,7 +54,7 @@ impl Run {
             .args(args)
             .current_dir(&self.repo)
             .env("ADLC_NEXT_SESSION", "signals-test")
-            .env("ADLC_NEXT_STEP_TABLE", "builtin")
+            .env("ADLC_NEXT_STEP_TABLE", self.table)
             .env("ADLC_AI_GATEWAY_URL", self.stub.url())
             .env("AI_GATEWAY_API_KEY", &self.key)
             .output()
@@ -670,4 +672,49 @@ fn local_origin_named_branches_cannot_shadow_remote_base_candidates() {
                 .any(|s| s["id"] == "trust-root-change")
         );
     }
+}
+#[test]
+fn builtin_docs_run_executes_static_checks_after_minimal() {
+    let mut r = Run::new("signals-real-static");
+    r.table = "builtin";
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    assert_eq!(r.saved(id)["steps"], json!(["minimal", "static-checks"]));
+    std::fs::write(r.repo.join("README.md"), "Own docs change\n").unwrap();
+    let checked = r.call(&["done"]);
+    assert_eq!(checked["step"], "static-checks", "{checked}");
+    assert!(!r.repo.join(format!(".adlc/changes/{id}")).exists());
+    let finished = r.call(&["done"]);
+    assert_eq!(finished["ok"], true, "{finished}");
+    assert!(finished["step"].is_null(), "{finished}");
+    assert_eq!(r.chain(id).last().unwrap()["predicate"]["step"], "minimal");
+    assert_eq!(r.stub.requests().len(), 1);
+}
+
+#[test]
+fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
+    let mut r = Run::new("signals-real-build");
+    r.table = "builtin";
+    r.key.clear();
+    let started = r.call(&["start", "Improve it"]);
+    let id = started["run"].as_str().unwrap();
+    let saved = r.saved(id);
+    assert_eq!(saved["steps"], json!(["plan", "questions", "plan-approval", "test-first", "build", "static-checks"]));
+    for step in ["test-first", "build", "static-checks"] {
+        assert!(!saved["notRun"].as_array().unwrap().iter().any(|n| n["step"] == step));
+    }
+    support::planning::write_plan(&r.repo, id);
+    assert_eq!(r.call(&["done"])["step"], "questions");
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval");
+    r.call(&["answer", approval["questions"][0]["id"].as_str().unwrap(), "approve"]);
+    let test_first = r.call(&["done"]);
+    assert_eq!(test_first["step"], "test-first", "{test_first}");
+    for question in test_first["questions"].as_array().unwrap() {
+        assert!(question["id"].as_str().unwrap().starts_with("not-run-"));
+        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
+    }
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(refused["refusal"]["message"].as_str().unwrap().contains("No test file changed"), "{refused}");
 }
