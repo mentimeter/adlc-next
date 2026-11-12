@@ -28,6 +28,9 @@ impl Default for Repo {
         git(&top, &["init", "-q"]);
         git(&top, &["config", "user.name", "Fixture"]);
         git(&top, &["config", "user.email", "fixture@example.test"]);
+        // Preserve fixture bytes on every host. Hardened object/status readers
+        // ignore global config, so conversions must not depend on host defaults.
+        git(&top, &["config", "core.autocrlf", "false"]);
         std::fs::write(top.join("src/a.rs"), "original\n").unwrap();
         std::fs::write(top.join("REVIEW.md"), "Base rules only.\n").unwrap();
         let changes = top.join(format!(".adlc/changes/{RUN}"));

@@ -247,6 +247,82 @@ fn clean_pass_writes_exactly_one_rich_review_statement() {
 }
 
 #[test]
+fn clean_crlf_review_is_independent_of_global_autocrlf() {
+    const CHILD: &str = "ADLC_REVIEW_AUTOCRLF_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = Repo::default();
+        let config = home.dir.join("global-gitconfig");
+        std::fs::write(&config, "[core]\n\tautocrlf = true\n").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "clean_crlf_review_is_independent_of_global_autocrlf",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let run = Run::new(clean, false);
+    let spec = format!(".adlc/changes/{}/spec.md", run.id);
+    // Reproduce a source fixture checked out with Windows line endings.
+    run.repo.write(
+        &spec,
+        &support::planning::SPEC
+            .replace("\r\n", "\n")
+            .replace('\n', "\r\n"),
+    );
+    run.repo.write("guide.md", "# Synthetic CRLF fixture\n");
+    run.commit();
+    // Force a fresh content check instead of relying on the index's stat cache.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(run.repo.top.join(&spec))
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
+    git(
+        &run.repo.top,
+        &[
+            "--no-optional-locks",
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            "--exit-code",
+            "HEAD",
+        ],
+    );
+    assert_eq!(
+        adlc_review::snapshot::tree(&run.repo.top).unwrap(),
+        git(&run.repo.top, &["rev-parse", "HEAD^{tree}"])
+    );
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    run.assert_rich(StepResult::Pass);
+    assert_eq!(
+        git(
+            &run.repo.top,
+            &["config", "--local", "--get", "core.autocrlf"]
+        ),
+        "false"
+    );
+}
+
+#[test]
 fn builtin_review_does_not_append_a_second_empty_statement() {
     let mut run = Run::new(clean, false);
     // Like the optional test-first fixture in run_passes_gate.rs, explicitly
