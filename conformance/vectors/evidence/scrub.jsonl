@@ -1,6 +1,7 @@
 {"id":"scrub.plain","section":"9.4","issue":38,"input":["No findings. Unicode: café 🦀\n"],"output":["No findings. Unicode: café 🦀\n"]}
 {"id":"scrub.known","section":"9.4","issue":38,"known":[["synthetic-","private-value"]],"input":["before synthetic-","private-value after"],"output":["before [redacted] after"]}
 {"id":"scrub.known-overlap","section":"9.4","issue":38,"known":[["abc"],["abcdef"]],"input":["abcdef abc"],"output":["[redacted] [redacted]"]}
+{"id":"scrub.known-exposes-field","section":"9.4","issue":38,"known":[["prefix"]],"input":["prefixpassword=hidden"],"output":["[redacted]password=[redacted]"]}
 {"id":"scrub.private-key","section":"9.4","issue":38,"input":["before\n-----BEGIN ","PRIVATE KEY","-----\nsynthetic-body\n-----END ","PRIVATE KEY","-----\nafter"],"output":["before\n[redacted]\nafter"]}
 {"id":"scrub.unterminated-key","section":"9.4","issue":38,"input":["before\n-----BEGIN ","RSA PRIVATE KEY","-----\nsynthetic-body"],"output":["before\n[redacted]"]}
 {"id":"scrub.authorization","section":"9.4","issue":38,"input":["Authorization",": Basic ","synthetic-value","\nnext"],"output":["Authorization: [redacted]\nnext"]}

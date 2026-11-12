@@ -26,7 +26,10 @@ fn verify_chain_never_prints_token() {
     let st = Statement {
         _type: STATEMENT_TYPE.into(),
         predicate_type: PREDICATE_TYPE.into(),
-        subject: vec![],
+        subject: vec![Subject {
+            name: "change".into(),
+            digest: subject(&repo.0, "HEAD", None).unwrap(),
+        }],
         predicate: Predicate {
             ticket: ticket.into(),
             step: "build".into(),
@@ -168,7 +171,10 @@ fn unsigned_verify_warn_succeeds_enforce_fails_without_token() {
     let st = Statement {
         _type: STATEMENT_TYPE.into(),
         predicate_type: PREDICATE_TYPE.into(),
-        subject: vec![],
+        subject: vec![Subject {
+            name: "change".into(),
+            digest: subject(&repo.0, "HEAD", None).unwrap(),
+        }],
         predicate: Predicate {
             ticket: ticket.into(),
             step: "build".into(),
