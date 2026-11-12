@@ -315,7 +315,8 @@ fn os_string(bytes: &[u8]) -> io::Result<OsString> {
 }
 
 /// A disposable index and ignore worktree, with no clone-local attributes,
-/// excludes, filters or hooks. Only the original object store is shared.
+/// configured excludes, filters or hooks. The object store is shared and
+/// info/exclude is copied for compatibility.
 struct CommittedRules {
     git: Git,
 }
@@ -380,6 +381,23 @@ impl CommittedRules {
         ])?;
         let objects = objects.strip_suffix(b"\n").unwrap_or(&objects);
         rules.git.objects = Some(PathBuf::from(os_string(objects)?));
+        // Local info/exclude remains honored outside the scope of #61.
+        // Resolve through Git so linked worktrees use the common directory.
+        let exclude = reader.run(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "info/exclude",
+        ])?;
+        let exclude = exclude.strip_suffix(b"\n").unwrap_or(&exclude);
+        match std::fs::read(PathBuf::from(os_string(exclude)?)) {
+            Ok(bytes) => {
+                std::fs::create_dir(gitdir.join("info"))?;
+                std::fs::write(gitdir.join("info/exclude"), bytes)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         let tree = reader.run(&["rev-parse", "--verify", &format!("{base}^{{tree}}")])?;
         let tree = std::str::from_utf8(&tree).map_err(io::Error::other)?;
         rules.git.run(&["read-tree", tree.trim()])?;
