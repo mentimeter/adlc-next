@@ -14,22 +14,16 @@ enum Piece<'a> {
     Quote,
 }
 
-/// Keep command boundaries and brace words while still scanning quoted code.
+/// Braces never hide whitespace, quotes or command boundaries in code.
 fn pieces(text: &str) -> Vec<Piece<'_>> {
     let mut result = Vec::new();
     let mut start = 0;
-    let mut braces = 0_usize;
     for (at, c) in text.char_indices() {
-        match c {
-            '{' => braces += 1,
-            '}' => braces = braces.saturating_sub(1),
-            _ => {}
-        }
-        if braces != 0 || !(c.is_whitespace() || ";&|()<>`\"'".contains(c)) {
+        if !(c.is_whitespace() || ";&|()<>`\"'".contains(c)) {
             continue;
         }
         if start < at {
-            result.push(Piece::Word(&text[start..at]));
+            push_word(&mut result, &text[start..at]);
         }
         if ";&|()\n`".contains(c) {
             result.push(Piece::Boundary);
@@ -39,12 +33,20 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
         start = at + c.len_utf8();
     }
     if start < text.len() {
-        result.push(Piece::Word(&text[start..]));
+        push_word(&mut result, &text[start..]);
     }
     result
 }
 
-/// Scan text, including quoted code, without running or expanding it.
+fn push_word<'a>(pieces: &mut Vec<Piece<'a>>, word: &'a str) {
+    pieces.push(if matches!(word, "{" | "}") {
+        Piece::Boundary
+    } else {
+        Piece::Word(word)
+    });
+}
+
+/// Scan text, including quoted code, without running a shell.
 pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
     if let Some(workdir) = workdir.filter(|dir| !dir.is_empty())
         && (variable_path(workdir) || resolve(root, Some(workdir), ".").is_err())
@@ -54,12 +56,18 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
         ));
     }
 
-    // Keep both spellings: backslashes may hide command names as escapes,
-    // or separate path segments in text meant for another interpreter.
+    // Check raw, unescaped and quote-joined spellings. Backslashes may hide
+    // command names as escapes or separate another interpreter's path parts.
     let unescaped = command.replace('\\', "");
+    let joined = command.replace(['\'', '"'], "");
+    let joined_unescaped = unescaped.replace(['\'', '"'], "");
     let mut disk_work = MAX_DISK_WORK;
-    for text in std::iter::once(command).chain((unescaped != command).then_some(unescaped.as_str()))
-    {
+    let mut scanned = Vec::new();
+    for text in [command, &unescaped, &joined, &joined_unescaped] {
+        if scanned.contains(&text) {
+            continue;
+        }
+        scanned.push(text);
         let pieces = pieces(text);
         let mut directories = vec![workdir.map(str::to_string)];
         let mut unknown_directory = false;
@@ -140,9 +148,25 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
                 directory_next = matches!(name, "cd" | "pushd");
                 command_position = matches!(
                     name,
-                    "command" | "env" | "sudo" | "xargs" | "exec" | "time" | "nohup"
+                    "command"
+                        | "env"
+                        | "sudo"
+                        | "xargs"
+                        | "exec"
+                        | "time"
+                        | "nohup"
+                        | "!"
+                        | "if"
+                        | "then"
+                        | "do"
+                        | "else"
+                        | "while"
+                        | "until"
+                        | "timeout"
+                        | "nice"
                 ) || word.starts_with('-')
-                    || word.contains('=');
+                    || word.contains('=')
+                    || (previous == "timeout" && word.starts_with(|c: char| c.is_ascii_digit()));
             }
             previous = word;
         }
@@ -167,7 +191,10 @@ fn path_pieces(word: &str) -> Vec<&str> {
             '}' => braces = braces.saturating_sub(1),
             _ => {}
         }
-        if braces == 0 && matches!(c, '=' | ':' | ',') && !(c == ':' && has_drive(word)) {
+        if braces == 0
+            && matches!(c, '=' | ':' | ',')
+            && !(c == ':' && (has_drive(word) || word[at + 1..].starts_with("//")))
+        {
             result.push(&word[start..at]);
             start = at + c.len_utf8();
         }
@@ -185,7 +212,64 @@ fn path_risk(
     unknown_directory: bool,
     disk_work: &mut usize,
 ) -> Option<String> {
-    if word.is_empty() || word == "/" || DISCARDS.contains(&word) {
+    let paths = match brace_paths(word, disk_work) {
+        Ok(paths) => paths,
+        Err(why) => return Some(format!("contains a brace word `{word}` that {why}")),
+    };
+    paths
+        .into_iter()
+        .find_map(|path| plain_path_risk(&path, cwd, root, unknown_directory, disk_work))
+}
+
+/// Expand comma alternatives separately from the text scanner. An unmatched
+/// brace remains text; a parameter expression is not a brace alternative.
+fn brace_paths(word: &str, work: &mut usize) -> Result<Vec<String>, &'static str> {
+    let mut pending = vec![word.to_string()];
+    let mut result = Vec::new();
+    while let Some(word) = pending.pop() {
+        let mut opens = Vec::new();
+        let mut group = None;
+        for (at, c) in word.char_indices() {
+            match c {
+                '{' => opens.push(at),
+                '}' => {
+                    if let Some(start) = opens.pop()
+                        && !word[..start].ends_with('$')
+                        && word[start + 1..at].contains(',')
+                    {
+                        group = Some((start, at));
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((start, end)) = group {
+            for alternative in word[start + 1..end].split(',') {
+                *work = work
+                    .checked_sub(1)
+                    .ok_or("exceeds the brace expansion scan limit")?;
+                pending.push(format!(
+                    "{}{alternative}{}",
+                    &word[..start],
+                    &word[end + 1..]
+                ));
+            }
+        } else {
+            result.push(word);
+        }
+    }
+    Ok(result)
+}
+
+fn plain_path_risk(
+    word: &str,
+    cwd: Option<&str>,
+    root: &str,
+    unknown_directory: bool,
+    disk_work: &mut usize,
+) -> Option<String> {
+    if word.is_empty() || word.chars().all(|c| c == '/') || DISCARDS.contains(&word) {
         return None;
     }
     if word.split(['/', '\\']).any(|part| part == "..") {
@@ -200,14 +284,6 @@ fn path_risk(
         word.starts_with('~') && word.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
     if word.starts_with('~') && !numeric_tilde {
         return Some(format!("contains a path starting with `~` in `{word}`"));
-    }
-    if word
-        .char_indices()
-        .any(|(at, c)| c == '{' && !word[..at].ends_with('$'))
-        && word.contains(',')
-        && word.contains(['/', '\\', '.', '~'])
-    {
-        return Some(format!("contains a brace-expanded path `{word}`"));
     }
     let path = if numeric_tilde {
         format!("./{word}")
@@ -246,13 +322,15 @@ fn check_disk_path(
 ) -> Result<(), &'static str> {
     const UNRESOLVED: &str = "is not known to be inside the worktree";
     let prefix = path.split(['*', '?', '[']).next().unwrap_or("");
-    resolve(root, cwd, prefix).map_err(|_| UNRESOLVED)?;
     if prefix == path {
+        resolve(root, cwd, path).map_err(|_| UNRESOLVED)?;
         return Ok(());
     }
-    // Recursive glob traversal has no small disk bound; do not guess.
-    if path.contains("**") {
-        return Err("exceeds the recursive-glob scan limit");
+    let parent = prefix.rsplit_once('/').map_or("", |(parent, _)| parent);
+    resolve(root, cwd, parent).map_err(|_| UNRESOLVED)?;
+    // Code operators and final glob segments do not name a folder to walk.
+    if !path[prefix.len()..].contains('/') {
+        return Ok(());
     }
     let absolute = path.starts_with('/') || has_drive(path);
     let relative = if absolute {
@@ -262,10 +340,16 @@ fn check_disk_path(
     };
     let mut places =
         vec![std::path::Path::new(root).join(if absolute { "" } else { cwd.unwrap_or("") })];
-    for segment in relative.split('/').filter(|s| !s.is_empty()) {
+    let segments: Vec<_> = relative.split('/').filter(|s| !s.is_empty()).collect();
+    for (at, segment) in segments.iter().enumerate() {
+        if at + 1 == segments.len() && segment.contains(['*', '?', '[']) {
+            break;
+        }
         let mut next = Vec::new();
         for place in places {
-            if segment.contains(['*', '?', '[']) {
+            if *segment == "**" {
+                next.extend(recursive_directories(root, place, work)?);
+            } else if segment.contains(['*', '?', '[']) {
                 // ? and bracket classes are conservatively widened to *. The
                 // path-rule matcher deliberately treats them as literals.
                 let pattern = wide_segment(segment);
@@ -305,6 +389,53 @@ fn check_disk_path(
         places = next;
     }
     Ok(())
+}
+
+/// Check every encountered link, but never descend through one. The shared
+/// budget bounds real entries and directories, even for a globstar walk.
+fn recursive_directories(
+    root: &str,
+    start: std::path::PathBuf,
+    work: &mut usize,
+) -> Result<Vec<std::path::PathBuf>, &'static str> {
+    const UNRESOLVED: &str = "is not known to be inside the worktree";
+    let mut pending = vec![start];
+    let mut result = Vec::new();
+    while let Some(place) = pending.pop() {
+        *work = work
+            .checked_sub(1)
+            .ok_or("exceeds the glob disk scan limit")?;
+        resolve(root, None, place.to_str().ok_or(UNRESOLVED)?).map_err(|_| UNRESOLVED)?;
+        let metadata = match std::fs::symlink_metadata(&place) {
+            Ok(metadata) => metadata,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return Err(UNRESOLVED),
+        };
+        result.push(place.clone());
+        if metadata.is_symlink() || !metadata.is_dir() {
+            continue;
+        }
+        let entries = std::fs::read_dir(place).map_err(|_| UNRESOLVED)?;
+        for entry in entries {
+            *work = work
+                .checked_sub(1)
+                .ok_or("exceeds the glob disk scan limit")?;
+            let entry = entry.map_err(|_| UNRESOLVED)?;
+            let path = entry.path();
+            resolve(root, None, path.to_str().ok_or(UNRESOLVED)?).map_err(|_| UNRESOLVED)?;
+            if entry.file_type().map_err(|_| UNRESOLVED)?.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn wide_segment(segment: &str) -> String {

@@ -287,21 +287,27 @@ An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in sp
   by a `/`, or a path whose literal or glob-matched segments follow an existing link outside the worktree.
   `${HOME}` also starts a home path. Other named variables (`$NAME` or `${NAME…}`, including parameter operators) start
   a path when immediately followed by `/` or `\`; a bare variable argument, such as `eval "$SCRIPT"`, stays allowed.
-  Glued short-option values and values after `=` or `:` get the same path checks. Brace words with path separators,
-  dots or `~` are denied when they contain alternatives. A lone `/` and `~` followed by a digit are not home or absolute
-  path risks; ordinary disk checks still apply to paths starting with `~` and a digit.
+  Glued short-option values and values after `=` or `:` get the same path checks, except that `://` stays part of a URL.
+  Comma-separated brace alternatives are expanded within the shared scan budget and each result gets the same path and
+  disk checks. Braces do not hide command separators or quoted code. Lone `{` and `}` separate commands. Adjacent quoted
+  word segments are checked joined too. Words made only of `/` characters and `~` followed by a digit are not home or
+  absolute path risks; ordinary disk checks still apply to paths starting with `~` and a digit.
   The scan follows literal `cd` and `pushd` targets and keeps earlier folders as possible working directories. After a
-  non-literal directory change, relative paths with a separator are denied. Glob scans conservatively match each segment
-  on disk, with a limit of 1,024 directory entries and candidate paths per call. Recursive globs and more than 32 possible
-  working directories are denied rather than guessed. Unreadable paths are denied too.
+  non-literal directory change, relative paths with a separator are denied. Glob scans conservatively match intermediate
+  path segments on disk; a final glob segment is not expanded. Recursive `**` segments walk directories without following
+  links and check every link they find. Missing folders need no walk. Scans share a limit of 1,024 directory entries and
+  expansion candidates per call; calls over that limit or with more than 32 possible working directories are denied.
+  Unreadable paths are denied too.
   `link` is a command only in command position, including after command wrappers or at the start of a quoted `-c` string;
-  plain arguments such as `make link` stay allowed. Copy link-option checks stop at the next command separator.
+  shell control words, negation, `timeout` with a duration, and `nice` keep command position. Plain arguments such as
+  `make link` stay allowed. Copy link-option checks stop at the next command separator.
   A workdir outside the worktree is also denied. Only `/dev/null`, `/dev/stdout` and `/dev/stderr` are exempt from the
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
   unknown non-shell tools keep their existing rules (**decided**, issue #54).
 - Path rules are a guardrail against mistakes, not a sandbox. They do not inspect code run by a command or infer paths
-  returned by command substitution or `mktemp`. Isolation needs an OS sandbox, a later design point (**decided**).
+  returned by command substitution (`$(...)`) or `mktemp`. A bare `cd` with its implicit home target is also a known gap.
+  Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per step. On resume the core adopts the new
   session.
 - "A turn ended" is a capability, not an event name. The adapter maps it per harness version (**decided**, spike 4:
