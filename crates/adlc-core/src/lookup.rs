@@ -11,6 +11,7 @@ use crate::state;
 use crate::steps::StepTable;
 use adlc_paths::config;
 use adlc_paths::decide::{RunLookup, StepContext};
+use std::{collections::BTreeSet, path::Path};
 
 /// The only harness the path rules support.
 const HARNESS: &str = "opencode";
@@ -94,11 +95,6 @@ impl RunLookup for StoreLookup<'_> {
             .canonicalize()
             .unwrap_or_else(|_| self.repo.top.clone());
         if let Ok(relative) = common.strip_prefix(top) {
-            // A write to a parent can remove or replace the entire state tree.
-            let state = relative.join("adlc-next");
-            for parent in state.ancestors().filter(|p| !p.as_os_str().is_empty()) {
-                frozen.push(parent.to_string_lossy().replace('\\', "/"));
-            }
             frozen.push(
                 relative
                     .join("adlc-next")
@@ -107,12 +103,22 @@ impl RunLookup for StoreLookup<'_> {
                     .replace('\\', "/"),
             );
         }
+        // Exact ancestors prevent deleting/moving frozen files through a folder.
+        // Keep the empty ancestor: it protects the root, not its writable children.
+        let frozen: BTreeSet<_> = frozen
+            .iter()
+            .flat_map(|path| {
+                Path::new(path)
+                    .ancestors()
+                    .map(|parent| parent.to_string_lossy().replace('\\', "/"))
+            })
+            .collect();
         Some(StepContext {
             harness: HARNESS.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
             may_write: step.may_write_for(&run.run),
-            frozen,
+            frozen: frozen.into_iter().collect(),
             harness_owned,
         })
     }
