@@ -74,15 +74,25 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             "Send the call again in the form the tool expects, or use write, edit or apply_patch."
                 .into(),
         ),
-        Access::Unknown { why } => decide_unknown(ctx, tool, &why),
+        Access::Unknown { why } => {
+            if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+                && let Some(command) = args["command"].as_str()
+                && let Err(shell::ReadError::Link(why)) =
+                    shell::read_checked(command, args["workdir"].as_str())
+            {
+                return unreadable_link(&why);
+            }
+            decide_unknown(ctx, tool, &why)
+        }
         Access::Write(targets) => {
             let line = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
-                match shell::read(
+                match shell::read_checked(
                     args["command"].as_str().unwrap_or(""),
                     args["workdir"].as_str(),
                 ) {
                     Ok(line) => Some(line),
-                    Err(why) => return decide_unknown(ctx, tool, &why),
+                    Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
+                    Err(shell::ReadError::Unknown(why)) => return decide_unknown(ctx, tool, &why),
                 }
             } else {
                 None
@@ -115,6 +125,23 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
 
 const SEPARATE_LINK_COMMANDS: &str = "Run the commands separately: make the link in one command, then write through it in the next, so the core can follow the link.";
 
+fn unreadable_link(why: &str) -> Decision {
+    deny(
+        format!("Cannot read this link command: {why}."),
+        "Rewrite the link command with plain options, or run the commands separately so the core can check each path.".into(),
+    )
+}
+
+/// Be conservative on disks that fold case, with a slash at the boundary.
+fn at_or_below(path: &str, ancestor: &str) -> bool {
+    ancestor.is_empty()
+        || path.eq_ignore_ascii_case(ancestor)
+        || (path
+            .get(..ancestor.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ancestor))
+            && path.as_bytes().get(ancestor.len()) == Some(&b'/'))
+}
+
 /// Check all orders: pipes and background commands may run at the same time.
 fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
     let links: Vec<_> = line.commands.iter().flat_map(|cmd| &cmd.links).collect();
@@ -125,8 +152,10 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
     let mut new_links = Vec::new();
     for (owner, link) in links.iter().enumerate() {
         for place in &link.places {
-            for target in [&place.path, &place.target] {
-                if let Some(denial) = check_target(ctx, target) {
+            let directory_target = link.symbolic
+                && matches!(place.target.raw.rsplit('/').next(), Some("" | "." | ".."));
+            for (target, directory) in [(&place.path, false), (&place.target, directory_target)] {
+                if let Some(denial) = check_target_kind(ctx, target, directory) {
                     return Some(denial);
                 }
                 paths.push((Some(owner), target));
@@ -163,11 +192,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                 if owner == Some(*maker) {
                     continue;
                 }
-                if path == link
-                    || path
-                        .strip_prefix(link)
-                        .is_some_and(|rest| rest.starts_with('/'))
-                {
+                if at_or_below(path, link) {
                     return Some(deny(
                         format!(
                             "`{}` goes through the link `{link}`, which this command makes. The core checks paths before the command runs, so it can't see where the link leads.",
@@ -176,6 +201,23 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                         SEPARATE_LINK_COMMANDS.into(),
                     ));
                 }
+            }
+        }
+    }
+    for source in line.commands.iter().flat_map(|cmd| &cmd.sources) {
+        let resolved = match resolve(&ctx.root, source.cwd.as_deref(), &source.raw) {
+            Ok(paths) => paths,
+            Err(_) => return Some(unresolved_link_path(&source.raw)),
+        };
+        for path in resolved.text.iter().chain(&resolved.written) {
+            if let Some((_, link)) = new_links.iter().find(|(_, link)| at_or_below(link, path)) {
+                return Some(deny(
+                    format!(
+                        "`{}` may move or copy the link `{link}` or its parent, which this command makes. Moving the folder can change where a relative link leads.",
+                        source.raw
+                    ),
+                    SEPARATE_LINK_COMMANDS.into(),
+                ));
             }
         }
     }
@@ -227,6 +269,10 @@ fn list_or_none(patterns: &[String]) -> String {
 
 /// The denial for one written path, or `None` when the path may be written.
 fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
+    check_target_kind(ctx, target, false)
+}
+
+fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
         Err(ResolveError::Path(PathError::OutsideRoot { raw })) => {
@@ -277,7 +323,13 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
         ));
     }
     for path in &paths.written {
-        if glob::any_match(&ctx.harness_owned, path) || glob::any_match(&ctx.may_write, path) {
+        let allowed = |patterns: &[String]| {
+            glob::any_match(patterns, path)
+                // `src/**` includes the folder named by a `.` link target,
+                // but does not grant ordinary writes to `src` itself.
+                || (directory && glob::any_match(patterns, &format!("{path}/")))
+        };
+        if allowed(&ctx.harness_owned) || allowed(&ctx.may_write) {
             continue;
         }
         let (reason, next) = if ctx.may_write.is_empty() {

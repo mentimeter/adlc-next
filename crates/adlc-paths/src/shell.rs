@@ -40,6 +40,25 @@ pub struct Line {
 pub struct CommandWrites {
     pub targets: Vec<Target>,
     pub links: Vec<Link>,
+    /// Operands that may carry a folder's links to another place.
+    pub(crate) sources: Vec<Target>,
+}
+
+pub(crate) enum ReadError {
+    Unknown(String),
+    Link(String),
+}
+
+impl From<String> for ReadError {
+    fn from(why: String) -> Self {
+        Self::Unknown(why)
+    }
+}
+
+impl From<&str> for ReadError {
+    fn from(why: &str) -> Self {
+        Self::Unknown(why.into())
+    }
 }
 
 /// A link and every place where its destination argument may put it.
@@ -386,7 +405,20 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
+    read_checked(command, workdir).map_err(|error| match error {
+        ReadError::Unknown(why) | ReadError::Link(why) => why,
+    })
+}
+
+pub(crate) fn read_checked(command: &str, workdir: Option<&str>) -> Result<Line, ReadError> {
     let commands = split_commands(tokenise(command)?)?;
+    // An unknown program must not hide a malformed link elsewhere in the line.
+    for cmd in &commands {
+        let words = skip_assignments(&cmd.words);
+        if !words.is_empty() && is_link_command(words).unwrap_or(false) {
+            links(words, None).map_err(ReadError::Link)?;
+        }
+    }
     let start = workdir.filter(|dir| !dir.is_empty()).map(str::to_string);
     let mut now: Directories = vec![start];
     // Where a command may still run when the `cd` before an `&&` fails.
@@ -401,6 +433,7 @@ pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
 
         let mut found = CommandWrites::default();
         let mut raws = Vec::new();
+        let mut sources = Vec::new();
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -434,7 +467,14 @@ pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
                     return Err("many `cd` commands".into());
                 }
             } else if !is_link_command(words)? {
-                raws.extend(program_targets(words)?);
+                let paths = program_targets(words)?;
+                let program = program_name(program)?;
+                if matches!(program, "cp" | "mv" | "install")
+                    || (program == "git" && words.get(1).is_some_and(|word| word.text == "mv"))
+                {
+                    sources.extend(paths.iter().cloned());
+                }
+                raws.extend(paths);
             }
         }
 
@@ -446,8 +486,21 @@ pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
                 });
             }
             if !words.is_empty() && is_link_command(words)? {
-                found.links.extend(links(words, cwd.clone())?);
+                let links = links(words, cwd.clone()).map_err(ReadError::Link)?;
+                if program_name(&words[0])? == "cp" {
+                    // Recursive hard-link copies can carry symlinks too. Their
+                    // source operands are read from the working folder.
+                    found.sources.extend(
+                        links.iter().flat_map(|link| {
+                            link.targets.iter().map(|path| target(&path.raw, cwd))
+                        }),
+                    );
+                }
+                found.links.extend(links);
             }
+            found
+                .sources
+                .extend(sources.iter().map(|raw| target(raw, cwd)));
         }
         line.commands.push(found);
     }
@@ -460,11 +513,13 @@ fn is_link_command(words: &[Word]) -> Result<bool, String> {
         "cp" => {
             let mut args = words[1..].iter();
             while let Some(word) = args.next() {
-                let text = word.literal()?;
+                let text = word.text.as_str();
                 if text == "--" {
                     break;
                 }
-                if matches!(text, "--symbolic-link" | "--link")
+                let option = text.split('=').next().unwrap_or(text);
+                if (option.starts_with("--s") && "--symbolic-link".starts_with(option))
+                    || (option.starts_with("--l") && "--link".starts_with(option))
                     || (text.starts_with('-')
                         && !text.starts_with("--")
                         && text[1..]
@@ -671,11 +726,18 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
                 places.push(dest.clone());
             }
             if !no_directory {
-                places.push(format!(
-                    "{}/{}",
-                    dest.trim_end_matches('/'),
-                    basename(&source)?
-                ));
+                match basename(&source) {
+                    Ok(name) => places.push(format!("{}/{name}", dest.trim_end_matches('/'))),
+                    // A directory cannot receive another entry named `.` or `..`.
+                    // With an explicit destination, only the file form can run.
+                    Err(_)
+                        if !places.is_empty()
+                            && matches!(
+                                source.trim_end_matches('/').rsplit('/').next(),
+                                Some("." | "..")
+                            ) => {}
+                    Err(why) => return Err(why),
+                }
             }
             if places.is_empty() {
                 return Err(
