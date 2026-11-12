@@ -118,7 +118,7 @@ fn doctor_installs_then_reports_ok() {
 fn doctor_warns_when_opencode_reads_an_override_folder() {
     let root = scratch_repo("doctor-override");
     let reads = root.join("override");
-    let installs = root.join("config/opencode");
+    let installs = root.join("config").join("opencode");
     let output = support::command()
         .arg("doctor")
         .env("HOME", &root)
@@ -183,7 +183,10 @@ fn doctor_warns_when_opencode_reads_relative_xdg() {
         .find(|line| line.starts_with("opencode: warning:"))
         .expect("relative XDG warning");
     for needle in [
-        Path::new("relative-config/opencode").to_str().unwrap(),
+        Path::new("relative-config")
+            .join("opencode")
+            .to_str()
+            .unwrap(),
         root.join(".config/opencode").to_str().unwrap(),
         "XDG_CONFIG_HOME",
     ] {
