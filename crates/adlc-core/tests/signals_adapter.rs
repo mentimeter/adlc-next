@@ -1,3 +1,5 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod signing_fixture;
 mod support;
 
 use adlc_conformance::core::Serve;
@@ -6,6 +8,20 @@ use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
 fn serve(repo: &Path, stub: &Stub, key: &str) -> Serve {
+    support::signing::signal_repo(repo);
+    let commit = std::process::Command::new("git")
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Fixture",
+        ])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(commit.status.success());
     Serve::start_with_env(
         Path::new(support::BIN),
         repo,
@@ -31,6 +47,9 @@ fn ask(serve: &mut Serve, op: &str, mut fields: Value) -> Value {
 
 #[test]
 fn turn_ended_uses_the_minimal_run_step_and_its_nudge_counter() {
+    if signing_fixture::isolated("turn_ended_uses_the_minimal_run_step_and_its_nudge_counter") {
+        return;
+    }
     let repo = support::scratch_repo("signals-adapter-minimal");
     let answer = json!({"verdicts":[
         {"signal":"behavior-change","verdict":"none","reason":"docs"},
@@ -63,6 +82,11 @@ fn turn_ended_uses_the_minimal_run_step_and_its_nudge_counter() {
 
 #[test]
 fn missing_execution_checks_allow_planning_but_still_require_the_owner() {
+    if signing_fixture::isolated(
+        "missing_execution_checks_allow_planning_but_still_require_the_owner",
+    ) {
+        return;
+    }
     let repo = support::scratch_repo("signals-adapter-owner-gate");
     let stub = Stub::start(vec![]);
     let mut serve = serve(&repo, &stub, "");
@@ -75,11 +99,8 @@ fn missing_execution_checks_allow_planning_but_still_require_the_owner() {
     assert_eq!(questions["waitingFor"], "agent");
     let approval = ask(&mut serve, "done", json!({}));
     assert_eq!(approval["step"], "plan-approval");
-    ask(
-        &mut serve,
-        "answer",
-        json!({"question":approval["questions"][0]["id"],"text":"approve"}),
-    );
+    support::signing::approve_signal_plan(&repo, started["run"].as_str().unwrap());
+    ask(&mut serve, "next", json!({}));
     let blocked = ask(&mut serve, "done", json!({}));
     assert_eq!(blocked["step"], "plan-approval");
     assert_eq!(blocked["waitingFor"], "owner");

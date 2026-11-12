@@ -109,7 +109,9 @@ impl Engine {
             st.session = session;
         }
         let refresh_approval = matches!(op, "next" | "done")
-            && self.open_step(&st, &repo).is_some_and(|s| s.id == "plan-approval");
+            && self
+                .open_step(&st, &repo)
+                .is_some_and(|s| s.id == "plan-approval");
         if refresh_approval {
             st.questions.clear();
             st.waiting_for = WaitingFor::Agent;

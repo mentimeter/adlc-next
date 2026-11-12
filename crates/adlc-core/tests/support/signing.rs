@@ -48,3 +48,34 @@ pub fn ssh(repo: &Path) -> bool {
     }
     true
 }
+/// Keep generated signing material out of signal and pack diffs.
+pub fn signal_repo(repo: &Path) {
+    use std::io::Write;
+    assert!(
+        ssh(repo),
+        "Install ssh-keygen to run signal signing scenarios."
+    );
+    let mut exclude = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(repo.join(".git/info/exclude"))
+        .unwrap();
+    writeln!(
+        exclude,
+        "\n/synthetic-signing-key\n/synthetic-signing-key.pub\n/synthetic-allowed-signers"
+    )
+    .unwrap();
+}
+
+/// Exercise the person's approval entry point, never the agent answer verb.
+pub fn approve_signal_plan(repo: &Path, run: &str) {
+    struct Yes;
+    impl adlc_core::approve::Confirm for Yes {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            true
+        }
+    }
+    let repo = adlc_core::git::discover(repo).unwrap();
+    let result = adlc_core::approve::approve(&repo, run, &mut Yes);
+    assert!(result.is_ok(), "{result:?}");
+}

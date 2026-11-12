@@ -216,7 +216,7 @@ fn missing(
             step: &not_run.step,
             reason: &not_run.reason,
             signals: &run.signals.ids(),
-                signer: &crate::signing::load_for_approval(&repo.top)?.signer,
+            signer: &crate::signing::load_for_approval(&repo.top)?.signer,
         })
         .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
         // Let planning finish before asking about unavailable execution checks.
