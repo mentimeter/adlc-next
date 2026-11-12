@@ -883,6 +883,34 @@ mod tests {
         assert!(next.contains("next"), "{next}");
     }
 
+    fn move_cwd_during_check(ctx: &CheckCtx) -> Outcome {
+        let work=ctx.top.join("work");
+        if work.join("move-now").exists() { std::fs::rename(&work,ctx.top.join("moved")).unwrap(); }
+        Outcome::NotReady {message:"Work is not ready.".into(),next:"Finish the change, then call done.".into()}
+    }
+    #[test]
+    fn flail_does_not_rediscover_a_cwd_moved_by_the_check() {
+        let repo=temp_repo("flail-moved-cwd");let work=repo.join("work");std::fs::create_dir(&work).unwrap();
+        let engine=custom(&work,move_cwd_during_check);
+        ask(&engine,"start",json!({"request":"x"}));std::fs::write(work.join("move-now"),"").unwrap();
+        let reply=ask(&engine,"done",json!({}));
+        assert_eq!(reply["refusal"]["code"],"not-ready");
+        assert!(reply["refusal"]["next"].as_str().unwrap().contains("done"));
+    }
+    fn corrupt_step_lookup_during_check(ctx: &CheckCtx) -> Outcome {
+        if ctx.state_dir.join("corrupt-now").exists() {std::fs::write(ctx.state_dir.join("signals.json"),"invalid JSON").unwrap();}
+        Outcome::NotReady {message:"Work is not ready.".into(),next:"Restore the run state, then retry done.".into()}
+    }
+    #[test]
+    fn flail_uses_the_already_validated_step_after_lookup_changes() {
+        let repo=temp_repo("flail-changed-lookup");let engine=custom(&repo,corrupt_step_lookup_during_check);
+        let started=ask(&engine,"start",json!({"request":"x"}));
+        let discovered=git::discover(&repo).unwrap();let dir=state::run_dir(&discovered.common_dir,started["run"].as_str().unwrap());
+        std::fs::write(dir.join("corrupt-now"),"").unwrap();
+        let reply=ask(&engine,"done",json!({}));assert_eq!(reply["refusal"]["code"],"not-ready");
+        assert!(reply["refusal"]["next"].as_str().unwrap().contains("Restore"));
+    }
+
     #[test]
     fn answer_retry_clears_handover() {
         let repo = temp_repo("engine-retry");
