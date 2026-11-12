@@ -25,6 +25,14 @@ fn git_gpg_signs_verifies_without_overriding_user_config() {
     }
     let repo = Repo::new();
     let home = std::env::var_os("GNUPGHOME").expect("isolated keyring");
+    assert!(std::path::Path::new(&home).is_absolute());
+    assert!(std::path::Path::new(&home).is_dir());
+    if cfg!(windows) {
+        assert!(
+            !home.to_string_lossy().contains('\\'),
+            "MSYS gpg needs a forward-slashed absolute GNUPGHOME: {home:?}"
+        );
+    }
     let mut command = Command::new("gpg");
     command
         .env("HOME", &repo.0)

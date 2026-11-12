@@ -4,6 +4,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// MSYS gpg treats a backslashed Windows GNUPGHOME as relative. Keep the
+/// native PathBuf for filesystem operations, and normalize only the env value.
+pub fn gpg_home_path(path: &Path) -> std::ffi::OsString {
+    if cfg!(windows) {
+        path.to_string_lossy().replace('\\', "/").into()
+    } else {
+        path.as_os_str().to_owned()
+    }
+}
+
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 pub struct Repo(pub PathBuf);
 impl Repo {
@@ -88,17 +98,15 @@ impl Drop for Repo {
     }
 }
 pub fn output(repo: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
+    let keyring = if std::env::var_os("ADLC_SIGNING_TEST").is_some() {
+        PathBuf::from(std::env::var_os("GNUPGHOME").expect("isolated keyring"))
+    } else {
+        repo.join("isolated-keyring")
+    };
     let mut child = Command::new("git")
         .current_dir(repo)
         .env("HOME", repo)
-        .env(
-            "GNUPGHOME",
-            if std::env::var_os("ADLC_SIGNING_TEST").is_some() {
-                std::env::var_os("GNUPGHOME").expect("isolated keyring")
-            } else {
-                repo.join("isolated-keyring").into_os_string()
-            },
-        )
+        .env("GNUPGHOME", gpg_home_path(&keyring))
         .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(args)
@@ -130,11 +138,14 @@ pub fn isolated(name: &str) -> bool {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
+    // Use the same absolute spelling for generation, git signing/verification
+    // in the isolated child, and gpgconf cleanup. The short socket path stays put.
+    let gpg_home = gpg_home_path(&keyring);
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("ADLC_SIGNING_TEST", name)
         .env("HOME", &home.0)
-        .env("GNUPGHOME", &keyring)
+        .env("GNUPGHOME", &gpg_home)
         .env("GIT_CONFIG_GLOBAL", home.0.join("no-global"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("SSH_AUTH_SOCK")
@@ -143,7 +154,7 @@ pub fn isolated(name: &str) -> bool {
         .unwrap();
     let _ = Command::new("gpgconf")
         .env("HOME", &home.0)
-        .env("GNUPGHOME", &keyring)
+        .env("GNUPGHOME", &gpg_home)
         .args(["--kill", "gpg-agent"])
         .output();
     std::fs::remove_dir_all(keyring).unwrap();
