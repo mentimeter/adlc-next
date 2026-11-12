@@ -103,3 +103,134 @@ pub fn isolate_cargo(name: &str) -> bool {
     );
     false
 }
+
+pub fn typescript_repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/typescript/test-repo")
+}
+
+pub fn needs_node(name: &str, tools: bool) -> bool {
+    let reason = if adlc_ticket::program::Lookup::from_env(&typescript_repo())
+        .find("node")
+        .is_err()
+    {
+        Some("node not found; install Node 24".to_owned())
+    } else if tools
+        && ["typescript/bin/tsc", "oxlint/bin/oxlint"]
+            .iter()
+            .any(|file| !typescript_repo().join("node_modules").join(file).is_file())
+    {
+        Some("run npm ci --ignore-scripts --no-audit --no-fund in conformance/packs/typescript/test-repo".to_owned())
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        assert!(std::env::var_os("CI").is_none(), "{reason} ({name})");
+        eprintln!("skipped: {reason} ({name})");
+        return false;
+    }
+    true
+}
+
+pub struct TypeScriptScenario {
+    pub top: PathBuf,
+    pub state: PathBuf,
+}
+impl TypeScriptScenario {
+    pub fn new(label: &str, required: bool, command: &str, overrides: serde_json::Value) -> Self {
+        let top = scratch(label);
+        for file in [
+            ".gitignore",
+            "package.json",
+            "package-lock.json",
+            "tsconfig.json",
+            "src/shipping.ts",
+            "test/passing.test.ts",
+            "test/failing.test.ts",
+            "test/hollow.test.ts",
+            "test/strong.test.ts",
+        ] {
+            let target = top.join(file);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            copy_fixture_text(&typescript_repo().join(file), &target);
+        }
+        commit(&top);
+        let state = top.join(".git/run");
+        std::fs::create_dir_all(&state).unwrap();
+        adlc_packs::changes::record_base(&top, &state).unwrap();
+        let change = top.join(".adlc/changes/T-00000000000000000000000000");
+        std::fs::create_dir_all(&change).unwrap();
+        let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = serde_json::json!("T-00000000000000000000000000");
+        ticket["tests"] =
+            serde_json::json!({"required":required,"skipReason":"Synthetic scenario"});
+        std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            serde_json::json!({"test":{"command":command},"staticChecks":overrides}).to_string(),
+        )
+        .unwrap();
+        let result = Self { top, state };
+        result.spec(
+            "node --test test/passing.test.ts",
+            "node --test test/strong.test.ts",
+        );
+        result
+    }
+    pub fn ctx(&self) -> adlc_packs::steps::Ctx<'_> {
+        adlc_packs::steps::Ctx {
+            top: &self.top,
+            run: "T-00000000000000000000000000",
+            run_dir: &self.state,
+            deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
+        }
+    }
+    pub fn spec(&self, first: &str, second: &str) {
+        std::fs::write(self.top.join(".adlc/changes").join(self.ctx().run).join("spec.md"),
+            format!("# Checks\n\n## Intent\nCheck shipping.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `{first}`\nCheck 2: `{second}`\n")).unwrap();
+    }
+    pub fn tools(&self) {
+        let source = typescript_repo()
+            .join("node_modules")
+            .canonicalize()
+            .unwrap();
+        let target = self.top.join("node_modules");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(source, target).unwrap();
+        #[cfg(windows)]
+        assert!(
+            Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(target)
+                .arg(source)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    pub fn change_source(&self, suffix: &str) {
+        let source = std::fs::read_to_string(typescript_repo().join("src/shipping.ts")).unwrap();
+        std::fs::write(self.top.join("src/shipping.ts"), source + suffix).unwrap();
+    }
+    pub fn built(&self) {
+        assert_eq!(
+            adlc_packs::steps::test_first(&self.ctx()),
+            adlc_packs::steps::Verdict::Pass
+        );
+        assert_eq!(
+            adlc_packs::steps::build(&self.ctx()),
+            adlc_packs::steps::Verdict::Pass
+        );
+    }
+}
+
+pub fn refusal(verdict: adlc_packs::steps::Verdict, text: &str) -> String {
+    let adlc_packs::steps::Verdict::NotReady { message, next } = verdict else {
+        panic!("expected refusal naming {text}");
+    };
+    assert!(message.contains(text), "{message}");
+    assert!(!next.trim().is_empty());
+    next
+}

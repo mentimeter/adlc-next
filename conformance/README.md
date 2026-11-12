@@ -11,6 +11,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, and person approval (contract 9.3 and 12, issue #11) |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's test repository: a failing, a passing, a hollow and a strong test (contract 11.1) |
+| [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript fixture; pack scenarios in [`adlc-packs/tests`](../crates/adlc-packs/tests) check the steps, command overrides and literal `{files}` arguments (contract 6 and 11.1) |
 
 ## Run it
 
@@ -32,6 +33,10 @@ The binary-missing adapter check always runs against the [OpenCode shim](../adap
 plugin context and a binary path that does not exist. It does not use `ADLC_NEXT_BIN`. Node is required for shim tests:
 without it, local tests print `skipped: node not found (<test>)`; when `CI` is set, missing Node fails the test.
 The core's adapter integration tests use Cargo's built binary and run with `ADLC_NEXT_BIN` unset.
+
+TypeScript pack scenarios run with `cargo test -p adlc-packs`. Install Node 24 and run
+`npm ci --ignore-scripts --no-audit --no-fund` in `packs/typescript/test-repo` (relative to this folder).
+Tests never install tools: missing Node or fixture dependencies print a named skip locally and fail when `CI` is set.
 
 ## How the runner calls the binary
 

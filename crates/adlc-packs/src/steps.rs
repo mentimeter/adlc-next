@@ -66,6 +66,17 @@ fn config_freeze(ctx: &Ctx) -> Vec<String> {
         Vec::new()
     }
 }
+fn verify_config_freeze(ctx: &Ctx) -> Result<(), PackError> {
+    let path = ".adlc/config.json";
+    if ctx.top.join(path).exists() && !freeze::frozen_paths(ctx.run_dir)?.iter().any(|p| p == path)
+    {
+        return Err(PackError::new(
+            "Repository config `.adlc/config.json` exists but was not frozen at test-first.",
+            "Ask the owner to restart the run with this config in place so test-first can validate and freeze it.",
+        ));
+    }
+    Ok(())
+}
 fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
     let remaining = ctx.deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -95,6 +106,7 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 }
 fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
+    config::static_checks(ctx.top, manifest::builtin()?)?;
     if ticket["tests"]["required"] == false {
         if ticket["tests"]["skipReason"]
             .as_str()
@@ -153,11 +165,14 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
 fn run_checks(
     ctx: &Ctx,
     step: &str,
-    checks: Vec<(String, String, String)>,
+    checks: Vec<(String, String, String, Option<Vec<String>>)>,
 ) -> Result<(), PackError> {
     let mut failures = Vec::new();
-    for (id, label, command) in checks {
-        match limits(ctx, step, &id).and_then(|limits| command::run(ctx.top, &command, &limits)) {
+    for (id, label, command, files) in checks {
+        match limits(ctx, step, &id).and_then(|limits| match files {
+            Some(files) => command::run_args(ctx.top, &command, &files, &limits),
+            None => command::run(ctx.top, &command, &limits),
+        }) {
             Ok(ran) if ran.passed() => {}
             Ok(ran) => {
                 let exit = match ran.exit {
@@ -178,7 +193,11 @@ fn run_checks(
     } else {
         Err(PackError::new(
             failures.join("\n"),
-            "Dispatch the builder to fix every failed check, then call done. The core runs every check itself.",
+            if step == "static-checks" {
+                "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
+            } else {
+                "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
+            },
         ))
     }
 }
@@ -192,6 +211,7 @@ fn build_check(ctx: &Ctx) -> Result<(), PackError> {
 fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
+    verify_config_freeze(ctx)?;
     let command = required_command(ctx.top)?;
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
         PackError::new(
@@ -201,12 +221,13 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     })?;
     let spec = spec::parse(&text).map_err(problems)?;
     let issues = spec.check(&Lookup::from_env(ctx.top));
-    let mut checks = vec![("test".into(), "Test command".into(), command)];
+    let mut checks = vec![("test".into(), "Test command".into(), command, None)];
     checks.extend(spec.checks().into_iter().map(|c| {
         (
             format!("check-{}", c.number),
             format!("Check {}", c.number),
             c.command,
+            None,
         )
     }));
     // Still run every command when one program is missing. Keep coverage errors
@@ -252,6 +273,7 @@ pub fn static_checks(ctx: &Ctx) -> Verdict {
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
+    verify_config_freeze(ctx)?;
     let mut built = changes::load_built(ctx.run_dir)?;
     if changes::snapshot(ctx.top, ctx.run_dir)? != built {
         built = build_checked(ctx)?;
@@ -259,16 +281,22 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     }
     let files = changed(ctx)?;
     let mut checks = Vec::new();
-    for pack in manifest::builtin()? {
-        if files
+    let packs = manifest::builtin()?;
+    let overrides = config::static_checks(ctx.top, packs)?;
+    for pack in packs {
+        let owned: Vec<_> = files
             .iter()
-            .any(|file| ctx.top.join(file).is_file() && pack.owns(file))
-        {
+            .filter(|file| ctx.top.join(file).is_file() && pack.owns(file))
+            .cloned()
+            .collect();
+        if !owned.is_empty() {
             for check in &pack.static_checks {
+                let key = format!("{}/{}", pack.id, check.id);
                 checks.push((
                     format!("{}-{}", pack.id, check.id),
-                    format!("Static check `{}/{}`", pack.id, check.id),
-                    check.command.clone(),
+                    format!("Static check `{key}`"),
+                    overrides.get(&key).unwrap_or(&check.command).clone(),
+                    Some(owned.clone()),
                 ));
             }
         }

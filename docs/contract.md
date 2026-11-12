@@ -512,6 +512,9 @@ The manifest:
 ```
 
 - `test.command` is `null` in the shipped pack; the repository sets it. Results are read as JUnit XML or TAP.
+- Static commands run without a shell. A standalone `{files}` argument expands to that pack's changed files that still
+  exist, one argument per path. Without it, the command runs once for the project. Repository `.adlc/config.json`
+  `staticChecks` maps `pack/check-id` to replacement commands; unknown keys are refused. This config freezes after `test-first`.
 - Each grammar is a WebAssembly file, sandboxed and the same on every platform (**decided**, spike 2).
 - `grammars` maps file patterns to grammars, because one language can need more than one, such as TypeScript and
   TSX (**decided**). A file uses the first entry whose pattern matches it. A file that matches `files` but no grammar
