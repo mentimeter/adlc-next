@@ -73,8 +73,13 @@ impl Drop for Repo {
                     writable(&p);
                 }
                 let mut permissions = p.metadata().unwrap().permissions();
-                permissions.set_readonly(false);
-                std::fs::set_permissions(&p, permissions).unwrap();
+                if permissions.readonly() {
+                    // Windows-only: clear FILE_ATTRIBUTE_READONLY for cleanup.
+                    // This does not broaden Unix permission bits.
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    permissions.set_readonly(false);
+                    std::fs::set_permissions(&p, permissions).unwrap();
+                }
             }
         }
         #[cfg(windows)]
