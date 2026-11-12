@@ -7,7 +7,6 @@ use std::process::Command;
 #[cfg(unix)]
 #[test]
 fn git_resolution_skips_checkout_and_relative_path_entries() {
-    use std::os::unix::fs::PermissionsExt;
     if let Some(path) = std::env::var_os("ADLC_GIT_PROGRAM_REPO") {
         let top = std::path::PathBuf::from(path);
         adlc_evidence::subject(&top, "HEAD", None).unwrap();
@@ -36,8 +35,7 @@ fn git_resolution_skips_checkout_and_relative_path_entries() {
             actual.display()
         );
         let exe = folder.join("git");
-        std::fs::write(&exe, script).unwrap();
-        std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        repo::write_executable(&exe, &script, 0o755);
     }
     let path = std::env::join_paths([
         repo.0.join("bin"),
@@ -168,15 +166,13 @@ fn real_git() -> std::path::PathBuf {
 
 #[cfg(unix)]
 fn fake_git(folder: &std::path::Path, marker: &std::path::Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
     let script = format!(
         "#!/bin/sh\n: > '{}'\nexec '{}' \"$@\"\n",
         marker.display(),
         real_git().display()
     );
     let exe = folder.join("git");
-    std::fs::write(&exe, script).unwrap();
-    std::fs::set_permissions(exe, std::fs::Permissions::from_mode(mode)).unwrap();
+    repo::write_executable(&exe, &script, mode);
 }
 
 fn reexec(name: &str, top: &std::path::Path, cwd: &std::path::Path, path: &std::ffi::OsStr) {
@@ -327,7 +323,6 @@ fn inside_clone(path: &std::path::Path) -> bool {
 #[cfg(unix)]
 #[test]
 fn reads_never_run_signature_programs() {
-    use std::os::unix::fs::PermissionsExt;
     let name = "reads_never_run_signature_programs";
     if let Some(top) = child_repo(name) {
         assert_eq!(adlc_evidence::actor(&top, "HEAD").unwrap(), "person");
@@ -336,15 +331,14 @@ fn reads_never_run_signature_programs() {
     }
     let repo = Repo::new();
     let program = repo.0.join("signature-program");
-    std::fs::write(
+    repo::write_executable(
         &program,
-        format!(
+        &format!(
             "#!/bin/sh\ntouch '{}'\n",
             repo.0.join("signature-used").display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     git(&repo.0, &["config", "log.showSignature", "true"]);
     git(
         &repo.0,

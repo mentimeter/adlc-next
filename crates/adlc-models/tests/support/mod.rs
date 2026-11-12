@@ -68,9 +68,29 @@ pub fn spend_path() -> PathBuf {
 
 #[cfg(unix)]
 pub fn fake_curl(script: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = spend_path().with_file_name("curl");
-    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&path, &format!("#!/bin/sh\n{script}\n"));
     path
+}
+
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, script: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    // A concurrent spawn can inherit a writer until exec and cause ETXTBSY on Linux.
+    // Keep the executable's write fd in a child and wait for it to close before use.
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
 }

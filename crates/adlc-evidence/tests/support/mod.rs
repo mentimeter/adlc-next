@@ -57,7 +57,18 @@ pub fn rewrite(
             if whitespace {
                 data.insert(0, b' ');
             } else {
-                let n = data.windows(4).position(|w| w == b"2026").unwrap();
+                let key = b"\"time\":\"2026";
+                let mut matches = data
+                    .windows(key.len())
+                    .enumerate()
+                    .filter(|(_, w)| *w == key);
+                let n = matches
+                    .next()
+                    .expect("statement must contain the time field")
+                    .0
+                    + key.len()
+                    - 4;
+                assert!(matches.next().is_none(), "time field must be unique");
                 data[n + 3] = b'7';
                 assert_eq!(data.iter().zip(original).filter(|(a, b)| a != b).count(), 1);
             }
