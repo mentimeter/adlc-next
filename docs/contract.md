@@ -284,9 +284,18 @@ An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in sp
   worktree; writes outside the repository never pass. Unknown shell commands stay allowed in a broad step unless their
   text, including quoted text, contains a link command (`ln`, `link`, `mklink`, `cp -s`/`-l`, or a visible symlink call),
   a `..` path segment, an absolute path outside the worktree, a path that starts with `~`, `$HOME`, or a variable followed
-  by a `/`, or a relative path whose literal prefix before a glob follows an existing link outside the worktree.
-  `${HOME}` also starts a home path. Other named variables (`$NAME` or `${NAME}`) start a path only when immediately
-  followed by `/` or `\`; a bare variable argument, such as `eval "$SCRIPT"`, stays allowed in a broad step.
+  by a `/`, or a path whose literal or glob-matched segments follow an existing link outside the worktree.
+  `${HOME}` also starts a home path. Other named variables (`$NAME` or `${NAME…}`, including parameter operators) start
+  a path when immediately followed by `/` or `\`; a bare variable argument, such as `eval "$SCRIPT"`, stays allowed.
+  Glued short-option values and values after `=` or `:` get the same path checks. Brace words with path separators,
+  dots or `~` are denied when they contain alternatives. A lone `/` and `~` followed by a digit are not home or absolute
+  path risks; ordinary disk checks still apply to paths starting with `~` and a digit.
+  The scan follows literal `cd` and `pushd` targets and keeps earlier folders as possible working directories. After a
+  non-literal directory change, relative paths with a separator are denied. Glob scans conservatively match each segment
+  on disk, with a limit of 1,024 directory entries and candidate paths per call. Recursive globs and more than 32 possible
+  working directories are denied rather than guessed. Unreadable paths are denied too.
+  `link` is a command only in command position, including after command wrappers or at the start of a quoted `-c` string;
+  plain arguments such as `make link` stay allowed. Copy link-option checks stop at the next command separator.
   A workdir outside the worktree is also denied. Only `/dev/null`, `/dev/stdout` and `/dev/stderr` are exempt from the
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
