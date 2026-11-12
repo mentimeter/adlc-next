@@ -1,0 +1,117 @@
+//! The replies of `adlc-next conformance glob` and `adlc-next conformance
+//! tool-before`. The binary calls these once per input line.
+
+use crate::decide::{StepContext, decide};
+use crate::glob;
+use serde_json::{Map, Value, json};
+
+/// A reply that says what is wrong with the input.
+fn error_reply(id: &Value, message: String) -> Value {
+    json!({"id": id, "error": message})
+}
+
+/// The id of the input, or the error reply to send when there is none.
+fn id_of(input: &Value) -> Result<Value, Value> {
+    let Some(object) = input.as_object() else {
+        return Err(error_reply(
+            &Value::Null,
+            "the input must be a JSON object with an `id`".into(),
+        ));
+    };
+    object
+        .get("id")
+        .cloned()
+        .ok_or_else(|| error_reply(&Value::Null, "the input has no field `id`".into()))
+}
+
+/// The string under `key` in `object`, or a message that names the field.
+fn string_field(object: &Map<String, Value>, key: &str, place: &str) -> Result<String, String> {
+    match object.get(key) {
+        None => Err(format!("missing field `{place}{key}`")),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(format!("field `{place}{key}` must be a string")),
+    }
+}
+
+/// The list of strings under `key` in `object`.
+fn list_field(object: &Map<String, Value>, key: &str, place: &str) -> Result<Vec<String>, String> {
+    let wrong = || format!("field `{place}{key}` must be a list of strings");
+    match object.get(key) {
+        None => Err(format!("missing field `{place}{key}`")),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_string).ok_or_else(wrong))
+            .collect(),
+        Some(_) => Err(wrong()),
+    }
+}
+
+/// The object under `key` in `object`.
+fn object_field<'a>(
+    object: &'a Map<String, Value>,
+    key: &str,
+) -> Result<&'a Map<String, Value>, String> {
+    match object.get(key) {
+        None => Err(format!("missing field `{key}`")),
+        Some(Value::Object(inner)) => Ok(inner),
+        Some(_) => Err(format!("field `{key}` must be an object")),
+    }
+}
+
+/// The reply to `{id, pattern, path}`: `{id, match}`. A malformed input gets
+/// `{id, error}`, and the error names the missing field.
+pub fn glob_reply(input: &Value) -> Value {
+    let id = match id_of(input) {
+        Ok(id) => id,
+        Err(reply) => return reply,
+    };
+    let object = input.as_object().expect("id_of checked that");
+    let read = || -> Result<(String, String), String> {
+        Ok((
+            string_field(object, "pattern", "")?,
+            string_field(object, "path", "")?,
+        ))
+    };
+    match read() {
+        Ok((pattern, path)) => json!({"id": id, "match": glob::matches(&pattern, &path)}),
+        Err(message) => error_reply(&id, message),
+    }
+}
+
+/// The reply to `{id, context, request}`: `{id, decision}`, with `reason` and
+/// `next` on a denial. A malformed input gets `{id, error}`, and the error
+/// names the missing field.
+pub fn tool_before_reply(input: &Value) -> Value {
+    let id = match id_of(input) {
+        Ok(id) => id,
+        Err(reply) => return reply,
+    };
+    let object = input.as_object().expect("id_of checked that");
+    let read = || -> Result<(StepContext, String, Value), String> {
+        let context = object_field(object, "context")?;
+        let request = object_field(object, "request")?;
+        let place = "context.";
+        let step = StepContext {
+            harness: string_field(context, "harness", place)?,
+            step: string_field(context, "step", place)?,
+            root: string_field(context, "root", place)?,
+            may_write: list_field(context, "mayWrite", place)?,
+            frozen: list_field(context, "frozen", place)?,
+            harness_owned: list_field(context, "harnessOwned", place)?,
+        };
+        let tool = string_field(request, "tool", "request.")?;
+        let args = request
+            .get("args")
+            .cloned()
+            .ok_or_else(|| "missing field `request.args`".to_string())?;
+        Ok((step, tool, args))
+    };
+    match read() {
+        Ok((step, tool, args)) => {
+            let mut reply = decide(&step, &tool, &args).to_json();
+            reply["id"] = id;
+            reply
+        }
+        Err(message) => error_reply(&id, message),
+    }
+}

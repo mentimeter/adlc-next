@@ -1,0 +1,826 @@
+//! The files a shell command writes, for POSIX-like command lines.
+//!
+//! The parser is a filter, not a shell. It reads quotes and escapes, splits
+//! the line into commands, and knows what a short list of programs does to
+//! files. It answers [`ShellTargets::Unknown`] for anything else, so a command
+//! it does not understand is never taken for harmless:
+//!
+//! - a program that is not on the lists, or that runs other commands (`eval`,
+//!   `sh -c`, `xargs`, `source`);
+//! - `$(…)`, backticks, parentheses and here-documents;
+//! - a target the shell would expand (`$VAR`, `*`, `?`, `[`, `{`, a leading
+//!   `~`);
+//! - a quote that is never closed.
+//!
+//! A command that only reads, or that runs a test runner, has no targets.
+//! What a program writes through its own code (the tests of `cargo test`) is
+//! content, not a path argument, and is not read. The one exception is `sed`
+//! without `-i`: a script that has a `w` or `e` command is Unknown, because it
+//! can write a file or run a command.
+
+use crate::tools::Target;
+
+/// What a command line writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellTargets {
+    /// The command writes exactly these paths.
+    Known(Vec<Target>),
+    /// The core cannot tell what the command writes.
+    Unknown { why: String },
+}
+
+/// The write targets of `command`, run in `workdir` (the root when `None`).
+pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
+    match analyse(command, workdir) {
+        Ok(list) => ShellTargets::Known(list),
+        Err(why) => ShellTargets::Unknown { why },
+    }
+}
+
+/// The most working directories one command line may leave possible. A line
+/// with more `cd` commands than this is not worth reading.
+const MAX_DIRECTORIES: usize = 8;
+
+/// A word of the command line, after quotes and escapes are read.
+#[derive(Debug, Default, Clone)]
+struct Word {
+    text: String,
+    /// No quote or escape was used in the word.
+    plain: bool,
+    /// A `$` the shell would expand.
+    dollar: bool,
+    /// An unquoted `*`, `?`, `[`, `{` or `}`.
+    glob: bool,
+    /// The word starts with an unquoted `~`.
+    tilde: bool,
+}
+
+impl Word {
+    fn new() -> Word {
+        Word {
+            plain: true,
+            ..Word::default()
+        }
+    }
+
+    /// The text of a word that the shell takes as it is, or why it does not.
+    fn literal(&self) -> Result<&str, String> {
+        if self.dollar || self.glob || self.tilde {
+            Err(format!(
+                "`{}` is expanded by the shell, so its files are not known",
+                self.text
+            ))
+        } else {
+            Ok(&self.text)
+        }
+    }
+}
+
+/// What separates two commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sep {
+    Semi,
+    Newline,
+    And,
+    Or,
+    Pipe,
+    Background,
+}
+
+/// A redirect operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Redirect {
+    /// `>`, `>>`, `>|`, `&>`, `&>>`: the next word is written.
+    Write,
+    /// `>&`: the next word is written unless it is a descriptor or `-`.
+    Duplicate,
+    /// `<`, `<<<`, `<&`: nothing is written.
+    Read,
+}
+
+#[derive(Debug)]
+enum Token {
+    Word(Word),
+    Sep(Sep),
+    Redirect(Redirect),
+}
+
+/// Reads quotes, escapes and operators.
+fn tokenise(command: &str) -> Result<Vec<Token>, String> {
+    let mut tokens = Vec::new();
+    let mut word: Option<Word> = None;
+    let mut chars = command.chars().peekable();
+
+    fn flush(word: &mut Option<Word>, tokens: &mut Vec<Token>) {
+        if let Some(done) = word.take() {
+            tokens.push(Token::Word(done));
+        }
+    }
+
+    // The digits before `>` or `<` name a descriptor, not a word.
+    fn drop_descriptor(word: &mut Option<Word>, tokens: &mut Vec<Token>) {
+        let is_descriptor = word.as_ref().is_some_and(|w| {
+            w.plain && !w.text.is_empty() && w.text.bytes().all(|b| b.is_ascii_digit())
+        });
+        if is_descriptor {
+            *word = None;
+        } else {
+            flush(word, tokens);
+        }
+    }
+
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\r' => flush(&mut word, &mut tokens),
+            '\n' => {
+                flush(&mut word, &mut tokens);
+                tokens.push(Token::Sep(Sep::Newline));
+            }
+            '#' if word.is_none() => {
+                while chars.peek().is_some_and(|&next| next != '\n') {
+                    chars.next();
+                }
+            }
+            '\\' => match chars.next() {
+                None => return Err("the command ends with a backslash".into()),
+                Some('\n') => {}
+                Some(escaped) => {
+                    let w = word.get_or_insert_with(Word::new);
+                    w.plain = false;
+                    w.text.push(escaped);
+                }
+            },
+            '\'' => {
+                let w = word.get_or_insert_with(Word::new);
+                w.plain = false;
+                loop {
+                    match chars.next() {
+                        None => return Err("a single quote is never closed".into()),
+                        Some('\'') => break,
+                        Some(inside) => w.text.push(inside),
+                    }
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_with(Word::new);
+                w.plain = false;
+                loop {
+                    match chars.next() {
+                        None => return Err("a double quote is never closed".into()),
+                        Some('"') => break,
+                        Some('\\') => match chars.peek().copied() {
+                            Some('\n') => {
+                                chars.next();
+                            }
+                            Some(escaped @ ('"' | '\\' | '$' | '`')) => {
+                                chars.next();
+                                w.text.push(escaped);
+                            }
+                            _ => w.text.push('\\'),
+                        },
+                        Some('$') => {
+                            if chars.peek() == Some(&'(') {
+                                return Err("`$(`".into());
+                            }
+                            w.dollar = true;
+                            w.text.push('$');
+                        }
+                        Some('`') => return Err("a backtick".into()),
+                        Some(inside) => w.text.push(inside),
+                    }
+                }
+            }
+            '$' => {
+                if chars.peek() == Some(&'(') {
+                    return Err("`$(`".into());
+                }
+                let w = word.get_or_insert_with(Word::new);
+                w.dollar = true;
+                w.text.push('$');
+            }
+            '`' => return Err("a backtick".into()),
+            '(' | ')' => return Err("a parenthesis".into()),
+            '*' | '?' | '[' | '{' | '}' => {
+                let w = word.get_or_insert_with(Word::new);
+                w.glob = true;
+                w.text.push(c);
+            }
+            '~' => {
+                let starts_word = word.is_none();
+                let w = word.get_or_insert_with(Word::new);
+                w.tilde |= starts_word;
+                w.text.push('~');
+            }
+            ';' => {
+                flush(&mut word, &mut tokens);
+                tokens.push(Token::Sep(Sep::Semi));
+            }
+            '|' => {
+                flush(&mut word, &mut tokens);
+                if matches!(chars.peek(), Some('|')) {
+                    chars.next();
+                    tokens.push(Token::Sep(Sep::Or));
+                } else {
+                    if matches!(chars.peek(), Some('&')) {
+                        chars.next();
+                    }
+                    tokens.push(Token::Sep(Sep::Pipe));
+                }
+            }
+            '&' => {
+                flush(&mut word, &mut tokens);
+                match chars.peek() {
+                    Some('&') => {
+                        chars.next();
+                        tokens.push(Token::Sep(Sep::And));
+                    }
+                    Some('>') => {
+                        chars.next();
+                        if chars.peek() == Some(&'>') {
+                            chars.next();
+                        }
+                        tokens.push(Token::Redirect(Redirect::Write));
+                    }
+                    _ => tokens.push(Token::Sep(Sep::Background)),
+                }
+            }
+            '>' => {
+                drop_descriptor(&mut word, &mut tokens);
+                let kind = match chars.peek() {
+                    Some('>') | Some('|') => {
+                        chars.next();
+                        Redirect::Write
+                    }
+                    Some('&') => {
+                        chars.next();
+                        Redirect::Duplicate
+                    }
+                    _ => Redirect::Write,
+                };
+                tokens.push(Token::Redirect(kind));
+            }
+            '<' => {
+                drop_descriptor(&mut word, &mut tokens);
+                let kind = match chars.peek() {
+                    Some('<') => {
+                        chars.next();
+                        if chars.peek() == Some(&'<') {
+                            chars.next();
+                            Redirect::Read
+                        } else {
+                            return Err("a here-document".into());
+                        }
+                    }
+                    Some('&') => {
+                        chars.next();
+                        Redirect::Read
+                    }
+                    // `<>` opens the file for reading and writing.
+                    Some('>') => {
+                        chars.next();
+                        Redirect::Write
+                    }
+                    _ => Redirect::Read,
+                };
+                tokens.push(Token::Redirect(kind));
+            }
+            other => word.get_or_insert_with(Word::new).text.push(other),
+        }
+    }
+    flush(&mut word, &mut tokens);
+    Ok(tokens)
+}
+
+/// One simple command with its redirects, and the separators around it.
+#[derive(Debug, Default)]
+struct Command {
+    words: Vec<Word>,
+    redirects: Vec<(Redirect, Word)>,
+    before: Option<Sep>,
+    after: Option<Sep>,
+}
+
+fn split_commands(tokens: Vec<Token>) -> Result<Vec<Command>, String> {
+    let mut commands = Vec::new();
+    let mut current = Command::default();
+    let mut before = None;
+    let mut tokens = tokens.into_iter();
+    while let Some(token) = tokens.next() {
+        match token {
+            Token::Word(word) => current.words.push(word),
+            Token::Redirect(kind) => match tokens.next() {
+                Some(Token::Word(file)) => current.redirects.push((kind, file)),
+                _ => return Err("a redirect with no file after it".into()),
+            },
+            Token::Sep(sep) => {
+                if !current.words.is_empty() || !current.redirects.is_empty() {
+                    current.before = before;
+                    current.after = Some(sep);
+                    commands.push(std::mem::take(&mut current));
+                }
+                before = Some(sep);
+            }
+        }
+    }
+    if !current.words.is_empty() || !current.redirects.is_empty() {
+        current.before = before;
+        commands.push(current);
+    }
+    Ok(commands)
+}
+
+/// The working directories a command may run in: `None` is the root.
+type Directories = Vec<Option<String>>;
+
+fn union(into: &mut Directories, more: &[Option<String>]) {
+    for dir in more {
+        if !into.contains(dir) {
+            into.push(dir.clone());
+        }
+    }
+}
+
+fn analyse(command: &str, workdir: Option<&str>) -> Result<Vec<Target>, String> {
+    let commands = split_commands(tokenise(command)?)?;
+    let start = workdir.filter(|dir| !dir.is_empty()).map(str::to_string);
+    let mut now: Directories = vec![start];
+    // Where a command may still run when the `cd` before an `&&` fails.
+    let mut fallback: Directories = Vec::new();
+    let mut found = Vec::new();
+
+    for cmd in &commands {
+        if cmd.before != Some(Sep::And) {
+            union(&mut now, &fallback);
+            fallback.clear();
+        }
+
+        let mut raws = Vec::new();
+        for (kind, file) in &cmd.redirects {
+            let text = file.literal()?;
+            let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
+            let writes = match kind {
+                Redirect::Write => true,
+                Redirect::Duplicate => !is_descriptor,
+                Redirect::Read => false,
+            };
+            if writes && !DISCARDS.contains(&text) {
+                raws.push(text.to_string());
+            }
+        }
+
+        let words = skip_assignments(&cmd.words);
+        if let Some(program) = words.first() {
+            if program_name(program)? == "cd" {
+                let beside_pipe = [cmd.before, cmd.after]
+                    .iter()
+                    .any(|sep| matches!(sep, Some(Sep::Pipe | Sep::Background)));
+                if beside_pipe {
+                    return Err("cd next to a pipe or `&`".into());
+                }
+                let next = change_directory(&now, &words[1..])?;
+                if cmd.after == Some(Sep::And) {
+                    union(&mut fallback, &now);
+                    now = next;
+                } else {
+                    union(&mut now, &next);
+                }
+                if now.len() + fallback.len() > MAX_DIRECTORIES {
+                    return Err("many `cd` commands".into());
+                }
+            } else {
+                raws.extend(program_targets(words)?);
+            }
+        }
+
+        for cwd in &now {
+            for raw in &raws {
+                found.push(Target {
+                    raw: raw.clone(),
+                    cwd: cwd.clone(),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Files that discard what is written to them, or write to the terminal.
+const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"];
+
+/// The words of a command without its leading `NAME=value` assignments.
+fn skip_assignments(words: &[Word]) -> &[Word] {
+    let is_assignment = |w: &Word| {
+        let Some((name, _)) = w.text.split_once('=') else {
+            return false;
+        };
+        w.plain
+            && !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let skip = words.iter().take_while(|w| is_assignment(w)).count();
+    &words[skip..]
+}
+
+/// The program a command word names. A path is allowed only for the system
+/// folders; any other path may be a script that the agent wrote.
+fn program_name(word: &Word) -> Result<&str, String> {
+    // `[` is the test program, and a glob character to the tokeniser.
+    if word.plain && word.text == "[" {
+        return Ok("[");
+    }
+    let text = word.literal()?;
+    match text.rsplit_once('/') {
+        None => Ok(text),
+        Some(("/bin" | "/usr/bin", name)) => Ok(name),
+        Some(_) => Err(text.to_string()),
+    }
+}
+
+/// The directories after `cd arg`, from each of the directories before it.
+fn change_directory(now: &Directories, args: &[Word]) -> Result<Directories, String> {
+    let [arg] = args else {
+        return Err("cd without exactly one folder".into());
+    };
+    let folder = arg.literal()?;
+    if folder.is_empty() || folder.starts_with('-') {
+        return Err("cd with an option or no folder".into());
+    }
+    let mut next = Vec::new();
+    for dir in now {
+        let moved = match dir {
+            Some(dir) if !folder.starts_with('/') && !has_drive(folder) => {
+                format!("{dir}/{folder}")
+            }
+            _ => folder.to_string(),
+        };
+        union(&mut next, &[Some(moved)]);
+    }
+    Ok(next)
+}
+
+fn has_drive(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Programs that only read.
+const READ_ONLY: &[&str] = &[
+    "cat", "grep", "ls", "head", "tail", "wc", "echo", "printf", "pwd", "true", "test", "[", "diff",
+];
+
+/// Git commands that only read.
+const GIT_READ_ONLY: &[&str] = &[
+    "status",
+    "diff",
+    "log",
+    "show",
+    "blame",
+    "grep",
+    "ls-files",
+    "rev-parse",
+];
+
+/// What the program of a simple command writes, by its arguments.
+fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
+    let program = program_name(&words[0])?;
+    let args = &words[1..];
+    match program {
+        "tee" => operands(args, &[]),
+        "touch" => operands(args, &["-d", "--date", "-r", "--reference", "-t"]),
+        "mkdir" => operands(args, &["-m", "--mode"]),
+        "rm" | "rmdir" => operands(args, &[]),
+        "truncate" => operands(args, &["-s", "--size", "-r", "--reference"]),
+        "chmod" | "chown" | "chgrp" => change_mode(args),
+        "cp" | "mv" | "ln" => with_target_directory(args, &[]),
+        "install" => {
+            with_target_directory(args, &["-m", "--mode", "-o", "--owner", "-g", "--group"])
+        }
+        "sed" => in_place_editor(args, Editor::Sed),
+        "perl" => in_place_editor(args, Editor::Perl),
+        "git" => git(args),
+        "find" => find(args),
+        "sort" => sort(args),
+        "uniq" => {
+            let files = operands(
+                args,
+                &[
+                    "-f",
+                    "-s",
+                    "-w",
+                    "--skip-fields",
+                    "--skip-chars",
+                    "--check-chars",
+                ],
+            )?;
+            if files.len() > 1 {
+                Err("uniq with an output file".into())
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        "rg" => {
+            let runs_program = args
+                .iter()
+                .any(|a| a.text.starts_with("--pre") || a.text.starts_with("--hostname-bin"));
+            if runs_program {
+                Err("rg with a program to run".into())
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        "cargo" => {
+            let subcommand = args.iter().find(|a| !a.text.starts_with('+'));
+            if subcommand.is_some_and(|a| a.text == "install") {
+                Err("cargo install".into())
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        "npm" | "pnpm" | "yarn" => match args.first() {
+            Some(a) if a.text == "test" || a.text == "run" => Ok(Vec::new()),
+            _ => Err(format!("{program} with a command that is not test or run")),
+        },
+        "go" => match args.first() {
+            Some(a) if a.text == "test" => Ok(Vec::new()),
+            _ => Err("go with a command that is not test".into()),
+        },
+        "pytest" => Ok(Vec::new()),
+        read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
+        other => Err(other.to_string()),
+    }
+}
+
+/// The words that are not options. `valued` lists the options that take the
+/// next word as their value. After `--` every word is an operand.
+fn operands(args: &[Word], valued: &[&str]) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    let mut words = args.iter();
+    let mut options_end = false;
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if !options_end && text == "--" {
+            options_end = true;
+        } else if !options_end && text.len() > 1 && text.starts_with('-') {
+            if valued.contains(&text) {
+                words.next();
+            }
+        } else {
+            found.push(word.literal()?.to_string());
+        }
+    }
+    Ok(found)
+}
+
+/// `chmod MODE FILE…` and `chown OWNER FILE…`: the first operand is not a
+/// path. A mode such as `-x` looks like an option, so only the known flags are
+/// skipped before it.
+fn change_mode(args: &[Word]) -> Result<Vec<String>, String> {
+    const LONG_FLAGS: &[&str] = &[
+        "--recursive",
+        "--verbose",
+        "--changes",
+        "--silent",
+        "--quiet",
+        "--no-dereference",
+        "--dereference",
+        "--preserve-root",
+        "--no-preserve-root",
+    ];
+    let is_flag = |text: &str| {
+        LONG_FLAGS.contains(&text)
+            || (text.len() > 1
+                && text.starts_with('-')
+                && !text.starts_with("--")
+                && text[1..].chars().all(|c| "RfvchHLP".contains(c)))
+    };
+    let mut found = Vec::new();
+    let mut mode_seen = false;
+    let mut options_end = false;
+    for word in args {
+        if !options_end && word.text == "--" {
+            options_end = true;
+        } else if !options_end && is_flag(&word.text) {
+            // A flag.
+        } else if !mode_seen {
+            mode_seen = true;
+        } else {
+            found.push(word.literal()?.to_string());
+        }
+    }
+    Ok(found)
+}
+
+/// `cp`, `mv`, `ln` and `install`: every operand is a path, and so is the value
+/// of `-t` and `--target-directory`, which `operands` would take for an option.
+fn with_target_directory(args: &[Word], valued: &[&str]) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for word in args {
+        let text = word.text.as_str();
+        if let Some(dir) = text.strip_prefix("--target-directory=") {
+            found.push(attached(word, dir)?);
+        } else if text.len() > 2 && text.starts_with("-t") {
+            found.push(attached(word, &text[2..])?);
+        }
+    }
+    found.extend(operands(args, valued)?);
+    Ok(found)
+}
+
+/// The value inside an option word, if the word is free of expansions.
+fn attached(word: &Word, value: &str) -> Result<String, String> {
+    word.literal()?;
+    Ok(value.to_string())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Editor {
+    Sed,
+    Perl,
+}
+
+/// `sed -i` and `perl -i`: the files are the operands after the script.
+///
+/// Without `-i`, `perl` is unknown, as its script can do anything. `sed`
+/// writes to its output and names no target, unless a script has a `w` or `e`
+/// command (see [`sed_script_may_write`]) or comes from a file, which is not
+/// read.
+fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String> {
+    let mut in_place = false;
+    let mut script_given = false;
+    // The scripts that `sed` was given with `-e`, and whether one is in a file.
+    let mut scripts: Vec<&str> = Vec::new();
+    let mut script_file = false;
+    let mut found = Vec::new();
+    let mut words = args.iter();
+    let mut options_end = false;
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if options_end || text == "-" || !text.starts_with('-') {
+            found.push(word);
+        } else if text == "--" {
+            options_end = true;
+        } else if let Some(long) = text.strip_prefix("--") {
+            let (key, has_value) = match long.split_once('=') {
+                Some((key, _)) => (key, true),
+                None => (long, false),
+            };
+            match key {
+                "in-place" => in_place = true,
+                "expression" | "file" => {
+                    script_given = true;
+                    if key == "file" {
+                        script_file = true;
+                    }
+                    let value = match long.split_once('=') {
+                        Some((_, value)) => Some(value),
+                        None => words.next().map(|w| w.text.as_str()),
+                    };
+                    if key == "expression" {
+                        scripts.extend(value);
+                    }
+                }
+                "line-length" if !has_value => {
+                    words.next();
+                }
+                _ => {}
+            }
+        } else {
+            // A cluster of short options, such as `-ni` or `-pi`.
+            let cluster = &text[1..];
+            for (at, c) in cluster.char_indices() {
+                let rest_is_empty = cluster[at + c.len_utf8()..].is_empty();
+                match c {
+                    'i' => {
+                        // The rest of the word is the backup suffix.
+                        in_place = true;
+                        break;
+                    }
+                    'e' | 'f' if editor == Editor::Sed => {
+                        script_given = true;
+                        let attached = &cluster[at + 1..];
+                        let value = if rest_is_empty {
+                            words.next().map(|w| w.text.as_str())
+                        } else {
+                            Some(attached)
+                        };
+                        if c == 'f' {
+                            script_file = true;
+                        } else {
+                            scripts.extend(value);
+                        }
+                        break;
+                    }
+                    'e' | 'E' if editor == Editor::Perl => {
+                        script_given = true;
+                        if rest_is_empty {
+                            words.next();
+                        }
+                        break;
+                    }
+                    'l' if editor == Editor::Sed => {
+                        if rest_is_empty {
+                            words.next();
+                        }
+                        break;
+                    }
+                    'I' if editor == Editor::Perl => {
+                        if rest_is_empty {
+                            words.next();
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if !in_place {
+        if editor == Editor::Perl {
+            return Err("perl without -i".into());
+        }
+        if script_file {
+            return Err("sed with a script file".into());
+        }
+        if !script_given {
+            scripts.extend(found.first().map(|w| w.text.as_str()));
+        }
+        if scripts.iter().any(|script| sed_script_may_write(script)) {
+            return Err("sed with a script that may write a file or run a command".into());
+        }
+        return Ok(Vec::new());
+    }
+    let files = if script_given {
+        &found[..]
+    } else {
+        found.get(1..).unwrap_or(&[])
+    };
+    files.iter().map(|w| Ok(w.literal()?.to_string())).collect()
+}
+
+/// True when a `sed` script may have a `w` or `W` command or flag (write to a
+/// file) or an `e` one (run a command). The letter counts when it starts the
+/// script or follows `;`, `{`, `}`, `/`, white space, a digit or `$`, and is
+/// followed by white space or the end. So `s/the/x/` and `/e/d` pass, and
+/// `s/a/b/w out`, `s/a/b/e` and `1,3w out` do not. A script that says `e` as a
+/// word of its own text is flagged too; that is the safe side.
+fn sed_script_may_write(script: &str) -> bool {
+    let chars: Vec<char> = script.chars().collect();
+    chars.iter().enumerate().any(|(at, c)| {
+        let before_ok = at == 0
+            || matches!(chars[at - 1], ';' | '{' | '}' | '/' | '$')
+            || chars[at - 1].is_whitespace()
+            || chars[at - 1].is_ascii_digit();
+        let after_ok = chars.get(at + 1).is_none_or(|next| next.is_whitespace());
+        matches!(c, 'w' | 'W' | 'e') && before_ok && after_ok
+    })
+}
+
+/// `git rm|mv|checkout|restore` write their path arguments; a few commands
+/// only read.
+fn git(args: &[Word]) -> Result<Vec<String>, String> {
+    let Some(subcommand) = args.first() else {
+        return Err("git with no command".into());
+    };
+    if subcommand.text.starts_with('-') {
+        return Err("git with an option before its command".into());
+    }
+    let rest = &args[1..];
+    let sub = subcommand.text.as_str();
+    if GIT_READ_ONLY.contains(&sub) {
+        if rest.iter().any(|a| a.text.starts_with("--output")) {
+            return Err(format!("git {sub} with an output file"));
+        }
+        Ok(Vec::new())
+    } else if matches!(sub, "rm" | "mv" | "checkout" | "restore") {
+        operands(rest, &[])
+    } else {
+        Err(format!("git {sub}"))
+    }
+}
+
+/// `find` reads, unless it deletes, runs a command, or prints to a file.
+fn find(args: &[Word]) -> Result<Vec<String>, String> {
+    const WRITING: &[&str] = &[
+        "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
+    ];
+    match args.iter().find(|a| WRITING.contains(&a.text.as_str())) {
+        Some(action) => Err(format!("find {}", action.text)),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// `sort` reads, unless it has an output file (`-o`) or a program to run.
+fn sort(args: &[Word]) -> Result<Vec<String>, String> {
+    let writes = args.iter().any(|a| {
+        let text = a.text.as_str();
+        text.starts_with("--output")
+            || text.starts_with("--compress-program")
+            || (text.starts_with('-') && !text.starts_with("--") && text.contains('o'))
+    });
+    if writes {
+        Err("sort with an output file".into())
+    } else {
+        Ok(Vec::new())
+    }
+}

@@ -1,0 +1,179 @@
+//! A run seen through its sessions: a subagent is governed by the step of
+//! the session that holds the run.
+
+use adlc_paths::decide::{Decision, RunLookup, StepContext, decide_for_session};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// A stand-in for the core's table of runs.
+struct Fake {
+    parents: HashMap<String, String>,
+    runs: RefCell<HashMap<String, StepContext>>,
+}
+
+impl RunLookup for Fake {
+    fn parent_of(&self, session: &str) -> Option<String> {
+        self.parents.get(session).cloned()
+    }
+
+    fn step_of(&self, session: &str) -> Option<StepContext> {
+        self.runs.borrow().get(session).cloned()
+    }
+}
+
+impl Fake {
+    fn new(parents: &[(&str, &str)]) -> Self {
+        Fake {
+            parents: parents
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+            runs: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn set_step(&self, session: &str, ctx: StepContext) {
+        self.runs.borrow_mut().insert(session.to_string(), ctx);
+    }
+}
+
+fn step(name: &str, may_write: &[&str], frozen: &[&str]) -> StepContext {
+    let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
+    StepContext {
+        harness: "opencode".into(),
+        root: "/work/repo".into(),
+        step: name.into(),
+        may_write: list(may_write),
+        frozen: list(frozen),
+        harness_owned: vec![".harness/scratch/**".into()],
+    }
+}
+
+fn build() -> StepContext {
+    step("build", &["src/**", "tests/**"], &["tests/fee_test.rs"])
+}
+
+fn write_to(path: &str) -> Value {
+    json!({"filePath": path, "content": "x"})
+}
+
+fn run() -> Fake {
+    let fake = Fake::new(&[("builder", "main"), ("investigator", "builder")]);
+    fake.set_step("main", build());
+    fake
+}
+
+#[test]
+fn subagent_write_outside_may_write_is_denied_with_reason_and_next() {
+    let fake = run();
+
+    // The builder writes inside the step's mayWrite.
+    assert_eq!(
+        decide_for_session(&fake, "builder", "write", &write_to("src/lib.rs")),
+        Decision::Allow
+    );
+
+    // The builder writes outside it.
+    match decide_for_session(&fake, "builder", "write", &write_to("docs/notes.md")) {
+        Decision::Deny { reason, next } => {
+            assert!(reason.contains("docs/notes.md"), "{reason}");
+            assert!(reason.contains("src/**"), "{reason}");
+            assert!(!next.is_empty());
+        }
+        Decision::Allow => panic!("the builder wrote outside mayWrite"),
+    }
+
+    // A subagent of the subagent is governed by the same run.
+    let shell = json!({"command": "echo x > tests/fee_test.rs"});
+    match decide_for_session(&fake, "investigator", "bash", &shell) {
+        Decision::Deny { reason, next } => {
+            assert!(reason.contains("tests/fee_test.rs"), "{reason}");
+            assert!(!next.is_empty());
+        }
+        Decision::Allow => panic!("the investigator wrote a frozen file"),
+    }
+
+    // Reading the frozen file is fine.
+    assert_eq!(
+        decide_for_session(
+            &fake,
+            "investigator",
+            "read",
+            &json!({"filePath": "tests/fee_test.rs"})
+        ),
+        Decision::Allow
+    );
+
+    // The session that holds the run is governed too.
+    assert!(matches!(
+        decide_for_session(&fake, "main", "write", &write_to("docs/notes.md")),
+        Decision::Deny { .. }
+    ));
+
+    // A session with no run in its chain is not governed.
+    assert_eq!(
+        decide_for_session(&fake, "stranger", "write", &write_to("docs/notes.md")),
+        Decision::Allow
+    );
+
+    // The run moves to the plan step; the same write is now denied.
+    fake.set_step("main", step("plan", &[".adlc/changes/T-X/**"], &[]));
+    match decide_for_session(&fake, "builder", "write", &write_to("src/lib.rs")) {
+        Decision::Deny { reason, .. } => {
+            assert!(
+                reason.contains("plan") && reason.contains("src/lib.rs"),
+                "{reason}"
+            );
+        }
+        Decision::Allow => panic!("the plan step may not write src/lib.rs"),
+    }
+}
+
+#[test]
+fn a_parent_cycle_is_denied() {
+    let fake = Fake::new(&[("a", "b"), ("b", "a")]);
+    fake.set_step("elsewhere", build());
+    for session in ["a", "b"] {
+        match decide_for_session(&fake, session, "read", &json!({"filePath": "x"})) {
+            Decision::Deny { reason, next } => {
+                assert!(reason.contains("find the run of this session"), "{reason}");
+                assert!(next.contains("holds the run"), "{next}");
+            }
+            Decision::Allow => panic!("a cycle must be denied"),
+        }
+    }
+}
+
+#[test]
+fn a_session_pointing_at_itself_is_denied() {
+    let fake = Fake::new(&[("a", "a")]);
+    assert!(matches!(
+        decide_for_session(&fake, "a", "write", &write_to("src/a.rs")),
+        Decision::Deny { .. }
+    ));
+}
+
+#[test]
+fn a_chain_deeper_than_32_is_denied_and_one_of_32_is_followed() {
+    // s0 -> s1 -> ... -> s<len>; the last session holds the run.
+    let chain = |len: usize| {
+        let names: Vec<String> = (0..=len).map(|i| format!("s{i}")).collect();
+        let pairs: Vec<(&str, &str)> = (0..len)
+            .map(|i| (names[i].as_str(), names[i + 1].as_str()))
+            .collect();
+        let fake = Fake::new(&pairs);
+        fake.set_step(&names[len], build());
+        fake
+    };
+    let shallow = chain(32);
+    assert!(matches!(
+        decide_for_session(&shallow, "s0", "write", &write_to("docs/a.md")),
+        Decision::Deny { reason, .. } if reason.contains("docs/a.md")
+    ));
+    let deep = chain(33);
+    assert!(matches!(
+        decide_for_session(&deep, "s0", "write", &write_to("src/a.rs")),
+        Decision::Deny { reason, .. } if reason.contains("find the run of this session")
+    ));
+}

@@ -1,0 +1,479 @@
+//! Which tool arguments are paths, and the decisions that follow from them.
+
+use adlc_paths::decide::{Decision, StepContext, decide, is_narrow};
+use adlc_paths::tools::{Access, Target, classify};
+use serde_json::{Value, json};
+
+fn target(raw: &str) -> Target {
+    Target {
+        raw: raw.to_string(),
+        cwd: None,
+    }
+}
+
+fn writes(tool: &str, args: Value) -> Vec<String> {
+    match classify("opencode", tool, &args) {
+        Access::Write(list) => list.into_iter().map(|t| t.raw).collect(),
+        other => panic!("{tool}: expected a write, got {other:?}"),
+    }
+}
+
+fn is_read(tool: &str, args: Value) -> bool {
+    classify("opencode", tool, &args) == Access::Read
+}
+
+#[test]
+fn read_tools_never_write() {
+    assert!(is_read("read", json!({"filePath": "tests/fee_test.rs"})));
+    assert!(is_read(
+        "glob",
+        json!({"pattern": "tests/**", "path": "tests"})
+    ));
+    assert!(is_read("grep", json!({"pattern": "x", "path": "tests"})));
+    assert!(is_read("list", json!({"path": "src"})));
+    for tool in [
+        "webfetch",
+        "websearch",
+        "codesearch",
+        "todoread",
+        "todowrite",
+        "task",
+        "skill",
+        "question",
+        "lsp",
+        "lsp_hover",
+        "lsp_diagnostics",
+    ] {
+        assert!(
+            is_read(tool, json!({"filePath": "/etc/passwd", "path": "x"})),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn write_tools_name_their_file_and_nothing_else() {
+    for tool in ["write", "edit", "multiedit"] {
+        assert_eq!(
+            writes(
+                tool,
+                json!({"filePath": "src/a.rs", "content": "tests/b.rs", "oldString": "c", "newString": "d"})
+            ),
+            ["src/a.rs"],
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn a_write_tool_without_its_path_cannot_be_read() {
+    for tool in ["write", "edit", "multiedit"] {
+        for args in [
+            json!({}),
+            json!({"filePath": 3}),
+            json!({"file_path": "a"}),
+            json!("a"),
+        ] {
+            assert!(
+                matches!(classify("opencode", tool, &args), Access::Unreadable { .. }),
+                "{tool} {args}"
+            );
+        }
+    }
+}
+
+#[test]
+fn patch_tools_read_the_patch_text() {
+    let args = json!({"patchText": "*** Begin Patch\n*** Add File: a.rs\n+x\n*** Update File: b.rs\n@@\n-a\n+b\n*** End Patch\n"});
+    for tool in ["apply_patch", "patch"] {
+        assert_eq!(writes(tool, args.clone()), ["a.rs", "b.rs"], "{tool}");
+    }
+    for args in [
+        json!({"patchText": "garbage"}),
+        json!({}),
+        json!({"patchText": 5}),
+    ] {
+        match classify("opencode", "apply_patch", &args) {
+            Access::Unreadable { why } => assert!(!why.is_empty()),
+            other => panic!("{args}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn shell_tools_read_the_command_and_the_workdir() {
+    for tool in ["bash", "shell"] {
+        assert_eq!(
+            classify("opencode", tool, &json!({"command": "echo x > a.txt"})),
+            Access::Write(vec![target("a.txt")]),
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        classify(
+            "opencode",
+            "bash",
+            &json!({"command": "rm x", "workdir": "tests"})
+        ),
+        Access::Write(vec![Target {
+            raw: "x".into(),
+            cwd: Some("tests".into())
+        }])
+    );
+    assert_eq!(
+        classify(
+            "opencode",
+            "bash",
+            &json!({"command": "cargo test", "workdir": "tests"})
+        ),
+        Access::Write(vec![])
+    );
+    assert!(matches!(
+        classify("opencode", "bash", &json!({"command": "eval \"$X\""})),
+        Access::Unknown { .. }
+    ));
+    assert!(matches!(
+        classify("opencode", "bash", &json!({})),
+        Access::Unreadable { .. }
+    ));
+}
+
+#[test]
+fn an_unknown_tool_with_a_path_like_argument_writes_that_path() {
+    for key in [
+        "filePath",
+        "path",
+        "file",
+        "filename",
+        "target",
+        "destination",
+        "dest",
+        "output",
+        "outputPath",
+        "directory",
+    ] {
+        assert_eq!(
+            writes("mcp_files_save", json!({ key: "docs/a.md", "text": "x" })),
+            ["docs/a.md"],
+            "{key}"
+        );
+    }
+    let mut both = writes("mcp_files_copy", json!({"file": "a", "dest": "b"}));
+    both.sort();
+    assert_eq!(both, ["a", "b"]);
+}
+
+#[test]
+fn an_unknown_tool_without_a_path_like_argument_is_allowed_as_a_read() {
+    assert!(is_read("mcp_search", json!({"query": "x"})));
+    assert!(is_read("mcp_search", json!({})));
+    // A path-like key that holds no string is not a path.
+    assert!(is_read("mcp_search", json!({"path": 3, "file": null})));
+}
+
+#[test]
+fn tool_names_are_matched_without_regard_to_case() {
+    assert!(matches!(
+        classify("opencode", "Write", &json!({"filePath": "a"})),
+        Access::Write(_)
+    ));
+    assert!(is_read("Read", json!({"filePath": "a"})));
+}
+
+fn ctx(step: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> StepContext {
+    let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
+    StepContext {
+        harness: "opencode".into(),
+        root: "/work/repo".into(),
+        step: step.into(),
+        may_write: list(may_write),
+        frozen: list(frozen),
+        harness_owned: list(owned),
+    }
+}
+
+fn build() -> StepContext {
+    ctx(
+        "build",
+        &["src/**", "tests/**"],
+        &["tests/fee_test.rs"],
+        &[".harness/scratch/**"],
+    )
+}
+
+fn plan() -> StepContext {
+    ctx(
+        "plan",
+        &[".adlc/changes/T-X/**"],
+        &[],
+        &[".harness/scratch/**"],
+    )
+}
+
+fn write_to(path: &str) -> Value {
+    json!({"filePath": path, "content": "x"})
+}
+
+fn deny(decision: Decision) -> (String, String) {
+    match decision {
+        Decision::Deny { reason, next } => {
+            assert!(!reason.is_empty() && !next.is_empty());
+            (reason, next)
+        }
+        Decision::Allow => panic!("expected a denial"),
+    }
+}
+
+#[test]
+fn is_narrow_tells_wide_patterns_from_narrow_ones() {
+    let list = |items: &[&str]| -> Vec<String> { items.iter().map(|s| s.to_string()).collect() };
+    assert!(!is_narrow(&list(&["**"])));
+    assert!(!is_narrow(&list(&["**/*"])));
+    assert!(!is_narrow(&list(&["**/**"])));
+    assert!(!is_narrow(&list(&["src/**", "**"])));
+    assert!(is_narrow(&list(&["src/**"])));
+    assert!(is_narrow(&list(&["src/**", "tests/**"])));
+    assert!(is_narrow(&list(&["**/*.test.ts", ".adlc/changes/T-X/**"])));
+    assert!(is_narrow(&list(&["*"])));
+    assert!(is_narrow(&list(&[])));
+}
+
+#[test]
+fn reads_are_allowed_and_writes_follow_the_step() {
+    assert_eq!(
+        decide(&build(), "read", &json!({"filePath": "tests/fee_test.rs"})),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide(&build(), "write", &write_to("src/lib.rs")),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide(&build(), "write", &write_to("/work/repo/src/lib.rs")),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide(&build(), "write", &write_to("./src/../src/lib.rs")),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn a_frozen_file_is_denied_with_its_reason() {
+    let (reason, next) = deny(decide(
+        &build(),
+        "edit",
+        &json!({"filePath": "tests/fee_test.rs"}),
+    ));
+    assert_eq!(
+        reason,
+        "`tests/fee_test.rs` is frozen in step `build`; frozen files stay as they are."
+    );
+    assert_eq!(
+        next,
+        "Leave `tests/fee_test.rs` unchanged and change files inside src/**, tests/**, then call done."
+    );
+}
+
+#[test]
+fn a_path_outside_may_write_is_denied_with_its_reason() {
+    let (reason, next) = deny(decide(&plan(), "write", &write_to("src/lib.rs")));
+    assert_eq!(
+        reason,
+        "Step `plan` may write only .adlc/changes/T-X/**; `src/lib.rs` is outside it."
+    );
+    assert_eq!(
+        next,
+        "Write only inside .adlc/changes/T-X/**, or call next to see the open step."
+    );
+}
+
+#[test]
+fn a_path_outside_the_repository_is_denied_with_its_reason() {
+    let (reason, next) = deny(decide(&build(), "write", &write_to("/outside/notes.txt")));
+    assert_eq!(
+        reason,
+        "`/outside/notes.txt` is outside the repository /work/repo."
+    );
+    assert_eq!(next, "Use a path inside /work/repo.");
+    deny(decide(&build(), "write", &write_to("../x.rs")));
+    let (reason, _) = deny(decide(&build(), "write", &write_to("~/x.rs")));
+    assert!(reason.contains("~/x.rs"), "{reason}");
+}
+
+#[test]
+fn a_step_that_may_write_nothing_still_gives_a_next_action() {
+    let step = ctx("review", &[], &[], &[]);
+    let (reason, next) = deny(decide(&step, "write", &write_to("src/lib.rs")));
+    assert!(
+        reason.contains("review") && reason.contains("src/lib.rs"),
+        "{reason}"
+    );
+    assert!(next.contains("next"), "{next}");
+}
+
+#[test]
+fn the_order_is_outside_then_frozen_then_owned_then_may_write() {
+    // Frozen beats harness-owned.
+    let step = ctx("build", &["src/**"], &["src/gen/out.rs"], &["src/gen/**"]);
+    let (reason, _) = deny(decide(&step, "write", &write_to("src/gen/out.rs")));
+    assert!(reason.contains("frozen"), "{reason}");
+    assert_eq!(
+        decide(&step, "write", &write_to("src/gen/other.rs")),
+        Decision::Allow
+    );
+    // Frozen beats mayWrite.
+    let (reason, _) = deny(decide(&build(), "write", &write_to("tests/fee_test.rs")));
+    assert!(reason.contains("frozen"), "{reason}");
+    // Harness-owned beats a narrow mayWrite.
+    assert_eq!(
+        decide(&plan(), "write", &write_to(".harness/scratch/a.json")),
+        Decision::Allow
+    );
+    // Outside the root beats everything, even a pattern that matches it.
+    let wide = ctx("any", &["**"], &[], &["**"]);
+    deny(decide(&wide, "write", &write_to("/outside/a")));
+}
+
+#[test]
+fn one_denied_target_denies_the_call() {
+    let patch = "*** Begin Patch\n*** Add File: src/new.rs\n+x\n*** Update File: docs/a.md\n@@\n-a\n+b\n*** End Patch\n";
+    let (reason, _) = deny(decide(
+        &build(),
+        "apply_patch",
+        &json!({"patchText": patch}),
+    ));
+    assert!(reason.contains("docs/a.md"), "{reason}");
+    let (reason, _) = deny(decide(
+        &build(),
+        "bash",
+        &json!({"command": "touch src/a.rs tests/fee_test.rs"}),
+    ));
+    assert!(reason.contains("tests/fee_test.rs"), "{reason}");
+}
+
+#[test]
+fn a_patch_that_cannot_be_read_is_denied_even_in_a_wide_step() {
+    let wide = ctx("any", &["**"], &[], &[]);
+    let (reason, next) = deny(decide(
+        &wide,
+        "apply_patch",
+        &json!({"patchText": "garbage"}),
+    ));
+    assert!(reason.to_lowercase().contains("patch"), "{reason}");
+    assert!(!next.is_empty());
+    deny(decide(&wide, "write", &json!({})));
+}
+
+#[test]
+fn a_shell_command_with_unknown_targets_is_denied_in_a_narrow_step() {
+    let (reason, next) = deny(decide(
+        &plan(),
+        "bash",
+        &json!({"command": "eval \"$SCRIPT\""}),
+    ));
+    assert!(
+        reason.starts_with("Cannot find what this shell command writes (eval)"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("`plan`") && reason.contains(".adlc/changes/T-X/**"),
+        "{reason}"
+    );
+    assert_eq!(
+        next,
+        "Use write, edit or apply_patch, or a plain command that names its targets, such as `cmd > file`."
+    );
+}
+
+#[test]
+fn a_shell_command_with_unknown_targets_is_denied_when_files_are_frozen() {
+    let step = ctx("build", &["**"], &["tests/fee_test.rs"], &[]);
+    deny(decide(
+        &step,
+        "bash",
+        &json!({"command": "eval \"$SCRIPT\""}),
+    ));
+}
+
+#[test]
+fn a_shell_command_with_unknown_targets_is_allowed_in_a_wide_step_with_nothing_frozen() {
+    let step = ctx("any", &["**"], &[], &[]);
+    assert_eq!(
+        decide(&step, "bash", &json!({"command": "eval \"$SCRIPT\""})),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn a_read_only_sed_is_allowed_in_a_narrow_step() {
+    assert_eq!(
+        decide(
+            &plan(),
+            "bash",
+            &json!({"command": "sed -n '1,5p' src/lib.rs"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn shell_work_in_a_directory_is_checked_against_that_directory() {
+    assert_eq!(
+        decide(
+            &build(),
+            "bash",
+            &json!({"command": "rm old.rs", "workdir": "src"})
+        ),
+        Decision::Allow
+    );
+    deny(decide(
+        &build(),
+        "bash",
+        &json!({"command": "rm fee_test.rs", "workdir": "tests"}),
+    ));
+    deny(decide(
+        &build(),
+        "bash",
+        &json!({"command": "cd tests && rm fee_test.rs"}),
+    ));
+    deny(decide(
+        &build(),
+        "bash",
+        &json!({"command": "cd src; rm tests/fee_test.rs"}),
+    ));
+    assert_eq!(
+        decide(
+            &build(),
+            "bash",
+            &json!({"command": "cd tests && cargo test"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn a_harness_other_than_opencode_is_denied() {
+    let mut step = build();
+    step.harness = "other".into();
+    for (tool, args) in [
+        ("read", json!({"filePath": "src/lib.rs"})),
+        ("write", write_to("src/lib.rs")),
+    ] {
+        let (_, next) = deny(decide(&step, tool, &args));
+        assert!(next.contains("only opencode is supported"), "{next}");
+    }
+}
+
+#[test]
+fn decisions_have_a_json_form() {
+    assert_eq!(Decision::Allow.to_json(), json!({"decision": "allow"}));
+    assert_eq!(
+        Decision::Deny {
+            reason: "r".into(),
+            next: "n".into()
+        }
+        .to_json(),
+        json!({"decision": "deny", "reason": "r", "next": "n"})
+    );
+}
