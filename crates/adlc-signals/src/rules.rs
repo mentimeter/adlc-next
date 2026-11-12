@@ -284,10 +284,16 @@ enum Behavior {
 }
 fn changed_quotes(old: &str, new: &str) -> bool {
     changed_lines(old, new)
+        .lines
         .iter()
         .any(|line| line.contains(['"', '\'', '`']))
 }
-fn changed_lines<'a>(old: &'a str, new: &'a str) -> Vec<&'a str> {
+struct ChangedLines<'a> {
+    lines: Vec<&'a str>,
+    continuation_boundary: bool,
+}
+fn changed_lines<'a>(old: &'a str, new: &'a str) -> ChangedLines<'a> {
+    let different = old != new;
     let old: Vec<_> = old.split('\n').collect();
     let new: Vec<_> = new.split('\n').collect();
     let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
@@ -297,11 +303,20 @@ fn changed_lines<'a>(old: &'a str, new: &'a str) -> Vec<&'a str> {
         .zip(new[prefix..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    old[prefix..old.len() - suffix]
+    let before = prefix.checked_sub(1);
+    let neighbors = [
+        before.and_then(|index| old.get(index)),
+        before.and_then(|index| new.get(index)),
+        old.get(old.len() - suffix),
+        new.get(new.len() - suffix),
+    ];
+    let continuation_boundary = different && neighbors.into_iter().flatten().any(|line| line.trim_end().ends_with('\\'));
+    let lines = old[prefix..old.len() - suffix]
         .iter()
         .chain(new[prefix..new.len() - suffix].iter())
         .copied()
-        .collect()
+        .collect();
+    ChangedLines {lines, continuation_boundary}
 }
 fn newline_insensitive(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -363,10 +378,13 @@ fn behavior(file: &FileChange) -> Behavior {
     }
     let sensitive = whitespace_sensitive(&file.path);
     let changed = changed_lines(old, new);
+    if !newline_insensitive(&file.path) && changed.continuation_boundary {
+        return Behavior::Add;
+    }
     if !newline_insensitive(&file.path) && carriage_returns(old) != carriage_returns(new) {
         return Behavior::Add;
     }
-    if changed.iter().any(|line| {
+    if changed.lines.iter().any(|line| {
         line.trim_end() != *line && (makefile(&file.path) || line.trim_end().ends_with('\\'))
     }) {
         return Behavior::Add;
@@ -379,7 +397,7 @@ fn behavior(file: &FileChange) -> Behavior {
     }
     if old.split_whitespace().eq(new.split_whitespace()) && !sensitive {
         if !newline_insensitive(&file.path)
-            || changed_lines(old, new).iter().any(|line| {
+            || changed_lines(old, new).lines.iter().any(|line| {
                 ["//", "/*", "#", "--", ";;"]
                     .iter()
                     .any(|marker| line.contains(marker))
