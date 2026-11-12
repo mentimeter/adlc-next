@@ -1,0 +1,215 @@
+#![cfg(unix)]
+mod support;
+use adlc_evidence::*;
+use std::{os::unix::fs::PermissionsExt, path::Path, process::Command};
+use support::*;
+
+fn script(path: &Path, text: &str) {
+    std::fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn child(name: &str) -> Option<std::path::PathBuf> {
+    (std::env::var("ADLC_PLANTED_TEST").as_deref() == Ok(name))
+        .then(|| std::env::var_os("ADLC_PLANTED_REPO").unwrap().into())
+}
+
+fn reexec(name: &str, repo: &Path, cwd: &Path, path: &std::ffi::OsStr) {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .current_dir(cwd)
+        .env("ADLC_PLANTED_TEST", name)
+        .env("ADLC_PLANTED_REPO", repo)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn nested_head_and_objects_do_not_move_repository_top() {
+    let name = "nested_head_and_objects_do_not_move_repository_top";
+    if let Some(top) = child(name) {
+        let sub = top.join("sub");
+        git_read_command(&sub)
+            .unwrap()
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(!top.join("planted-used").exists());
+        return;
+    }
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join("sub/objects")).unwrap();
+    std::fs::create_dir(repo.0.join("bin")).unwrap();
+    std::fs::write(repo.0.join("sub/HEAD"), "synthetic\n").unwrap();
+    script(
+        &repo.0.join("bin/git"),
+        &format!(": > '{}'", repo.0.join("planted-used").display()),
+    );
+    git(&repo.0, &["add", "sub", "bin"]);
+    git(
+        &repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic nested layout",
+        ],
+    );
+    let path = std::env::join_paths(
+        std::iter::once(repo.0.join("bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    reexec(name, &repo.0, &repo.0.join("sub"), &path);
+}
+
+#[test]
+fn verify_ignores_clone_gpg_ssh_program() {
+    let repo = Repo::new();
+    let Some((signer, verify)) = key(&repo.0) else {
+        return;
+    };
+    append(&repo.0, TICKET, statement(&repo.0, "build"), &signer).unwrap();
+    let program = repo.0.join("planted-verifier");
+    let marker = repo.0.join("planted-used");
+    script(&program, &format!(": > '{}'\nexit 1", marker.display()));
+    git(
+        &repo.0,
+        &["config", "gpg.ssh.program", program.to_str().unwrap()],
+    );
+    // A clone-controlled revocation file must not affect allowed-signers verification.
+    git(
+        &repo.0,
+        &["config", "gpg.ssh.revocationFile", "missing-revocations"],
+    );
+    let result = check_chain(&repo.0, TICKET, &verify);
+    assert!(!marker.exists(), "clone SSH verifier ran");
+    result.unwrap();
+}
+
+#[test]
+fn verify_never_runs_clone_gpg_program_for_pgp_header() {
+    let repo = Repo::new();
+    let commit = append(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "build"),
+        &Signer::Unsigned,
+    )
+    .unwrap();
+    let raw = git(&repo.0, &["cat-file", "commit", &commit]);
+    let (headers, message) = raw.split_once("\n\n").unwrap();
+    let armor = format!("-----{} PGP {}-----", "BEGIN", "SIGNATURE");
+    let rebuilt = format!("{headers}\ngpgsig {armor}\n synthetic\n\n{message}\n");
+    let oid = String::from_utf8(git_bytes(
+        &repo.0,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        rebuilt.as_bytes(),
+    ))
+    .unwrap();
+    git(
+        &repo.0,
+        &[
+            "update-ref",
+            &format!("refs/adlc/cert/{TICKET}"),
+            oid.trim(),
+        ],
+    );
+    let program = repo.0.join("planted-verifier");
+    let marker = repo.0.join("planted-used");
+    script(&program, &format!(": > '{}'\nexit 1", marker.display()));
+    git(
+        &repo.0,
+        &["config", "gpg.program", program.to_str().unwrap()],
+    );
+    let error = check_chain(
+        &repo.0,
+        TICKET,
+        &Verify::AllowedSigners(repo.0.join("allowed")),
+    )
+    .unwrap_err();
+    assert!(!marker.exists(), "clone PGP verifier ran");
+    assert!(
+        error
+            .to_string()
+            .contains("exactly one SSH signature header"),
+        "{error}"
+    );
+}
+
+#[test]
+fn curl_resolution_skips_world_writable_folder() {
+    let name = "curl_resolution_skips_world_writable_folder";
+    if let Some(top) = child(name) {
+        let host = GitHub::new(
+            "https://example.test".into(),
+            "example/project".into(),
+            Secret::new(["synthetic", "authorization"].join("-")),
+        )
+        .unwrap();
+        assert_eq!(host.api_call("GET", "/fixture", None).unwrap()["ok"], true);
+        assert!(!top.join("planted-used").exists());
+        return;
+    }
+    let repo = Repo::new();
+    let planted = Repo::empty();
+    let trusted = Repo::empty();
+    script(
+        &planted.0.join("curl"),
+        &format!(
+            ": > '{}'\nprintf '{{\"ok\":true}}\\n200'",
+            repo.0.join("planted-used").display()
+        ),
+    );
+    script(
+        &trusted.0.join("curl"),
+        "while IFS= read -r line; do :; done\nprintf '{\"ok\":true}\\n200'",
+    );
+    std::fs::set_permissions(&planted.0, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let path = std::env::join_paths([&planted.0, &trusted.0]).unwrap();
+    reexec(name, &repo.0, &repo.0, &path);
+}
+
+fn parent_case(name: &str, mode: u32, allowed: bool) {
+    if let Some(top) = child(name) {
+        git_read_command(&top)
+            .unwrap()
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert_eq!(top.join("planted-used").exists(), allowed);
+        return;
+    }
+    let repo = Repo::new();
+    let tools = Repo::empty();
+    let bin = tools.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    script(
+        &bin.join("git"),
+        &format!(": > '{}'", repo.0.join("planted-used").display()),
+    );
+    std::fs::set_permissions(&tools.0, std::fs::Permissions::from_mode(mode)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    reexec(name, &repo.0, &repo.0, &path);
+}
+
+#[test]
+fn skips_git_under_renamable_parent() {
+    parent_case("skips_git_under_renamable_parent", 0o777, false);
+}
+
+#[test]
+fn allows_git_under_sticky_parent() {
+    parent_case("allows_git_under_sticky_parent", 0o1777, true);
+}

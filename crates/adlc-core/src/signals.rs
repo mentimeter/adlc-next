@@ -499,3 +499,55 @@ pub fn minimal(ctx: &CheckCtx) -> Outcome {
         },
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod planted_fixture;
+
+#[cfg(all(test, unix))]
+mod planted_tests {
+    use super::planted_fixture as fixture;
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn base_rules_skips_planted_git() {
+        let name = "signals::planted_tests::base_rules_skips_planted_git";
+        if let Some(top) = std::env::var_os("ADLC_BASE_RULES_REPO") {
+            let top = std::path::PathBuf::from(top);
+            base_rules(&top, Some("HEAD")).unwrap();
+            assert!(!top.join("planted-used").exists());
+            return;
+        }
+        let repo = fixture::Repo::new();
+        let bin = repo.0.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let git = bin.join("git");
+        std::fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\n: > '{}'\nprintf '{{}}'\n",
+                repo.0.join("planted-used").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(&repo.0)
+            .env("ADLC_BASE_RULES_REPO", &repo.0)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

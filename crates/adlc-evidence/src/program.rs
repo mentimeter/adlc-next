@@ -5,6 +5,32 @@ use std::{
     process::Command,
 };
 
+#[cfg(all(unix, test))]
+fn owner_trusted(_uid: u32, _user: u32) -> bool {
+    false
+}
+
+#[cfg(all(unix, test))]
+mod tests {
+    use super::owner_trusted;
+
+    #[test]
+    fn owner_trusted_accepts_current_user() {
+        assert!(owner_trusted(501, 501));
+    }
+
+    #[test]
+    fn owner_trusted_accepts_root() {
+        assert!(owner_trusted(0, 501));
+    }
+
+    #[test]
+    fn owner_trusted_rejects_other_users() {
+        assert!(!owner_trusted(502, 501));
+        assert!(!owner_trusted(501, 0));
+    }
+}
+
 fn repository_top(path: &Path, directory: &str, next: &str) -> Result<PathBuf, Error> {
     let path = path
         .canonicalize()
