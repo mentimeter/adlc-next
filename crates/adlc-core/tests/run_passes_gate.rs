@@ -19,6 +19,9 @@ struct Run {
 }
 impl Run {
     fn build_open() -> Self {
+        Self::open(false)
+    }
+    fn open(test_first: bool) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
@@ -26,7 +29,12 @@ impl Run {
             ".adlc/config.json",
             &json!({
                 "signing":{"mode":"git","emailDomain":"example.org"},
-                "test":{"command":"git --version"}
+                "test":{"command": if test_first {
+                    "git diff --no-index --exit-code tests/expected.rs actual.txt"
+                } else {
+                    "git --version"
+                }},
+                "staticChecks":{"rust/format":"git --version","rust/clippy":"git --version"}
             })
             .to_string(),
         );
@@ -88,6 +96,25 @@ impl Run {
         support::signing::approve_signal_plan(&run.repo.0, &run.id);
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], "build", "{packet}");
+        if test_first {
+            // Exercise an optional test-first check without adding unsupported
+            // mutation/review requirements from behavior-change to this fixture.
+            let path = run
+                .repo
+                .0
+                .join(format!(".git/adlc-next/runs/{}/signals.json", run.id));
+            let mut signals: Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let steps = signals["steps"].as_array_mut().unwrap();
+            let build = steps.iter().position(|step| step == "build").unwrap();
+            steps.insert(build, json!("test-first"));
+            std::fs::write(path, signals.to_string()).unwrap();
+            let path = folder.join("ticket.json");
+            let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            ticket["tests"] = json!({"required":true});
+            std::fs::write(path, ticket.to_string()).unwrap();
+            return run;
+        }
         std::fs::write(run.repo.0.join("guide.md"), "# Synthetic guide\n").unwrap();
         run.commit_all();
         run
@@ -115,6 +142,18 @@ impl Run {
                 "--no-gpg-sign",
                 "-m",
                 "Synthetic documentation change",
+            ],
+        );
+    }
+    fn push_to(&self, remote: &std::path::Path) {
+        git(
+            &self.repo.0,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                remote.to_str().unwrap(),
             ],
         );
     }
@@ -367,6 +406,11 @@ fn dirty_tree_records_needs_attention() {
     std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted documentation\n").unwrap();
     let reply = run.call(&["done"]);
     assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        reply["notice"],
+        "The worktree had uncommitted changes, so build was recorded as needs-attention. Commit before the next step.",
+        "{reply}"
+    );
     let chain = run.chain();
     let st = &chain.last().unwrap().1;
     assert_eq!(st.predicate.step, "build");
@@ -399,8 +443,8 @@ fn step_cannot_finish_without_statement() {
 }
 
 #[test]
-fn certificate_write_failure_keeps_the_last_step_open() {
-    if fixture::isolated("certificate_write_failure_keeps_the_last_step_open") {
+fn certificate_signing_failure_keeps_the_last_step_open() {
+    if fixture::isolated("certificate_signing_failure_keeps_the_last_step_open") {
         return;
     }
     let run = Run::build_open();
@@ -457,4 +501,226 @@ fn certificate_write_failure_keeps_the_last_step_open() {
         1
     );
     assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+}
+
+#[test]
+fn committed_test_first_passes_verify() {
+    if fixture::isolated("committed_test_first_passes_verify") {
+        return;
+    }
+    let run = Run::open(true);
+    let packet = run.call(&["next"]);
+    for text in ["instruction", "dispatch"] {
+        let instruction = if text == "dispatch" {
+            packet[text]["brief"].as_str().unwrap()
+        } else {
+            packet[text].as_str().unwrap()
+        };
+        assert!(
+            instruction.contains("Commit the change, then call done"),
+            "{packet}"
+        );
+    }
+    std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
+    std::fs::write(run.repo.0.join("tests/expected.rs"), "// Expected result\n").unwrap();
+    std::fs::write(run.repo.0.join("actual.txt"), "// Missing result\n").unwrap();
+    run.commit_all();
+    let test_commit = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("Commit the change, then call done")
+    );
+    assert!(
+        packet["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("Commit the change, then call done")
+    );
+    let chain = run.chain();
+    let statement = &chain.last().unwrap().1;
+    assert_eq!(statement.predicate.step, "test-first");
+    assert_eq!(statement.predicate.result, StepResult::Pass);
+    assert_eq!(statement.subject[0].digest.git_commit, test_commit);
+    std::fs::write(run.repo.0.join("actual.txt"), "// Expected result\n").unwrap();
+    run.commit_all();
+    run.finish();
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn head_different_from_run_branch_refuses_done() {
+    if fixture::isolated("head_different_from_run_branch_refuses_done") {
+        return;
+    }
+    let run = Run::build_open();
+    git(&run.repo.0, &["checkout", "-q", "-b", "other"]);
+    run.repo.commit("other.md", "# Other change\n");
+    let reply = run.call(&["--run", &run.id, "done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Check out change, then retry done."
+    );
+    assert_eq!(run.chain().len(), 1);
+    assert_eq!(run.call(&["--run", &run.id, "next"])["step"], "build");
+}
+
+#[test]
+fn missing_origin_head_refuses_done_with_recovery() {
+    if fixture::isolated("missing_origin_head_refuses_done_with_recovery") {
+        return;
+    }
+    let run = Run::build_open();
+    git(
+        &run.repo.0,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+    );
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Run `git remote set-head origin --auto`, then retry done."
+    );
+    assert_eq!(run.chain().len(), 1);
+    git(&run.repo.0, &["remote", "set-head", "origin", "--auto"]);
+    run.finish();
+    assert!(run.verify().status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs() {
+    use std::os::unix::fs::PermissionsExt;
+    if fixture::isolated("certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs")
+    {
+        return;
+    }
+    let run = Run::build_open();
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let hook = run.remote.join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\nwhile read old new ref; do\n  case \"$ref\" in\n    refs/adlc/cert/*)\n      if git show \"$new:statement.json\" | grep -q '\"step\":\"certificate\"'; then\n        echo 'Synthetic certificate push rejection' >&2\n        exit 1\n      fi\n      ;;\n  esac\ndone\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(run.call(&["status"])["finished"], false);
+    assert_eq!(run.call(&["next"])["step"], "static-checks");
+    let chain = run.chain();
+    let tip = &chain.last().unwrap().0;
+    assert_eq!(chain.last().unwrap().1.predicate.step, "certificate");
+    assert_ne!(
+        git(
+            &run.remote,
+            &["rev-parse", &format!("refs/adlc/cert/{}", run.id)]
+        ),
+        *tip
+    );
+    std::fs::remove_file(hook).unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    assert_eq!(run.call(&["status"])["finished"], true);
+    assert_eq!(run.chain().len(), chain.len());
+    assert_eq!(
+        git(
+            &run.remote,
+            &["rev-parse", &format!("refs/adlc/cert/{}", run.id)]
+        ),
+        *tip
+    );
+    assert_eq!(
+        git(
+            &run.remote,
+            &["rev-parse", &format!("refs/adlc/reviewed/{}", run.id)]
+        ),
+        git(&run.repo.0, &["rev-parse", "HEAD"])
+    );
+    assert!(run.verify().status.success());
+}
+
+#[test]
+fn commit_after_build_fails_verify_for_stale_patch_id() {
+    if fixture::isolated("commit_after_build_fails_verify_for_stale_patch_id") {
+        return;
+    }
+    let run = Run::build_open();
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    run.repo.commit("guide.md", "# Changed after build\n");
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let output = run.verify();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("Missing or different patch id for `build`"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn retry_after_dirty_result_changes_appends_new_statement() {
+    if fixture::isolated("retry_after_dirty_result_changes_appends_new_statement") {
+        return;
+    }
+    let run = Run::build_open();
+    run.push_to(&run.repo.0.join("missing.git"));
+    std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted change\n").unwrap();
+    assert_eq!(run.call(&["done"])["refusal"]["code"], "evidence");
+    let first = run.chain().last().unwrap().1.clone();
+    assert_eq!(first.predicate.result, StepResult::NeedsAttention);
+    std::fs::write(run.repo.0.join("guide.md"), "# Synthetic guide\n").unwrap();
+    run.push_to(&run.remote);
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let chain = run.chain();
+    assert_eq!(chain.len(), 3);
+    let last = &chain.last().unwrap().1;
+    assert_eq!(last.predicate.result, StepResult::Pass);
+    assert_eq!(first.subject, last.subject);
+}
+
+#[test]
+fn retry_after_base_changes_appends_new_full_digest() {
+    if fixture::isolated("retry_after_base_changes_appends_new_full_digest") {
+        return;
+    }
+    let run = Run::build_open();
+    run.push_to(&run.repo.0.join("missing.git"));
+    assert_eq!(run.call(&["done"])["refusal"]["code"], "evidence");
+    let first = run.chain().last().unwrap().1.clone();
+    let earlier = git(&run.repo.0, &["rev-parse", &format!("{}^", run.base)]);
+    git(
+        &run.repo.0,
+        &["update-ref", "refs/remotes/origin/main", &earlier],
+    );
+    run.push_to(&run.remote);
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let chain = run.chain();
+    assert_eq!(chain.len(), 3);
+    let last = &chain.last().unwrap().1;
+    assert_eq!(
+        first.subject[0].digest.git_commit,
+        last.subject[0].digest.git_commit
+    );
+    assert_eq!(
+        first.subject[0].digest.git_tree,
+        last.subject[0].digest.git_tree
+    );
+    assert_ne!(
+        first.subject[0].digest.patch_id,
+        last.subject[0].digest.patch_id
+    );
+    assert_eq!(
+        last.subject[0].digest,
+        adlc_evidence::subject(&run.repo.0, "HEAD", Some(&earlier)).unwrap()
+    );
 }
