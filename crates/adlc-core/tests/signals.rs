@@ -1078,3 +1078,111 @@ fn minimal_static_checks_still_require_a_non_ignored_change() {
     );
     assert_eq!(r.call(&["next"])["step"], "static-checks");
 }
+#[test]
+fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() {
+    if signing_fixture::isolated(
+        "escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot",
+    ) {
+        return;
+    }
+    let mut r = Run::new("signals-escalation-final-static");
+    r.table = "builtin";
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::create_dir_all(r.repo.join("src")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        json!({
+            "test": {"command":"node test-check.cjs"},
+            "staticChecks": {
+                "typescript/typecheck":"node static-check.cjs",
+                "typescript/security-lint":"git --version"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(r.repo.join("src/app.ts"), "export const value = 0;\n").unwrap();
+    std::fs::write(
+        r.repo.join("test-check.cjs"),
+        "require('./tests/behavior.test.ts');\n",
+    )
+    .unwrap();
+    std::fs::write(r.repo.join("static-check.cjs"), "const fs = require('node:fs');\nconst source = fs.readFileSync('src/app.ts', 'utf8');\nif (source.includes('forbidden')) process.exit(1);\nfs.writeFileSync('.git/static-checked.txt', source);\n").unwrap();
+    for args in [
+        vec!["add", "."],
+        vec!["commit", "--quiet", "-m", "Fixture pack checks"],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&r.repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    std::fs::write(r.repo.join("README.md"), "Docs change\n").unwrap();
+    assert_eq!(r.call(&["done"])["step"], "static-checks");
+    std::fs::write(r.repo.join("src/app.ts"), "export const value = 1;\n").unwrap();
+    let escalated = r.call(&["done"]);
+    assert_eq!(escalated["ok"], true, "{escalated}");
+    assert_eq!(escalated["step"], "plan");
+    assert_eq!(
+        r.saved(id)["steps"],
+        json!([
+            "minimal",
+            "static-checks",
+            "plan",
+            "test-first",
+            "build",
+            "static-checks"
+        ])
+    );
+    let marker = r.repo.join(".git/static-checked.txt");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "export const value = 1;\n"
+    );
+    for question in escalated["questions"].as_array().unwrap() {
+        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
+    }
+    support::planning::write_plan(&r.repo, id);
+    let spec_path = r.repo.join(format!(".adlc/changes/{id}/spec.md"));
+    std::fs::write(
+        spec_path,
+        support::planning::SPEC.replace("cargo test", "git --version"),
+    )
+    .unwrap();
+    assert_eq!(r.call(&["done"])["step"], "test-first");
+    std::fs::create_dir_all(r.repo.join("tests")).unwrap();
+    std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
+    let built = r.call(&["done"]);
+    assert_eq!(built["step"], "build", "{built}");
+    std::fs::write(r.repo.join("src/app.ts"), "export const value = 42;\n").unwrap();
+    let checked = r.call(&["done"]);
+    assert_eq!(checked["step"], "static-checks", "{checked}");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "export const value = 1;\n"
+    );
+    let finished = r.call(&["done", "--step", "static-checks"]);
+    assert_eq!(finished["ok"], true, "{finished}");
+    assert!(finished["step"].is_null(), "{finished}");
+    assert_eq!(
+        std::fs::read_to_string(marker).unwrap(),
+        "export const value = 42;\n"
+    );
+    assert_eq!(
+        r.chain(id).last().unwrap()["predicate"]["step"],
+        "certificate"
+    );
+    assert!(
+        r.saved(id)["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "behavior-change")
+    );
+}
