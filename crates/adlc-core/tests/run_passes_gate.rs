@@ -22,6 +22,12 @@ impl Run {
         Self::open(false)
     }
     fn open(test_first: bool) -> Self {
+        Self::open_with_command(test_first, None)
+    }
+    fn open_with_command(test_first: bool, command: Option<&str>) -> Self {
+        Self::open_with_settings(test_first, command, json!({}))
+    }
+    fn open_with_settings(test_first: bool, command: Option<&str>, signals: Value) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         if test_first {
@@ -34,11 +40,12 @@ impl Run {
             ".adlc/config.json",
             &json!({
                 "signing":{"mode":"git","emailDomain":"example.org"},
-                "test":{"command": if test_first {
+                "signals":signals,
+                "test":{"command": command.unwrap_or(if test_first {
                     "git diff --no-index --exit-code tests/expected.rs actual.txt"
                 } else {
                     "git --version"
-                }},
+                })},
                 "staticChecks":{"rust/format":"git --version","rust/clippy":"git --version"}
             })
             .to_string(),
@@ -213,6 +220,209 @@ impl Run {
         );
         output
     }
+}
+
+#[test]
+fn index_flags_cannot_hide_tracked_edits() {
+    if fixture::isolated("index_flags_cannot_hide_tracked_edits") {
+        return;
+    }
+    for flag in ["--skip-worktree", "--assume-unchanged"] {
+        let run = Run::build_open();
+        let before = run.chain();
+        git(&run.repo.0, &["update-index", flag, "guide.md"]);
+        std::fs::write(run.repo.0.join("guide.md"), "Hidden edit\n").unwrap();
+        assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+        let reply = run.call(&["done"]);
+        assert_eq!(
+            reply["refusal"]["code"], "uncommitted-changes",
+            "{flag}: {reply}"
+        );
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("guide.md")
+        );
+        assert_eq!(
+            reply["refusal"]["next"],
+            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then retry done."
+        );
+        assert_eq!(run.chain(), before);
+        assert_eq!(run.call(&["next"])["step"], "build");
+    }
+}
+
+#[test]
+fn ignored_dirty_submodule_refuses_done() {
+    if fixture::isolated("ignored_dirty_submodule_refuses_done") {
+        return;
+    }
+    let source = Repo::new();
+    let run = Run::build_open();
+    git(
+        &run.repo.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--",
+            source.0.to_str().unwrap(),
+            "module",
+        ],
+    );
+    git(
+        &run.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-am",
+            "Synthetic submodule",
+        ],
+    );
+    git(&run.repo.0, &["config", "submodule.module.ignore", "all"]);
+    std::fs::write(run.repo.0.join("module/base.txt"), "Dirty submodule\n").unwrap();
+    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+    let before = run.chain();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("module")
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn dirty_tree_does_not_run_a_check_that_would_clean_it() {
+    if fixture::isolated("dirty_tree_does_not_run_a_check_that_would_clean_it") {
+        return;
+    }
+    let run = Run::open_with_command(false, Some("git restore --worktree guide.md"));
+    let before = run.chain();
+    std::fs::write(run.repo.0.join("guide.md"), "Do not erase this edit\n").unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join("guide.md")).unwrap(),
+        "Do not erase this edit\n"
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn check_that_dirties_the_tree_writes_no_statement() {
+    if fixture::isolated("check_that_dirties_the_tree_writes_no_statement") {
+        return;
+    }
+    let run = Run::open_with_command(false, Some("git apply .git/dirty.patch"));
+    std::fs::write(run.repo.0.join(".git/dirty.patch"), "diff --git a/guide.md b/guide.md\n--- a/guide.md\n+++ b/guide.md\n@@ -1 +1 @@\n-# Synthetic guide\n+# Changed by check\n").unwrap();
+    let before = run.chain();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("guide.md")
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join("guide.md")).unwrap(),
+        "# Changed by check\n"
+    );
+    assert_eq!(run.chain(), before);
+}
+
+#[test]
+fn check_that_changes_head_writes_no_statement() {
+    if fixture::isolated("check_that_changes_head_writes_no_statement") {
+        return;
+    }
+    let run = Run::open_with_command(
+        false,
+        Some(
+            "git -c core.hooksPath=.git/no-hooks commit --allow-empty --no-gpg-sign -m Synthetic-check-change",
+        ),
+    );
+    let before = run.chain();
+    let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("HEAD")
+    );
+    assert!(!reply["refusal"]["next"].as_str().unwrap().is_empty());
+    assert_ne!(git(&run.repo.0, &["rev-parse", "HEAD"]), head);
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+}
+
+#[test]
+fn late_signal_does_not_dirty_committed_ticket_and_run_passes_verify() {
+    if fixture::isolated("late_signal_does_not_dirty_committed_ticket_and_run_passes_verify") {
+        return;
+    }
+    let run = Run::open_with_settings(
+        false,
+        None,
+        json!({"sensitive-code":{"paths":["guide.md"]}}),
+    );
+    let ticket = run
+        .repo
+        .0
+        .join(format!(".adlc/changes/{}/ticket.json", run.id));
+    let original = std::fs::read(&ticket).unwrap();
+    let late = run.call(&["done"]);
+    assert_eq!(late["step"], "static-checks", "{late}");
+    assert_eq!(
+        std::fs::read(&ticket).unwrap(),
+        original,
+        "execution must not refresh the committed ticket"
+    );
+    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+    for question in late["questions"].as_array().unwrap() {
+        assert_eq!(
+            run.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
+            true
+        );
+    }
+    // The builtin has no provider-backed reviews yet. Supply signed synthetic
+    // results so verify exercises the full chain rather than missing providers.
+    for step in ["review", "second-opinion"] {
+        let mut opinion = run.chain().last().unwrap().1.clone();
+        opinion.predicate.step = step.into();
+        opinion.predicate.result = StepResult::Pass;
+        assert!(
+            opinion
+                .predicate
+                .signals
+                .iter()
+                .any(|signal| signal == "sensitive-code")
+        );
+        adlc_evidence::append(&run.repo.0, &run.id, opinion, &adlc_evidence::Signer::Git).unwrap();
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    assert_eq!(std::fs::read(&ticket).unwrap(), original);
+    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

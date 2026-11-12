@@ -1,4 +1,7 @@
 {"id":"scrub.plain","section":"9.4","issue":38,"input":["No findings. Unicode: café 🦀\n"],"output":["No findings. Unicode: café 🦀\n"]}
+{"id":"scrub.suffixed-key-names","section":"9.4","issue":38,"input":["OPENAI_API_KEY","=hidden; client_secret",": hidden, GITHUB_TOKEN","='hidden' DB_PASSWORD","=hidden apikey","=hidden"],"output":["OPENAI_API_KEY=[redacted]; client_secret: [redacted], GITHUB_TOKEN='[redacted]' DB_PASSWORD=[redacted] apikey=[redacted]"]}
+{"id":"scrub.known-before-pattern","section":"9.4","issue":38,"known":[["known-","gh","p_","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","-suffix"]],"input":["before known-","gh","p_","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","-suffix after"],"output":["before [redacted] after"]}
+{"id":"scrub.pgp-private-key","section":"9.4","issue":38,"input":["before\n-----BEGIN ","PGP PRIVATE KEY BLOCK","-----\nsynthetic-body\n-----END ","PGP PRIVATE KEY BLOCK","-----\nafter"],"output":["before\n[redacted]\nafter"]}
 {"id":"scrub.known","section":"9.4","issue":38,"known":[["synthetic-","private-value"]],"input":["before synthetic-","private-value after"],"output":["before [redacted] after"]}
 {"id":"scrub.known-overlap","section":"9.4","issue":38,"known":[["abc"],["abcdef"]],"input":["abcdef abc"],"output":["[redacted] [redacted]"]}
 {"id":"scrub.known-exposes-field","section":"9.4","issue":38,"known":[["prefix"]],"input":["prefixpassword=hidden"],"output":["[redacted]password=[redacted]"]}

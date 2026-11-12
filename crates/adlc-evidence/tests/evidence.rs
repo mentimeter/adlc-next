@@ -3,6 +3,44 @@ use adlc_evidence::*;
 use sha2::{Digest as _, Sha256};
 use support::*;
 
+#[test]
+fn prefixed_secret_keys_are_scrubbed() {
+    let text = [
+        "OPENAI_API_KEY",
+        "=hidden client_secret",
+        "=hidden GITHUB_TOKEN",
+        "=hidden DB_PASSWORD",
+        "=hidden apikey",
+        "=hidden",
+    ]
+    .concat();
+    let expected = "OPENAI_API_KEY=[redacted] client_secret=[redacted] GITHUB_TOKEN=[redacted] DB_PASSWORD=[redacted] apikey=[redacted]";
+    assert_eq!(scrub(&text, &[]), expected);
+    assert_eq!(scrub(expected, &[]), expected);
+}
+
+#[test]
+fn known_secret_with_a_token_pattern_leaves_no_fragment() {
+    let secret = ["known-", "gh", "p_", &"A".repeat(36), "-suffix"].concat();
+    let text = format!("before {secret} after");
+    let first = scrub(&text, &[&secret]);
+    assert_eq!(first, "before [redacted] after");
+    assert_eq!(scrub(&first, &[&secret]), first);
+}
+
+#[test]
+fn pgp_private_key_block_is_scrubbed() {
+    let text = [
+        "before\n-----BEGIN ",
+        "PGP PRIVATE KEY BLOCK",
+        "-----\nsynthetic-body\n-----END ",
+        "PGP PRIVATE KEY BLOCK",
+        "-----\nafter",
+    ]
+    .concat();
+    assert_eq!(scrub(&text, &[]), "before\n[redacted]\nafter");
+}
+
 fn stored(repo: &Repo, evidence: &EvidenceRef) -> Vec<u8> {
     let hex = evidence.digest.strip_prefix("sha256:").unwrap();
     git_bytes(
