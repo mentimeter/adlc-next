@@ -185,6 +185,49 @@ fn hard_link_copies_still_allow_regular_files_and_safe_carried_links() {
 }
 
 #[test]
+fn ln_hard_links_carry_existing_symlinks() {
+    let (_scratch, mut ctx) = repo();
+    for command in [
+        "ln -P src/a/b/up src/up",
+        "ln src/a/b/up src/up && echo hi > src/up",
+        "ln -L src/a/b/up src/up",
+        "ln --physical src/a/b/up src/up",
+        "ln --logical src/a/b/up src/up",
+        "link src/a/b/up src/up && echo hi > src/up",
+        "ln src/a/b/up src/",
+        "ln -t src src/a/b/up",
+        "ln -T src/a/b/up src/up",
+        "ln src/x src/a/b/up src/",
+    ] {
+        let (reason, _) = denied(&ctx, command);
+        assert!(reason.contains("outside"), "{command}: {reason}");
+    }
+    ctx.may_write = vec!["**".into()];
+    let (reason, _) = denied(&ctx, "ln src/a/b/up up && echo hi > up");
+    assert!(reason.contains("outside"), "{reason}");
+}
+
+#[test]
+fn ln_hard_links_still_allow_regular_files_and_safe_carried_links() {
+    let (scratch, ctx) = repo();
+    fs::write(scratch.path.join("repo/src/a.rs"), "").unwrap();
+    for command in [
+        "ln -P src/a/b/up src/a/c/up",
+        "ln src/a.rs src/b.rs",
+        "ln src/a.rs src/b.rs && echo hi > src/b.rs",
+    ] {
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+    let (reason, next) = denied(&ctx, "ln src/a/b/up src/a/c/up && echo hi > src/a/c/up");
+    assert!(reason.contains("goes through the link"), "{reason}");
+    assert!(next.contains("copy or move the link"), "{next}");
+}
+
+#[test]
 fn hard_link_copies_keep_links_even_with_dereference_flags() {
     let (_scratch, mut ctx) = repo();
     for patterns in [vec!["src/**".into()], vec!["**".into()]] {
