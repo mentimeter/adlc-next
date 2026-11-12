@@ -1,0 +1,12 @@
+# The Rust pack's test repository (contract section 11.1). Synthetic code.
+# It is not a member of the adlc-next workspace: the empty [workspace] table
+# keeps it a workspace of its own, so `cargo test` at the root never runs
+# tests/failing.rs, which fails on purpose.
+
+[package]
+name = "shipping"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]

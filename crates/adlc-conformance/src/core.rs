@@ -1,0 +1,219 @@
+//! Running the `adlc-next` binary that `ADLC_NEXT_BIN` names.
+//!
+//! The binary is driven in two ways (see `conformance/README.md`):
+//!
+//! - `adlc-next conformance <area>`: JSON Lines in, one reply line per
+//!   input line, in order. This entry point exists for the suite.
+//! - `adlc-next serve`: the long-lived mode of contract section 7.3, one
+//!   request and one reply at a time.
+
+use serde_json::Value;
+use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The environment variable that names the binary under test.
+pub const BIN_ENV: &str = "ADLC_NEXT_BIN";
+
+/// The binary under test, or `None` when `ADLC_NEXT_BIN` is unset or empty.
+///
+/// When it is `None`, this prints `skipped: ADLC_NEXT_BIN not set` and the
+/// test's name. The line goes straight to the process's standard error, not
+/// through `eprintln!`, so the test harness does not capture it and it shows
+/// in a plain `cargo test`.
+pub fn bin_or_skip(test: &str) -> Option<PathBuf> {
+    match std::env::var_os(BIN_ENV) {
+        Some(value) if !value.is_empty() => Some(PathBuf::from(value)),
+        _ => {
+            say(&format!(
+                "skipped: {BIN_ENV} not set ({test}). Set it to an adlc-next binary to run this check."
+            ));
+            None
+        }
+    }
+}
+
+/// Writes one line to standard error, past the test harness's capture.
+pub fn say(line: &str) {
+    let mut err = std::io::stderr().lock();
+    // A failed write to stderr leaves nothing useful to do.
+    let _ = writeln!(err, "{line}");
+}
+
+fn spawn(bin: &Path, args: &[&str], cwd: Option<&Path>) -> Result<Child, String> {
+    let mut command = Command::new(bin);
+    command
+        .args(args.iter().map(OsStr::new))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    command.spawn().map_err(|e| {
+        format!(
+            "{BIN_ENV}={}: cannot start `{}`: {e}. Point {BIN_ENV} at an adlc-next binary, or unset it to skip.",
+            bin.display(),
+            args.join(" ")
+        )
+    })
+}
+
+/// Reads a pipe to its end on another thread.
+fn drain<R: Read + Send + 'static>(mut pipe: R) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut text = String::new();
+        let _ = pipe.read_to_string(&mut text);
+        text
+    })
+}
+
+/// Runs `bin args`, writes one JSON line per input, and returns one parsed
+/// reply per input. Fails when the binary does not finish within `timeout`,
+/// exits with an error, or answers with a different number of lines.
+pub fn run_jsonl(
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    inputs: &[Value],
+    timeout: Duration,
+) -> Result<Vec<Value>, String> {
+    let mut child = spawn(bin, args, cwd)?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = drain(child.stdout.take().ok_or("no stdout")?);
+    let stderr = drain(child.stderr.take().ok_or("no stderr")?);
+    let mut payload = String::new();
+    for input in inputs {
+        payload.push_str(&input.to_string());
+        payload.push('\n');
+    }
+    let writer = thread::spawn(move || {
+        let _ = stdin.write_all(payload.as_bytes());
+        // Dropping stdin closes it, which ends the input.
+    });
+    let status = wait(&mut child, timeout).map_err(|e| format!("`{}`: {e}", args.join(" ")))?;
+    let _ = writer.join();
+    let out = stdout.join().unwrap_or_default();
+    let err = stderr.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!(
+            "`{}` exited with {status}. Its stderr:\n{err}",
+            args.join(" ")
+        ));
+    }
+    let replies: Vec<Value> = out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).map_err(|e| format!("reply is not JSON ({e}): {l}")))
+        .collect::<Result<_, _>>()?;
+    if replies.len() != inputs.len() {
+        return Err(format!(
+            "`{}` answered {} lines for {} inputs; it must answer one line per input. Its stderr:\n{err}",
+            args.join(" "),
+            replies.len(),
+            inputs.len()
+        ));
+    }
+    Ok(replies)
+}
+
+fn wait(child: &mut Child, timeout: Duration) -> Result<std::process::ExitStatus, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "did not finish within {} s; killed",
+                    timeout.as_secs()
+                ));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(format!("cannot wait for the binary: {e}")),
+        }
+    }
+}
+
+/// A running `adlc-next serve`.
+pub struct Serve {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<String>,
+}
+
+impl Serve {
+    /// Starts `bin serve` in `cwd`.
+    pub fn start(bin: &Path, cwd: &Path) -> Result<Self, String> {
+        let mut child = spawn(bin, &["serve"], Some(cwd))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        // Stderr is drained so a chatty binary cannot block on a full pipe.
+        if let Some(stderr) = child.stderr.take() {
+            drain(stderr);
+        }
+        let (tx, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            stdin,
+            lines,
+        })
+    }
+
+    /// Writes one line and returns the next reply line, parsed.
+    pub fn ask(&mut self, line: &str, timeout: Duration) -> Result<Value, String> {
+        let stdin = self.stdin.as_mut().ok_or("stdin is closed")?;
+        writeln!(stdin, "{line}")
+            .and_then(|()| stdin.flush())
+            .map_err(|e| format!("cannot write to `serve`: {e}"))?;
+        let reply = match self.lines.recv_timeout(timeout) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(format!(
+                    "`serve` did not answer within {} s",
+                    timeout.as_secs()
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => return Err("`serve` closed its output".into()),
+        };
+        serde_json::from_str(&reply).map_err(|e| format!("reply is not JSON ({e}): {reply}"))
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        // Closing stdin asks the binary to stop; the kill makes sure.
+        self.stdin = None;
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// True when `reply` is a refusal of contract section 7.2: `ok` is false and
+/// `refusal` holds a non-empty `code`, `message` and `next`.
+pub fn is_refusal(reply: &Value) -> bool {
+    reply["ok"] == Value::Bool(false)
+        && ["code", "message", "next"].iter().all(|k| {
+            reply["refusal"][k]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        })
+}
+
+/// True when `value` is a string with more than white space.
+pub fn non_empty_str(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| !s.trim().is_empty())
+}

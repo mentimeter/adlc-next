@@ -1,0 +1,45 @@
+{"id":"glob.literal-exact","section":"8","issue":3,"pattern":"src/lib.rs","path":"src/lib.rs","match":true}
+{"id":"glob.literal-longer-path","section":"8","issue":3,"pattern":"src/lib.rs","path":"src/lib.rsx","match":false}
+{"id":"glob.literal-case-sensitive","section":"8","issue":3,"pattern":"src/**","path":"SRC/lib.rs","match":false}
+{"id":"glob.empty-pattern-empty-path","section":"8","issue":3,"pattern":"","path":"","match":true}
+{"id":"glob.empty-pattern-any-path","section":"8","issue":3,"pattern":"","path":"a","match":false}
+{"id":"glob.star-one-segment","section":"8","issue":3,"pattern":"src/*","path":"src/lib.rs","match":true}
+{"id":"glob.star-not-across-slash","section":"8","issue":3,"pattern":"src/*","path":"src/a/lib.rs","match":false}
+{"id":"glob.star-matches-empty","section":"8","issue":3,"pattern":"docs/*","path":"docs/","match":true}
+{"id":"glob.star-alone-empty","section":"8","issue":3,"pattern":"*","path":"","match":true}
+{"id":"glob.star-alone-two-segments","section":"8","issue":3,"pattern":"*","path":"a/b","match":false}
+{"id":"glob.star-suffix-top-level","section":"8","issue":3,"pattern":"*.md","path":"README.md","match":true}
+{"id":"glob.star-suffix-not-nested","section":"8","issue":3,"pattern":"*.md","path":"docs/a.md","match":false}
+{"id":"glob.star-dot-file","section":"8","issue":3,"note":"A leading dot is not special.","pattern":"src/*.rs","path":"src/.hidden.rs","match":true}
+{"id":"glob.star-middle-segment","section":"8","issue":3,"pattern":".adlc/changes/*/spec.md","path":".adlc/changes/T-1/spec.md","match":true}
+{"id":"glob.star-middle-not-deeper","section":"8","issue":3,"pattern":".adlc/changes/*/spec.md","path":".adlc/changes/T-1/old/spec.md","match":false}
+{"id":"glob.double-star-deep","section":"8","issue":3,"pattern":"src/**","path":"src/a/b/c.rs","match":true}
+{"id":"glob.double-star-empty-rest","section":"8","issue":3,"pattern":"src/**","path":"src/","match":true}
+{"id":"glob.double-star-needs-slash","section":"8","issue":3,"note":"The literal 'src/' must match in full.","pattern":"src/**","path":"src","match":false}
+{"id":"glob.double-star-alone-empty","section":"8","issue":3,"pattern":"**","path":"","match":true}
+{"id":"glob.double-star-alone-deep","section":"8","issue":3,"pattern":"**","path":"any/depth/at/all.txt","match":true}
+{"id":"glob.double-star-then-literal","section":"8","issue":3,"pattern":"a/**b","path":"a/x/yb","match":true}
+{"id":"glob.double-star-suffix","section":"8","issue":3,"pattern":"**.rs","path":"a/b.rs","match":true}
+{"id":"glob.double-star-slash-optional-top","section":"8","issue":3,"pattern":"**/*.test.ts","path":"a.test.ts","match":true}
+{"id":"glob.double-star-slash-optional-deep","section":"8","issue":3,"pattern":"**/*.test.ts","path":"src/deep/x.test.ts","match":true}
+{"id":"glob.double-star-slash-wrong-suffix","section":"8","issue":3,"pattern":"**/*.test.ts","path":"src/x.test.tsx","match":false}
+{"id":"glob.double-star-slash-whole-name","section":"8","issue":3,"pattern":"**/frozen.md","path":"frozen.md","match":true}
+{"id":"glob.double-star-slash-nested-name","section":"8","issue":3,"pattern":"**/frozen.md","path":"x/frozen.md","match":true}
+{"id":"glob.double-star-slash-not-name-suffix","section":"8","issue":3,"note":"'**/' ends at a slash, so it cannot eat part of a name.","pattern":"**/frozen.md","path":"xfrozen.md","match":false}
+{"id":"glob.double-star-slash-middle-none","section":"8","issue":3,"pattern":"src/**/mod.rs","path":"src/mod.rs","match":true}
+{"id":"glob.double-star-slash-middle-many","section":"8","issue":3,"pattern":"src/**/mod.rs","path":"src/a/b/mod.rs","match":true}
+{"id":"glob.double-star-slash-middle-not-name","section":"8","issue":3,"pattern":"src/**/mod.rs","path":"src/amod.rs","match":false}
+{"id":"glob.double-star-slash-then-star","section":"8","issue":3,"pattern":"src/**/*","path":"src/a","match":true}
+{"id":"glob.double-star-slash-then-star-needs-slash","section":"8","issue":3,"pattern":"src/**/*","path":"src","match":false}
+{"id":"glob.double-star-slash-alone-empty","section":"8","issue":3,"pattern":"**/","path":"","match":true}
+{"id":"glob.double-star-slash-alone-dir","section":"8","issue":3,"pattern":"**/","path":"a/","match":true}
+{"id":"glob.double-star-slash-alone-file","section":"8","issue":3,"pattern":"**/","path":"a","match":false}
+{"id":"glob.question-mark-literal","section":"8","issue":3,"note":"'?' is not glob syntax.","pattern":"a?c","path":"abc","match":false}
+{"id":"glob.question-mark-matches-itself","section":"8","issue":3,"pattern":"a?c","path":"a?c","match":true}
+{"id":"glob.bracket-literal","section":"8","issue":3,"note":"'[' is not glob syntax.","pattern":"[ab]","path":"a","match":false}
+{"id":"glob.bracket-matches-itself","section":"8","issue":3,"pattern":"[ab]","path":"[ab]","match":true}
+{"id":"glob.no-dot-slash-normalising","section":"8","issue":3,"note":"The matcher compares text; the core normalises paths before it calls the matcher.","pattern":"./src/**","path":"src/a.rs","match":false}
+{"id":"glob.non-ascii-segment","section":"8","issue":3,"pattern":"docs/*","path":"docs/ünï.md","match":true}
+{"id":"glob.newline-in-name","section":"8","issue":3,"note":"Git allows a newline in a path; '**' must cross it, or a frozen file escapes.","pattern":"src/**/frozen.md","path":"src/a\nb/frozen.md","match":true}
+{"id":"glob.star-crosses-newline","section":"8","issue":3,"pattern":"src/*","path":"src/a\nb","match":true}
+{"id":"glob.many-double-stars-near-miss","section":"8","issue":3,"note":"Must answer at once. A backtracking matcher takes minutes here.","pattern":"**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/x","path":"a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/y","match":false}

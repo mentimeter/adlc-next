@@ -1,0 +1,17 @@
+[package]
+name = "adlc-conformance"
+description = "The conformance suite runner for adlc-next. Test-only; never published."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# JSON parsing for the vector files and the binary's replies. Only `Value` is
+# used; no derive macros.
+serde_json = "1"
+
+[lints]
+workspace = true
