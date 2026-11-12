@@ -648,3 +648,23 @@ fn malformed_and_unicode_commands_never_panic_in_public_apis() {
         assert!(result.is_ok(), "public APIs panicked for {command:?}");
     }
 }
+#[test]
+fn uncertainty_overrides_directory_and_value_option_guesses() {
+    let scratch = transfer_repo();
+    let ctx = context(&scratch, false);
+    for transfer in [
+        "install -yd src/a src/m",
+        "install --dir src/a",
+        "install --mystery -d src/a",
+        "install --t -m src/a src/m",
+        "cp -yt src/a src/m",
+        "mv -yt src/a src/m",
+    ] {
+        let command = format!("ln -s lib.rs src/a/l && {transfer}");
+        let (_, next) = denied(decide(&ctx, "bash", &json!({"command":command})));
+        assert!(
+            next.contains("Make the link after the move or copy"),
+            "{transfer}: {next}"
+        );
+    }
+}
