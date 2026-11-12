@@ -613,6 +613,29 @@ impl SubtreeAction {
     }
 }
 
+fn subtree_frozen_pattern(pattern: &str, frozen: &[String], action: SubtreeAction) -> bool {
+    if matches!(action, SubtreeAction::Transfer) {
+        return true;
+    }
+    if matches!(action, SubtreeAction::Restore { .. })
+        && (pattern == ".git" || pattern.starts_with(".git/"))
+    {
+        return false;
+    }
+    // A literal ancestor protects its own entry in plain target checks. Only
+    // the actual frozen descendants add risks to a subtree check.
+    pattern.contains('*')
+        || !frozen.iter().any(|other| {
+            if pattern.is_empty() {
+                !other.is_empty()
+            } else {
+                other
+                    .strip_prefix(pattern)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            }
+        })
+}
+
 fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
@@ -624,24 +647,28 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
     };
     let frozen = frozen_spellings(ctx);
     for path in paths.text.iter().chain(&paths.written) {
-        if let Some(pattern) = frozen
-            .iter()
-            .find(|pattern| glob::may_match_below(pattern, path))
-        {
+        if let Some(pattern) = frozen.iter().find(|pattern| {
+            subtree_frozen_pattern(pattern, &frozen, action) && glob::may_match_below(pattern, path)
+        }) {
             let place = if path.is_empty() {
                 "the whole worktree".into()
             } else {
                 format!("`{path}`")
+            };
+            let frozen_place = if pattern.is_empty() {
+                "the whole worktree".into()
+            } else {
+                format!("`{pattern}`")
             };
             let reason = match action {
                 SubtreeAction::Transfer => format!(
                     "`{path}` may hold frozen `{pattern}`; a folder copy or move there can overwrite or remove it."
                 ),
                 SubtreeAction::Remove => format!(
-                    "{place} may hold frozen `{pattern}`; a recursive removal can remove it."
+                    "{place} may hold frozen {frozen_place}; a recursive removal can remove it."
                 ),
                 SubtreeAction::Restore { .. } => format!(
-                    "{place} may hold frozen `{pattern}`; a checkout or restore can overwrite it."
+                    "{place} may hold frozen {frozen_place}; a checkout or restore can overwrite it."
                 ),
             };
             return Some(deny(reason, action.next().into()));

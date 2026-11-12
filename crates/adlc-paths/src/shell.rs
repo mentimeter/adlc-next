@@ -873,7 +873,11 @@ pub(crate) fn read_checked(
                 .restored
                 .extend(restored.iter().map(|raw| target(raw, cwd)));
             for operand in &removal.operands {
-                if source_is_folder(root, cwd, operand, false, !line.commands.is_empty())? {
+                // An unreadable removal operand stays a possible folder. The
+                // path resolver below reports it without calling rm a link command.
+                if source_is_folder(root, cwd, operand, false, !line.commands.is_empty())
+                    .unwrap_or(true)
+                {
                     found.removed.push(target(operand, cwd));
                 }
             }
@@ -3015,16 +3019,18 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
 
 fn git_rm_long_option(option: &str) -> Result<(), String> {
     const OPTIONS: &[&str] = &[
-        "--dry-run",
-        "--quiet",
-        "--cached",
-        "--force",
-        "--ignore-unmatch",
-        "--sparse",
-        "--pathspec-file-nul",
-        "--pathspec-from-file",
+        "dry-run",
+        "quiet",
+        "cached",
+        "force",
+        "ignore-unmatch",
+        "sparse",
+        "pathspec-file-nul",
+        "pathspec-from-file",
     ];
     let name = option.split_once('=').map_or(option, |(name, _)| name);
+    let name = name.strip_prefix("--").unwrap_or(name);
+    let name = name.strip_prefix("no-").unwrap_or(name);
     let found = if OPTIONS.contains(&name) {
         Some(name)
     } else {
@@ -3039,7 +3045,7 @@ fn git_rm_long_option(option: &str) -> Result<(), String> {
         }
     };
     match found {
-        Some("--pathspec-from-file") => {
+        Some("pathspec-from-file") => {
             Err("git rm --pathspec-from-file has unknown paths; name the paths directly".into())
         }
         Some(_) if !option.contains('=') => Ok(()),
@@ -3081,7 +3087,11 @@ fn recursive_removal(words: &[Word]) -> Result<Removal, String> {
     let mut removal = Removal::default();
     let mut pathspecs = Vec::new();
     for operand in operands(args, &[])? {
-        if git && (operand.starts_with(':') || operand.contains(['*', '?', '[', '\\'])) {
+        if git
+            && (operand.starts_with(':')
+                || operand.contains(['*', '?', '[', '\\'])
+                || recursive && operand.split('/').any(|part| part == ".."))
+        {
             pathspecs.push(operand);
         } else if recursive {
             removal.operands.push(operand);
@@ -3279,6 +3289,10 @@ fn pathspec_places(paths: &[String]) -> (Vec<String>, bool) {
         if path.starts_with(':') {
             worktree = true;
         } else if let Some(glob) = path.find(['*', '?', '[', '\\']) {
+            if path[glob..].split('/').any(|part| part == "..") {
+                worktree = true;
+                continue;
+            }
             let folder = path[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
                 if folder.is_empty() { "/" } else { folder }
             });
