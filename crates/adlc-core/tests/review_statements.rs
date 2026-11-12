@@ -628,8 +628,8 @@ fn assert_gate_passes(run: &Run) {
     }
     struct Comments;
     impl adlc_gate::Comments for Comments {
-        fn author(&self) -> Result<String, adlc_evidence::Error> {
-            Ok("synthetic-bot".into())
+        fn author(&self) -> Result<Option<String>, adlc_evidence::Error> {
+            Ok(Some("synthetic-bot".into()))
         }
         fn list(&self, _: u64) -> Result<Vec<adlc_gate::Comment>, adlc_evidence::Error> {
             Ok(vec![])
