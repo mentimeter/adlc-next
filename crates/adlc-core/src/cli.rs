@@ -153,7 +153,18 @@ fn engine() -> Result<Engine, Usage> {
             "cannot read the current folder ({e}). Run from a folder that exists."
         ))
     })?;
-    Ok(Engine::new(cwd, steps::builtin()))
+    // Internal test switch. Remove it when the placeholder table is retired.
+    let table = match std::env::var_os("ADLC_NEXT_STEP_TABLE") {
+        None => steps::builtin(),
+        Some(value) if value == "builtin" => steps::builtin(),
+        Some(value) if value == "stubs" => steps::stubs(),
+        Some(_) => {
+            return Err(usage(
+                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin or stubs, or unset it.",
+            ));
+        }
+    };
+    Ok(Engine::new(cwd, table))
 }
 
 fn serve_stdio() -> i32 {

@@ -1,0 +1,326 @@
+//! Planning checks and decision provenance. The workflow engine only maps results.
+use crate::{
+    Problem, approval,
+    pattern::Pattern,
+    program,
+    spec::{self, Section, Spec},
+    ticket,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+pub struct Plan {
+    pub ticket: Value,
+    pub spec: Spec,
+    change_dir: PathBuf,
+}
+pub struct Question {
+    pub id: String,
+    pub text: String,
+    pub options: Vec<String>,
+}
+pub enum Progress {
+    Pass,
+    Ask(Vec<Question>),
+}
+pub enum Stage {
+    Plan,
+    Questions,
+    Approval,
+}
+
+fn problem(file: &'static str, message: String, next: String) -> Problem {
+    Problem {
+        file,
+        line: None,
+        message,
+        next,
+    }
+}
+fn decision_problem(id: &str, message: &str) -> Problem {
+    problem(
+        "ticket.json",
+        format!("Decision {id}: {message}"),
+        format!(
+            "Restore the owner's exact answer for {id}, then link it to a changed specSection or set specSection to null and noChange to true. Call done again."
+        ),
+    )
+}
+fn io_problem(file: &'static str, error: impl std::fmt::Display) -> Vec<Problem> {
+    vec![problem(
+        file,
+        format!("Cannot read or write {file}: {error}."),
+        format!("Fix {file} and make the run folder writable, then call done."),
+    )]
+}
+
+pub fn check_plan(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Plan, Vec<Problem>> {
+    let change_dir = top.join(".adlc").join("changes").join(run);
+    let ticket = ticket::load(&change_dir.join("ticket.json"), run)?;
+    let text = std::fs::read_to_string(change_dir.join("spec.md"))
+        .map_err(|e| io_problem("spec.md", e))?;
+    let spec = spec::parse(&text)?;
+    let problems = spec.check(lookup);
+    if problems.is_empty() {
+        Ok(Plan {
+            ticket,
+            spec,
+            change_dir,
+        })
+    } else {
+        Err(problems)
+    }
+}
+
+fn section_hash(spec: &Spec, section: Section) -> String {
+    format!(
+        "sha256:{:x}",
+        Sha256::digest(approval::canonical(spec.section(section).unwrap_or_default()).as_bytes())
+    )
+}
+fn baselines(state_dir: &Path) -> Result<Value, Vec<Problem>> {
+    match std::fs::read_to_string(state_dir.join("decisions.json")) {
+        Ok(text) => {
+            let value: Value =
+                serde_json::from_str(&text).map_err(|e| io_problem("decisions.json", e))?;
+            if value.is_object() {
+                Ok(value)
+            } else {
+                Err(io_problem(
+                    "decisions.json",
+                    "Expected a section-hash object",
+                ))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(io_problem("decisions.json", e)),
+    }
+}
+
+pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) -> Vec<Problem> {
+    let saved = match baselines(state_dir) {
+        Ok(v) => v,
+        Err(p) => return p,
+    };
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
+    for decision in ticket::decisions(&plan.ticket) {
+        let id = &decision.id;
+        if !seen.insert(id.clone()) {
+            problems.push(decision_problem(id, "id is repeated."));
+            continue;
+        }
+        if decision.spec_section.is_some() && decision.no_change {
+            problems.push(problem(
+                "ticket.json",
+                format!("Decision {id}: specSection and noChange: true cannot both be set."),
+                format!("For {id}, remove noChange to keep specSection, or set specSection to null to keep noChange: true. Call done again."),
+            ));
+            continue;
+        }
+        let answer = answers.iter().find(|(question, _)| *question == id);
+        if answer.is_none() {
+            problems.push(decision_problem(id, "has no answer from the core."));
+            continue;
+        }
+        if answer.unwrap().1 != decision.answer {
+            problems.push(decision_problem(
+                id,
+                "the ticket answer differs from the owner's answer.",
+            ));
+            continue;
+        }
+        if let Some(name) = decision.spec_section {
+            if let Some(section) = Section::named(&name) {
+                let baseline = saved[id][&name].as_str();
+                if baseline.is_none()
+                    || baseline == Some(section_hash(&plan.spec, section).as_str())
+                {
+                    problems.push(decision_problem(
+                        id,
+                        "the named spec section has not changed since the answer.",
+                    ));
+                }
+            } else {
+                problems.push(decision_problem(id, "names an unknown spec section."));
+            }
+        } else if !decision.no_change {
+            problems.push(decision_problem(
+                id,
+                "needs a changed specSection or noChange: true.",
+            ));
+        }
+    }
+    for (id, _) in answers
+        .iter()
+        .filter(|(id, _)| Pattern::parse("^D[1-9][0-9]*$").unwrap().matches(id))
+    {
+        if !seen.contains(*id) {
+            problems.push(decision_problem(
+                id,
+                "the recorded answer is missing from the ticket.",
+            ));
+        }
+    }
+    problems
+}
+
+fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
+    let path = plan.change_dir.join("questions.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_problem("questions.json", e)),
+    };
+    let value: Value = serde_json::from_str(&text).map_err(|e| io_problem("questions.json", e))?;
+    let invalid = || {
+        io_problem(
+            "questions.json",
+            "Use an array of unique {id: D1, text, options: []} questions",
+        )
+    };
+    let entries = value.as_array().ok_or_else(invalid)?;
+    let pattern = Pattern::parse("^D[1-9][0-9]*$").expect("the decision pattern is supported");
+    let mut seen = BTreeSet::new();
+    let mut questions = Vec::new();
+    for entry in entries {
+        let obj = entry.as_object().ok_or_else(invalid)?;
+        if obj
+            .keys()
+            .any(|key| !["id", "text", "options"].contains(&key.as_str()))
+        {
+            return Err(invalid());
+        }
+        let id = entry["id"]
+            .as_str()
+            .filter(|id| pattern.matches(id))
+            .ok_or_else(invalid)?;
+        if !seen.insert(id.to_string()) {
+            return Err(invalid());
+        }
+        let text = entry["text"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(invalid)?;
+        let options = entry["options"]
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .map(|o| {
+                o.as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from)
+                    .ok_or_else(invalid)
+            })
+            .collect::<Result<_, _>>()?;
+        questions.push(Question {
+            id: id.into(),
+            text: text.into(),
+            options,
+        });
+    }
+    Ok(questions)
+}
+
+fn sync_answers(
+    plan: &Plan,
+    state_dir: &Path,
+    questions: &[Question],
+    answers: &[(&str, &str)],
+) -> Result<(), Vec<Problem>> {
+    let mut saved = baselines(state_dir)?;
+    for question in questions {
+        if let Some((_, answer)) = answers.iter().find(|(id, _)| *id == question.id) {
+            if saved.get(&question.id).is_none() {
+                let sections: serde_json::Map<_, _> = Section::ALL
+                    .into_iter()
+                    .map(|s| (s.name().to_string(), json!(section_hash(&plan.spec, s))))
+                    .collect();
+                saved[&question.id] = Value::Object(sections);
+                ticket::write_json(&state_dir.join("decisions.json"), &saved)
+                    .map_err(|e| io_problem("decisions.json", e))?;
+            }
+            ticket::record_answer(
+                &plan.change_dir.join("ticket.json"),
+                &question.id,
+                &question.text,
+                answer,
+            )
+            .map_err(|e| io_problem("ticket.json", e))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn check_step(
+    top: &Path,
+    run: &str,
+    state_dir: &Path,
+    answers: &[(&str, &str)],
+    lookup: &program::Lookup,
+    stage: Stage,
+) -> Result<Progress, Vec<Problem>> {
+    let mut plan = check_plan(top, run, lookup)?;
+    if matches!(stage, Stage::Questions) {
+        let questions = questions(&plan)?;
+        sync_answers(&plan, state_dir, &questions, answers)?;
+        plan.ticket = ticket::load(&plan.change_dir.join("ticket.json"), run)?;
+        let pending: Vec<_> = questions
+            .into_iter()
+            .filter(|q| !answers.iter().any(|(id, _)| *id == q.id))
+            .collect();
+        if !pending.is_empty() {
+            return Ok(Progress::Ask(pending));
+        }
+    }
+    let problems = check_decisions(&plan, state_dir, answers);
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    if matches!(stage, Stage::Approval) {
+        let covered = approval::covered(&plan.spec, &ticket::decisions(&plan.ticket));
+        return match approval::decide(state_dir, &covered, answers)
+            .map_err(|e| io_problem("approvals", e))?
+        {
+            approval::State::Approved => Ok(Progress::Pass),
+            approval::State::Ask { id, text } => Ok(Progress::Ask(vec![Question {
+                id,
+                text,
+                options: vec!["approve".into(), "change".into()],
+            }])),
+            approval::State::ChangeAsked => {
+                let id = approval::change_id(&covered);
+                let Some((_, text)) = answers.iter().rev().find(|(q, _)| *q == id) else {
+                    return Ok(Progress::Ask(vec![Question {
+                        id,
+                        text: "What should change in the plan?".into(),
+                        options: vec![],
+                    }]));
+                };
+                approval::record_change(state_dir, &covered, text)
+                    .map_err(|e| io_problem("approval change text", e))?;
+                Err(vec![problem("spec.md", "The owner asked for a change to the covered plan.".into(), "Dispatch the planner with the owner's requested change, then call done for a new approval request.".into())])
+            }
+        };
+    }
+    Ok(Progress::Pass)
+}
+
+pub fn planner_change(
+    top: &Path,
+    run: &str,
+    state_dir: &Path,
+    answers: &[(&str, &str)],
+    lookup: &program::Lookup,
+) -> Option<approval::Change> {
+    let plan = check_plan(top, run, lookup).ok()?;
+    if !check_decisions(&plan, state_dir, answers).is_empty() {
+        return None;
+    }
+    let covered = approval::covered(&plan.spec, &ticket::decisions(&plan.ticket));
+    approval::planner_change(state_dir, &covered, answers)
+}

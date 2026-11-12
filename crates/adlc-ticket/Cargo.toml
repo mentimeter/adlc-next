@@ -1,0 +1,18 @@
+[package]
+name = "adlc-ticket"
+description = "Ticket, spec and planning checks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Tickets, schemas and approval requests are JSON.
+serde_json = "1"
+# Approval integrity needs a reviewed SHA-256 implementation.
+sha2 = "0.10"
+
+[lints]
+workspace = true

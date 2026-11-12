@@ -6,6 +6,7 @@ pub mod engine;
 pub mod git;
 pub mod ids;
 pub mod lookup;
+mod planning;
 pub mod refusal;
 pub mod serve;
 pub mod state;

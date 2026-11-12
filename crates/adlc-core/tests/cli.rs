@@ -10,6 +10,7 @@ use support::{BIN, scratch_repo};
 /// Runs `adlc-next args` in `repo`; returns the exit code and the parsed reply.
 fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
     let out = Command::new(BIN)
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
         .args(args)
         .current_dir(repo)
         .output()
@@ -18,6 +19,132 @@ fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
     let text = String::from_utf8_lossy(&out.stdout);
     let reply = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
     (code, reply)
+}
+
+#[test]
+fn binary_table_starts_with_plan() {
+    let repo = scratch_repo("cli-builtin");
+    let out = Command::new(BIN)
+        .args(["start", "Export rows"])
+        .env_remove("ADLC_NEXT_STEP_TABLE")
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["step"], "plan");
+}
+
+#[test]
+fn stubs_cannot_finish_a_planning_run() {
+    let repo = scratch_repo("cli-table-binding");
+    let default = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(args)
+            .env_remove("ADLC_NEXT_STEP_TABLE")
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let started = default(&["start", "Export rows"]);
+    let dir = repo.join(format!(
+        ".adlc/changes/{}",
+        started["run"].as_str().unwrap()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        std::fs::write(dir.join(format!("{step}.md")), "Synthetic note\n").unwrap();
+    }
+    let (code, reply) = run(&repo, &["done"]);
+    assert_eq!(code, 1, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "table-mismatch", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("ADLC_NEXT_STEP_TABLE") && next.contains("builtin"),
+        "{reply}"
+    );
+    assert_eq!(default(&["status"])["step"], "plan");
+}
+
+#[test]
+fn table_mismatch_is_refused_for_tool_before() {
+    let repo = scratch_repo("cli-tool-table-binding");
+    let out = Command::new(BIN)
+        .args(["start", "Export rows"])
+        .env_remove("ADLC_NEXT_STEP_TABLE")
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let started: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut serve = adlc_conformance::core::Serve::start_with_env(
+        Path::new(BIN),
+        &repo,
+        &[("ADLC_NEXT_STEP_TABLE", "stubs")],
+    )
+    .unwrap();
+    let reply = serve.ask(&serde_json::json!({
+        "id":"table-check", "op":"tool-before", "session":"child", "parentSession":"cli",
+        "tool":"write", "args":{"filePath":format!(".adlc/changes/{}/stub-one.md", started["run"].as_str().unwrap()),"content":"Synthetic note"}
+    }).to_string(), std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(
+        reply["reason"].as_str().unwrap().contains("step table"),
+        "{reply}"
+    );
+    assert!(
+        reply["next"]
+            .as_str()
+            .unwrap()
+            .contains("ADLC_NEXT_STEP_TABLE"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn missing_table_binding_is_unknown_not_a_planning_run() {
+    let repo = scratch_repo("cli-unknown-run-table");
+    let (code, started) = run(&repo, &["start", "Export rows"]);
+    assert_eq!(code, 0);
+    let dir = repo
+        .join(".git/adlc-next/runs")
+        .join(started["run"].as_str().unwrap());
+    std::fs::remove_file(dir.join("step-table.json")).unwrap();
+    for table in ["builtin", "stubs"] {
+        for op in ["status", "done"] {
+            let out = Command::new(BIN)
+                .arg(op)
+                .env("ADLC_NEXT_STEP_TABLE", table)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{reply}");
+            assert_eq!(reply["refusal"]["code"], "table-unknown", "{reply}");
+            assert!(reply.get("step").is_none(), "{reply}");
+            let next = reply["refusal"]["next"].as_str().unwrap();
+            assert!(next.contains("start") && next.contains("folder"), "{reply}");
+        }
+    }
+}
+
+#[test]
+fn unknown_step_table_exits_2() {
+    let out = Command::new(BIN)
+        .current_dir(scratch_repo("cli-unknown-table"))
+        .args(["start", "Export rows"])
+        .env("ADLC_NEXT_STEP_TABLE", "unknown")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("builtin") && error.contains("stubs"),
+        "{error}"
+    );
 }
 
 #[test]

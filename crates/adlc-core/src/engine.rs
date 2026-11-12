@@ -92,14 +92,15 @@ impl Engine {
         }
         let mut st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        self.table.check_binding(&dir)?;
         let adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
         if adopted.is_some() {
             st.session = session;
         }
         let result = match op {
-            "next" => Ok(self.packet(&st)),
+            "next" => Ok(self.packet(&st, &repo)),
             "done" => self.done(&mut st, &repo, obj),
-            "answer" => self.answer(&mut st, obj),
+            "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st)),
             _ => self.why(&st, obj),
         };
@@ -139,11 +140,16 @@ impl Engine {
                 ));
             }
         };
+        let runs = StoreLookup::new(repo, &self.table, session, parent);
+        if let Err(refusal) = runs.check_table_binding() {
+            return Ok(
+                json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
+            );
+        }
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
-        let runs = StoreLookup::new(repo, &self.table, session, parent);
         let mut reply = decide_for_session(&runs, session, tool, args).to_json();
         reply["ok"] = Value::Bool(true);
         Ok(reply)
@@ -205,6 +211,8 @@ impl Engine {
         if let Some(open) = state::find_run(&repo.common_dir, branch)
             && open.status == RunStatus::Open
         {
+            self.table
+                .check_binding(&state::run_dir(&repo.common_dir, &open.run))?;
             return Err(Refusal::new(
                 "run-open",
                 format!("Branch `{branch}` already has an open run, {}.", open.run),
@@ -212,7 +220,8 @@ impl Engine {
             ));
         }
         let (run, dir) = new_run_dir(&repo.common_dir)?;
-        let st = RunState {
+        self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
+        let mut st = RunState {
             run,
             request,
             branch: Some(branch.clone()),
@@ -224,7 +233,12 @@ impl Engine {
             questions: Vec::new(),
             answers: Vec::new(),
         };
-        let reply = self.packet(&st);
+        if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
+            let path = dir.join("request.txt");
+            std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
+        }
+        self.probe(&mut st, repo);
+        let reply = self.packet(&st, repo);
         let request = Value::Object(obj.clone());
         persist(&dir, &st, &request, &reply, None)?;
         Ok(reply)
@@ -237,7 +251,7 @@ impl Engine {
         obj: &Map<String, Value>,
     ) -> Result<Value, Refusal> {
         match st.status {
-            RunStatus::Finished => return Ok(self.packet(st)),
+            RunStatus::Finished => return Ok(self.packet(st, repo)),
             RunStatus::Stopped => {
                 return Err(Refusal::new(
                     "run-stopped",
@@ -286,7 +300,7 @@ impl Engine {
                         ),
                     ));
                 }
-                Some(index) if index < st.open => return Ok(self.packet(st)),
+                Some(index) if index < st.open => return Ok(self.packet(st, repo)),
                 Some(index) if index > st.open => {
                     return Err(self.flail(
                         st,
@@ -301,8 +315,14 @@ impl Engine {
         let ctx = CheckCtx {
             top: &repo.top,
             run: &st.run,
+            state_dir: &state::run_dir(&repo.common_dir, &st.run),
+            answers: &st.answers,
         };
         match (open.check)(&ctx) {
+            Outcome::Ask { questions } => {
+                self.apply_questions(st, questions);
+                Ok(self.packet(st, repo))
+            }
             Outcome::NotReady { message, next } => Err(self.flail(st, "not-ready", message, next)),
             Outcome::Pass => {
                 st.flail.remove(open.id);
@@ -311,7 +331,8 @@ impl Engine {
                     st.status = RunStatus::Finished;
                     st.waiting_for = WaitingFor::Owner;
                 }
-                Ok(self.packet(st))
+                self.probe(st, repo);
+                Ok(self.packet(st, repo))
             }
         }
     }
@@ -351,7 +372,12 @@ impl Engine {
         )
     }
 
-    fn answer(&self, st: &mut RunState, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+    fn answer(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+    ) -> Result<Value, Refusal> {
         let (Some(id), Some(text)) = (
             obj.get("question").and_then(Value::as_str),
             obj.get("text").and_then(Value::as_str),
@@ -397,7 +423,36 @@ impl Engine {
         if st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
         }
-        Ok(self.packet(st))
+        self.probe(st, repo);
+        Ok(self.packet(st, repo))
+    }
+
+    /// Checks on open and after an answer may ask, but never pass or flail.
+    fn probe(&self, st: &mut RunState, repo: &Repo) {
+        let Some(step) = self.open_step(st) else {
+            return;
+        };
+        let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        let ctx = CheckCtx {
+            top: &repo.top,
+            run: &st.run,
+            state_dir: &state_dir,
+            answers: &st.answers,
+        };
+        if let Outcome::Ask { questions } = (step.check)(&ctx) {
+            self.apply_questions(st, questions);
+        }
+    }
+
+    fn apply_questions(&self, st: &mut RunState, questions: Vec<Question>) {
+        for question in questions {
+            if !st.questions.iter().any(|q| q.id == question.id) {
+                st.questions.push(question);
+            }
+        }
+        if !st.questions.is_empty() {
+            st.waiting_for = WaitingFor::Owner;
+        }
     }
 
     fn why(&self, st: &RunState, obj: &Map<String, Value>) -> Result<Value, Refusal> {
@@ -464,7 +519,7 @@ impl Engine {
     }
 
     /// The step packet of contract 7.2, with `ok: true`.
-    pub fn packet(&self, st: &RunState) -> Value {
+    pub fn packet(&self, st: &RunState, repo: &Repo) -> Value {
         let (step, instruction, may_write) = match self.open_step(st) {
             Some(step) => (
                 json!(step.id),
@@ -488,6 +543,17 @@ impl Engine {
         } else {
             json!(st.questions)
         };
+        let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        let ctx = CheckCtx {
+            top: &repo.top,
+            run: &st.run,
+            state_dir: &state_dir,
+            answers: &st.answers,
+        };
+        let dispatch = self
+            .open_step(st)
+            .and_then(|s| s.dispatch)
+            .and_then(|hook| hook(&ctx));
         json!({
             "ok": true,
             "run": st.run,
@@ -495,7 +561,10 @@ impl Engine {
             "position": self.position(st),
             "instruction": instruction,
             "mayWrite": may_write,
-            "dispatch": Value::Null,
+            "dispatch": dispatch.as_ref().map(|d| {
+                json!({ "role": d.role, "model": d.model, "effort": d.effort,
+                    "brief": d.brief_for(&st.run, &st.request, &state::run_dir(&repo.common_dir, &st.run).join("request.txt")) })
+            }),
             "questions": questions,
             "waitingFor": st.waiting_for,
         })
@@ -572,13 +641,13 @@ fn persist(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::steps::builtin;
+    use crate::steps::stubs;
     use crate::testutil::temp_repo;
     use serde_json::json;
     use std::path::Path;
 
     fn engine(repo: &Path) -> Engine {
-        Engine::new(repo.to_path_buf(), builtin())
+        Engine::new(repo.to_path_buf(), stubs())
     }
 
     fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
@@ -593,6 +662,68 @@ mod tests {
         let dir = repo.join(".adlc").join("changes").join(run);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{step}.md")), "done\n").unwrap();
+    }
+
+    fn asks(_: &CheckCtx) -> Outcome {
+        Outcome::Ask {
+            questions: vec![Question {
+                id: "D1".into(),
+                text: "Format?".into(),
+                options: vec![],
+            }],
+        }
+    }
+    fn passes(_: &CheckCtx) -> Outcome {
+        Outcome::Pass
+    }
+    fn custom(repo: &Path, check: fn(&CheckCtx) -> Outcome) -> Engine {
+        Engine::new(
+            repo.to_path_buf(),
+            StepTable::new(vec![Step {
+                id: "custom",
+                instruction: "Answer, then call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check,
+                dispatch: None,
+            }])
+            .unwrap(),
+        )
+    }
+    #[test]
+    fn probe_applies_ask_on_open() {
+        let repo = temp_repo("probe-ask");
+        let e = custom(&repo, asks);
+        let reply = ask(&e, "start", json!({"request":"x"}));
+        assert_eq!(reply["questions"][0]["id"], "D1");
+        assert_eq!(reply["waitingFor"], "owner");
+    }
+    #[test]
+    fn probe_never_advances() {
+        let repo = temp_repo("probe-pass");
+        let e = custom(&repo, passes);
+        assert_eq!(ask(&e, "start", json!({"request":"x"}))["step"], "custom");
+    }
+    #[test]
+    fn ask_opens_questions_without_flail() {
+        let repo = temp_repo("ask-no-flail");
+        let e = custom(&repo, asks);
+        ask(&e, "start", json!({"request":"x"}));
+        // Simulate a question first appearing after the step has opened.
+        let discovered = git::discover(&repo).unwrap();
+        let mut st = state::find_run(
+            &discovered.common_dir,
+            discovered.branch.as_deref().unwrap(),
+        )
+        .unwrap();
+        st.questions.clear();
+        st.waiting_for = WaitingFor::Agent;
+        state::save_atomic(&state::run_dir(&discovered.common_dir, &st.run), &st).unwrap();
+        let reply = ask(&e, "done", json!({}));
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["step"], "custom");
+        assert_eq!(reply["questions"][0]["id"], "D1");
+        assert_eq!(ask(&e, "status", json!({}))["flail"]["count"], 0);
     }
 
     #[test]

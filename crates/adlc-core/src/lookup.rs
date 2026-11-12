@@ -6,6 +6,7 @@
 //! depends on it and implements the trait here, over the state on disk.
 
 use crate::git::Repo;
+use crate::refusal::Refusal;
 use crate::state;
 use crate::steps::StepTable;
 use adlc_paths::config;
@@ -39,6 +40,24 @@ impl<'a> StoreLookup<'a> {
             session,
             parent,
         }
+    }
+
+    /// A wrong table must refuse, not look like a missing run (which allows writes).
+    pub fn check_table_binding(&self) -> Result<(), Refusal> {
+        let mut session = self.session.to_string();
+        for _ in 0..32 {
+            if let Some(run) = state::find_open_run_of(&self.repo.common_dir, &session) {
+                return self
+                    .table
+                    .check_binding(&state::run_dir(&self.repo.common_dir, &run.run));
+            }
+            let Some(parent) = self.parent_of(&session) else {
+                break;
+            };
+            session = parent;
+        }
+        // Missing parents, loops and excess depth still go through the path rules.
+        Ok(())
     }
 }
 

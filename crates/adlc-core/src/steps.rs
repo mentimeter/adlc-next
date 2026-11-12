@@ -1,6 +1,67 @@
 //! The steps of a run: instruction, what may be written, a check, and why.
 
+use crate::refusal::Refusal;
+use crate::state::{Answer, Question};
+use serde_json::{Value, json};
 use std::path::Path;
+use std::path::PathBuf;
+
+pub struct DispatchInput {
+    pub label: &'static str,
+    pub text: String,
+    pub file: PathBuf,
+}
+
+pub struct Dispatch {
+    pub role: &'static str,
+    pub model: Option<&'static str>,
+    pub effort: Option<&'static str>,
+    pub brief: &'static str,
+    pub input: Option<DispatchInput>,
+}
+
+impl Dispatch {
+    /// Preserve the request's whitespace; a bounded excerpt always names its source.
+    pub fn brief_for(&self, run: &str, request: &str, request_file: &Path) -> String {
+        let (label, request, request_file) = self
+            .input
+            .as_ref()
+            .map_or(("request", request, request_file), |input| {
+                (input.label, input.text.as_str(), input.file.as_path())
+            });
+        let path = request_file.to_string_lossy();
+        let template = fill(self.brief, run).replace("{requestFile}", &path);
+        let full = template.replace("{request}", request);
+        if word_count(&full) <= MAX_INSTRUCTION_WORDS {
+            return full;
+        }
+
+        let marker = |count| format!("({label} cut at {count} words; full text in `{path}`)");
+        let reserved = word_count(&template.replace("{request}", "")) + word_count(&marker(0));
+        let budget = MAX_INSTRUCTION_WORDS.saturating_sub(reserved);
+        let mut count = 0;
+        let mut in_word = false;
+        let end = request
+            .char_indices()
+            .find_map(|(i, c)| {
+                if c.is_whitespace() {
+                    in_word = false;
+                } else if !in_word {
+                    if count == budget {
+                        return Some(i);
+                    }
+                    count += 1;
+                    in_word = true;
+                }
+                None
+            })
+            .unwrap_or(request.len());
+        template.replace(
+            "{request}",
+            &format!("{}\n{}", &request[..end], marker(count)),
+        )
+    }
+}
 
 /// The most words an instruction may have (contract 6).
 pub const MAX_INSTRUCTION_WORDS: usize = 300;
@@ -9,12 +70,15 @@ pub const MAX_INSTRUCTION_WORDS: usize = 300;
 pub struct CheckCtx<'a> {
     pub top: &'a Path,
     pub run: &'a str,
+    pub state_dir: &'a Path,
+    pub answers: &'a [Answer],
 }
 
 /// The result of a check.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Pass,
+    Ask { questions: Vec<Question> },
     NotReady { message: String, next: String },
 }
 
@@ -27,11 +91,13 @@ pub struct Step {
     pub may_write: &'static [&'static str],
     pub why: &'static str,
     pub check: fn(&CheckCtx) -> Outcome,
+    pub dispatch: Option<fn(&CheckCtx) -> Option<Dispatch>>,
 }
 
 /// An ordered, validated list of steps.
 pub struct StepTable {
     steps: Vec<Step>,
+    name: &'static str,
 }
 
 impl Step {
@@ -73,7 +139,65 @@ impl StepTable {
                 ));
             }
         }
-        Ok(StepTable { steps })
+        Ok(StepTable {
+            steps,
+            name: "custom",
+        })
+    }
+
+    fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
+    fn binding(&self) -> Value {
+        json!({"name": self.name, "steps": self.ids()})
+    }
+
+    /// Keep the table alongside the state, without changing the state format.
+    pub fn bind(&self, run_dir: &Path) -> std::io::Result<()> {
+        std::fs::write(
+            run_dir.join("step-table.json"),
+            format!("{}\n", self.binding()),
+        )
+    }
+
+    pub fn check_binding(&self, run_dir: &Path) -> Result<(), Refusal> {
+        let unreadable = |error: String| {
+            Refusal::new(
+                "state-unreadable",
+                format!("Cannot read the run's step-table.json: {error}."),
+                "Restore step-table.json in the run folder, then repeat the request.",
+            )
+        };
+        let saved: Value = match std::fs::read_to_string(run_dir.join("step-table.json")) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| unreadable(e.to_string()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Refusal::new(
+                    "table-unknown",
+                    "This run has no recorded step table. It may have been started by an older binary.",
+                    format!(
+                        "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run. Do not guess its step table.",
+                        run_dir.display()
+                    ),
+                ));
+            }
+            Err(e) => return Err(unreadable(e.to_string())),
+        };
+        if saved == self.binding() {
+            return Ok(());
+        }
+        let name = saved["name"].as_str().unwrap_or("unknown");
+        Err(Refusal::new(
+            "table-mismatch",
+            format!(
+                "This run uses the `{name}` step table, not `{}`.",
+                self.name
+            ),
+            format!(
+                "Set ADLC_NEXT_STEP_TABLE to `{name}` (or unset it for builtin) and use the binary with the run's original steps, then repeat the request."
+            ),
+        ))
     }
 
     pub fn steps(&self) -> &[Step] {
@@ -90,8 +214,12 @@ impl StepTable {
     }
 }
 
-/// The table the binary uses: three stubs. Later issues replace it.
+/// The table the binary uses. Planning precedes later build steps.
 pub fn builtin() -> StepTable {
+    crate::planning::table().named("builtin")
+}
+
+pub fn stubs() -> StepTable {
     let steps = vec![
         Step {
             id: "stub-one",
@@ -99,6 +227,7 @@ pub fn builtin() -> StepTable {
             may_write: &[".adlc/changes/{run}/stub-one.md"],
             why: "A placeholder step. It proves the loop: the core hands out a step, the agent works, the core checks the work before it moves on.",
             check: stub_one,
+            dispatch: None,
         },
         Step {
             id: "stub-two",
@@ -106,6 +235,7 @@ pub fn builtin() -> StepTable {
             may_write: &[".adlc/changes/{run}/stub-two.md"],
             why: "A placeholder step. It proves that steps come in order and that none can be skipped.",
             check: stub_two,
+            dispatch: None,
         },
         Step {
             id: "stub-three",
@@ -113,9 +243,12 @@ pub fn builtin() -> StepTable {
             may_write: &[".adlc/changes/{run}/stub-three.md"],
             why: "A placeholder step. The last one: when its check passes, the run is finished.",
             check: stub_three,
+            dispatch: None,
         },
     ];
-    StepTable::new(steps).expect("the builtin steps are valid; a test checks them")
+    StepTable::new(steps)
+        .expect("the builtin steps are valid; a test checks them")
+        .named("stubs")
 }
 
 fn stub_one(ctx: &CheckCtx) -> Outcome {
@@ -163,15 +296,16 @@ mod tests {
 
     #[test]
     fn every_builtin_instruction_is_at_most_300_words() {
-        let table = builtin();
-        assert!(!table.steps().is_empty());
-        for step in table.steps() {
-            let words = word_count(step.instruction);
-            assert!(
-                words <= MAX_INSTRUCTION_WORDS,
-                "step {} has {words} words",
-                step.id
-            );
+        for table in [builtin(), stubs()] {
+            assert!(!table.steps().is_empty());
+            for step in table.steps() {
+                let words = word_count(step.instruction);
+                assert!(
+                    words <= MAX_INSTRUCTION_WORDS,
+                    "step {} has {words} words",
+                    step.id
+                );
+            }
         }
     }
 
@@ -184,6 +318,7 @@ mod tests {
             may_write: &[],
             why: "test",
             check: always_pass,
+            dispatch: None,
         };
         let Err(message) = StepTable::new(vec![step]) else {
             panic!("a 301-word instruction must be refused");
@@ -198,16 +333,22 @@ mod tests {
             may_write: &[],
             why: "test",
             check: always_pass,
+            dispatch: None,
         };
         assert!(StepTable::new(vec![ok]).is_ok());
     }
 
     #[test]
     fn stub_check_not_ready_then_pass() {
-        let table = builtin();
+        let table = stubs();
         let top = temp_dir("stub-check");
         let run = "T-0000000000000000000000000A";
-        let ctx = CheckCtx { top: &top, run };
+        let ctx = CheckCtx {
+            top: &top,
+            run,
+            state_dir: &top,
+            answers: &[],
+        };
         let first = &table.steps()[0];
         assert!(matches!(
             (first.check)(&ctx),
@@ -223,5 +364,28 @@ mod tests {
         );
         std::fs::write(&file, "done\n").unwrap();
         assert_eq!((first.check)(&ctx), Outcome::Pass);
+    }
+
+    #[test]
+    fn dispatch_brief_at_most_300_words() {
+        let table = builtin();
+        let briefs: Vec<_> = table
+            .steps()
+            .iter()
+            .filter_map(|s| s.dispatch.as_ref())
+            .collect();
+        assert_eq!(briefs.len(), 3);
+        let top = temp_dir("dispatch-briefs");
+        let ctx = CheckCtx {
+            top: &top,
+            run: "T-0000000000000000000000000A",
+            state_dir: &top,
+            answers: &[],
+        };
+        for hook in briefs {
+            if let Some(dispatch) = hook(&ctx) {
+                assert!(word_count(dispatch.brief) <= 300);
+            }
+        }
     }
 }
