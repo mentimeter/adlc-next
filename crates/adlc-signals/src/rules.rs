@@ -315,8 +315,11 @@ fn newline_insensitive(path: &str) -> bool {
         .contains(&ext.as_str())
     })
 }
-fn shebang(text: &Option<String>) -> bool {
-    text.as_ref().is_some_and(|text| text.starts_with("#!"))
+fn rust_file(path: &str) -> bool {
+    path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+}
+fn shebang(path: &str, text: &Option<String>) -> bool {
+    text.as_ref().is_some_and(|text| text.starts_with("#!") && !(rust_file(path) && text.starts_with("#![")))
 }
 fn carriage_returns(text: &str) -> Vec<(usize, usize)> {
     text.split('\n')
@@ -332,7 +335,7 @@ fn behavior(file: &FileChange) -> Behavior {
     if file.binary || file.mode_changed || file.status == Status::ModeOnly {
         return Behavior::Add;
     }
-    if shebang(&file.old) || shebang(&file.new) {
+    if shebang(&file.path, &file.old) || shebang(&file.path, &file.new) {
         return if file.status == Status::Modified && file.old == file.new {
             Behavior::None
         } else {
@@ -390,11 +393,7 @@ fn behavior(file: &FileChange) -> Behavior {
             Behavior::None
         };
     }
-    let rust = file
-        .path
-        .rsplit('.')
-        .next()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
+    let rust = rust_file(&file.path);
     if mask(old, rust) == mask(new, rust) {
         Behavior::Judge
     } else {
