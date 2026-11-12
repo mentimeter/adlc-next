@@ -1,0 +1,68 @@
+//! LCS line diffs of changed covered fields. Unchanged fields reveal names only.
+use crate::approval::Covered;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn lines(before: &str, after: &str) -> String {
+    let a: Vec<_> = before.lines().collect();
+    let b: Vec<_> = after.lines().collect();
+    let mut lengths = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lengths[i][j] = if a[i] == b[j] {
+                1 + lengths[i + 1][j + 1]
+            } else {
+                lengths[i + 1][j].max(lengths[i][j + 1])
+            };
+        }
+    }
+    let mut out = String::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            out.push_str(&format!("  {}\n", a[i]));
+            i += 1;
+            j += 1;
+        } else if i < a.len() && (j == b.len() || lengths[i + 1][j] >= lengths[i][j + 1]) {
+            out.push_str(&format!("- {}\n", a[i]));
+            i += 1;
+        } else {
+            out.push_str(&format!("+ {}\n", b[j]));
+            j += 1;
+        }
+    }
+    out
+}
+
+pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
+    let before = before.normalized();
+    let after = after.normalized();
+    let mut out = String::new();
+    let mut unchanged = Vec::new();
+    let mut field = |name: String, a: &str, b: &str| {
+        if a == b {
+            unchanged.push(name.trim_start_matches("## ").to_string());
+        } else {
+            out.push_str(&format!("{name}\n{}\n", lines(a, b)));
+        }
+    };
+    field("## Done when".into(), &before.done_when, &after.done_when);
+    field(
+        "## Out of scope".into(),
+        &before.out_of_scope,
+        &after.out_of_scope,
+    );
+    let a: BTreeMap<_, _> = before.decisions.iter().cloned().collect();
+    let b: BTreeMap<_, _> = after.decisions.iter().cloned().collect();
+    let ids: BTreeSet<_> = a.keys().chain(b.keys()).collect();
+    for id in ids {
+        field(
+            format!("Decision {id}"),
+            a.get(id).map_or("", String::as_str),
+            b.get(id).map_or("", String::as_str),
+        );
+    }
+    if !unchanged.is_empty() {
+        out.push_str(&format!("Unchanged: {}.\n", unchanged.join(", ")));
+    }
+    out
+}
