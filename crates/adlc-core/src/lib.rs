@@ -18,6 +18,8 @@ pub mod signing;
 pub mod state;
 pub mod steps;
 
+mod statements;
+
 #[cfg(test)]
 mod testutil;
 

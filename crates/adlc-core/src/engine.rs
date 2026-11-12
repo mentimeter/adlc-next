@@ -387,31 +387,57 @@ impl Engine {
                 Err(self.flail(st, open.id, "not-ready", message, next))
             }
             Outcome::Pass => {
+                let notice = if self.table.signal_driven() {
+                    crate::statements::record(repo, st, open.id)?
+                } else {
+                    None
+                };
                 crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
+                let packet = |st: &RunState| -> Result<Value, Refusal> {
+                    let mut packet = self.packet(st, repo)?;
+                    if let Some(notice) = &notice {
+                        packet["notice"] = json!(notice);
+                    }
+                    Ok(packet)
+                };
                 st.flail.remove(open.id);
                 if st.waiting_for == WaitingFor::Owner
                     && st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len()
                 {
-                    return self.packet(st, repo);
+                    return packet(st);
                 }
-                st.open += 1;
-                if st.open >= crate::signals::ids(&dir, &self.table)?.len() {
-                    st.status = RunStatus::Finished;
-                    st.waiting_for = WaitingFor::Owner;
-                    let mut certificate =
-                        json!(adlc_evidence::close_run(&adlc_evidence::CloseRun {
-                            repo: &repo.top,
-                            ticket: &st.run,
-                            branch: st.branch.as_deref(),
-                            signals: &crate::signals::signal_ids(&dir)?,
-                            signer: &crate::signing::load_for_approval(&repo.top)?.signer,
-                        }));
+                if st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len() {
+                    let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
+                        repo: &repo.top,
+                        ticket: &st.run,
+                        branch: st.branch.as_deref(),
+                        signals: &crate::signals::signal_ids(&dir)?,
+                        signer: &crate::signing::load_for_approval(&repo.top)?.signer,
+                    });
+                    if self.table.signal_driven()
+                        && (report.event == "certificate-failed"
+                            || (report.commit.is_some()
+                                && !report.pushed
+                                && git::git(&repo.top, &["remote"])?
+                                    .lines()
+                                    .any(|remote| remote == "origin")))
+                    {
+                        return Err(Refusal::new(
+                            "evidence",
+                            report.message,
+                            format!("{} Then retry done.", report.next),
+                        ));
+                    }
+                    let mut certificate = json!(report);
                     certificate["ts"] = json!(now_millis());
                     let dir = state::run_dir(&repo.common_dir, &st.run);
                     state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
+                    st.status = RunStatus::Finished;
+                    st.waiting_for = WaitingFor::Owner;
                 }
+                st.open += 1;
                 self.probe(st, repo);
-                self.packet(st, repo)
+                packet(st)
             }
         }
     }

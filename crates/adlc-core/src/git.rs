@@ -40,7 +40,7 @@ pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
     })
 }
 
-fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
     let out = Command::new("git")
         .args(args)
         .current_dir(cwd)
