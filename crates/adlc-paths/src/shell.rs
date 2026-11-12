@@ -66,6 +66,7 @@ pub struct Carried {
 pub(crate) enum ReadError {
     Unknown(String),
     Link(String),
+    Directory(String),
 }
 
 impl From<String> for ReadError {
@@ -652,7 +653,7 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
             }
             '=' => {
                 let w = word.get_or_insert_with(Word::new);
-                if w.plain && assignment_name(&w.text) {
+                if w.plain && assignment_name(w.text.strip_suffix('+').unwrap_or(&w.text)) {
                     w.assignment = true;
                 }
                 w.text.push('=');
@@ -716,7 +717,7 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
     read_checked(command, workdir, None).map_err(|error| match error {
-        ReadError::Unknown(why) | ReadError::Link(why) => why,
+        ReadError::Unknown(why) | ReadError::Link(why) | ReadError::Directory(why) => why,
     })
 }
 
@@ -725,10 +726,19 @@ pub(crate) fn read_checked(
     workdir: Option<&str>,
     root: Option<&str>,
 ) -> Result<Line, ReadError> {
-    let commands = split_commands(tokenise(command)?)?;
+    let commands = tokenise(command).and_then(split_commands).map_err(|why| {
+        if crate::broad::dynamic_printf_variable(command) {
+            ReadError::Directory(format!(
+                "printf -v has a non-literal variable name and may set CDPATH ({why}); use a plain literal variable name"
+            ))
+        } else {
+            ReadError::Unknown(why)
+        }
+    })?;
     if commands.iter().any(sets_backup_environment) {
         return Err("backup naming depends on an environment assignment; use explicit simple backup options in a separate command".into());
     }
+    let cdpath = commands.iter().any(sets_cd_search_path);
     // An unknown program must not hide a malformed link elsewhere in the line.
     for cmd in &commands {
         let words = skip_assignments(&cmd.words);
@@ -741,12 +751,16 @@ pub(crate) fn read_checked(
     // Where a command may still run when the `cd` before an `&&` fails.
     let mut fallback: Directories = Vec::new();
     let mut line = Line::default();
+    let mut mkdirs = Vec::new();
+    let mut unknown = None;
 
     for cmd in &commands {
         if cmd.before != Some(Sep::And) {
             union(&mut now, &fallback);
             fallback.clear();
+            mkdirs.clear();
         }
+        let before = now.clone();
 
         let mut found = CommandWrites::default();
         let mut raws = Vec::new();
@@ -772,14 +786,21 @@ pub(crate) fn read_checked(
         let redirect_raws = raws.clone();
         let words = skip_assignments(&cmd.words);
         if let Some(program) = words.first() {
-            if program_name(program)? == "cd" {
+            let name = match program_name(program) {
+                Ok(name) => name,
+                Err(why) => {
+                    unknown.get_or_insert(why);
+                    continue;
+                }
+            };
+            if name == "cd" {
+                let next = change_directory(&now, &words[1..], cdpath, root, &mkdirs)?;
                 let beside_pipe = [cmd.before, cmd.after]
                     .iter()
                     .any(|sep| matches!(sep, Some(Sep::Pipe | Sep::Background)));
                 if beside_pipe {
                     return Err("cd next to a pipe or `&`".into());
                 }
-                let next = change_directory(&now, &words[1..])?;
                 if cmd.after == Some(Sep::And) {
                     union(&mut fallback, &now);
                     now = next;
@@ -790,7 +811,15 @@ pub(crate) fn read_checked(
                     return Err("many `cd` commands".into());
                 }
             } else if !is_link_command(words)? {
-                let paths = program_targets(words)?;
+                let paths = match program_targets(words) {
+                    Ok(paths) => paths,
+                    Err(why) => {
+                        // Keep checking later directory changes even when an
+                        // earlier program's writes are unknown.
+                        unknown.get_or_insert(why);
+                        continue;
+                    }
+                };
                 if program_name(&words[0])? == "git"
                     && let Some(sub) = words.get(1)
                     && matches!(sub.text.as_str(), "restore" | "checkout")
@@ -830,7 +859,9 @@ pub(crate) fn read_checked(
             }
         }
 
-        for cwd in &now {
+        // Only cd changes `now` above. Its writes are redirects, opened by
+        // the shell before the directory change. Other commands keep their cwd.
+        for cwd in &before {
             found
                 .redirects
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
@@ -915,7 +946,15 @@ pub(crate) fn read_checked(
                 .sources
                 .extend(sources.iter().map(|raw| target(raw, cwd)));
         }
+        if let Some(operands) = plain_mkdir_operands(cmd) {
+            for cwd in &before {
+                mkdirs.extend(operands.iter().map(|word| target(&word.text, cwd)));
+            }
+        }
         line.commands.push(found);
+    }
+    if let Some(why) = unknown {
+        return Err(ReadError::Unknown(why));
     }
     Ok(line)
 }
@@ -1210,6 +1249,35 @@ fn source_is_folder(
             "cannot inspect source `{source}`: {error}; use a readable source"
         ))),
     }
+}
+
+fn sets_cd_search_path(command: &Command) -> bool {
+    let assignment = command.words.iter().any(|word| {
+        word.assignment
+            && word
+                .text
+                .split_once('=')
+                .is_some_and(|(name, _)| matches!(name, "CDPATH" | "CDPATH+"))
+    });
+    let words = skip_assignments(&command.words);
+    let printf = words
+        .first()
+        .is_some_and(|word| program_name(word) == Ok("printf"));
+    assignment
+        || printf
+            && words.iter().enumerate().any(|(at, word)| {
+                let variable = if word.text == "-v" {
+                    words.get(at + 1).map(|word| (word, word.text.as_str()))
+                } else {
+                    word.text.strip_prefix("-v").map(|name| (word, name))
+                };
+                variable.is_some_and(|(word, name)| {
+                    word.literal().is_err()
+                        || name.contains('$')
+                        || name == "CDPATH"
+                        || name.starts_with("CDPATH[")
+                })
+            })
 }
 
 fn sets_backup_environment(command: &Command) -> bool {
@@ -2351,6 +2419,81 @@ fn skip_assignments(words: &[Word]) -> &[Word] {
     &words[skip..]
 }
 
+#[cfg(test)]
+mod cd_tests {
+    use super::*;
+
+    #[test]
+    fn cd_redirects_use_the_folders_before_the_change() {
+        for command in [
+            "cd src > a.rs && true",
+            "cd src > a.rs; true",
+            "cd src > a.rs || true",
+        ] {
+            let line = read(command, None).unwrap();
+            let expected = vec![target("a.rs", &None)];
+            assert_eq!(line.commands[0].redirects, expected, "{command}");
+            assert_eq!(line.commands[0].targets, expected, "{command}");
+            assert_eq!(line.targets(), expected, "{command}");
+        }
+        let line = read("cd src > x; echo > y", None).unwrap();
+        assert_eq!(line.commands[0].redirects, vec![target("x", &None)]);
+        assert_eq!(
+            line.commands[1].redirects,
+            vec![target("y", &None), target("y", &Some("src".into()))]
+        );
+        let line = read("cd a > r || echo > s", None).unwrap();
+        assert_eq!(line.commands[0].redirects, vec![target("r", &None)]);
+    }
+
+    #[test]
+    fn cdpath_assignments_make_bare_relative_cd_unknown() {
+        for command in [
+            "CDPATH=x cd src",
+            "CDPATH+=x; cd src",
+            "CDPATH=x; cd src/..",
+            "cd src; CDPATH=x",
+        ] {
+            let why = read(command, None).unwrap_err();
+            assert!(why.contains("CDPATH"), "{command}: {why}");
+        }
+    }
+
+    #[test]
+    fn explicit_relative_cd_does_not_search_cdpath() {
+        for command in [
+            "FOO=CDPATH cd src",
+            "CDPATH=x; cd ../src",
+            "CDPATH=x; cd ./src",
+            "CDPATH=x; cd .",
+            "CDPATH=x; cd ..",
+            "CDPATH+=x; cd ./src",
+        ] {
+            assert!(read(command, None).is_ok(), "{command}");
+        }
+    }
+
+    #[test]
+    fn missing_cd_folders_are_unknown_only_with_a_real_root_and_no_earlier_command() {
+        let scratch = adlc_conformance::fixture::Scratch::new(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            "cd-unit",
+        )
+        .unwrap();
+        let root = scratch.path.canonicalize().unwrap();
+        let root_text = root.to_str().unwrap();
+        let error = read_checked("cd missing && true", None, Some(root_text)).unwrap_err();
+        assert!(matches!(error, ReadError::Directory(why) if why.contains("CDPATH")));
+        assert!(read_checked("mkdir missing && cd missing", None, Some(root_text)).is_ok());
+        assert!(read_checked("true; cd missing", None, Some(root_text)).is_err());
+        std::fs::create_dir(root.join("src")).unwrap();
+        assert!(read_checked("cd src && true", None, Some(root_text)).is_ok());
+        assert!(read_checked("cd missing", Some("src"), Some(root_text)).is_err());
+        let absent_root = root.join("absent-root");
+        assert!(read_checked("cd missing && true", None, absent_root.to_str()).is_ok());
+    }
+}
+
 fn assignment_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -2373,7 +2516,13 @@ fn program_name(word: &Word) -> Result<&str, String> {
 }
 
 /// The directories after `cd arg`, from each of the directories before it.
-fn change_directory(now: &Directories, args: &[Word]) -> Result<Directories, String> {
+fn change_directory(
+    now: &Directories,
+    args: &[Word],
+    cdpath: bool,
+    root: Option<&str>,
+    mkdirs: &[Target],
+) -> Result<Directories, ReadError> {
     let [arg] = args else {
         return Err("cd without exactly one folder".into());
     };
@@ -2381,8 +2530,31 @@ fn change_directory(now: &Directories, args: &[Word]) -> Result<Directories, Str
     if folder.is_empty() || folder.starts_with('-') {
         return Err("cd with an option or no folder".into());
     }
+    let searches_cdpath = !folder.starts_with('/')
+        && !has_drive(folder)
+        && !matches!(folder, "." | "..")
+        && !folder.starts_with("./")
+        && !folder.starts_with("../");
+    if searches_cdpath && cdpath {
+        return Err(ReadError::Directory(format!(
+            "cd to `{folder}` while the line sets CDPATH; write it as ./{folder}"
+        )));
+    }
+    let disk_root = root.map(std::path::Path::new).filter(|root| root.is_dir());
     let mut next = Vec::new();
     for dir in now {
+        if searches_cdpath
+            && let Some(root) = disk_root
+            && !root
+                .join(dir.as_deref().unwrap_or(""))
+                .join(folder)
+                .is_dir()
+            && !earlier_mkdir_created(mkdirs, root, dir, folder)
+        {
+            return Err(ReadError::Directory(format!(
+                "cd to `{folder}` may use inherited CDPATH because the folder does not exist here; write it as ./{folder}"
+            )));
+        }
         let moved = match dir {
             Some(dir) if !folder.starts_with('/') && !has_drive(folder) => {
                 format!("{dir}/{folder}")
@@ -2392,6 +2564,47 @@ fn change_directory(now: &Directories, args: &[Word]) -> Result<Directories, Str
         union(&mut next, &[Some(moved)]);
     }
     Ok(next)
+}
+
+fn plain_mkdir_operands(command: &Command) -> Option<&[Word]> {
+    if matches!(command.before, Some(Sep::Or | Sep::Pipe | Sep::Background)) {
+        return None;
+    }
+    let (program, mut args) = command.words.split_first()?;
+    if !program.plain || program.text != "mkdir" {
+        return None;
+    }
+    if args
+        .first()
+        .is_some_and(|word| word.plain && word.text == "-p")
+    {
+        args = &args[1..];
+    }
+    (!args.is_empty()
+        && args.iter().all(|word| {
+            word.literal().is_ok() && !word.text.is_empty() && !word.text.starts_with('-')
+        }))
+    .then_some(args)
+}
+
+fn earlier_mkdir_created(
+    mkdirs: &[Target],
+    root: &std::path::Path,
+    cwd: &Option<String>,
+    folder: &str,
+) -> bool {
+    let Some(root) = root.to_str() else {
+        return false;
+    };
+    let Ok(folders) = crate::resolve::resolve(root, cwd.as_deref(), folder) else {
+        return false;
+    };
+    mkdirs.iter().any(|target| {
+        let Ok(writes) = crate::resolve::resolve(root, target.cwd.as_deref(), &target.raw) else {
+            return false;
+        };
+        writes.written == folders.written
+    })
 }
 
 pub(crate) fn has_drive(text: &str) -> bool {

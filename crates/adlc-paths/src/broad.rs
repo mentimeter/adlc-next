@@ -46,6 +46,40 @@ fn push_word<'a>(pieces: &mut Vec<Piece<'a>>, word: &'a str) {
     });
 }
 
+/// The full shell reader rejects substitutions. Still recognize an unreadable
+/// printf variable name before that parse error can fall through to broad rules.
+pub(crate) fn dynamic_printf_variable(command: &str) -> bool {
+    let pieces = pieces(command);
+    for (at, piece) in pieces.iter().enumerate() {
+        if !matches!(piece, Piece::Word(word) if word.rsplit('/').next() == Some("printf")) {
+            continue;
+        }
+        let mut args = pieces[at + 1..].iter();
+        while let Some(piece) = args.next() {
+            match piece {
+                Piece::Boundary => break,
+                Piece::Quote => {}
+                Piece::Word(word) => {
+                    let name = if *word == "-v" {
+                        match args.find(|piece| !matches!(piece, Piece::Quote)) {
+                            Some(Piece::Word(name)) => *name,
+                            _ => return true,
+                        }
+                    } else if let Some(name) = word.strip_prefix("-v") {
+                        name
+                    } else {
+                        continue;
+                    };
+                    if name.contains(['$', '*', '?', '[', '{', '~']) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Scan text, including quoted code, without running a shell.
 pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
     if let Some(workdir) = workdir.filter(|dir| !dir.is_empty())
@@ -91,6 +125,9 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
                 }
                 Piece::Word(word) => *word,
             };
+            if word == "CDPATH" || word.starts_with("CDPATH=") || word.starts_with("CDPATH+=") {
+                return Some("sets CDPATH, which can move cd".into());
+            }
             let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
             let call = name.rsplit(['.', ':']).next().unwrap_or(name);
             if matches!(name, "ln" | "mklink")
@@ -516,6 +553,48 @@ mod tests {
             .trim_start_matches(r"\\?\")
             .replace('\\', "/");
         (scratch, root)
+    }
+
+    #[test]
+    fn cdpath_words_are_risks_even_in_quotes_and_wrappers() {
+        let (_scratch, root) = scratch_root();
+        for command in [
+            "CDPATH=sub; cd src",
+            "declare -x CDPATH=sub",
+            "\"CDPATH=sub\"",
+            "env CDPATH=. cd src",
+            "export CDPATH=sub && cd src && make",
+            "echo CDPATH",
+            "CDPATH+=sub",
+        ] {
+            assert_eq!(
+                risk(command, None, &root).as_deref(),
+                Some("sets CDPATH, which can move cd"),
+                "{command}"
+            );
+        }
+        assert_eq!(risk("echo cdpath", None, &root), None);
+        assert_eq!(risk("FOO=CDPATH", None, &root), None);
+    }
+
+    #[test]
+    fn cd_redirects_are_checked_from_the_pre_change_folder() {
+        let (scratch, root) = scratch_root();
+        std::fs::create_dir(scratch.path.join("src")).unwrap();
+        assert!(risk("cd src/a > ../evil && python3 gen.py", None, &root).is_some());
+        assert_eq!(
+            risk("cd src > src/log.txt && python3 gen.py", None, &root),
+            None
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("../outside", scratch.path.join("log")).unwrap();
+            assert!(risk("cd src > log && python3 gen.py", None, &root).is_some());
+            assert_eq!(
+                risk("cd src > src/log && python3 gen.py", None, &root),
+                None
+            );
+        }
     }
 
     #[test]

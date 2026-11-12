@@ -360,6 +360,21 @@ processes from earlier steps. This change does not handle those tools or forms.
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
   unknown non-shell tools keep their existing rules (**decided**, issue #54).
+- A redirect on `cd` is checked from the folder the shell was in before the change, because the shell opens the
+  redirect first (**decided**, issue #52).
+- `CDPATH` can move a relative `cd`. When a line assigns `CDPATH`, including through `printf -v CDPATH` or
+  `printf -vCDPATH`, a `cd` to a relative folder is denied in every step, unless the folder is `.`, `..`, or starts
+  with `./` or `../`. A non-literal `printf -v` variable name also counts as setting `CDPATH`: this includes variables,
+  dollar-prefixed quotes, globs and command substitutions, with either spelling of `-v`. An unreadable command with
+  such a name is denied too. A plain literal name other than `CDPATH` does not count; a format or value containing
+  `CDPATH` does not set it. In broad steps, any `CDPATH` word in an unknown command is denied.
+  When the root is on disk, a `cd` to such a relative folder that does not exist there is also denied in every step.
+  The only exception is an earlier plain `mkdir`, optionally with `-p`, whose operand resolves to exactly the cd
+  folder from its working folder. Every command from that mkdir to the cd must be joined by `&&`; a mkdir after
+  `||`, `&` or `|` does not qualify. A parent, child, redirect or other write target does not count. Unknown programs
+  do not exempt a later cd. Write the cd target as `./folder`, using the actual folder name, or run the commands
+  separately so the core can check the folder. A `CDPATH` from the harness's environment that matches a folder name
+  that also exists in the worktree is a known gap (**decided**, issue #53).
 - Copy and move commands that keep links, including `cp -l` and `cp --link`, can put an existing link at a new place.
   Hard-link copies always get these carried-link checks, regardless of `-L`, `-H` or `--dereference`; this covers tools
   that keep the symlink and conservatively checks tools that hard-link its target instead.
