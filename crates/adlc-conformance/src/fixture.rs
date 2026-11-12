@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,6 +34,7 @@ impl Drop for Scratch {
 }
 
 /// Copies the folder `from` into `to`, leaving out `target/` build output.
+/// Each name must be one plain path component, so a copy never leaves `to`.
 pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
@@ -41,6 +42,16 @@ pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         let name = entry.file_name();
         if name == "target" {
             continue;
+        }
+        let mut parts = Path::new(&name).components();
+        if !matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{}: {name:?} is not a plain file name", from.display()),
+            ));
         }
         let source = entry.path();
         let dest = to.join(&name);
@@ -61,18 +72,20 @@ pub struct Outcome {
 }
 
 /// Runs a test command of a vector in `dir`, with build output in
-/// `target_dir`. The command is split on white space; a leading `cargo` runs
-/// the cargo that runs this suite.
+/// `target_dir`. Only `cargo test …` is accepted, so a vector cannot run any
+/// other program. It runs the cargo that runs this suite, with the words
+/// after `cargo` as separate arguments and no shell.
 pub fn run_test_command(command: &str, dir: &Path, target_dir: &Path) -> Result<Outcome, String> {
-    let mut words = command.split_whitespace();
-    let program = words.next().ok_or("empty test command")?;
-    let program = if program == "cargo" {
-        std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
-    } else {
-        program.into()
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let ["cargo", "test", args @ ..] = words.as_slice() else {
+        return Err(format!(
+            "test command {command:?} is not `cargo test …`; the Rust test repository runs only cargo test"
+        ));
     };
-    let output = Command::new(&program)
-        .args(words)
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(&cargo)
+        .arg("test")
+        .args(args)
         .current_dir(dir)
         .env("CARGO_TARGET_DIR", target_dir)
         .output()
@@ -116,6 +129,15 @@ pub fn replace_on_line(text: &str, line: usize, from: &str, to: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_only_cargo_test() {
+        let here = Path::new(".");
+        for bad in ["", "sh -c true", "cargo build", "rm -rf x"] {
+            let err = run_test_command(bad, here, here).err().unwrap_or_default();
+            assert!(err.contains("not `cargo test"), "{bad:?}: {err}");
+        }
+    }
 
     #[test]
     fn replaces_once_on_the_line() {
