@@ -101,6 +101,89 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signals/why.jsonl",
+        id_prefix: "why.",
+        fields: &[
+            req("kind", Ty::OneOf(&["why"])),
+            req("signal", Ty::OneOf(SIGNAL_IDS)),
+            req("present", Ty::Bool),
+            req("steps", Ty::StrList),
+            req("notRun", Ty::List),
+            req("available", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for item in v["notRun"].as_array().unwrap() {
+                check_fields(
+                    item,
+                    &[req("step", Ty::NonEmptyStr), req("reason", Ty::NonEmptyStr)],
+                    "notRun[]",
+                )?;
+            }
+            check_fields(&v["expect"], &[req("steps", Ty::List)], "expect")?;
+            for item in v["expect"]["steps"].as_array().unwrap() {
+                check_fields(
+                    item,
+                    &[
+                        req("step", Ty::NonEmptyStr),
+                        req("state", Ty::OneOf(&["in-run", "not-run", "would-add"])),
+                        opt("reason", Ty::NonEmptyStr),
+                    ],
+                    "steps[]",
+                )?;
+                if (item["state"] == "not-run") != item.get("reason").is_some() {
+                    return Err("only not-run steps need a reason".into());
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "signals/rules.jsonl",
+        id_prefix: "signals.",
+        fields: &[
+            req("phase", Ty::OneOf(&["request", "plan", "diff"])),
+            opt("request", Ty::Str),
+            opt("config", Ty::Obj),
+            opt("baseConfig", Ty::Obj),
+            opt("questions", Ty::StrList),
+            opt("plannerSignals", Ty::StrList),
+            opt("files", Ty::List),
+            opt("judge", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: check_signal_rules,
+    },
+    Spec {
+        file: "signals/steps.jsonl",
+        id_prefix: "steps.",
+        fields: &[
+            req("signals", Ty::StrList),
+            req("available", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_signal_ids(&v["signals"])?;
+            check_fields(
+                &v["expect"],
+                &[
+                    req("steps", Ty::StrList),
+                    req("notRun", Ty::List),
+                    req("size", Ty::OneOf(&["small", "standard", "deep"])),
+                ],
+                "expect",
+            )?;
+            for item in v["expect"]["notRun"].as_array().unwrap() {
+                check_fields(
+                    item,
+                    &[req("step", Ty::NonEmptyStr), req("reason", Ty::NonEmptyStr)],
+                    "notRun[]",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "path-rules/glob.jsonl",
         id_prefix: "glob.",
         fields: &[
@@ -198,6 +281,100 @@ pub const SPECS: &[Spec] = &[
         },
     },
 ];
+
+fn check_signal_rules(v: &Value) -> Result<(), String> {
+    if let Some(ids) = v.get("plannerSignals") {
+        check_signal_ids(ids)?;
+    }
+    for f in v["files"].as_array().into_iter().flatten() {
+        check_fields(
+            f,
+            &[
+                req("path", Ty::NonEmptyStr),
+                req("status", Ty::OneOf(&["A", "M", "D", "R", "T"])),
+                opt("from", Ty::Str),
+                opt("old", Ty::Str),
+                opt("new", Ty::Str),
+                opt("binary", Ty::Bool),
+                opt("mode", Ty::Bool),
+            ],
+            "files[]",
+        )?;
+        if f["status"] == "R" && !f["from"].is_string() {
+            return Err("rename needs from".into());
+        }
+    }
+    if let Some(judge) = v.get("judge") {
+        check_fields(
+            judge,
+            &[
+                opt("verdicts", Ty::List),
+                opt("error", Ty::OneOf(&["no-key", "http", "bad-reply"])),
+            ],
+            "judge",
+        )?;
+        if judge.get("verdicts").is_some() == judge.get("error").is_some() {
+            return Err("judge needs verdicts or error".into());
+        }
+        for verdict in judge["verdicts"].as_array().into_iter().flatten() {
+            check_fields(
+                verdict,
+                &[
+                    req("signal", Ty::OneOf(SIGNAL_IDS)),
+                    req("verdict", Ty::OneOf(&["add", "none", "unsure"])),
+                    req("reason", Ty::Str),
+                ],
+                "verdict",
+            )?;
+        }
+    }
+    check_fields(
+        &v["expect"],
+        &[
+            req("signals", Ty::List),
+            req("judgeAsked", Ty::StrList),
+            opt("reasonHas", Ty::Obj),
+            opt("error", Ty::OneOf(&["config-invalid"])),
+        ],
+        "expect",
+    )?;
+    check_signal_ids(&v["expect"]["judgeAsked"])?;
+    for signal in v["expect"]["signals"].as_array().unwrap() {
+        check_fields(
+            signal,
+            &[
+                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("from", Ty::OneOf(&["request", "diff", "repo-config"])),
+            ],
+            "signal",
+        )?;
+    }
+    if let Some(reasons) = v["expect"]["reasonHas"].as_object() {
+        for (id, reason) in reasons {
+            if !SIGNAL_IDS.contains(&id.as_str()) || !reason.is_string() {
+                return Err("reasonHas needs signal ids and strings".into());
+            }
+        }
+    }
+    Ok(())
+}
+const SIGNAL_IDS: &[&str] = &[
+    "behavior-change",
+    "sensitive-code",
+    "trust-root-change",
+    "unclear-request",
+];
+
+fn check_signal_ids(value: &Value) -> Result<(), String> {
+    let ids = value.as_array().ok_or("signal ids must be a list")?;
+    if ids
+        .iter()
+        .any(|id| !id.as_str().is_some_and(|id| SIGNAL_IDS.contains(&id)))
+    {
+        return Err("use only the four known signal ids".into());
+    }
+    Ok(())
+}
 
 /// The spec of a vector file, if it has one.
 pub fn spec_for(file: &str) -> Option<&'static Spec> {

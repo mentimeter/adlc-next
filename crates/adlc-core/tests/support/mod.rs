@@ -13,6 +13,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The binary under test.
 pub const BIN: &str = env!("CARGO_BIN_EXE_adlc-next");
 
+/// A binary call with provider settings removed before explicit test overrides.
+pub fn command() -> Command {
+    adlc_conformance::core::isolated_command(BIN)
+}
+
+pub fn handle(
+    engine: &adlc_core::engine::Engine,
+    request: &serde_json::Value,
+) -> serde_json::Value {
+    adlc_models::stub::without_provider_env(|| engine.handle(request))
+}
+
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// A new git repository with no commit, in a folder unique to this call.
@@ -30,6 +42,19 @@ pub fn scratch_repo(label: &str) -> PathBuf {
         .status()
         .expect("git is needed for these tests");
     assert!(status.success(), "git init failed in {}", dir.display());
+    for (key, value) in [
+        ("user.name", "Fixture"),
+        ("user.email", "fixture@example.test"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        let status = Command::new("git")
+            .args(["config", "--local", key, value])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "cannot set {key} in {}", dir.display());
+    }
     dir
 }
 

@@ -28,13 +28,87 @@ fn dispatch(brief: &'static str) -> Option<Dispatch> {
     })
 }
 fn test_first(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::test_first)
+    check_core_test_setting(ctx, steps::test_first)
 }
 fn build(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::build)
+    check_core_test_setting(ctx, steps::build)
 }
 fn static_checks(ctx: &CheckCtx) -> Outcome {
+    if ctx.on_done {
+        let state = match crate::signals::load(ctx.state_dir) {
+            Ok(state) => state,
+            Err(refusal) => {
+                return Outcome::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                };
+            }
+        };
+        // Escalated runs must retain their real test-first/build freezes.
+        let minimal = state.is_some_and(|state| {
+            state.derived.steps.iter().any(|step| step == "minimal")
+                && !state.derived.steps.iter().any(|step| step == "build")
+        });
+        if minimal {
+            match steps::built_snapshot_moved(&pack_context(ctx)) {
+                Ok(true) => match crate::signals::minimal(ctx) {
+                    Outcome::Pass => {}
+                    other => return other,
+                },
+                Ok(false) => {}
+                Err(error) => {
+                    return Outcome::NotReady {
+                        message: error.message,
+                        next: error.next,
+                    };
+                }
+            }
+        }
+    }
     check(ctx, steps::static_checks)
+}
+pub fn record_minimal(ctx: &CheckCtx) -> Outcome {
+    check(ctx, steps::record_minimal)
+}
+pub fn prepare_without_test_first(ctx: &CheckCtx) -> Outcome {
+    check_core_test_setting(ctx, steps::prepare_without_test_first)
+}
+fn check_core_test_setting(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
+    if ctx.on_done {
+        let signals = match crate::signals::load(ctx.state_dir) {
+            Ok(signals) => signals,
+            Err(refusal) => {
+                return Outcome::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                };
+            }
+        };
+        if signals.is_some_and(|state| {
+            state
+                .signals
+                .contains(adlc_signals::SignalId::BehaviorChange)
+        }) {
+            let path = ctx
+                .top
+                .join(format!(".adlc/changes/{}/ticket.json", ctx.run));
+            let ticket: Option<serde_json::Value> = std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            if ticket
+                .as_ref()
+                .is_none_or(|ticket| ticket["tests"]["required"] != true)
+            {
+                return Outcome::NotReady {
+                    message: "tests.required is set by the core for a behavior-change run.".into(),
+                    next:
+                        "Restore tests.required to true and write a failing test, then call done."
+                            .into(),
+                };
+            }
+        }
+    }
+    check(ctx, run)
 }
 fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
     if !ctx.on_done {
@@ -43,13 +117,60 @@ fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
             next: "Call done when the work is on disk.".into(),
         };
     }
-    match run(&Ctx {
+    match run(&pack_context(ctx)) {
+        Verdict::Pass => Outcome::Pass,
+        Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
+    }
+}
+fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
+    Ctx {
         top: ctx.top,
         run: ctx.run,
         run_dir: ctx.state_dir,
         deadline: std::time::Instant::now() + steps::STEP_BUDGET,
-    }) {
-        Verdict::Pass => Outcome::Pass,
-        Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn prepare_without_test_first_cannot_override_a_behavior_signal() {
+        let top = crate::testutil::temp_repo("signals-prepare-required");
+        let dir = top.join("run-state");
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = "T-0000000000000000000000000A";
+        std::fs::write(dir.join("signals.json"), json!({
+            "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"changes behavior"}],
+            "steps":["plan","test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
+        }).to_string()).unwrap();
+        let changes = top.join(format!(".adlc/changes/{run}"));
+        std::fs::create_dir_all(&changes).unwrap();
+        let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
+            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(run);
+        ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
+        let edited = ticket.to_string();
+        std::fs::write(changes.join("ticket.json"), &edited).unwrap();
+        let ctx = CheckCtx {
+            top: &top,
+            run,
+            state_dir: &dir,
+            answers: &[],
+            on_done: true,
+        };
+        let outcome = prepare_without_test_first(&ctx);
+        assert!(
+            matches!(outcome, Outcome::NotReady {ref message, ..} if message.contains("tests.required is set by the core")),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(changes.join("ticket.json")).unwrap(),
+            edited
+        );
+        assert!(!dir.join("frozen.json").exists());
     }
 }

@@ -9,7 +9,7 @@ use adlc_ticket::{
     program::Lookup,
 };
 
-const BRIEF: &str = "Plan run {run}. Read the full request verbatim in `{requestFile}`. The owner's request: {request}\nWrite .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md with Intent, Done when, Out of scope, optional Behavior, and Appendix in order. Give each Done-when line a Check N: `<command>` in Appendix. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. Preserve every answer exactly. Link each decision to a changed specSection or mark noChange true with specSection null. Call done when the files are ready.";
+const BRIEF: &str = "Plan run {run}. Read the full request verbatim in `{requestFile}`. The owner's request: {request}\nWrite .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md with Intent, Done when, Out of scope, optional Behavior, and Appendix in order. Give each Done-when line a Check N: `<command>` in Appendix. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. Add unclear-request to ticket.signals when confidence is low. Preserve every answer exactly. Link each decision to a changed specSection or mark noChange true with specSection null. Call done when the files are ready.";
 
 const CHANGE_BRIEF: &str = "Revise the plan for run {run}. Read the full owner's change verbatim in `{requestFile}` and the original request in request.txt beside that file. The owner's change: {request}\nUpdate .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. Keep a check in Appendix for each Done-when outcome. Call done to request approval of the revised covered plan.";
 

@@ -102,13 +102,16 @@ impl Engine {
         let mut st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
         self.table.check_binding(&dir)?;
+        crate::signals::ids(&dir, &self.table)?;
         let original = st.clone();
         let mut adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
         if adopted.is_some() {
             st.session = session;
         }
         let refresh_approval = matches!(op, "next" | "done")
-            && self.open_step(&st).is_some_and(|s| s.id == "plan-approval");
+            && self
+                .open_step(&st, &repo)
+                .is_some_and(|s| s.id == "plan-approval");
         if refresh_approval {
             st.questions.clear();
             st.waiting_for = WaitingFor::Agent;
@@ -119,8 +122,8 @@ impl Engine {
             "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
             "done" => self.done(&mut st, &repo, obj),
             "answer" => self.answer(&mut st, &repo, obj),
-            "status" => Ok(self.status(&st)),
-            _ => self.why(&st, obj),
+            "status" => Ok(self.status(&st, &repo)),
+            _ => self.why(&st, &repo, obj),
         };
         if result
             .as_ref()
@@ -269,6 +272,7 @@ impl Engine {
             let path = dir.join("request.txt");
             std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
         }
+        crate::signals::start(repo, &mut st, &self.table)?;
         self.probe(&mut st, repo);
         let reply = match self.packet(&st, repo) {
             Ok(reply) => reply,
@@ -316,7 +320,15 @@ impl Engine {
                 ));
             }
         }
-        let open = &self.table.steps()[st.open];
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let steps = crate::signals::ids(&dir, &self.table)?;
+        let open = crate::signals::step_at(&dir, &self.table, st.open).ok_or_else(|| {
+            Refusal::new(
+                "signals-state",
+                "The open step is missing.",
+                "Restore signals.json and use the original step table.",
+            )
+        })?;
         let named = match obj.get("step") {
             None | Some(Value::Null) => None,
             Some(Value::String(id)) => Some(id.as_str()),
@@ -328,15 +340,21 @@ impl Engine {
             }
         };
         if let Some(id) = named {
-            match self.table.index_of(id) {
+            let position = if open.id == id {
+                Some(st.open)
+            } else {
+                steps.iter().position(|step| step == id)
+            };
+            match position {
                 None => {
                     return Err(self.flail(
                         st,
+                        open.id,
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
                             "Call done without a step, or with one of: {}.",
-                            self.table.ids().join(", ")
+                            steps.join(", ")
                         ),
                     ));
                 }
@@ -344,6 +362,7 @@ impl Engine {
                 Some(index) if index > st.open => {
                     return Err(self.flail(
                         st,
+                        open.id,
                         "wrong-step",
                         format!("`{id}` is not the open step; `{}` is.", open.id),
                         format!("Finish `{}` first, then call done.", open.id),
@@ -364,11 +383,19 @@ impl Engine {
                 self.apply_questions(st, questions);
                 self.packet(st, repo)
             }
-            Outcome::NotReady { message, next } => Err(self.flail(st, "not-ready", message, next)),
+            Outcome::NotReady { message, next } => {
+                Err(self.flail(st, open.id, "not-ready", message, next))
+            }
             Outcome::Pass => {
+                crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
                 st.flail.remove(open.id);
+                if st.waiting_for == WaitingFor::Owner
+                    && st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len()
+                {
+                    return self.packet(st, repo);
+                }
                 st.open += 1;
-                if st.open >= self.table.steps().len() {
+                if st.open >= crate::signals::ids(&dir, &self.table)?.len() {
                     st.status = RunStatus::Finished;
                     st.waiting_for = WaitingFor::Owner;
                     let mut certificate =
@@ -376,7 +403,7 @@ impl Engine {
                             repo: &repo.top,
                             ticket: &st.run,
                             branch: st.branch.as_deref(),
-                            signals: &[],
+                            signals: &crate::signals::signal_ids(&dir)?,
                             signer: &crate::signing::load_for_approval(&repo.top)?.signer,
                         }));
                     certificate["ts"] = json!(now_millis());
@@ -394,11 +421,11 @@ impl Engine {
     fn flail(
         &self,
         st: &mut RunState,
+        step: &str,
         code: &'static str,
         message: String,
         next: String,
     ) -> Refusal {
-        let step = self.table.steps()[st.open].id;
         let count = st.flail.entry(step.to_string()).or_insert(0);
         *count += 1;
         if *count < FLAIL_LIMIT {
@@ -479,6 +506,9 @@ impl Engine {
                 _ => {}
             }
         }
+        if id.starts_with("not-run-") && choice == "stop" {
+            st.status = RunStatus::Stopped;
+        }
         if st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
         }
@@ -492,7 +522,10 @@ impl Engine {
 
     /// Checks on open and after an answer may ask, but never pass or flail.
     fn probe(&self, st: &mut RunState, repo: &Repo) {
-        let Some(step) = self.open_step(st) else {
+        if st.waiting_for != WaitingFor::Agent {
+            return;
+        }
+        let Some(step) = self.open_step(st, repo) else {
             return;
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
@@ -519,17 +552,26 @@ impl Engine {
         }
     }
 
-    fn why(&self, st: &RunState, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+    fn why(&self, st: &RunState, repo: &Repo, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        if let Some(id) = obj.get("step").and_then(Value::as_str)
+            && let Some(reply) = crate::signals::why(&dir, &self.table, id)?
+        {
+            return Ok(reply);
+        }
         let steps = self.table.steps();
         let step = match obj.get("step") {
-            None | Some(Value::Null) => &steps[st.open.min(steps.len() - 1)],
+            None | Some(Value::Null) => self.open_step(st, repo).unwrap_or(&steps[steps.len() - 1]),
             Some(Value::String(id)) => match self.table.index_of(id) {
                 Some(index) => &steps[index],
                 None => {
                     return Err(Refusal::new(
                         "unknown-step",
                         format!("`{id}` is not a step."),
-                        format!("Ask about one of: {}.", self.table.ids().join(", ")),
+                        format!(
+                            "Ask about one of: {}, behavior-change, sensitive-code, trust-root-change, unclear-request.",
+                            self.table.ids().join(", ")
+                        ),
                     ));
                 }
             },
@@ -540,11 +582,13 @@ impl Engine {
                 ));
             }
         };
-        Ok(json!({ "ok": true, "step": step.id, "why": step.why }))
+        Ok(
+            json!({ "ok": true, "step": step.id, "why": step.why, "signals":crate::signals::step_signals(&dir,step.id)? }),
+        )
     }
 
-    fn status(&self, st: &RunState) -> Value {
-        let step = self.open_step(st);
+    fn status(&self, st: &RunState, repo: &Repo) -> Value {
+        let step = self.open_step(st, repo);
         let count = step.map_or(0, |s| st.flail.get(s.id).copied().unwrap_or(0));
         let handover = st
             .questions
@@ -555,7 +599,7 @@ impl Engine {
             "ok": true,
             "run": st.run,
             "step": step.map(|s| s.id),
-            "position": self.position(st),
+            "position": self.position(st,repo),
             "waitingFor": st.waiting_for,
             "session": st.session,
             "status": st.status,
@@ -566,16 +610,21 @@ impl Engine {
     }
 
     /// The open step, or `None` when the run is finished or stopped.
-    fn open_step(&self, st: &RunState) -> Option<&Step> {
+    fn open_step(&self, st: &RunState, repo: &Repo) -> Option<&Step> {
         if st.status == RunStatus::Open {
-            self.table.steps().get(st.open)
+            crate::signals::step_at(
+                &state::run_dir(&repo.common_dir, &st.run),
+                &self.table,
+                st.open,
+            )
         } else {
             None
         }
     }
 
-    fn position(&self, st: &RunState) -> [usize; 2] {
-        let total = self.table.steps().len();
+    fn position(&self, st: &RunState, repo: &Repo) -> [usize; 2] {
+        let total = crate::signals::ids(&state::run_dir(&repo.common_dir, &st.run), &self.table)
+            .map_or(self.table.steps().len(), |s| s.len());
         match st.status {
             RunStatus::Finished => [total, total],
             _ => [(st.open + 1).min(total), total],
@@ -583,8 +632,8 @@ impl Engine {
     }
 
     /// The step packet of contract 7.2, with `ok: true`.
-    fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
-        let (step, instruction, may_write) = match self.open_step(st) {
+    pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
+        let (step, instruction, may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
                 step.instruction_for(&st.run),
@@ -616,7 +665,7 @@ impl Engine {
             on_done: false,
         };
         let dispatch = self
-            .open_step(st)
+            .open_step(st, repo)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
         let dispatch = dispatch
@@ -642,7 +691,7 @@ impl Engine {
             "ok": true,
             "run": st.run,
             "step": step,
-            "position": self.position(st),
+            "position": self.position(st,repo),
             "instruction": instruction,
             "mayWrite": may_write,
             "dispatch": dispatch,
@@ -736,7 +785,7 @@ mod tests {
         for (k, v) in extra.as_object().unwrap() {
             req[k] = v.clone();
         }
-        engine.handle(&req)
+        adlc_models::stub::without_provider_env(|| engine.handle(&req))
     }
 
     fn write_note(repo: &Path, run: &str, step: &str) {
@@ -836,6 +885,55 @@ mod tests {
         assert_eq!(reply["refusal"]["code"], "unknown-question");
         let next = reply["refusal"]["next"].as_str().unwrap();
         assert!(next.contains("next"), "{next}");
+    }
+
+    fn move_cwd_during_check(ctx: &CheckCtx) -> Outcome {
+        let work = ctx.top.join("work");
+        if work.join("move-now").exists() {
+            std::fs::rename(&work, ctx.top.join("moved")).unwrap();
+        }
+        Outcome::NotReady {
+            message: "Work is not ready.".into(),
+            next: "Finish the change, then call done.".into(),
+        }
+    }
+    #[test]
+    fn flail_does_not_rediscover_a_cwd_moved_by_the_check() {
+        let repo = temp_repo("flail-moved-cwd");
+        let work = repo.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let engine = custom(&work, move_cwd_during_check);
+        ask(&engine, "start", json!({"request":"x"}));
+        std::fs::write(work.join("move-now"), "").unwrap();
+        let reply = ask(&engine, "done", json!({}));
+        assert_eq!(reply["refusal"]["code"], "not-ready");
+        assert!(reply["refusal"]["next"].as_str().unwrap().contains("done"));
+    }
+    fn corrupt_step_lookup_during_check(ctx: &CheckCtx) -> Outcome {
+        if ctx.state_dir.join("corrupt-now").exists() {
+            std::fs::write(ctx.state_dir.join("signals.json"), "invalid JSON").unwrap();
+        }
+        Outcome::NotReady {
+            message: "Work is not ready.".into(),
+            next: "Restore the run state, then retry done.".into(),
+        }
+    }
+    #[test]
+    fn flail_uses_the_already_validated_step_after_lookup_changes() {
+        let repo = temp_repo("flail-changed-lookup");
+        let engine = custom(&repo, corrupt_step_lookup_during_check);
+        let started = ask(&engine, "start", json!({"request":"x"}));
+        let discovered = git::discover(&repo).unwrap();
+        let dir = state::run_dir(&discovered.common_dir, started["run"].as_str().unwrap());
+        std::fs::write(dir.join("corrupt-now"), "").unwrap();
+        let reply = ask(&engine, "done", json!({}));
+        assert_eq!(reply["refusal"]["code"], "not-ready");
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("Restore")
+        );
     }
 
     #[test]

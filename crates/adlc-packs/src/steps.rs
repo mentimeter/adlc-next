@@ -108,16 +108,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
     config::static_checks(ctx.top, manifest::builtin()?)?;
     if ticket["tests"]["required"] == false {
-        if ticket["tests"]["skipReason"]
-            .as_str()
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            return Err(PackError::new(
-                "No failing test is required, but tests.skipReason is blank.",
-                "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
-            ));
-        }
-        return freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.run_dir);
+        return freeze_without_tests(ctx, &ticket);
     }
     let packs = manifest::builtin()?;
     let mut tests: Vec<_> = changed(ctx)?
@@ -162,6 +153,34 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     frozen.save(ctx.run_dir)
 }
 
+fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
+    if ticket["tests"]["skipReason"]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(PackError::new(
+            "No failing test is required, but tests.skipReason is blank.",
+            "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
+        ));
+    }
+    freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.run_dir)
+}
+
+/// Prepare the config freeze when the run does not require a test-first step.
+pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
+    verdict((|| {
+        let ticket =
+            ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
+        if ticket["tests"]["required"] != false {
+            return Err(PackError::new(
+                "This run requires a failing test before build.",
+                "Finish test-first, then call done for build.",
+            ));
+        }
+        freeze_without_tests(ctx, &ticket)
+    })())
+}
+
 fn run_checks(
     ctx: &Ctx,
     step: &str,
@@ -203,6 +222,15 @@ fn run_checks(
 }
 pub fn build(ctx: &Ctx) -> Verdict {
     verdict(build_check(ctx))
+}
+
+/// Capture the already-checked minimal change for the subsequent static checks.
+pub fn record_minimal(ctx: &Ctx) -> Verdict {
+    verdict((|| {
+        freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.run_dir)?;
+        let snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
+        changes::save_built(ctx.run_dir, &snapshot)
+    })())
 }
 fn build_check(ctx: &Ctx) -> Result<(), PackError> {
     let built = build_checked(ctx)?;
@@ -269,6 +297,11 @@ fn code_changed(what: &str, paths: &[String]) -> PackError {
 }
 pub fn static_checks(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx))
+}
+
+/// Let the workflow refresh a minimal run without invoking build's plan checks.
+pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
+    Ok(changes::snapshot(ctx.top, ctx.run_dir)? != changes::load_built(ctx.run_dir)?)
 }
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;

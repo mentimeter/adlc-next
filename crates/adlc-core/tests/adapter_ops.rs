@@ -14,7 +14,7 @@ fn ask(e: &Engine, session: &str, op: &str, extra: Value) -> Value {
     let mut req = extra;
     req["session"] = json!(session);
     req["op"] = json!(op);
-    e.handle(&req)
+    support::handle(e, &req)
 }
 fn turn(e: &Engine, session: &str) -> Value {
     ask(e, session, "turn-ended", json!({}))

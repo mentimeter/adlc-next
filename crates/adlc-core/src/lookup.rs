@@ -76,7 +76,11 @@ impl RunLookup for StoreLookup<'_> {
 
     fn step_of(&self, session: &str) -> Option<StepContext> {
         let run = state::find_open_run_of(&self.repo.common_dir, session)?;
-        let step = self.table.steps().get(run.open)?;
+        let step = crate::signals::step_at(
+            &state::run_dir(&self.repo.common_dir, &run.run),
+            self.table,
+            run.open,
+        )?;
         // An unreadable config holds no patterns, so fewer paths are allowed.
         let harness_owned = config::load_harness_owned(&self.repo.top).unwrap_or_default();
         let mut frozen =

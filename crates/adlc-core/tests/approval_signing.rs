@@ -34,7 +34,7 @@ fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
     for (key, value) in extra.as_object().unwrap() {
         req[key] = value.clone();
     }
-    engine.handle(&req)
+    support::handle(engine, &req)
 }
 fn setup() -> (Engine, std::path::PathBuf, String, Value) {
     let repo = support::scratch_repo("approval-signing");
@@ -44,7 +44,7 @@ fn setup() -> (Engine, std::path::PathBuf, String, Value) {
         &repo,
         &["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
     );
-    let engine = Engine::new(repo.clone(), steps::builtin());
+    let engine = Engine::new(repo.clone(), steps::planning());
     let run = ask(&engine, "start", json!({"request":"Synthetic change"}))["run"]
         .as_str()
         .unwrap()

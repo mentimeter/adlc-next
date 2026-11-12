@@ -57,7 +57,8 @@ impl Model {
     }
 
     pub fn builtin(label: &str) -> Model {
-        Self::with_table(label, "builtin")
+        // These scenarios check the planning lifecycle, not signal classification.
+        Self::with_table(label, "planning")
     }
 
     fn with_table(label: &str, table: &'static str) -> Model {

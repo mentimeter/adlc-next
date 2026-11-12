@@ -11,6 +11,52 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+thread_local! {
+    static PROVIDER_ENV_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn provider_env_disabled() -> bool {
+    PROVIDER_ENV_DISABLED.get()
+}
+
+/// Runs an in-process fixture without reading the developer's provider environment.
+/// The override is thread-local, nestable, and restored even when the fixture panics.
+pub fn without_provider_env<T>(test: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PROVIDER_ENV_DISABLED.set(self.0);
+        }
+    }
+    let _restore = Restore(PROVIDER_ENV_DISABLED.replace(true));
+    test()
+}
+
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+
+    #[test]
+    fn provider_override_is_nested_thread_local_and_unwind_safe() {
+        assert!(!provider_env_disabled());
+        without_provider_env(|| {
+            assert!(crate::ApiKey::from_env().is_none());
+            assert!(matches!(
+                crate::GatewayProvider::from_env(),
+                Err(crate::ProviderError::NoKey)
+            ));
+            without_provider_env(|| assert!(provider_env_disabled()));
+            assert!(provider_env_disabled());
+            assert!(!std::thread::spawn(provider_env_disabled).join().unwrap());
+        });
+        assert!(!provider_env_disabled());
+        let result =
+            std::panic::catch_unwind(|| without_provider_env(|| panic!("fixture failure")));
+        assert!(result.is_err());
+        assert!(!provider_env_disabled());
+    }
+}
+
 pub struct Response {
     status: u16,
     body: String,

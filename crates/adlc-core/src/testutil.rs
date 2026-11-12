@@ -23,5 +23,18 @@ pub fn temp_repo(label: &str) -> PathBuf {
         .status()
         .expect("git is needed for these tests");
     assert!(status.success(), "git init failed in {}", dir.display());
+    for (key, value) in [
+        ("user.name", "Fixture"),
+        ("user.email", "fixture@example.test"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        let status = Command::new("git")
+            .args(["config", "--local", key, value])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "cannot set {key} in {}", dir.display());
+    }
     dir
 }

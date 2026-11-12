@@ -19,6 +19,21 @@ use std::time::{Duration, Instant};
 /// The environment variable that names the binary under test.
 pub const BIN_ENV: &str = "ADLC_NEXT_BIN";
 
+/// Starts test children without inherited provider settings or run overrides.
+/// Set loopback provider fixtures explicitly on the returned command.
+pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for name in [
+        "AI_GATEWAY_API_KEY",
+        "ADLC_AI_GATEWAY_URL",
+        "ADLC_CURL",
+        "ADLC_NEXT_STEP_TABLE",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
 /// The binary under test, or `None` when `ADLC_NEXT_BIN` is unset or empty.
 ///
 /// When it is `None`, this prints `skipped: ADLC_NEXT_BIN not set` and the
@@ -50,7 +65,7 @@ fn spawn(
     cwd: Option<&Path>,
     env: Option<(&str, &OsStr)>,
 ) -> Result<Child, String> {
-    let mut command = Command::new(bin);
+    let mut command = isolated_command(bin);
     command
         .args(args.iter().map(OsStr::new))
         .stdin(Stdio::piped())
@@ -176,7 +191,7 @@ impl Serve {
 
     /// Starts `serve` with explicit child-only environment overrides.
     pub fn start_with_env(bin: &Path, cwd: &Path, env: &[(&str, &str)]) -> Result<Self, String> {
-        let child = Command::new(bin)
+        let child = isolated_command(bin)
             .arg("serve")
             .current_dir(cwd)
             .envs(env.iter().copied())

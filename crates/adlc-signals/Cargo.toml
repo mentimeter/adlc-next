@@ -1,0 +1,21 @@
+[package]
+name = "adlc-signals"
+description = "Add-only signals from requests and diffs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+adlc-paths = { path = "../adlc-paths" }
+adlc-models = { path = "../adlc-models" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+adlc-conformance = { path = "../adlc-conformance" }
+
+[lints]
+workspace = true

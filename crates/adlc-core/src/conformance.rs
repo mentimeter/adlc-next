@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 /// The conformance areas supported by the command line and JSON Lines runner.
-pub const AREAS: &[&str] = &["glob", "tool-before", "signing"];
+pub const AREAS: &[&str] = &["glob", "tool-before", "signing", "signals"];
 
 /// The next action for a missing or unknown conformance area.
 pub fn area_hint() -> String {
@@ -36,6 +36,7 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         "glob" => glob_reply,
         "tool-before" => tool_before_reply,
         "signing" => signing_reply,
+        "signals" => adlc_signals::conformance::reply,
         _ => unreachable!("every conformance area has a handler"),
     };
     for line in input.lines() {

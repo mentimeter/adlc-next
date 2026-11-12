@@ -206,6 +206,10 @@ impl StepTable {
         &self.steps
     }
 
+    pub fn signal_driven(&self) -> bool {
+        matches!(self.name, "builtin" | "signals-fixture")
+    }
+
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.steps.iter().position(|s| s.id == id)
     }
@@ -220,12 +224,38 @@ impl StepTable {
 pub fn builtin() -> StepTable {
     let mut table = crate::planning::table();
     table.steps.extend(crate::build_steps::table().steps);
+    table.steps.push(minimal_step());
     table.named("builtin")
 }
 
 /// Isolate build scenarios from planning, without bypassing the workflow engine.
 pub fn build_steps() -> StepTable {
     crate::build_steps::table().named("build-steps")
+}
+
+/// Fixed planning and build table for planning lifecycle fixtures.
+pub fn planning() -> StepTable {
+    let mut table = crate::planning::table();
+    table.steps.extend(crate::build_steps::table().steps);
+    table.named("planning")
+}
+
+/// Exercise unavailable-step handling independently of the binary's current packs.
+pub fn signals_fixture() -> StepTable {
+    let mut table = crate::planning::table();
+    table.steps.push(minimal_step());
+    table.named("signals-fixture")
+}
+
+fn minimal_step() -> Step {
+    Step {
+        id: "minimal",
+        instruction: "Make the requested change, then call done. New signals in the diff add steps.",
+        may_write: &["**"],
+        why: "A change with no signal takes the minimal path.",
+        check: crate::signals::minimal,
+        dispatch: None,
+    }
 }
 
 pub fn stubs() -> StepTable {

@@ -6,6 +6,7 @@ written before the core, so a core change can be checked against it from the fir
 
 | Folder | What it holds |
 |---|---|
+| [`vectors/signals/`](vectors/signals) | Four add-only signals and their steps (contract 5 and 6, issue #5) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |
@@ -42,7 +43,7 @@ Tests never install tools: missing Node or fixture dependencies print a named sk
 
 **Proposed.** The contract does not define these yet. The first core pull request settles them, with the contract.
 
-- `adlc-next conformance <area>`, for `glob`, `tool-before`, `signing`, `substitute`, `run-tests` and `mutate`. JSON Lines on
+- `adlc-next conformance <area>`, for `glob`, `tool-before`, `signing`, `signals`, `substitute`, `run-tests` and `mutate`. JSON Lines on
   stdin; one reply line per input line, in order, each with the input's `id`. An input is the vector without `section`,
   `issue`, `note` and its expected answer. For `run-tests` and `mutate`, `repo` is an absolute path to a fresh copy of
   the test repository, and `mutate` also gets `"pack": "rust"`.
@@ -62,6 +63,9 @@ A vector states the contract, so never change an expected answer to make a build
 the pull request.
 
 ### Path fixtures
+
+Signal-rule files accept an optional boolean `mode`: `true` means a tracked mode changed,
+or a newly added file is executable. Omitting it means no mode-based signal.
 
 Tool-before vectors may have a `fixture` object with `dirs` and `files` (lists of names), and `symlinks` (a list of
 `{ "path", "target" }` objects). Directory, file and link names are relative to a fresh scratch folder. Names must have

@@ -18,6 +18,7 @@ dependencies = [
  "adlc-models",
  "adlc-packs",
  "adlc-paths",
+ "adlc-signals",
  "adlc-ticket",
  "serde",
  "serde_json",
@@ -56,6 +57,17 @@ name = "adlc-paths"
 version = "0.0.0"
 dependencies = [
  "adlc-conformance",
+ "serde_json",
+]
+
+[[package]]
+name = "adlc-signals"
+version = "0.0.0"
+dependencies = [
+ "adlc-conformance",
+ "adlc-models",
+ "adlc-paths",
+ "serde",
  "serde_json",
 ]
 

@@ -123,13 +123,28 @@ Rules (**decided**):
 - A signal engine is rules first (paths, file types, the diff), then one typed judgment for what rules cannot decide.
   Without a provider for typed judgments, the configured cheap model answers.
 
+**Proposed (#5).** The exact rules for the four initial signals are the vectors in
+`conformance/vectors/signals/`. Rules ignore only `.adlc/changes/<one segment>/<file>` where
+`<file>` ends in `.json` or `.md`, with no deeper nesting. Other files there follow the normal rules.
+Built-in trust roots are
+`.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`, `.buildkite/**`,
+`azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
+`docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`,
+`.gitlab/ci/**`, `**/install*.sh` and `**/install*.ps1`. Install-script matching is case-insensitive.
+A step that a signal switches on but this version lacks gets a `not-run` statement with its reason,
+and the run asks a person.
+
 ## 6. Steps
+
+**Proposed (#5).** No signal gives the `minimal` step. A step that a signal switches on but this
+version lacks gets a `not-run` statement with its reason, and the run asks a person.
 
 Every step has the same shape: an instruction of at most 300 words, what the agent may write during it, and a check that
 **the core runs itself** before it moves on (**decided**, spike 6: an agent once reported done without running the tests).
 
 | Step | The agent does | The core checks | When |
 |---|---|---|---|
+| `minimal` (**Proposed #5**) | Makes the change | The signals of the diff; new ones add steps | No signal |
 | `plan` | Writes the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run | Any signal |
 | `questions` | Relays the core's questions; submits the answers | Every answer is linked to a spec change or marked no change | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request | A `plan-approval` statement from `adlc-next approve` whose digest matches the covered text | Approval signals; technical ones go to an engineer when the owner is not one |
@@ -184,6 +199,12 @@ Four verbs (**decided**), on the command line or over the adapter:
 Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
 
 No verb writes a `plan-approval` statement. `answer` with `approve` is refused; ask the owner to run `adlc-next approve`.
+
+**Proposed (#5).** `why <signal>` returns `signal`, `present`, `from`, `reason` and the steps it adds,
+each with `step`, `state` (`in-run` or `not-run`) and the saved reason when not run. A present signal
+uses the run's recorded steps and `notRun`, not a fresh derivation. An absent signal returns
+`present: false` and the steps it would add, each with state `would-add`.
+`why <step>` also lists the signals that added it.
 
 A **step packet**, the answer to `start`, `next` and a successful `done`:
 
@@ -549,6 +570,10 @@ A named set of checks and prose that a directory can turn on, such as accessibil
 `REVIEW.md` and goes to the planner, the builder and the reviewers for the directories a change touches (**decided**).
 
 ## 12. Settings and policy
+
+**Proposed (#5).** `.adlc/config.json` may hold `"signals": {"sensitive-code": {"paths": []},
+"trust-root-change": {"paths": []}}`. Patterns use the path globs. Listed paths only add; built-in
+trust roots cannot be removed. The core uses both the config at the run's base and the working tree.
 
 Three levels (**decided**). A lower level cannot change what a higher level locks.
 

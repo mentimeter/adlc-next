@@ -34,7 +34,9 @@ fn unsigned(repo: &std::path::Path) {
     std::fs::write(exclude, contents).unwrap();
 }
 fn ask(engine: &Engine, op: &str) -> Value {
-    engine.handle(&json!({"session": "test", "op": op, "request": "Check the change"}))
+    adlc_models::stub::without_provider_env(|| {
+        engine.handle(&json!({"session": "test", "op": op, "request": "Check the change"}))
+    })
 }
 fn finish(repo: &Repo) -> (Engine, String) {
     let engine = engine(repo);
@@ -231,7 +233,9 @@ fn certificate_uses_run_branch_after_checkout() {
     git(&repo.0, &["checkout", "-q", "-b", "other"]);
     let other = repo.commit("other.txt", "another branch\n");
     assert_ne!(main, other);
-    let reply = engine.handle(&json!({"session": "test", "op": "done", "run": run}));
+    let reply = adlc_models::stub::without_provider_env(|| {
+        engine.handle(&json!({"session": "test", "op": "done", "run": run}))
+    });
     assert_eq!(reply["ok"], true, "{reply}");
     let st: Value = serde_json::from_str(&git(
         &repo.0,

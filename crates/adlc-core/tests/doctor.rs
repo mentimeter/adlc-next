@@ -1,10 +1,10 @@
 mod support;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 use support::{BIN, scratch_repo};
 
 fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
-    let mut c = Command::new(BIN);
+    let mut c = support::command();
     c.arg("doctor")
         .env("HOME", root)
         .env_remove("USERPROFILE")
@@ -30,7 +30,7 @@ fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
         std::fs::write(&curl, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    Command::new(BIN)
+    support::command()
         .arg("doctor")
         .env("HOME", &root)
         .env("XDG_CONFIG_HOME", root.join("config"))
@@ -159,7 +159,7 @@ fn doctor_falls_back_to_home_config() {
 #[test]
 fn doctor_falls_back_to_userprofile_when_home_is_unset() {
     let root = scratch_repo("doctor-userprofile");
-    let r = Command::new(BIN)
+    let r = support::command()
         .arg("doctor")
         .env_remove("HOME")
         .env_remove("XDG_CONFIG_HOME")
@@ -178,7 +178,7 @@ fn doctor_falls_back_to_userprofile_when_home_is_unset() {
 #[test]
 fn doctor_explains_how_to_fix_an_unsafe_config_folder() {
     let root = scratch_repo("doctor-unsafe-home");
-    let r = Command::new(BIN)
+    let r = support::command()
         .arg("doctor")
         .env("HOME", root.join("nested/../home"))
         .env_remove("USERPROFILE")
