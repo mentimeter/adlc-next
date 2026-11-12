@@ -762,6 +762,7 @@ pub(crate) fn read_checked(
     let mut line = Line::default();
     let mut mkdirs = Vec::new();
     let mut unknown = None;
+    let mut destination_may_have_changed = false;
 
     for cmd in &commands {
         if cmd.before != Some(Sep::And) {
@@ -796,6 +797,11 @@ pub(crate) fn read_checked(
 
         let redirect_raws = raws.clone();
         let words = skip_assignments(&cmd.words);
+        let earlier_destination_command = destination_may_have_changed;
+        destination_may_have_changed |= !matches!(
+            words.first().and_then(|word| program_name(word).ok()),
+            Some("cd" | "pushd")
+        );
         if let Some(program) = words.first() {
             let name = match program_name(program) {
                 Ok(name) => name,
@@ -919,7 +925,7 @@ pub(crate) fn read_checked(
                     root,
                     cwd,
                     &vec![false; transfer.sources.len()],
-                    !line.commands.is_empty(),
+                    earlier_destination_command,
                 )? {
                     let path = target(&raw, cwd);
                     if !found.targets.contains(&path) {
@@ -941,7 +947,7 @@ pub(crate) fn read_checked(
                         .extend(transfer.sources.iter().map(|raw| target(raw, cwd)));
                     found.targets.extend(
                         transfer
-                            .write_destinations(root, cwd, &folders, !line.commands.is_empty())?
+                            .write_destinations(root, cwd, &folders, earlier_destination_command)?
                             .iter()
                             .map(|raw| target(raw, cwd)),
                     );
@@ -1232,11 +1238,6 @@ fn destination_is_folder(
     earlier_command: bool,
 ) -> Result<bool, ReadError> {
     let Some(root) = root else { return Ok(false) };
-    let cannot_inspect = |error| {
-        ReadError::Link(format!(
-            "cannot inspect destination `{destination}`: {error}; use a readable destination"
-        ))
-    };
     match std::fs::metadata(root) {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => return Ok(false),
@@ -1248,7 +1249,7 @@ fn destination_is_folder(
         {
             return Ok(false);
         }
-        Err(error) => return Err(cannot_inspect(error)),
+        Err(_) => return Ok(true),
     }
     match std::fs::metadata(
         std::path::Path::new(root)
@@ -1265,7 +1266,9 @@ fn destination_is_folder(
             // An earlier command may create this destination as a folder.
             Ok(earlier_command)
         }
-        Err(error) => Err(cannot_inspect(error)),
+        // Keep the possible child target and let path resolution explain the
+        // unreadable path, rather than calling the copy a link command.
+        Err(_) => Ok(true),
     }
 }
 
@@ -1573,6 +1576,15 @@ fn transfer_operands(
             let (name, value) = text
                 .split_once('=')
                 .map_or((text, None), |(name, value)| (name, Some(value)));
+            if program != "git"
+                && !files.is_empty()
+                && ["--target-directory", "--no-target-directory"]
+                    .iter()
+                    .any(|option| option.starts_with(name))
+            {
+                // Some hosts stop reading options at the first operand.
+                uncertain = true;
+            }
             let Some(kind) = long_transfer_option(program, name) else {
                 if program != "git"
                     && ["--backup", "--suffix"]
@@ -1639,6 +1651,7 @@ fn transfer_operands(
             for (at, flag) in cluster.char_indices() {
                 let rest = &cluster[at + flag.len_utf8()..];
                 if program != "git" {
+                    uncertain |= !files.is_empty() && matches!(flag, 't' | 'T');
                     match flag {
                         'b' => backups.control(None)?,
                         'T' => no_directory = true,
@@ -2660,7 +2673,7 @@ mod carry_tests {
         input["context"]["root"] = serde_json::json!(root.to_str().unwrap());
         let locked = root.join("tests/locked");
         let permissions = std::fs::metadata(&locked).unwrap().permissions();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let reply = crate::conformance::tool_before_reply(&input);
         std::fs::set_permissions(&locked, permissions).unwrap();
         assert_eq!(reply["decision"], "deny", "{reply}");
