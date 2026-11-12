@@ -97,7 +97,11 @@ fn head(top: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().into())
 }
 fn run_base(top: &Path, head: &str) -> (String, String) {
-    for reference in ["refs/remotes/origin/HEAD", "origin/main", "origin/master"] {
+    for (reference, label) in [
+        ("refs/remotes/origin/HEAD", "refs/remotes/origin/HEAD"),
+        ("refs/remotes/origin/main", "origin/main"),
+        ("refs/remotes/origin/master", "origin/master"),
+    ] {
         let base = Command::new("git")
             .args(["merge-base", reference, head])
             .current_dir(top)
@@ -109,7 +113,7 @@ fn run_base(top: &Path, head: &str) -> (String, String) {
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty());
         if let Some(base) = base {
-            return (base, reference.into());
+            return (base, label.into());
         }
     }
     (head.into(), "HEAD".into())
