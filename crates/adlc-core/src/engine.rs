@@ -260,7 +260,14 @@ impl Engine {
             std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
         }
         self.probe(&mut st, repo);
-        let reply = self.packet(&st, repo)?;
+        let reply = match self.packet(&st, repo) {
+            Ok(reply) => reply,
+            Err(refusal) => {
+                // This directory was just minted; a refused start must leave no run.
+                std::fs::remove_dir_all(&dir).map_err(|e| state_io(&dir, &e))?;
+                return Err(refusal);
+            }
+        };
         let request = Value::Object(obj.clone());
         persist(&dir, &st, &request, &reply, None)?;
         Ok(reply)

@@ -256,6 +256,20 @@ fn invalid_models_config_refuses_start_with_the_fix() {
             .contains("models.roles.planner"),
         "{reply}"
     );
+    let runs = model.repo.join(".git/adlc-next/runs");
+    assert!(
+        !runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none(),
+        "a refused start must not leave a run directory"
+    );
+    let retry = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
+    ));
+    assert_refusal(&retry, "config");
+    assert!(
+        !runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none(),
+        "retrying a refused start must not leave a run directory"
+    );
     assert!(
         reply["refusal"]["next"]
             .as_str()
