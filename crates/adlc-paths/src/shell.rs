@@ -3576,6 +3576,36 @@ mod runner_tests {
     use super::read_checked;
 
     #[test]
+    fn cargo_subcommands_follow_toolchains_and_leading_option_values() {
+        for command in [
+            "cargo login",
+            "cargo logout",
+            "cargo uninstall ripgrep",
+            "cargo publish",
+            "cargo owner",
+            "cargo yank",
+            "cargo --locked install ripgrep",
+            "cargo +stable --color auto install ripgrep",
+            "cargo -C src -Z unstable-options --config mode=fast --locked publish",
+            "cargo --config=mode=fast --color=auto uninstall ripgrep",
+            "cargo -- login",
+        ] {
+            assert!(read_checked(command, None, None).is_err(), "{command}");
+        }
+        for command in [
+            "cargo +stable --locked build",
+            "cargo --color auto test",
+            "cargo --config install test",
+            "cargo -C install -Z publish build",
+            "cargo test install",
+            "cargo --color=auto build",
+        ] {
+            let line = read_checked(command, None, None).unwrap();
+            assert!(line.commands[0].runner.is_some(), "{command}");
+        }
+    }
+
+    #[test]
     fn runner_commands_record_words_and_folders() {
         let line = read_checked(
             "cd src && CARGO_TARGET_DIR=target/x cargo run -- ../x",

@@ -15,6 +15,80 @@ fn context() -> StepContext {
 }
 
 #[test]
+fn git_directory_and_named_variable_denials_use_runner_checks() {
+    for (command, marker) in [
+        ("pytest --basetemp=.git/adlc-next", ".git"),
+        ("go test -c -o .git/hooks/pre-commit ./pkg", ".git"),
+        ("cargo build --target-dir $TMPDIR", "variable"),
+        ("cargo build --target-dir=${TMPDIR:-/x}", "variable"),
+        ("CARGO_TARGET_DIR=$TMPDIR cargo build", "variable"),
+        ("cargo build --target-dir \"$T\"", "variable"),
+    ] {
+        let Decision::Deny { reason, next } =
+            decide(&context(), "bash", &json!({"command": command}))
+        else {
+            panic!("allowed {command}");
+        };
+        assert!(reason.contains(marker), "{command}: {reason}");
+        assert!(
+            next.starts_with("Keep the runner's paths"),
+            "{command}: {next}"
+        );
+    }
+    for command in [
+        "cargo test $1",
+        "cargo test $?",
+        "RUST_LOG=debug cargo test",
+    ] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command": command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_final_glob_denials_name_the_runner() {
+    let scratch =
+        adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "runner-final-glob")
+            .unwrap();
+    std::fs::create_dir(scratch.path.join("repo")).unwrap();
+    std::fs::create_dir(scratch.path.join("outside")).unwrap();
+    std::os::unix::fs::symlink("../outside", scratch.path.join("repo/out")).unwrap();
+    let mut ctx = context();
+    ctx.root = scratch
+        .path
+        .join("repo")
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .into();
+    for command in [
+        "cargo build --target-dir o*",
+        "cargo build --target-dir 'o?t'",
+    ] {
+        let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command": command}))
+        else {
+            panic!("allowed {command}");
+        };
+        assert!(reason.starts_with("`cargo` "), "{reason}");
+        assert!(reason.contains("not known to be inside"), "{reason}");
+        assert!(next.starts_with("Keep the runner's paths"), "{next}");
+    }
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command": "cargo build --target-dir t*"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
 fn runner_denials_name_the_program_and_the_next_action() {
     for (program, command) in [
         ("cargo", "CARGO_TARGET_DIR=/outside/t cargo build"),

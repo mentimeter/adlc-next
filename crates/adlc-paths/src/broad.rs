@@ -659,6 +659,122 @@ mod tests {
     use adlc_conformance::fixture::Scratch;
 
     #[test]
+    fn bare_cd_and_options_only_cd_go_home() {
+        for command in [
+            "cd",
+            "cd; echo hi > out.txt",
+            "cd && python3 gen.py out.txt",
+            "cd -P; echo hi > out.txt",
+            "cd -L -P",
+            "cd --",
+        ] {
+            let why = risk(command, None, "/work/repo").expect(command);
+            assert!(why.contains("home"), "{command}: {why}");
+        }
+        for command in [
+            "cd src && echo hi > out.txt",
+            "cd -P src && python3 gen.py out.txt",
+        ] {
+            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn ditto_is_a_link_risk_only_in_command_position() {
+        for command in [
+            "ditto src/a/b top",
+            "ditto src/a/b top && echo hi > top/up",
+            "command ditto a b",
+            "bash -c 'ditto a b'",
+        ] {
+            let why = risk(command, None, "/work/repo").expect(command);
+            assert!(why.contains("link command"), "{why}");
+        }
+        assert_eq!(risk("make ditto", None, "/work/repo"), None);
+    }
+
+    #[test]
+    fn git_directory_words_are_frozen_in_scans_and_runners() {
+        for word in [
+            ".git",
+            ".git/config",
+            ".GIT/config",
+            ".git./config",
+            "--basetemp=.git/adlc-next",
+            "/work/repo/.git/hooks/pre-commit",
+        ] {
+            let why = risk(&format!("python3 gen.py {word}"), None, "/work/repo").expect(word);
+            assert!(why.contains(".git"), "{word}: {why}");
+            let words = vec!["pytest".into(), word.into()];
+            let why = super::runner_risk("pytest", &words, None, "/work/repo").expect(word);
+            assert!(why.contains(".git"), "{word}: {why}");
+        }
+        assert_eq!(
+            risk(
+                "python3 gen.py .gitignore src/.git/config",
+                None,
+                "/work/repo"
+            ),
+            None
+        );
+        assert!(risk("python3 gen.py config", Some(".git"), "/work/repo").is_some());
+    }
+
+    #[test]
+    fn runner_named_variables_are_not_known_paths() {
+        for word in [
+            "$TMPDIR",
+            "--target-dir=${TMPDIR:-/x}",
+            "CARGO_TARGET_DIR=$TMPDIR",
+            "prefix${OUT}suffix",
+            "$_OUT",
+        ] {
+            let words = vec!["cargo".into(), "build".into(), word.into()];
+            let why = super::runner_risk("cargo", &words, None, "/work/repo").expect(word);
+            assert!(why.contains("variable"), "{word}: {why}");
+        }
+        for word in ["$1", "$?", "RUST_LOG=debug"] {
+            let words = vec!["cargo".into(), "test".into(), word.into()];
+            assert_eq!(
+                super::runner_risk("cargo", &words, None, "/work/repo"),
+                None,
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_drive_relative_scan_and_runner_words_are_denied() {
+        for word in ["C:tests", "D:x", "C:../x", r"C:..\x"] {
+            assert!(
+                risk(&format!("python3 gen.py {word}"), None, r"C:\work\repo").is_some(),
+                "{word}"
+            );
+            let words = vec!["cargo".into(), "build".into(), word.into()];
+            assert!(
+                super::runner_risk("cargo", &words, None, r"C:\work\repo").is_some(),
+                "{word}"
+            );
+        }
+        assert_eq!(risk("python3 gen.py D:x", None, "/work/repo"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runner_final_globs_check_outside_links_but_scans_do_not() {
+        let (scratch, root) = scratch_root();
+        std::os::unix::fs::symlink("../outside", scratch.path.join("out")).unwrap();
+        for word in ["o*", "o?t", "[o]ut"] {
+            let words = vec!["cargo".into(), "build".into(), word.into()];
+            let why = super::runner_risk("cargo", &words, None, &root).expect(word);
+            assert!(why.contains("not known to be inside"), "{word}: {why}");
+            assert_eq!(risk(&format!("python3 gen.py {word}"), None, &root), None);
+        }
+        let words = vec!["cargo".into(), "build".into(), "t*".into()];
+        assert_eq!(super::runner_risk("cargo", &words, None, &root), None);
+    }
+
+    #[test]
     fn runner_disk_work_is_shared_across_folders_and_commands() {
         use crate::decide::{Decision, StepContext, decide};
         use serde_json::json;

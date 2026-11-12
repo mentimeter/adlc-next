@@ -142,3 +142,32 @@ fn fold_drive(text: &str, windows: bool) -> String {
         text.to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::normalise;
+
+    #[test]
+    fn windows_drive_relative_paths_and_folders_are_unknown() {
+        for root in [r"C:\work\repo", "C:/work/repo", r"\\server\share"] {
+            for raw in ["C:tests", r"C:..\x", "C:../x", "D:x", "C:"] {
+                let error = normalise(root, None, raw).expect_err(raw);
+                assert!(
+                    error.to_string().contains("drive-relative"),
+                    "{raw}: {error}"
+                );
+                let error = normalise(root, Some(raw), "src/x").expect_err(raw);
+                assert!(
+                    error.to_string().contains("drive-relative"),
+                    "{raw}: {error}"
+                );
+            }
+        }
+        assert_eq!(normalise("/work/repo", None, "D:x").unwrap(), "D:x");
+        assert_eq!(normalise("/work/repo", Some("D:x"), "a").unwrap(), "D:x/a");
+        assert_eq!(
+            normalise("C:/work/repo", None, "C:/work/repo/x").unwrap(),
+            "x"
+        );
+    }
+}
