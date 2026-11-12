@@ -1,0 +1,11 @@
+{
+  "name": "synthetic-pack-fixture",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "oxlint": "1.93.0",
+    "typescript": "5.9.3"
+  }
+}

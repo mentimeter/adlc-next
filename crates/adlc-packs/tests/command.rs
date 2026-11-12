@@ -188,3 +188,70 @@ fn a_command_that_leaves_a_process_holding_its_output_fails() {
     assert!(error.message.contains("holding its output"), "{error}");
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }
+
+#[test]
+fn files_placeholder_keeps_paths_as_literal_arguments_and_omits_deleted_files() {
+    use adlc_packs::steps;
+    use serde_json::json;
+    if !support::needs_node(
+        "files_placeholder_keeps_paths_as_literal_arguments_and_omits_deleted_files",
+        false,
+    ) {
+        return;
+    }
+    let s = support::TypeScriptScenario::new(
+        "file-args",
+        false,
+        "node --test test/passing.test.ts",
+        json!({
+            "typescript/typecheck":"node record.mjs with-files before {files} after",
+            "typescript/security-lint":"node record.mjs project-check"
+        }),
+    );
+    std::fs::write(s.top.join("src/deleted.ts"), "// To be deleted.\n").unwrap();
+    support::commit(&s.top);
+    adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::remove_file(s.top.join("src/deleted.ts")).unwrap();
+    let path = "src/space ; dollar$ quote' glob*.ts";
+    std::fs::write(s.top.join(path), "// Literal path.\n").unwrap();
+    std::fs::write(s.top.join("record.mjs"), "import fs from 'node:fs'; fs.writeFileSync('.git/' + process.argv[2] + '.json', JSON.stringify(process.argv.slice(3)));\n").unwrap();
+    s.built();
+    assert_eq!(steps::static_checks(&s.ctx()), steps::Verdict::Pass);
+    for (label, expected) in [
+        ("with-files", json!(["before", path, "after"])),
+        ("project-check", json!([])),
+    ] {
+        assert!(
+            s.top.join(format!(".git/{label}.json")).is_file(),
+            "override command {label} must run"
+        );
+        let got: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(s.top.join(format!(".git/{label}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(got, expected);
+    }
+}
+
+#[test]
+fn missing_node_names_the_program_and_next_action() {
+    const NAME: &str = "missing_node_names_the_program_and_next_action";
+    if std::env::var("ADLC_PACK_SCENARIO").as_deref() == Ok(NAME) {
+        let top = std::env::current_dir().unwrap();
+        let error = run(&top, "node --version", &Limits::default()).unwrap_err();
+        assert!(
+            error.message.contains("Program `node` was not found"),
+            "{error}"
+        );
+        assert!(error.next.contains("install"), "{error}");
+        return;
+    }
+    let empty = support::scratch("no-node");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env("ADLC_PACK_SCENARIO", NAME)
+        .env("PATH", empty)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+}
