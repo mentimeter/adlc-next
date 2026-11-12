@@ -436,12 +436,13 @@ processes from earlier steps. This change does not handle those tools or forms.
   command; run the commands separately.
   A file copy or move writes the destination entry. When the destination is a folder on disk, following links, and `-T`
   is not given, it also writes `<destination>/<source name>` for each source, and that path gets the ordinary checks.
-  A missing destination counts as a possible folder when an earlier command other than `cd` or `pushd` is in the line.
+  A missing destination counts as a possible folder when an earlier command other than `cd` is in the line.
+  `cd` does not count for the destination rule, but still counts for the source rule.
   A destination that is a file, or a missing destination in a line with no earlier command, keeps the plain check,
   as does a call without a real root. An unreadable destination is denied. An unreadable source is denied. Without a
   real repository root, sources not known to be files keep the conservative folder checks.
-  An option that sets or clears the target folder after the first operand makes a copy or move read conservatively,
-  since some hosts stop reading options at the first operand.
+  Any word starting with `-` after the first operand, including `--`, is read both as an option and as an operand,
+  and makes a copy or move conservative, since some hosts stop reading options at the first operand.
   The core denies a folder transfer when a frozen pattern could match the folder or a path below it, or when `mayWrite`
   does not cover every path below it. A single folder source counts as copied to the destination itself and into it.
   A source ending in `/.` or `/`, and `-T`, put the contents in the destination itself. To copy a folder next to frozen

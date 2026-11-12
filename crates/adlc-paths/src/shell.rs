@@ -51,6 +51,8 @@ pub struct CommandWrites {
     pub(crate) sources: Vec<Target>,
     /// Folders whose descendants may be overwritten or removed.
     pub(crate) subtrees: Vec<Target>,
+    /// Possible operands on hosts that stop options at the first file.
+    pub(crate) bsd_subtrees: Vec<Target>,
     /// Folders and git pathspec places whose descendants may be removed.
     pub(crate) removed: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
@@ -775,6 +777,7 @@ pub(crate) fn read_checked(
         let mut found = CommandWrites::default();
         let mut raws = Vec::new();
         let mut sources = Vec::new();
+        let mut bsd_operands = Vec::new();
         let mut flat_raws = None;
         let mut backup_transfer = None;
         let mut carried_transfer = None;
@@ -800,7 +803,7 @@ pub(crate) fn read_checked(
         let earlier_destination_command = destination_may_have_changed;
         destination_may_have_changed |= !matches!(
             words.first().and_then(|word| program_name(word).ok()),
-            Some("cd" | "pushd")
+            Some("cd")
         );
         if let Some(program) = words.first() {
             let name = match program_name(program) {
@@ -848,6 +851,8 @@ pub(crate) fn read_checked(
                 }
                 if let Some(transfer) = transfer_operands(words, &paths)? {
                     sources.extend(transfer.sources.iter().cloned());
+                    sources.extend(transfer.bsd_operands.iter().cloned());
+                    bsd_operands.extend(transfer.bsd_operands.iter().cloned());
                     if transfer.recursive && !transfer.destination.is_empty() {
                         let mut flat = raws.clone();
                         flat.extend(paths);
@@ -887,6 +892,9 @@ pub(crate) fn read_checked(
         // Only cd changes `now` above. Its writes are redirects, opened by
         // the shell before the directory change. Other commands keep their cwd.
         for cwd in &before {
+            found
+                .bsd_subtrees
+                .extend(bsd_operands.iter().map(|raw| target(raw, cwd)));
             found
                 .redirects
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
@@ -1022,6 +1030,7 @@ pub(crate) fn read_checked(
 #[derive(Clone)]
 struct TransferOperands {
     sources: Vec<String>,
+    bsd_operands: Vec<String>,
     destination: String,
     folder: bool,
     no_directory: bool,
@@ -1525,6 +1534,7 @@ fn conservative_transfer(program: &str, args: &[Word], paths: &[String]) -> Tran
     }
     TransferOperands {
         sources,
+        bsd_operands: Vec::new(),
         destination: String::new(),
         folder: false,
         no_directory: false,
@@ -1552,6 +1562,8 @@ fn transfer_operands(
     let operands = args;
     let mut args = args.iter();
     let mut files = Vec::new();
+    let mut first_file = None;
+    let mut late_dash = false;
     let mut directory = None;
     let mut mkdir = false;
     let mut options_end = false;
@@ -1565,9 +1577,13 @@ fn transfer_operands(
     let mut dereference = None;
     while let Some(word) = args.next() {
         let text = word.text.as_str();
+        late_dash |= matches!(program, "cp" | "mv") && !files.is_empty() && text.starts_with('-');
         if options_end || !text.starts_with('-') || text == "-" {
             match word.literal() {
-                Ok(path) => files.push(path.to_string()),
+                Ok(path) => {
+                    first_file.get_or_insert(operands.len() - args.len() - 1);
+                    files.push(path.to_string());
+                }
                 Err(_) => uncertain = true,
             }
         } else if text == "--" {
@@ -1710,8 +1726,20 @@ fn transfer_operands(
     if backup_suffix.is_some() && (uncertain || parents) {
         return Err("the backup destinations are not known; use plain copy or move options with an explicit simple suffix".into());
     }
+    // BSD stops reading options at the first file. Keep these possible operands
+    // alongside the GNU reading, including option values and a later `--`.
+    let bsd_operands = if late_dash {
+        operands[first_file.unwrap()..]
+            .iter()
+            .map(|word| word.literal().map(str::to_string))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
     if uncertain {
-        return Ok(Some(conservative_transfer(program, operands, paths)));
+        let mut transfer = conservative_transfer(program, operands, paths);
+        transfer.bsd_operands = bsd_operands;
+        return Ok(Some(transfer));
     }
     if mkdir {
         return Ok(None);
@@ -1740,6 +1768,7 @@ fn transfer_operands(
     let folder = !no_directory && (folder || parents);
     Ok(Some(TransferOperands {
         sources: files,
+        bsd_operands,
         destination,
         folder,
         no_directory,
@@ -2695,13 +2724,21 @@ mod carry_tests {
             for word in ["-T", "-v", "-f", "--no-target-directory", "--", "-ST"] {
                 let command = format!("{program} src/a/other.rs src/a/fee_test.rs {word}");
                 let transfer = transfer(&command);
-                assert!(transfer.destination.is_empty(), "{command}");
+                assert_eq!(
+                    transfer.bsd_operands,
+                    vec!["src/a/other.rs", "src/a/fee_test.rs", word],
+                    "{command}"
+                );
+                let line = read(&command, None).unwrap();
                 assert!(
-                    transfer.sources.iter().any(|path| path == word),
+                    line.commands[0].sources.iter().any(|path| path.raw == word),
                     "{command}"
                 );
                 assert!(
-                    transfer.subtrees(&[]).iter().any(|path| path == word),
+                    line.commands[0]
+                        .bsd_subtrees
+                        .iter()
+                        .any(|path| path.raw == word),
                     "{command}"
                 );
             }
@@ -2712,15 +2749,14 @@ mod carry_tests {
             "cp -S -T src/a/other.rs -v",
         ] {
             let transfer = transfer(command);
-            assert!(transfer.destination.is_empty(), "{command}");
             let operand = if command.ends_with("-v") { "-v" } else { "-T" };
             assert!(
-                transfer.sources.iter().any(|path| path == operand),
+                transfer.bsd_operands.iter().any(|path| path == operand),
                 "{command}"
             );
             if command.starts_with("cp -S") {
                 assert!(
-                    !transfer.sources.iter().any(|path| path == "-T"),
+                    !transfer.bsd_operands.iter().any(|path| path == "-T"),
                     "{command}"
                 );
             }
