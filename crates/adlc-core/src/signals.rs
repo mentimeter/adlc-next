@@ -231,25 +231,23 @@ pub fn after(
         return Ok(());
     };
     let mut added = vec![];
-    if ["plan", "questions"].contains(&step) {
-        let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
-        let questions: Value = std::fs::read(changes.join("questions.json"))
-            .ok()
-            .and_then(|s| serde_json::from_slice(&s).ok())
-            .unwrap_or(json!([]));
-        let question_ids: Vec<String> = questions
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|q| q["id"].as_str().map(String::from))
-            .collect();
-        let ticket: Value = std::fs::read(changes.join("ticket.json"))
-            .ok()
-            .and_then(|s| serde_json::from_slice(&s).ok())
-            .unwrap_or(Value::Null);
-        added.extend(adlc_signals::planner_signals(&ticket["signals"]));
-        added.extend(adlc_signals::plan_rules(&question_ids, &[]));
-    }
+    let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
+    let questions: Value = std::fs::read(changes.join("questions.json"))
+        .ok()
+        .and_then(|s| serde_json::from_slice(&s).ok())
+        .unwrap_or(json!([]));
+    let question_ids: Vec<String> = questions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| q["id"].as_str().map(String::from))
+        .collect();
+    let ticket: Value = std::fs::read(changes.join("ticket.json"))
+        .ok()
+        .and_then(|s| serde_json::from_slice(&s).ok())
+        .unwrap_or(Value::Null);
+    added.extend(adlc_signals::planner_signals(&ticket["signals"]));
+    added.extend(adlc_signals::plan_rules(&question_ids, &[]));
     if ["build", "minimal"].contains(&step) || last {
         let text = config(&repo.top);
         let current = text
