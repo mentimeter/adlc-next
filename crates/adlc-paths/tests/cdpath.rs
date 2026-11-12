@@ -50,6 +50,16 @@ fn printf_cdpath_is_denied_in_narrow_frozen_and_broad_steps() {
             "printf -v CDPATH ../outside; cd src && echo hi > f",
             "printf -vCDPATH ../outside; cd src && echo hi > f",
             "printf -v CDPATH %s ../outside; cd src && echo hi > f",
+            "printf -v $'CDPATH' ../outside; cd src && echo hi > f",
+            "printf -v$'CDPATH' ../outside; cd src && echo hi > f",
+            "printf -v $\"CDPATH\" ../outside; cd src && echo hi > f",
+            "v=CDPATH; printf -v $v ../outside; cd src && echo hi > f",
+            "printf -v \"$v\" ../outside; cd src && echo hi > f",
+            "printf -v \"$1\" ../outside; cd src && echo hi > f",
+            "printf -v C* sub; cd src && echo hi > f",
+            "printf -v \"$(cat name)\" sub; cd src && echo hi > f",
+            "printf -v$(cat name) sub; cd src && echo hi > f",
+            "printf -v `cat name` sub; cd src && echo hi > f",
         ] {
             denied(command, may_write, frozen);
         }
@@ -66,6 +76,27 @@ fn missing_cd_is_denied_even_in_broad_steps_and_after_unrelated_commands() {
             "true && cd missing && echo hi > f",
             "mkdir -p x; cd sibling && echo hi > f",
             "CDPATH=sub; cd src && echo hi > f",
+            "touch sibling; cd sibling && echo hi > f",
+            "echo > sibling; cd sibling && echo hi > f",
+            "mkdir -p .; cd sibling && echo hi > f",
+            "true || mkdir sibling; cd sibling && echo hi > f",
+            "mkdir sibling; cd sibling && echo hi > f",
+            "mkdir -p sibling/x; cd sibling && echo hi > f",
+            "cp -r src sibling; cd sibling && echo hi > f",
+            "mkdir -p src/../sibling; cd sibling && echo hi > f",
+            "touch sibling && cd sibling && echo hi > f",
+            "mkdir -p . && cd sibling && echo hi > f",
+            "mkdir sibling || true && cd sibling && echo hi > f",
+            "true || mkdir sibling && cd sibling && echo hi > f",
+            "mkdir sibling & true && cd sibling && echo hi > f",
+            "mkdir sibling | true && cd sibling && echo hi > f",
+            "mkdir sibling && true; cd sibling && echo hi > f",
+            "mkdir sibling && cd missing && echo hi > f",
+            "mkdir -m 755 sibling && cd sibling && echo hi > f",
+            "mkdir sibling > other && cd other && echo hi > f",
+            "python3 gen.py; cd generated && echo hi > f",
+            "cargo new generated && cd generated && echo hi > f",
+            "git clone example generated && cd generated && echo hi > f",
         ] {
             denied(command, &["**"], frozen);
         }
@@ -73,7 +104,7 @@ fn missing_cd_is_denied_even_in_broad_steps_and_after_unrelated_commands() {
 }
 
 #[test]
-fn earlier_writes_must_overlap_the_cd_folder_in_its_working_directory() {
+fn only_an_exact_mkdir_in_an_and_chain_exempts_a_missing_cd_folder() {
     for (command, workdir, want) in [
         (
             "mkdir -p src/out && cd src/out && echo hi > f",
@@ -83,27 +114,27 @@ fn earlier_writes_must_overlap_the_cd_folder_in_its_working_directory() {
         (
             "mkdir -p src/out/deep && cd src/out && echo hi > f",
             None,
-            "allow",
+            "deny",
         ),
         (
             "mkdir -p src/out && cd src/out/deep && echo hi > f",
             None,
-            "allow",
+            "deny",
         ),
         (
             "cp -r src/a src/out && cd src/out && echo hi > f",
             None,
-            "allow",
+            "deny",
         ),
         (
             "mv src/a src/out && cd src/out && echo hi > f",
             None,
-            "allow",
+            "deny",
         ),
         (
             "install -d src/out && cd src/out && echo hi > f",
             None,
-            "allow",
+            "deny",
         ),
         (
             "mkdir -p out && cd out && echo hi > f",
@@ -130,11 +161,11 @@ fn earlier_writes_must_overlap_the_cd_folder_in_its_working_directory() {
             None,
             "deny",
         ),
-        ("python3 gen.py; cd generated && echo hi > f", None, "allow"),
+        ("python3 gen.py; cd generated && echo hi > f", None, "deny"),
         (
             "git clone example src/out && cd src/out && echo hi > f",
             None,
-            "allow",
+            "deny",
         ),
         (
             "printf -v FOO %s CDPATH; cd src && echo hi > f",
@@ -143,8 +174,6 @@ fn earlier_writes_must_overlap_the_cd_folder_in_its_working_directory() {
         ),
         ("printf CDPATH; cd src && echo hi > f", None, "allow"),
     ] {
-        // Unknown programs remain denied in frozen steps, even if they could
-        // create the folder. Their broad-step counterparts may proceed.
         let frozen = if command.starts_with("python3 ") || command.starts_with("git clone ") {
             &[][..]
         } else {
@@ -152,5 +181,26 @@ fn earlier_writes_must_overlap_the_cd_folder_in_its_working_directory() {
         };
         let reply = reply(command, &["**"], frozen, workdir);
         assert_eq!(reply["decision"], want, "{command}: {reply}");
+    }
+}
+
+#[test]
+fn literal_printf_names_and_exact_mkdir_controls_stay_allowed() {
+    for (may_write, frozen) in [
+        (&["src/**"][..], &["tests/**"][..]),
+        (&["**"][..], &["tests/**"][..]),
+        (&["**"][..], &[][..]),
+    ] {
+        for command in [
+            "printf -v x '%s' hi; cd src",
+            "printf '%s' CDPATH; cd src",
+            "printf -v x CDPATH; cd src",
+            "mkdir -p src/out && cd src/out && echo hi > f",
+            "mkdir src/out && true && cd src/out && echo hi > f",
+            "mkdir -p src/./out && cd src/out && echo hi > f",
+        ] {
+            let reply = reply(command, may_write, frozen, None);
+            assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+        }
     }
 }
