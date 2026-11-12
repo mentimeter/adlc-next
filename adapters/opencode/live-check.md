@@ -23,6 +23,7 @@ opencode --version
 
 unset OPENCODE_CONFIG OPENCODE_CONFIG_DIR OPENCODE_SERVER_PASSWORD
 unset OPENCODE_PASSWORD OPENCODE_SESSION_ID
+export LIVE41="$(mktemp -d)"
 export TMP="$(mktemp -d "$LIVE41/check-XXXXXXXX")"
 export XDG_CONFIG_HOME="$TMP/config"
 export ADLC_NEXT_BIN="$PWD/target/release/adlc-next"
@@ -76,6 +77,8 @@ A Python socket bound to `127.0.0.1:0` selected a free `$PORT`. Started this pro
 in its own process group, with stdout and stderr redirected to `$TMP/server.log`:
 
 ```sh
+python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1],end="")' > "$TMP/port"
+PORT="$(cat "$TMP/port")"
 opencode serve --hostname 127.0.0.1 --port "$PORT"
 ```
 
