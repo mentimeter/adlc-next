@@ -158,10 +158,15 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
         derived,
     };
     save(&dir, &run)?;
-    missing(repo, st, &run)?;
+    missing(repo, st, &run, true)?;
     Ok(())
 }
-fn missing(repo: &Repo, st: &mut RunState, run: &RunSignals) -> Result<(), Refusal> {
+fn missing(
+    repo: &Repo,
+    st: &mut RunState,
+    run: &RunSignals,
+    planning: bool,
+) -> Result<(), Refusal> {
     for not_run in &run.derived.not_run {
         adlc_evidence::not_run(&adlc_evidence::NotRun {
             repo: &repo.top,
@@ -172,6 +177,11 @@ fn missing(repo: &Repo, st: &mut RunState, run: &RunSignals) -> Result<(), Refus
                 signer: &crate::signing::load_for_approval(&repo.top)?.signer,
         })
         .map_err(failure)?;
+        // Let planning finish before asking about unavailable execution checks.
+        // Missing risk reviews still ask upfront, before their plan can be approved.
+        if planning && !["premortem", "second-opinion"].contains(&not_run.step.as_str()) {
+            continue;
+        }
         let id = format!("not-run-{}", not_run.step);
         if !st.answers.iter().any(|a| a.question == id) && !st.questions.iter().any(|q| q.id == id)
         {
@@ -270,7 +280,13 @@ pub fn after(
         run.signals.contains(SignalId::BehaviorChange),
     )
     .map_err(failure)?;
-    missing(repo, st, &run)
+    let planning = ["plan", "questions"].contains(&step)
+        && run
+            .derived
+            .steps
+            .get(st.open + 1)
+            .is_some_and(|next| ["questions", "plan-approval"].contains(&next.as_str()));
+    missing(repo, st, &run, planning)
 }
 pub fn signal_ids(dir: &Path) -> Result<Vec<String>, Refusal> {
     Ok(load(dir)?.map_or_else(Vec::new, |r| r.signals.ids()))
