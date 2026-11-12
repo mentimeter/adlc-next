@@ -51,25 +51,42 @@ fn save(dir: &Path, run: &RunSignals) -> Result<(), Refusal> {
     std::fs::write(&temp, serde_json::to_vec_pretty(run).map_err(failure)?).map_err(failure)?;
     std::fs::rename(temp, dir.join("signals.json")).map_err(failure)
 }
+fn restart_next(dir: &Path) -> String {
+    format!(
+        "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run.",
+        dir.display()
+    )
+}
+
 fn load_for_table(dir: &Path, table: &StepTable) -> Result<Option<RunSignals>, Refusal> {
     let run = load(dir)?;
     if run.is_none() && table.signal_driven() {
-        return Err(failure("signals.json is missing"));
+        return Err(Refusal::new(
+            "signals-state",
+            "The run's signals.json is missing.",
+            restart_next(dir),
+        ));
     }
     Ok(run)
 }
 
-fn checked_base<'a>(st: &'a RunState, run: &RunSignals) -> Result<&'a SignalBase, Refusal> {
+fn checked_base<'a>(
+    dir: &Path,
+    st: &'a RunState,
+    run: &RunSignals,
+) -> Result<&'a SignalBase, Refusal> {
     let base = st.signal_base.as_ref().ok_or_else(|| {
         Refusal::new(
             "signals-state",
-            "The run has no saved signal baseline in state.json.",
-            "Ask the owner to archive the run folder, then call start <request> for a new run.",
+            "The run has no saved signal baseline in state.json. It may have been started by an older binary.",
+            restart_next(dir),
         )
     })?;
     if run.base != base.base || (run.start_head.is_some() && run.start_head != base.start_head) {
-        return Err(failure(
-            "signals.json disagrees with the run's saved signal baseline",
+        return Err(Refusal::new(
+            "signals-state",
+            "signals.json disagrees with the run's saved signal baseline.",
+            restart_next(dir),
         ));
     }
     Ok(base)
@@ -79,7 +96,7 @@ pub fn check_state(dir: &Path, st: &RunState, table: &StepTable) -> Result<(), R
     if table.signal_driven()
         && let Some(run) = load_for_table(dir, table)?
     {
-        checked_base(st, &run)?;
+        checked_base(dir, st, &run)?;
     }
     Ok(())
 }
@@ -287,7 +304,7 @@ pub fn after(
     let Some(mut run) = load_for_table(&dir, table)? else {
         return Ok(());
     };
-    let base = checked_base(st, &run)?.base.clone();
+    let base = checked_base(&dir, st, &run)?.base.clone();
     let mut added = vec![];
     let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
     let questions: Value = std::fs::read(changes.join("questions.json"))
@@ -427,8 +444,14 @@ pub fn minimal(ctx: &CheckCtx) -> Outcome {
     let result = (|| {
         let bytes = std::fs::read(ctx.state_dir.join("state.json")).map_err(failure)?;
         let st: RunState = serde_json::from_slice(&bytes).map_err(failure)?;
-        let run = load(ctx.state_dir)?.ok_or_else(|| failure("signals.json is missing"))?;
-        let base = checked_base(&st, &run)?;
+        let run = load(ctx.state_dir)?.ok_or_else(|| {
+            Refusal::new(
+                "signals-state",
+                "The run's signals.json is missing.",
+                restart_next(ctx.state_dir),
+            )
+        })?;
+        let base = checked_base(ctx.state_dir, &st, &run)?;
         let start = base.start_head.as_deref().or(base.base.as_deref());
         adlc_signals::read_diff(ctx.top, start).map_err(diff_failure)
     })();
