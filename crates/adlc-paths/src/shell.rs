@@ -1628,8 +1628,13 @@ mod carry_tests {
             ("--link", true),
             ("-lP", true),
             ("-lR", true),
-            ("-lL", false),
-            ("--link --dereference", false),
+            ("-lL", true),
+            ("-lRL", true),
+            ("-lPL", true),
+            ("-lH", true),
+            ("-Ll", true),
+            ("--link --dereference", true),
+            ("--dereference --link", true),
             ("--link --no-dereference", true),
             ("--no-dereference", true),
             ("--archive", true),
@@ -1702,10 +1707,9 @@ mod carry_tests {
                 ]
             );
         }
-        assert!(
-            read("cp -lL a b", None).unwrap().commands[0]
-                .carried
-                .is_empty()
+        assert_eq!(
+            read("cp -lL a b", None).unwrap().commands[0].carried.len(),
+            1
         );
     }
 

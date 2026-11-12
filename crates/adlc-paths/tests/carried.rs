@@ -175,6 +175,43 @@ fn hard_link_copies_still_allow_regular_files_and_safe_carried_links() {
 }
 
 #[test]
+fn hard_link_copies_keep_links_even_with_dereference_flags() {
+    let (_scratch, mut ctx) = repo();
+    for patterns in [vec!["src/**".into()], vec!["**".into()]] {
+        ctx.may_write = patterns;
+        for command in [
+            "cp -lL src/a/b/up src/y && echo hi > src/y",
+            "cp -lPL src/a/b/up src/y && echo hi > src/y",
+            "cp -lRL src/a/b src/d && echo hi > src/d/up",
+        ] {
+            let (reason, next) = denied(&ctx, command);
+            // In a broad step the folder copy's target is still inside the
+            // repo; writing through its new link needs a separate call.
+            assert!(
+                reason.contains("outside")
+                    || (reason.contains("goes through the link")
+                        && next.contains("copy or move the link")),
+                "{command}: {reason}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recursive_hard_link_copy_cannot_alias_an_outside_file() {
+    let (scratch, mut ctx) = repo();
+    fs::write(scratch.path.join("outside/secret"), "").unwrap();
+    symlink(
+        "../../../../outside/secret",
+        scratch.path.join("repo/src/a/b/out"),
+    )
+    .unwrap();
+    ctx.may_write = vec!["**".into()];
+    let (reason, _) = denied(&ctx, "cp -lRL src/a/b src/e");
+    assert!(reason.contains("outside"), "{reason}");
+}
+
+#[test]
 fn parents_sources_with_parent_segments_or_absolute_paths_fail_closed() {
     let (scratch, mut ctx) = repo();
     fs::create_dir_all(scratch.path.join("repo/src/a/b/k")).unwrap();
