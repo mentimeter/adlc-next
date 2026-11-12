@@ -45,6 +45,8 @@ pub struct CommandWrites {
     pub(crate) redirects: Vec<Target>,
     /// Operands that may carry a folder's links to another place.
     pub(crate) sources: Vec<Target>,
+    /// Folders whose descendants may be overwritten or removed.
+    pub(crate) subtrees: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
 }
@@ -748,6 +750,7 @@ pub(crate) fn read_checked(
         let mut flat_raws = None;
         let mut backup_transfer = None;
         let mut carried_transfer = None;
+        let mut subtrees = Vec::new();
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -784,6 +787,7 @@ pub(crate) fn read_checked(
             } else if !is_link_command(words)? {
                 let paths = program_targets(words)?;
                 if let Some(transfer) = transfer_operands(words, &paths)? {
+                    subtrees.extend(transfer.subtrees());
                     sources.extend(transfer.sources.iter().cloned());
                     if transfer.folder {
                         let mut flat = raws.clone();
@@ -807,6 +811,9 @@ pub(crate) fn read_checked(
         }
 
         for cwd in &now {
+            found
+                .subtrees
+                .extend(subtrees.iter().map(|raw| target(raw, cwd)));
             found
                 .redirects
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
@@ -848,11 +855,13 @@ pub(crate) fn read_checked(
                             .iter()
                             .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
-                    if links.iter().any(|link| !link.symbolic)
-                        && let Some(transfer) = transfer_operands(words, &program_targets(words)?)?
-                        && transfer.keeps_links
-                    {
-                        found.carried.extend(transfer.carried(cwd));
+                    if let Some(transfer) = transfer_operands(words, &program_targets(words)?)? {
+                        found
+                            .subtrees
+                            .extend(transfer.subtrees().iter().map(|raw| target(raw, cwd)));
+                        if links.iter().any(|link| !link.symbolic) && transfer.keeps_links {
+                            found.carried.extend(transfer.carried(cwd));
+                        }
                     }
                 }
                 found.links.extend(links);
@@ -875,9 +884,49 @@ struct TransferOperands {
     backup_suffix: Option<String>,
     keeps_links: bool,
     parents: bool,
+    recursive: bool,
+    moving: bool,
+    target_directory: bool,
 }
 
 impl TransferOperands {
+    fn subtrees(&self) -> Vec<String> {
+        if !self.recursive {
+            return Vec::new();
+        }
+        // Uncertain options retain every literal operand, not a guessed dest.
+        if self.destination.is_empty() {
+            return self.sources.clone();
+        }
+        let mut paths = Vec::new();
+        if self.no_directory {
+            paths.push(self.destination.clone());
+        } else if self.parents {
+            paths.extend(self.destinations());
+        } else {
+            if self.sources.len() == 1 && !self.target_directory {
+                paths.push(self.destination.clone());
+            }
+            for source in &self.sources {
+                let name = source
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("");
+                // Keep . and .. in the joined path: resolution checks both
+                // text and disk parents rather than losing a symlink's parent.
+                paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+                if source.ends_with('/') || source.ends_with("/.") {
+                    paths.push(self.destination.clone());
+                }
+            }
+        }
+        if self.moving {
+            paths.extend(self.sources.iter().cloned());
+        }
+        paths
+    }
+
     fn places(&self, source: &str) -> Vec<String> {
         if self.parents {
             let mut source = source;
@@ -1052,6 +1101,7 @@ fn long_transfer_option(program: &str, option: &str) -> Option<TransferOption> {
         "--update" if matches!(program, "cp" | "mv") => Some(OptionalValue),
         "--archive"
         | "--link"
+        | "--symbolic-link"
         | "--recursive"
         | "--no-dereference"
         | "--dereference"
@@ -1095,7 +1145,7 @@ fn short_transfer_option(program: &str, flag: char) -> Option<TransferOption> {
         'b' | 'v' | 'T' => Some(Flag),
         'd' if program == "install" => Some(Mkdir),
         'm' | 'o' | 'g' if program == "install" => Some(Value),
-        c if program == "cp" && "aRrfinpdHLPulxZ".contains(c) => Some(Flag),
+        c if program == "cp" && "aRrfinpdHLPulsxZ".contains(c) => Some(Flag),
         c if program == "mv" && "finuZ".contains(c) => Some(Flag),
         c if program == "install" && "cCDpsZ".contains(c) => Some(Flag),
         _ => None,
@@ -1104,7 +1154,7 @@ fn short_transfer_option(program: &str, flag: char) -> Option<TransferOption> {
 
 /// Unknown options may consume words that look like other options. Preserve
 /// the old path checks and every literal operand, including skipped values.
-fn conservative_transfer(args: &[Word], paths: &[String]) -> TransferOperands {
+fn conservative_transfer(program: &str, args: &[Word], paths: &[String]) -> TransferOperands {
     let mut sources = paths.to_vec();
     let mut options_end = false;
     for word in args {
@@ -1134,6 +1184,9 @@ fn conservative_transfer(args: &[Word], paths: &[String]) -> TransferOperands {
         backup_suffix: None,
         keeps_links: true,
         parents: false,
+        recursive: matches!(program, "cp" | "mv" | "git"),
+        moving: matches!(program, "mv" | "git"),
+        target_directory: false,
     }
 }
 
@@ -1159,6 +1212,7 @@ fn transfer_operands(
     let mut parents = false;
     let mut backups = Backups::default();
     let mut keeps_links = matches!(program, "mv" | "git");
+    let mut recursive = matches!(program, "mv" | "git");
     let mut hard_links = false;
     let mut follows_links = None;
     while let Some(word) = args.next() {
@@ -1201,6 +1255,7 @@ fn transfer_operands(
                 }
             }
             if program == "cp" {
+                recursive |= matches!(name, "--archive" | "--recursive");
                 match name {
                     "--archive" | "--no-dereference" => follows_links = Some(false),
                     "--dereference" => follows_links = Some(true),
@@ -1246,6 +1301,7 @@ fn transfer_operands(
                     }
                 }
                 if program == "cp" {
+                    recursive |= matches!(flag, 'a' | 'r' | 'R');
                     match flag {
                         'P' | 'H' | 'a' | 'd' => follows_links = Some(false),
                         'L' => follows_links = Some(true),
@@ -1296,11 +1352,12 @@ fn transfer_operands(
         return Err("the backup destinations are not known; use plain copy or move options with an explicit simple suffix".into());
     }
     if uncertain {
-        return Ok(Some(conservative_transfer(operands, paths)));
+        return Ok(Some(conservative_transfer(program, operands, paths)));
     }
     if mkdir {
         return Ok(None);
     }
+    let target_directory = directory.is_some();
     let (destination, folder) = if let Some(dir) = directory {
         (dir, true)
     } else if let Some(dest) = files.pop() {
@@ -1318,10 +1375,10 @@ fn transfer_operands(
     {
         return Err(ReadError::Link("--parents with an absolute source or a `..` segment has unsupported destinations; use a repository-relative source without `..`, or copy without --parents in a separate command".into()));
     }
-    let folder = folder || parents;
-    if no_directory && folder {
+    if no_directory && (files.len() > 1 || target_directory || parents) {
         return Err("the destination is both a folder and -T; name one file or remove -T".into());
     }
+    let folder = !no_directory && (folder || parents);
     Ok(Some(TransferOperands {
         sources: files,
         destination,
@@ -1332,6 +1389,9 @@ fn transfer_operands(
         // carried links also guards GNU copies that hard-link their targets.
         keeps_links: hard_links || follows_links.map_or(keeps_links, |follows| !follows),
         parents,
+        recursive,
+        moving: matches!(program, "mv" | "git"),
+        target_directory,
     }))
 }
 
@@ -1420,6 +1480,15 @@ fn basename(source: &str) -> Result<&str, String> {
     }
 }
 
+fn link_transfer_name(source: &str, recursive_copy: bool) -> Result<&str, String> {
+    if recursive_copy
+        && let Some(name @ ("." | "..")) = source.trim_end_matches('/').rsplit('/').next()
+    {
+        return Ok(name);
+    }
+    basename(source)
+}
+
 pub(crate) fn make_link(
     source: &str,
     places: Vec<String>,
@@ -1458,6 +1527,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
     let mut directory = None;
     let mut no_directory = false;
     let mut options_end = false;
+    let mut recursive_copy = false;
     while let Some(word) = args.next() {
         let text = word.literal()?;
         if program == "mklink" && text.starts_with('/') {
@@ -1482,7 +1552,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
                 "--relative" if program == "ln" => relative = true,
                 "--no-target-directory" => no_directory = true,
                 "--force" | "--no-dereference" | "--verbose" | "--interactive" | "--logical" | "--physical" => {},
-                "--recursive" if program == "cp" => {},
+                "--recursive" if program == "cp" => recursive_copy = true,
                 "--target-directory" => {
                     directory = Some(args.next().ok_or("a link target directory is missing; give -t a folder")?.literal()?.to_string());
                 }
@@ -1496,7 +1566,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
                             's' => symbolic = true,
                             'l' if program == "cp" => symbolic = false,
                             'r' if program == "ln" => relative = true,
-                            'r' | 'R' if program == "cp" => {},
+                            'r' | 'R' if program == "cp" => recursive_copy = true,
                             'T' => no_directory = true,
                             'f' | 'n' | 'v' | 'i' | 'L' | 'P' => {},
                             't' => {
@@ -1543,7 +1613,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
             let path = format!(
                 "{}/{name}",
                 dir.trim_end_matches('/'),
-                name = basename(&source)?
+                name = link_transfer_name(&source, recursive_copy)?
             );
             result.push(make_link(&source, vec![path], &cwd, symbolic, relative));
         }
@@ -1567,11 +1637,11 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
         }
         for source in sources {
             let mut places = Vec::new();
-            if !many && !dest.ends_with('/') {
+            if !many && (!dest.ends_with('/') || (program == "cp" && no_directory)) {
                 places.push(dest.clone());
             }
             if !no_directory {
-                match basename(&source) {
+                match link_transfer_name(&source, recursive_copy) {
                     Ok(name) => places.push(format!("{}/{name}", dest.trim_end_matches('/'))),
                     // A directory cannot receive another entry named `.` or `..`.
                     // With an explicit destination, only the file form can run.

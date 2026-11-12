@@ -124,11 +124,73 @@ pub fn any_match(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|pattern| matches(pattern, path))
 }
 
+/// True when a pattern could match the folder itself or a path below it.
+/// Reaching the end of the prefix before the last token may over-match;
+/// a frozen rule must never be missed.
+pub(crate) fn may_match_below(pattern: &str, dir: &str) -> bool {
+    if matches(pattern, dir) {
+        return true;
+    }
+    let prefix = below_prefix(dir);
+    let path = prefix.as_bytes();
+    let mut reach = vec![false; path.len() + 1];
+    let mut next = vec![false; path.len() + 1];
+    reach[0] = true;
+    for token in tokenise(pattern.as_bytes()) {
+        if reach[path.len()] {
+            return true;
+        }
+        if let Token::Literal(text) = &token
+            && reach.iter().enumerate().any(|(at, reached)| {
+                *reached && path.len() - at < text.len() && text.starts_with(&path[at..])
+            })
+        {
+            return true;
+        }
+        next.fill(false);
+        step(&token, path, &reach, &mut next);
+        std::mem::swap(&mut reach, &mut next);
+    }
+    reach[path.len()]
+}
+
+/// True only when a reachable head is followed by tokens that match every
+/// suffix. Other shapes are not proof that the whole subtree is writable.
+pub(crate) fn covers_below(pattern: &str, dir: &str) -> bool {
+    let tokens = tokenise(pattern.as_bytes());
+    let prefix = below_prefix(dir);
+    let path = prefix.as_bytes();
+    let mut reach = vec![false; path.len() + 1];
+    let mut next = vec![false; path.len() + 1];
+    reach[0] = true;
+    for (split, token) in tokens.iter().enumerate() {
+        // The universal tail also consumes the rest of the folder prefix.
+        if reach.iter().any(|reached| *reached) && matches_every_suffix(&tokens[split..]) {
+            return true;
+        }
+        next.fill(false);
+        step(token, path, &reach, &mut next);
+        std::mem::swap(&mut reach, &mut next);
+    }
+    false
+}
+
+fn below_prefix(dir: &str) -> String {
+    if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    }
+}
+
 /// True when the pattern matches every path, the empty one and those with
 /// slashes included: `**`, `**/*`, `**/**` and the like. A pattern with no
 /// `**` is not one of them, as `*` stops at a slash.
 pub(crate) fn matches_every_path(pattern: &str) -> bool {
-    let tokens = tokenise(pattern.as_bytes());
+    matches_every_suffix(&tokenise(pattern.as_bytes()))
+}
+
+fn matches_every_suffix(tokens: &[Token<'_>]) -> bool {
     let Some((last, before)) = tokens.split_last() else {
         return false;
     };
