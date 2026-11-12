@@ -51,6 +51,8 @@ pub struct CommandWrites {
     pub(crate) sources: Vec<Target>,
     /// Folders whose descendants may be overwritten or removed.
     pub(crate) subtrees: Vec<Target>,
+    /// Folders and git pathspec places whose descendants may be removed.
+    pub(crate) removed: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
 }
@@ -67,6 +69,7 @@ pub(crate) enum ReadError {
     Unknown(String),
     Link(String),
     Directory(String),
+    GitEnvironment,
 }
 
 impl From<String> for ReadError {
@@ -718,6 +721,9 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
     read_checked(command, workdir, None).map_err(|error| match error {
         ReadError::Unknown(why) | ReadError::Link(why) | ReadError::Directory(why) => why,
+        ReadError::GitEnvironment => {
+            "git environment assignments may redirect the checked repository".into()
+        }
     })
 }
 
@@ -735,6 +741,9 @@ pub(crate) fn read_checked(
             ReadError::Unknown(why)
         }
     })?;
+    if git_environment_redirect(&commands) {
+        return Err(ReadError::GitEnvironment);
+    }
     if commands.iter().any(sets_backup_environment) {
         return Err("backup naming depends on an environment assignment; use explicit simple backup options in a separate command".into());
     }
@@ -770,6 +779,7 @@ pub(crate) fn read_checked(
         let mut carried_transfer = None;
         let mut recursive_transfer = None;
         let mut restored = Vec::new();
+        let mut removal = Removal::default();
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -820,6 +830,7 @@ pub(crate) fn read_checked(
                         continue;
                     }
                 };
+                removal = recursive_removal(words)?;
                 if program_name(&words[0])? == "git"
                     && let Some(sub) = words.get(1)
                     && matches!(sub.text.as_str(), "restore" | "checkout")
@@ -868,6 +879,18 @@ pub(crate) fn read_checked(
             found
                 .restored
                 .extend(restored.iter().map(|raw| target(raw, cwd)));
+            for operand in &removal.operands {
+                // An unreadable removal operand stays a possible folder. The
+                // path resolver below reports it without calling rm a link command.
+                if source_is_folder(root, cwd, operand, false, !line.commands.is_empty())
+                    .unwrap_or(true)
+                {
+                    found.removed.push(target(operand, cwd));
+                }
+            }
+            found
+                .removed
+                .extend(removal.places.iter().map(|raw| target(raw, cwd)));
             if let Some(transfer) = &carried_transfer {
                 found.carried.extend(transfer.carried(cwd));
             }
@@ -945,6 +968,9 @@ pub(crate) fn read_checked(
             found
                 .sources
                 .extend(sources.iter().map(|raw| target(raw, cwd)));
+        }
+        if removal.worktree {
+            found.removed.push(target(".", &None));
         }
         if let Some(operands) = plain_mkdir_operands(cmd) {
             for cwd in &before {
@@ -1956,6 +1982,34 @@ pub(crate) const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"
 mod carry_tests {
     use super::*;
 
+    #[test]
+    fn recursive_removal_places_keep_options_and_git_pathspecs() {
+        for command in [
+            "rm -r tests",
+            "rm -rf tests",
+            "rm -fR tests",
+            "rm --rec tests",
+            "rm tests -r",
+            "git rm -r tests",
+            "git rm 'tests/*'",
+        ] {
+            let line = read(command, Some("src")).unwrap();
+            assert_eq!(
+                line.commands[0].removed,
+                vec![target("tests", &Some("src".into()))],
+                "{command}"
+            );
+        }
+        let line = read("cd src && git rm -r ':/'", None).unwrap();
+        assert_eq!(line.commands[1].removed, vec![target(".", &None)]);
+        for command in ["rm -d tests", "rm -f tests", "rm -- -r", "git rm tests"] {
+            assert!(
+                read(command, None).unwrap().commands[0].removed.is_empty(),
+                "{command}"
+            );
+        }
+    }
+
     fn transfer(command: &str) -> TransferOperands {
         let commands = split_commands(tokenise(command).unwrap()).unwrap();
         let words = &commands[0].words;
@@ -2417,6 +2471,69 @@ mod carry_tests {
 fn skip_assignments(words: &[Word]) -> &[Word] {
     let skip = words.iter().take_while(|w| w.assignment).count();
     &words[skip..]
+}
+
+fn git_assignment(word: &Word) -> bool {
+    word.text
+        .split_once('=')
+        .is_some_and(|(name, _)| name.starts_with("GIT_"))
+}
+
+/// Explicit git environment settings can move the repository being checked.
+/// Assignments on a command stay local; exports and assignment-only commands
+/// remain possible settings for later commands, regardless of separators.
+fn git_environment_redirect(commands: &[Command]) -> bool {
+    let mut inherited = false;
+    for cmd in commands {
+        let program = skip_assignments(&cmd.words);
+        if program.is_empty() {
+            inherited |= cmd.words.iter().any(git_assignment);
+        } else if program_name(&program[0]) == Ok("export") {
+            inherited |= program[1..].iter().any(|word| {
+                word.text
+                    .split('=')
+                    .next()
+                    .is_some_and(|name| name.starts_with("GIT_"))
+            });
+        }
+        let mut words = cmd.words.as_slice();
+        let mut configured = inherited;
+        loop {
+            let program = skip_assignments(words);
+            configured |= words[..words.len() - program.len()]
+                .iter()
+                .any(git_assignment);
+            let Some(first) = program.first() else { break };
+            let Ok(name) = program_name(first) else { break };
+            if matches!(name, "git" | "git.exe") {
+                if configured {
+                    return true;
+                }
+                break;
+            }
+            if !matches!(
+                name,
+                "env"
+                    | "command"
+                    | "exec"
+                    | "sudo"
+                    | "nice"
+                    | "timeout"
+                    | "nohup"
+                    | "stdbuf"
+                    | "arch"
+                    | "caffeinate"
+            ) {
+                break;
+            }
+            let args = &program[1..];
+            words = wrapped_program(name, args);
+            if name == "env" {
+                configured |= args[..args.len() - words.len()].iter().any(git_assignment);
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -2953,11 +3070,105 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     } else if matches!(sub, "checkout" | "restore") {
         Ok(git_restore(sub, rest)?.targets)
-    } else if matches!(sub, "rm" | "mv") {
+    } else if sub == "rm" {
+        let mut options_end = false;
+        for word in rest {
+            if !options_end && word.text == "--" {
+                options_end = true;
+            } else if !options_end && word.text.starts_with("--") {
+                git_rm_long_option(&word.text)?;
+            }
+        }
+        operands(rest, &[])
+    } else if sub == "mv" {
         operands(rest, &[])
     } else {
         Err(format!("git {sub}"))
     }
+}
+
+fn git_rm_long_option(option: &str) -> Result<(), String> {
+    const OPTIONS: &[&str] = &[
+        "dry-run",
+        "quiet",
+        "cached",
+        "force",
+        "ignore-unmatch",
+        "sparse",
+        "pathspec-file-nul",
+        "pathspec-from-file",
+    ];
+    let name = option.split_once('=').map_or(option, |(name, _)| name);
+    let name = name.strip_prefix("--").unwrap_or(name);
+    let name = name.strip_prefix("no-").unwrap_or(name);
+    let found = if OPTIONS.contains(&name) {
+        Some(name)
+    } else {
+        let mut matches = OPTIONS
+            .iter()
+            .filter(|candidate| candidate.starts_with(name));
+        let first = matches.next().copied();
+        if matches.next().is_some() {
+            None
+        } else {
+            first
+        }
+    };
+    match found {
+        Some("pathspec-from-file") => {
+            Err("git rm --pathspec-from-file has unknown paths; name the paths directly".into())
+        }
+        Some(_) if !option.contains('=') => Ok(()),
+        _ => Err(format!(
+            "unknown or ambiguous git rm option {option}; use a supported plain option"
+        )),
+    }
+}
+
+#[derive(Default)]
+struct Removal {
+    operands: Vec<String>,
+    places: Vec<String>,
+    worktree: bool,
+}
+
+fn recursive_removal(words: &[Word]) -> Result<Removal, String> {
+    let program = program_name(&words[0])?;
+    let git = program == "git" && words.get(1).is_some_and(|word| word.text == "rm");
+    let args = if program == "rm" {
+        &words[1..]
+    } else if git {
+        &words[2..]
+    } else {
+        return Ok(Removal::default());
+    };
+    let recursive = args
+        .iter()
+        .take_while(|word| word.text != "--")
+        .any(|word| {
+            let text = word.text.as_str();
+            if text.starts_with("--") {
+                !git && "--recursive".starts_with(text)
+            } else {
+                text.starts_with('-')
+                    && text[1..].contains(if git { &['r'][..] } else { &['r', 'R'][..] })
+            }
+        });
+    let mut removal = Removal::default();
+    let mut pathspecs = Vec::new();
+    for operand in operands(args, &[])? {
+        if git
+            && (operand.starts_with(':')
+                || operand.contains(['*', '?', '[', '\\'])
+                || recursive && operand.split('/').any(|part| part == ".."))
+        {
+            pathspecs.push(operand);
+        } else if recursive {
+            removal.operands.push(operand);
+        }
+    }
+    (removal.places, removal.worktree) = pathspec_places(&pathspecs);
+    Ok(removal)
 }
 
 #[derive(Default)]
@@ -3135,19 +3346,32 @@ fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
     } else {
         patch && restore.targets.is_empty()
     };
-    for path in &restore.targets {
+    let (places, worktree) = pathspec_places(&restore.targets);
+    restore.places = places;
+    restore.worktree |= worktree;
+    Ok(restore)
+}
+
+fn pathspec_places(paths: &[String]) -> (Vec<String>, bool) {
+    let mut places = Vec::new();
+    let mut worktree = false;
+    for path in paths {
         if path.starts_with(':') {
-            restore.worktree = true;
+            worktree = true;
         } else if let Some(glob) = path.find(['*', '?', '[', '\\']) {
+            if path[glob..].split('/').any(|part| part == "..") {
+                worktree = true;
+                continue;
+            }
             let folder = path[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
                 if folder.is_empty() { "/" } else { folder }
             });
-            restore.places.push(folder.into());
+            places.push(folder.into());
         } else {
-            restore.places.push(path.clone());
+            places.push(path.clone());
         }
     }
-    Ok(restore)
+    (places, worktree)
 }
 
 /// `find` reads, unless it deletes, runs a command, or prints to a file.

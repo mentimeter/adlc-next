@@ -105,6 +105,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                 match error {
                     shell::ReadError::Link(why) => return unreadable_link(&why),
                     shell::ReadError::Directory(why) => return uncertain_directory(&why),
+                    shell::ReadError::GitEnvironment => return git_environment_denial(),
                     shell::ReadError::Unknown(_) => {}
                 }
             }
@@ -135,6 +136,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                     Ok(line) => Some(line),
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
                     Err(shell::ReadError::Directory(why)) => return uncertain_directory(&why),
+                    Err(shell::ReadError::GitEnvironment) => return git_environment_denial(),
                     Err(shell::ReadError::Unknown(why)) => {
                         return decide_unknown(ctx, tool, &why, args);
                     }
@@ -160,6 +162,24 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             {
                 return denial;
             }
+            if let Some(line) = &line {
+                for cmd in &line.commands {
+                    if cmd.restores_worktree
+                        && let Some(denial) = check_subtree(
+                            ctx,
+                            &Target {
+                                raw: ".".into(),
+                                cwd: None,
+                            },
+                            SubtreeAction::Restore {
+                                whole_worktree: true,
+                            },
+                        )
+                    {
+                        return denial;
+                    }
+                }
+            }
             for target in &targets {
                 if let Some(denial) = check_target(ctx, target) {
                     return denial;
@@ -167,8 +187,26 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             }
             if let Some(line) = &line {
                 for subtree in line.commands.iter().flat_map(|cmd| &cmd.subtrees) {
-                    if let Some(denial) = check_subtree(ctx, subtree) {
+                    if let Some(denial) = check_subtree(ctx, subtree, SubtreeAction::Transfer) {
                         return denial;
+                    }
+                }
+                for cmd in &line.commands {
+                    for removed in &cmd.removed {
+                        if let Some(denial) = check_subtree(ctx, removed, SubtreeAction::Remove) {
+                            return denial;
+                        }
+                    }
+                    for restored in &cmd.restored {
+                        if let Some(denial) = check_subtree(
+                            ctx,
+                            restored,
+                            SubtreeAction::Restore {
+                                whole_worktree: false,
+                            },
+                        ) {
+                            return denial;
+                        }
                     }
                 }
             }
@@ -206,6 +244,14 @@ fn uncertain_directory(why: &str) -> Decision {
     deny(
         format!("Cannot establish the cd folder: {why}."),
         "Write the cd target as ./folder, using the actual folder name, or run the commands separately so the core can check the folder.".into(),
+    )
+}
+
+fn git_environment_denial() -> Decision {
+    deny(
+        "Git environment assignments can change which repository or worktree this command writes."
+            .into(),
+        "Run git without GIT_WORK_TREE or GIT_DIR.".into(),
     )
 }
 
@@ -554,7 +600,53 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
     }
 }
 
-fn check_subtree(ctx: &StepContext, target: &Target) -> Option<Decision> {
+#[derive(Clone, Copy)]
+enum SubtreeAction {
+    Transfer,
+    Remove,
+    Restore { whole_worktree: bool },
+}
+
+impl SubtreeAction {
+    fn next(self) -> &'static str {
+        match self {
+            Self::Transfer => {
+                "Copy into a new folder named in full, such as `cp -r src/a tests/unit/a`, or copy single files."
+            }
+            Self::Remove => {
+                "Remove single files, or a folder that holds no frozen files, such as `rm -r src/tmp`."
+            }
+            Self::Restore { .. } => {
+                "Check out or restore single paths outside the frozen files, such as `git checkout main -- src/a.rs`; switch branches in a step without frozen files."
+            }
+        }
+    }
+}
+
+fn subtree_frozen_pattern(pattern: &str, frozen: &[String], action: SubtreeAction) -> bool {
+    if matches!(action, SubtreeAction::Transfer) {
+        return true;
+    }
+    if matches!(action, SubtreeAction::Restore { .. })
+        && (pattern == ".git" || pattern.starts_with(".git/"))
+    {
+        return false;
+    }
+    // A literal ancestor protects its own entry in plain target checks. Only
+    // the actual frozen descendants add risks to a subtree check.
+    pattern.contains('*')
+        || !frozen.iter().any(|other| {
+            if pattern.is_empty() {
+                !other.is_empty()
+            } else {
+                other
+                    .strip_prefix(pattern)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            }
+        })
+}
+
+fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
         // A hypothetical dest/name cannot be written below an existing file.
@@ -565,15 +657,38 @@ fn check_subtree(ctx: &StepContext, target: &Target) -> Option<Decision> {
     };
     let frozen = frozen_spellings(ctx);
     for path in paths.text.iter().chain(&paths.written) {
-        if let Some(pattern) = frozen
-            .iter()
-            .find(|pattern| glob::may_match_below(pattern, path))
-        {
-            return Some(deny(
-                format!("`{path}` may hold frozen `{pattern}`; a folder copy or move there can overwrite or remove it."),
-                "Copy into a new folder named in full, such as `cp -r src/a tests/unit/a`, or copy single files.".into(),
-            ));
+        if let Some(pattern) = frozen.iter().find(|pattern| {
+            subtree_frozen_pattern(pattern, &frozen, action) && glob::may_match_below(pattern, path)
+        }) {
+            let place = if path.is_empty() {
+                "the whole worktree".into()
+            } else {
+                format!("`{path}`")
+            };
+            let frozen_place = if pattern.is_empty() {
+                "the whole worktree".into()
+            } else {
+                format!("`{pattern}`")
+            };
+            let reason = match action {
+                SubtreeAction::Transfer => format!(
+                    "`{path}` may hold frozen `{pattern}`; a folder copy or move there can overwrite or remove it."
+                ),
+                SubtreeAction::Remove => format!(
+                    "{place} may hold frozen {frozen_place}; a recursive removal can remove it."
+                ),
+                SubtreeAction::Restore { .. } => format!(
+                    "{place} may hold frozen {frozen_place}; a checkout or restore can overwrite it."
+                ),
+            };
+            return Some(deny(reason, action.next().into()));
         }
+    }
+    if let SubtreeAction::Restore { whole_worktree } = action {
+        return (whole_worktree && is_narrow(&ctx.may_write)).then(|| deny(
+            format!("A checkout or restore of the whole worktree can write outside step `{}`, which may write only {}.", ctx.step, list_or_none(&ctx.may_write)),
+            action.next().into(),
+        ));
     }
     for path in &paths.written {
         if !ctx
@@ -582,6 +697,21 @@ fn check_subtree(ctx: &StepContext, target: &Target) -> Option<Decision> {
             .chain(&ctx.harness_owned)
             .any(|pattern| glob::covers_below(pattern, path))
         {
+            if matches!(action, SubtreeAction::Remove) {
+                let place = if path.is_empty() {
+                    "the whole worktree".into()
+                } else {
+                    format!("`{path}`")
+                };
+                return Some(deny(
+                    format!(
+                        "A recursive removal of {place} can remove paths outside step `{}`, which may write only {}.",
+                        ctx.step,
+                        list_or_none(&ctx.may_write)
+                    ),
+                    action.next().into(),
+                ));
+            }
             return Some(outside_step(ctx, path));
         }
     }

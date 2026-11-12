@@ -387,8 +387,9 @@ processes from earlier steps. This change does not handle those tools or forms.
   so the core can follow the link." Archives stay unknown commands (**decided**, issue #51).
 - `git restore` and `git checkout` may bring back a committed link at each path they name, or below it. A glob pathspec
   counts from its folder before the first glob segment, including backslash escapes (`\`) as well as `*`, `?` and `[`;
-  leading `:` pathspec magic counts as the whole worktree. `git checkout` with one operand and no `--`, or with no
-  pathspec after removing the ref before `--`, counts as the whole worktree, even after `cd`. The `-b`, `-B`, `--orphan`
+  a `..` segment after a glob or leading `:` pathspec magic counts as the whole worktree. `git checkout` with one operand
+  and no `--`, or with no pathspec after removing the ref before `--`, counts as the whole worktree, even after `cd`.
+  The `-b`, `-B`, `--orphan`
   and `--detach` forms without a start point are exempt from the no-pathspec rule unless forced by `-f` (including short
   option clusters) or `--force` (including unique prefixes); `--no-force` clears force. A start point still counts as an
   operand. `git restore -p`/`--patch` with no pathspec also counts as the whole worktree. Plain `git restore` and
@@ -416,6 +417,20 @@ processes from earlier steps. This change does not handle those tools or forms.
   A source ending in `/.` or `/`, and `-T`, put the contents in the destination itself. To copy a folder next to frozen
   files, name the new folder in full, such as
   `cp -r src/a tests/unit/a` (**decided**, issue #55).
+- A recursive removal (`rm` with `-r`, `-R` in any short-option cluster, or a prefix of `--recursive`; `git rm -r`)
+  removes the folder and everything below it. The core denies it when a frozen pattern could match the folder or a
+  path below it, or when `mayWrite` does not cover every path below it. The core reads whether each operand is a folder,
+  as for a folder transfer; a known file or link gets the plain check. `.` and the root count too. A `git rm` glob
+  pathspec counts from its folder before the first glob segment; a `..` segment after a glob or leading `:` magic counts
+  as the whole worktree. Recursive `git rm` operands with `..` get subtree checks without asking the disk whether they
+  are folders. Its known long options accept unique prefixes and `--no-` forms.
+  `git rm` with `--pathspec-from-file` or an unknown long option is an unknown command. `rmdir` removes only empty
+  folders and keeps the plain check. A `git checkout` or `git restore` place, and the whole worktree when the #50 bullet
+  counts it, may overwrite every path below it. The core denies it when a frozen pattern could match at or below the
+  place. For the whole worktree, it also denies when `mayWrite` does not match every path. Index-only forms (`--staged`,
+  `--cached`) get the same checks. Removal and restore subtree checks ignore redundant frozen ancestors; restores also
+  ignore frozen `.git` paths, without changing plain target checks. Git commands with `GIT_*` assignments, including
+  through `env` or an earlier export or assignment in the same line, are denied (**decided**, issue #89).
 - On Windows, a name with trailing dots or spaces is the same file as the name without them. On every host, the core
   checks each path part with its trailing dots and spaces removed, as well as the part as written. A frozen pattern or a
   link made in the same call that matches either spelling denies the write. Both spellings must be allowed for the step.
