@@ -91,7 +91,16 @@ fn tool_before_vectors_pass() {
 #[test]
 fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
     for case in cases("path-rules/tool-before.jsonl") {
-        if case.get("issue") != &json!(74) || case.get("expect")["decision"] != "deny" {
+        if ![
+            "tool-before.copy-file-into-folder-frozen-denied",
+            "tool-before.move-file-into-folder-frozen-denied",
+            "tool-before.copy-file-into-folder-option-denied",
+            "tool-before.copy-file-into-folder-cd-denied",
+            "tool-before.copy-file-into-folder-link-denied",
+            "tool-before.copy-file-into-new-folder-earlier-denied",
+        ]
+        .contains(&case.id())
+        {
             continue;
         }
         if !cfg!(unix) && case.get("fixture").get("symlinks").is_some() {
@@ -118,6 +127,44 @@ fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
             "{}: {reply}",
             case.id()
         );
+    }
+}
+
+#[test]
+fn file_copy_folder_review_vectors_give_the_rule_specific_denial() {
+    for case in cases("path-rules/tool-before.jsonl") {
+        if !case.id().starts_with("tool-before.copy-folder-review-") {
+            continue;
+        }
+        let mut input = input_of(&case, &["expect"]);
+        let fixture = materialise_paths(
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        input["context"]["root"] = json!(root.to_str().unwrap());
+        let reply = tool_before_reply(&input);
+        assert_eq!(
+            reply["decision"],
+            case.get("expect")["decision"],
+            "{}: {reply}",
+            case.id()
+        );
+        if case.get("expect")["decision"] != "deny" {
+            continue;
+        }
+        let reason = reply["reason"].as_str().unwrap();
+        let next = reply["next"].as_str().unwrap();
+        if case.id() == "tool-before.copy-folder-review-earlier-rename-denied" {
+            assert!(reason.contains("src/new.rs/other.rs"), "{reply}");
+            assert!(next.contains("src/new.rs, src/a/other.rs"), "{reply}");
+        } else {
+            assert!(reason.contains("may hold frozen"), "{}: {reply}", case.id());
+            assert!(reason.contains("tests/unit"), "{}: {reply}", case.id());
+            assert!(next.contains("copy single files"), "{}: {reply}", case.id());
+        }
     }
 }
 

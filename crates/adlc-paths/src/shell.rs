@@ -2586,6 +2586,91 @@ mod carry_tests {
     }
 
     #[test]
+    fn target_folder_options_after_a_source_keep_conservative_operands() {
+        for program in ["cp", "mv"] {
+            for option in [
+                "-T",
+                "-fT",
+                "--no-target-directory",
+                "--no-target-dir",
+                "-t tests/x",
+                "-fttests/x",
+                "--target-directory=tests/x",
+                "--target-dir=tests/x",
+            ] {
+                let command = format!("{program} src/a/fee_test.rs {option} tests/unit");
+                let transfer = transfer(&command);
+                assert!(transfer.destination.is_empty(), "{command}");
+                assert!(
+                    transfer.sources.iter().any(|path| path == "tests/unit"),
+                    "{command}"
+                );
+                assert!(transfer.recursive, "{command}");
+            }
+        }
+    }
+
+    #[test]
+    fn target_folder_letters_in_option_values_do_not_make_transfers_uncertain() {
+        for command in [
+            "cp src/a/other.rs -ST tests/unit",
+            "cp src/a/other.rs -St tests/unit",
+            "cp src/a/other.rs -S -T tests/unit",
+            "cp src/a/other.rs --suffix=-T tests/unit",
+            "cp src/a/other.rs --suffix -t tests/unit",
+            "mv src/a/other.rs -ST tests/unit",
+            "git mv src/a/other.rs -f tests/unit",
+        ] {
+            assert_eq!(transfer(command).destination, "tests/unit", "{command}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_copy_destination_does_not_claim_to_be_a_link_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+        assert!(uid.status.success());
+        if uid.stdout == b"0\n" {
+            eprintln!("skipped: unreadable copy destination needs a non-root user");
+            return;
+        }
+        let mut input = serde_json::json!({
+            "id": "unreadable-copy-destination",
+            "fixture": {
+                "dirs": ["repo/src/a", "repo/tests/locked/unit"],
+                "files": ["repo/src/a/fee_test.rs"]
+            },
+            "context": {
+                "harness": "opencode", "step": "build", "root": "",
+                "mayWrite": ["src/**", "tests/**"],
+                "frozen": [], "harnessOwned": []
+            },
+            "request": {"tool": "bash", "args": {
+                "command": "cp src/a/fee_test.rs tests/locked/unit"
+            }}
+        });
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        input["context"]["root"] = serde_json::json!(root.to_str().unwrap());
+        let locked = root.join("tests/locked");
+        let permissions = std::fs::metadata(&locked).unwrap().permissions();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        let reply = crate::conformance::tool_before_reply(&input);
+        std::fs::set_permissions(&locked, permissions).unwrap();
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        let reason = reply["reason"].as_str().unwrap();
+        assert!(reason.contains("tests/locked"), "{reply}");
+        assert!(!reason.contains("link command"), "{reply}");
+        assert!(!reply["next"].as_str().unwrap().is_empty(), "{reply}");
+    }
+
+    #[test]
     fn only_missing_sources_need_conservative_checks_after_an_earlier_command() {
         let mut input = serde_json::json!({
             "fixture": {"dirs": ["repo/src"], "files": ["repo/src/file.rs"]}
