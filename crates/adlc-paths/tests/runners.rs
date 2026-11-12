@@ -72,3 +72,71 @@ fn runner_workdirs_are_checked_in_narrow_and_frozen_steps() {
         }
     }
 }
+#[test]
+fn reviewed_runner_words_keep_the_broad_path_checks() {
+    for command in [
+        "cargo build --target-dir $'/x'",
+        "cargo build --target-dir $'..'/x",
+        "CARGO_TARGET_DIR=$\"/x\" cargo build",
+        "cargo build --config 'build.target-dir=\"../x\"'",
+        "cargo build --config 'build.target-dir=\"/x\"'",
+        "PYTEST_ADDOPTS=\"--basetemp /x\" pytest",
+        "GOFLAGS='-o /x' go test ./...",
+        "cargo build --config 'build.target-dir=.\"\"./x'",
+        "CARGO_TARGET_DIR=$'/x' /usr/bin/cargo build",
+    ] {
+        for narrow in [false, true] {
+            let mut ctx = context();
+            ctx.frozen.clear();
+            if narrow {
+                ctx.may_write = vec!["src/**".into()];
+            }
+            let decision = decide(&ctx, "bash", &json!({"command": command}));
+            assert!(
+                matches!(decision, Decision::Deny { .. }),
+                "{command}: {decision:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn executable_paths_are_not_runner_write_paths() {
+    for command in [
+        "/usr/bin/cargo build",
+        "CARGO_TARGET_DIR=target/x /usr/bin/cargo build",
+    ] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command": command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn non_system_executables_stay_unknown() {
+    let decision = decide(
+        &context(),
+        "bash",
+        &json!({"command": "MODE=fast /tools/release=v1/cargo build"}),
+    );
+    assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
+}
+
+#[test]
+fn splitting_runner_words_does_not_add_link_or_cdpath_detection() {
+    for command in [
+        "cargo test 'ln symlink CDPATH'",
+        "cargo test --config 'mode=\"production\"'",
+        "PYTEST_ADDOPTS='-q --capture=no' pytest",
+        "GOFLAGS='-v' go test ./... -run 'Test/a..b'",
+        "cargo test '$?' '$1'",
+    ] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command": command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}

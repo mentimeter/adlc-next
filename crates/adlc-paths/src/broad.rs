@@ -579,6 +579,40 @@ mod tests {
     use adlc_conformance::fixture::Scratch;
 
     #[test]
+    fn runner_disk_work_is_shared_across_folders_and_commands() {
+        use crate::decide::{Decision, StepContext, decide};
+        use serde_json::json;
+
+        let ctx = StepContext {
+            harness: "opencode".into(),
+            root: "/work/repo".into(),
+            step: "build".into(),
+            may_write: vec!["**".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        let word = "{a,b}".repeat(9);
+        assert_eq!(
+            decide(
+                &ctx,
+                "bash",
+                &json!({"command": format!("cargo test '{word}'")})
+            ),
+            Decision::Allow
+        );
+        for command in [
+            format!("cd src; cargo test '{word}'"),
+            format!("cargo test '{word}'; pytest '{word}'"),
+        ] {
+            let decision = decide(&ctx, "bash", &json!({"command": command}));
+            let Decision::Deny { reason, .. } = decision else {
+                panic!("budget restarted for {command}");
+            };
+            assert!(reason.contains("scan limit"), "{reason}");
+        }
+    }
+
+    #[test]
     fn runner_words_check_paths_not_link_names() {
         let (_scratch, root) = scratch_root();
         for word in [
