@@ -39,7 +39,7 @@ fn hung_curl_version_check_is_bounded() {
     let error = check_curl(support::fake_curl("exec /bin/sleep 20")).unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(12));
     assert!(
-        error.contains("5") && error.contains("ADLC_CURL"),
+        error.contains("curl --version exceeded the 5 s limit.") && error.contains("ADLC_CURL"),
         "{error}"
     );
 }
