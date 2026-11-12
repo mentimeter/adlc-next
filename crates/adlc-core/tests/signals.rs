@@ -204,6 +204,191 @@ fn request_signal_survives_quiet_diff() {
     ));
 }
 #[test]
+fn dropped_signal_stays_in_certificate() {
+    if signing_fixture::isolated("dropped_signal_stays_in_certificate") {
+        return;
+    }
+    let r = Run::new("signals-dropped");
+    let p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let id = p["run"].as_str().unwrap().to_owned();
+    let mut saved = r.saved(&id);
+    saved["signals"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|s| s["id"] != "trust-root-change");
+    std::fs::write(
+        r.repo
+            .join(format!(".git/adlc-next/runs/{id}/signals.json")),
+        saved.to_string(),
+    )
+    .unwrap();
+    std::fs::write(r.repo.join("README.md"), "Docs\n").unwrap();
+    r.finish(p);
+    let chain = r.chain(&id);
+    let last = &chain.last().unwrap()["predicate"];
+    assert_eq!(last["step"], "certificate");
+    assert!(
+        last["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("trust-root-change"))
+    );
+    assert!(
+        r.saved(&id)["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "trust-root-change" && s["from"] == "request")
+    );
+}
+
+#[test]
+fn rewritten_signal_base_refuses_a_minimal_certificate() {
+    if signing_fixture::isolated("rewritten_signal_base_refuses_a_minimal_certificate") {
+        return;
+    }
+    let r = Run::new("signals-rewritten-base");
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    let head = commit_workflow(&r);
+    let mut saved = r.saved(id);
+    saved["base"] = json!(head);
+    std::fs::write(
+        r.repo
+            .join(format!(".git/adlc-next/runs/{id}/signals.json")),
+        saved.to_string(),
+    )
+    .unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "signals-state", "{done}");
+    assert!(!done["refusal"]["next"].as_str().unwrap().is_empty());
+    assert!(r.chain(id).is_empty());
+}
+
+#[test]
+fn legacy_run_without_signal_base_refuses_done_with_restart_instructions() {
+    if signing_fixture::isolated(
+        "legacy_run_without_signal_base_refuses_done_with_restart_instructions",
+    ) {
+        return;
+    }
+    let r = Run::new("signals-legacy-state");
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    let dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
+    let path = dir.join("state.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved.as_object_mut().unwrap().remove("signal_base");
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "signals-state", "{done}");
+    let next = done["refusal"]["next"].as_str().unwrap();
+    assert!(next.starts_with("Ask the owner to move the run folder"));
+    assert!(next.contains(id));
+    assert!(next.ends_with(
+        "outside the runs folder to archive it, then call start <request> for a new run."
+    ));
+    assert!(r.chain(id).is_empty());
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(saved.get("signal_base").is_none_or(Value::is_null));
+}
+
+#[test]
+fn missing_signal_state_refuses_done() {
+    if signing_fixture::isolated("missing_signal_state_refuses_done") {
+        return;
+    }
+    let r = Run::new("signals-missing-done");
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    commit_workflow(&r);
+    std::fs::remove_file(
+        r.repo
+            .join(format!(".git/adlc-next/runs/{id}/signals.json")),
+    )
+    .unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "signals-state", "{done}");
+    assert!(!done["refusal"]["next"].as_str().unwrap().is_empty());
+    assert!(r.chain(id).is_empty());
+}
+
+#[test]
+fn missing_signal_state_refuses_each_signal_reader() {
+    if signing_fixture::isolated("missing_signal_state_refuses_each_signal_reader") {
+        return;
+    }
+    let r = Run::new("signals-missing-readers");
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, id);
+    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    std::fs::remove_file(dir.join("signals.json")).unwrap();
+    let table = adlc_core::steps::signals_fixture();
+    let results = [
+        adlc_core::signals::ids(&dir, &table).map(|_| ()),
+        adlc_core::signals::signal_ids(&dir, &table).map(|_| ()),
+        adlc_core::signals::after(&repo, &mut state, &table, "minimal", true),
+    ];
+    for result in results {
+        let refusal = result.expect_err("missing signal state must not fall back");
+        assert_eq!(refusal.code, "signals-state");
+        assert!(!refusal.next.is_empty());
+    }
+}
+
+#[test]
+fn diff_recompute_recovers_signal_without_an_earlier_statement() {
+    if signing_fixture::isolated("diff_recompute_recovers_signal_without_an_earlier_statement") {
+        return;
+    }
+    let r = Run::new("signals-recompute-only");
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap().to_owned();
+    commit_workflow(&r);
+    assert!(r.chain(&id).is_empty());
+    assert_eq!(r.saved(&id)["signals"], json!([]));
+    r.finish(p);
+    let chain = r.chain(&id);
+    let last = &chain.last().unwrap()["predicate"];
+    assert_eq!(last["step"], "certificate");
+    assert!(
+        last["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("trust-root-change"))
+    );
+}
+
+fn commit_workflow(r: &Run) -> String {
+    std::fs::create_dir_all(r.repo.join(".github/workflows")).unwrap();
+    std::fs::write(r.repo.join(".github/workflows/ci.yml"), "run: true\n").unwrap();
+    for args in [
+        vec!["add", ".github/workflows/ci.yml"],
+        vec!["commit", "--quiet", "-m", "Workflow fixture"],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let out = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&r.repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
 fn premortem_not_run_asks_a_person() {
     if signing_fixture::isolated("premortem_not_run_asks_a_person") {
         return;

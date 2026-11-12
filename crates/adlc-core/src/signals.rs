@@ -2,7 +2,7 @@
 use crate::{
     git::Repo,
     refusal::Refusal,
-    state::{self, Question, RunState, WaitingFor},
+    state::{self, Question, RunState, SignalBase, WaitingFor},
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
 use adlc_models::{GatewayProvider, ModelsConfig, Role};
@@ -51,8 +51,58 @@ fn save(dir: &Path, run: &RunSignals) -> Result<(), Refusal> {
     std::fs::write(&temp, serde_json::to_vec_pretty(run).map_err(failure)?).map_err(failure)?;
     std::fs::rename(temp, dir.join("signals.json")).map_err(failure)
 }
+fn restart_next(dir: &Path) -> String {
+    format!(
+        "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run.",
+        dir.display()
+    )
+}
+
+fn load_for_table(dir: &Path, table: &StepTable) -> Result<Option<RunSignals>, Refusal> {
+    let run = load(dir)?;
+    if run.is_none() && table.signal_driven() {
+        return Err(Refusal::new(
+            "signals-state",
+            "The run's signals.json is missing.",
+            restart_next(dir),
+        ));
+    }
+    Ok(run)
+}
+
+fn checked_base<'a>(
+    dir: &Path,
+    st: &'a RunState,
+    run: &RunSignals,
+) -> Result<&'a SignalBase, Refusal> {
+    let base = st.signal_base.as_ref().ok_or_else(|| {
+        Refusal::new(
+            "signals-state",
+            "The run has no saved signal baseline in state.json. It may have been started by an older binary.",
+            restart_next(dir),
+        )
+    })?;
+    if run.base != base.base || (run.start_head.is_some() && run.start_head != base.start_head) {
+        return Err(Refusal::new(
+            "signals-state",
+            "signals.json disagrees with the run's saved signal baseline.",
+            restart_next(dir),
+        ));
+    }
+    Ok(base)
+}
+
+pub fn check_state(dir: &Path, st: &RunState, table: &StepTable) -> Result<(), Refusal> {
+    if table.signal_driven()
+        && let Some(run) = load_for_table(dir, table)?
+    {
+        checked_base(dir, st, &run)?;
+    }
+    Ok(())
+}
+
 pub fn ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal> {
-    let ids: Vec<String> = load(dir)?.map_or_else(
+    let ids: Vec<String> = load_for_table(dir, table)?.map_or_else(
         || table.ids().iter().map(|id| (*id).into()).collect(),
         |s| s.derived.steps,
     );
@@ -192,6 +242,10 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
         Source::Request,
     ));
     let derived = adlc_signals::steps::derive(&signals, &table.ids());
+    st.signal_base = Some(SignalBase {
+        base: base.clone(),
+        start_head: start_head.clone(),
+    });
     let run = RunSignals {
         base,
         base_ref,
@@ -247,9 +301,10 @@ pub fn after(
     last: bool,
 ) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let Some(mut run) = load(&dir)? else {
+    let Some(mut run) = load_for_table(&dir, table)? else {
         return Ok(());
     };
+    let base = checked_base(&dir, st, &run)?.base.clone();
     let mut added = vec![];
     let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
     let questions: Value = std::fs::read(changes.join("questions.json"))
@@ -275,11 +330,12 @@ pub fn after(
             .ok()
             .and_then(|t| RepoRules::from_config_json(t.as_deref()).ok());
         let rules =
-            base_rules(&repo.top, run.base.as_deref())?.union(current.clone().unwrap_or_default());
+            base_rules(&repo.top, base.as_deref())?.union(current.clone().unwrap_or_default());
+        added.extend(adlc_signals::request_rules(&st.request, &rules).raised);
         if current.is_none() {
             added.push(adlc_signals::config_unavailable());
         }
-        let diff = adlc_signals::read_diff(&repo.top, run.base.as_deref()).map_err(diff_failure)?;
+        let diff = adlc_signals::read_diff(&repo.top, base.as_deref()).map_err(diff_failure)?;
         let mut outcome = adlc_signals::diff_rules(&diff, &rules);
         outcome.undecided.retain(|u| !run.signals.contains(u.id));
         added.extend(judge(
@@ -345,8 +401,8 @@ pub fn after(
             .is_some_and(|next| ["questions", "plan-approval"].contains(&next.as_str()));
     missing(repo, st, &run, planning)
 }
-pub fn signal_ids(dir: &Path) -> Result<Vec<String>, Refusal> {
-    Ok(load(dir)?.map_or_else(Vec::new, |r| r.signals.ids()))
+pub fn signal_ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal> {
+    Ok(load_for_table(dir, table)?.map_or_else(Vec::new, |r| r.signals.ids()))
 }
 pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Refusal> {
     let Some(signal) = SignalId::parse(id) else {
@@ -385,12 +441,20 @@ pub fn step_signals(dir: &Path, id: &str) -> Result<Vec<String>, Refusal> {
     }))
 }
 pub fn minimal(ctx: &CheckCtx) -> Outcome {
-    let result = load(ctx.state_dir).and_then(|r| {
-        let start = r
-            .as_ref()
-            .and_then(|r| r.start_head.as_deref().or(r.base.as_deref()));
+    let result = (|| {
+        let bytes = std::fs::read(ctx.state_dir.join("state.json")).map_err(failure)?;
+        let st: RunState = serde_json::from_slice(&bytes).map_err(failure)?;
+        let run = load(ctx.state_dir)?.ok_or_else(|| {
+            Refusal::new(
+                "signals-state",
+                "The run's signals.json is missing.",
+                restart_next(ctx.state_dir),
+            )
+        })?;
+        let base = checked_base(ctx.state_dir, &st, &run)?;
+        let start = base.start_head.as_deref().or(base.base.as_deref());
         adlc_signals::read_diff(ctx.top, start).map_err(diff_failure)
-    });
+    })();
     match result {
         Ok(diff)
             if diff.files.iter().any(|file| {

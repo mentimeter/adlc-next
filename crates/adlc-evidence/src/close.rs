@@ -82,6 +82,15 @@ fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
             return Ok(commit.clone());
         }
     }
+    let mut signals = req.signals.to_vec();
+    for (commit, bytes) in &entries {
+        let st = statement::decode(commit, bytes)?;
+        for signal in st.predicate.signals {
+            if !signals.contains(&signal) {
+                signals.push(signal);
+            }
+        }
+    }
     let base = git::resolve(req.repo, "refs/remotes/origin/HEAD")?
         .filter(|base| git::run(req.repo, &["merge-base", base, head], &[]).is_ok());
     let st = Statement {
@@ -93,14 +102,14 @@ fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
         predicate_type: PREDICATE_TYPE.into(),
         predicate: Predicate {
             ticket: req.ticket.into(),
-            step: if req.signals.is_empty() {
+            step: if signals.is_empty() {
                 "minimal"
             } else {
                 "certificate"
             }
             .into(),
             result: StepResult::Pass,
-            signals: req.signals.to_vec(),
+            signals,
             reviewers: vec![],
             missing_capabilities: vec![],
             evidence: vec![],
