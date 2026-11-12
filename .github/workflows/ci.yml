@@ -61,6 +61,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/rust-setup
+        with:
+          tests: false
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -94,7 +96,9 @@ jobs:
   windows:
     name: rust (windows-latest)
     needs: [windows-lint, windows-tests]
-    if: ${{ !cancelled() }}
+    # always(), not !cancelled(): a skipped required check counts as passed, so on
+    # a cancelled run this job must still run and fail.
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -3,6 +3,11 @@ description: >-
   Install the pinned toolchain, restore the cargo cache, and install cargo-nextest
   and the TypeScript fixture tools that the tests need.
 
+inputs:
+  tests:
+    description: Install cargo-nextest and the fixture tools. A lint-only job sets false.
+    default: 'true'
+
 runs:
   using: composite
   steps:
@@ -27,6 +32,7 @@ runs:
 
     # The release archive is checked against its sha256, as for gitleaks below.
     - name: Install cargo-nextest
+      if: inputs.tests == 'true'
       shell: bash
       env:
         NEXTEST_VERSION: 0.9.151
@@ -63,10 +69,12 @@ runs:
         echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
 
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      if: inputs.tests == 'true'
       with:
         node-version: '24'
 
     - name: Install TypeScript fixture tools
+      if: inputs.tests == 'true'
       shell: bash
       working-directory: conformance/packs/typescript/test-repo
       run: npm ci --ignore-scripts --no-audit --no-fund
