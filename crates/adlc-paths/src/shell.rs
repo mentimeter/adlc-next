@@ -2432,7 +2432,7 @@ mod cd_tests {
         let error = read_checked("cd missing && true", None, Some(root_text)).unwrap_err();
         assert!(matches!(error, ReadError::Unknown(why) if why.contains("CDPATH")));
         assert!(read_checked("mkdir missing && cd missing", None, Some(root_text)).is_ok());
-        assert!(read_checked("true; cd missing", None, Some(root_text)).is_ok());
+        assert!(read_checked("true; cd missing", None, Some(root_text)).is_err());
         std::fs::create_dir(root.join("src")).unwrap();
         assert!(read_checked("cd src && true", None, Some(root_text)).is_ok());
         assert!(read_checked("cd missing", Some("src"), Some(root_text)).is_err());
