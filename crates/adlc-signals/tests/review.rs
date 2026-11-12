@@ -44,3 +44,9 @@ fn significant_indentation_and_trailing_whitespace_are_changes() {
     deterministic_behavior("x.rs", "deploy \\\nnext", "deploy \\ \nnext");
     deterministic_behavior("deploy.sh", "cat <<EOF\nhello\nEOF", "cat <<EOF\nhello\n EOF");
 }
+#[test]
+fn blank_lines_do_not_hide_significant_trailing_space_changes() {
+    deterministic_behavior("Makefile", "X = a\nY = b", "\nX = a \nY = b");
+    deterministic_behavior("deploy.sh", "deploy \\\nnext", "\ndeploy \\ \nnext");
+    deterministic_behavior("x.rs", "deploy \\\nnext", "\ndeploy \\ \nnext");
+}
