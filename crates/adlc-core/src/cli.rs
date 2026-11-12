@@ -230,7 +230,11 @@ fn verify_chain(args: &[String]) -> Result<i32, Usage> {
             "--chain" => chain = Some(value.as_str()),
             "--mode" => mode = value.as_str(),
             "--repo" => repository = Some(value.clone()),
-            _ => return Err(usage("Unknown verify option.")),
+            _ => {
+                return Err(usage(
+                    "Unknown verify option. Use --chain, --mode or --repo.",
+                ));
+            }
         }
     }
     let chain = chain.ok_or_else(|| usage("verify needs --chain TICKET."))?;

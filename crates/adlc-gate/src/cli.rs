@@ -10,7 +10,10 @@ struct Client {
 impl Client {
     fn github(&self) -> Result<GitHub, Error> {
         let fail = || {
-            Error {message:"No GitHub repository or job token configured.".into(),next:"Pass --repo owner/name and set GITHUB_TOKEN with contents: read and pull-requests: write, then retry.".into()}
+            Error {
+                message: "No GitHub repository or job token configured.".into(),
+                next: "Pass --repo owner/name and set GITHUB_TOKEN with contents: read and pull-requests: write, then retry.".into(),
+            }
         };
         GitHub::new(
             self.api.clone(),
@@ -78,7 +81,12 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             }
             "--repo" => repo = Some(value.clone()),
             "--remote" => remote = value.clone(),
-            _ => return Err("Unknown verify option.".into()),
+            _ => {
+                return Err(
+                    "Unknown verify option. Use --base, --head, --pr, --repo, --mode or --remote."
+                        .into(),
+                );
+            }
         }
     }
     let base = base.ok_or(usage)?;
