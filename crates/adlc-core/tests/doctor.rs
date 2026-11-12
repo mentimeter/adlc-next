@@ -36,6 +36,10 @@ fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("PATH", binary_dir())
         .env("ADLC_CURL", curl)
+        .env(
+            "AI_GATEWAY_API_KEY",
+            ["synthetic", "doctor", "key"].join("-"),
+        )
         .env_remove("ADLC_NEXT_BIN")
         .output()
         .unwrap()
@@ -63,6 +67,19 @@ fn doctor_warns_about_old_curl_without_failing() {
         text.contains("warning") && text.contains("7.53.1") && text.contains("7.54.0"),
         "{text}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_checks_minimum_curl_without_forwarding_the_gateway_key() {
+    let output = doctor_with_curl(
+        "doctor-curl-no-key",
+        Some("test -z \"${AI_GATEWAY_API_KEY}\" || exit 1\necho 'curl 7.54.0 test'"),
+    );
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("curl: 7.54.0"), "{text}");
+    assert!(!text.contains("warning"), "{text}");
 }
 
 #[cfg(unix)]
