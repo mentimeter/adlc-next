@@ -12,7 +12,8 @@
 //! to do next (contract 7.2).
 
 use crate::glob;
-use crate::normalise::{PathError, normalise};
+use crate::normalise::PathError;
+use crate::resolve::{ResolveError, resolve};
 use crate::tools::{Access, Target, classify};
 use serde_json::{Value, json};
 
@@ -123,15 +124,15 @@ fn list_or_none(patterns: &[String]) -> String {
 
 /// The denial for one written path, or `None` when the path may be written.
 fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
-    let path = match normalise(&ctx.root, target.cwd.as_deref(), &target.raw) {
-        Ok(path) => path,
-        Err(PathError::OutsideRoot { raw }) => {
+    let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
+        Ok(paths) => paths,
+        Err(ResolveError::Path(PathError::OutsideRoot { raw })) => {
             return Some(deny(
                 format!("`{raw}` is outside the repository {}.", ctx.root),
                 format!("Use a path inside {}.", ctx.root),
             ));
         }
-        Err(PathError::Home { raw }) => {
+        Err(ResolveError::Path(PathError::Home { raw })) => {
             return Some(deny(
                 format!(
                     "`{raw}` starts with `~`, which the core does not expand, so it is not known to be inside the repository {}.",
@@ -140,8 +141,21 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
                 format!("Use a path inside {}.", ctx.root),
             ));
         }
+        #[cfg(unix)]
+        Err(ResolveError::Disk(reason)) => {
+            return Some(deny(
+                reason,
+                format!(
+                    "Use the file's real path inside {}, or fix the symlink.",
+                    ctx.root
+                ),
+            ));
+        }
     };
-    if glob::any_match(&ctx.frozen, &path) {
+    for path in paths.text.iter().chain([&paths.link, &paths.target]) {
+        if !glob::any_match(&ctx.frozen, path) {
+            continue;
+        }
         let allowed = if ctx.may_write.is_empty() {
             "then call next to see the open step".to_string()
         } else {
@@ -159,28 +173,31 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
             format!("Leave `{path}` unchanged{joiner}{allowed}."),
         ));
     }
-    if glob::any_match(&ctx.harness_owned, &path) || glob::any_match(&ctx.may_write, &path) {
-        return None;
+    for path in [&paths.link, &paths.target] {
+        if glob::any_match(&ctx.harness_owned, path) || glob::any_match(&ctx.may_write, path) {
+            continue;
+        }
+        let (reason, next) = if ctx.may_write.is_empty() {
+            (
+                format!(
+                    "Step `{}` may write no files; `{path}` is outside it.",
+                    ctx.step
+                ),
+                "Do not write files in this step; call next to see the open step.".to_string(),
+            )
+        } else {
+            let allowed = ctx.may_write.join(", ");
+            (
+                format!(
+                    "Step `{}` may write only {allowed}; `{path}` is outside it.",
+                    ctx.step
+                ),
+                format!("Write only inside {allowed}, or call next to see the open step."),
+            )
+        };
+        return Some(deny(reason, next));
     }
-    let (reason, next) = if ctx.may_write.is_empty() {
-        (
-            format!(
-                "Step `{}` may write no files; `{path}` is outside it.",
-                ctx.step
-            ),
-            "Do not write files in this step; call next to see the open step.".to_string(),
-        )
-    } else {
-        let allowed = ctx.may_write.join(", ");
-        (
-            format!(
-                "Step `{}` may write only {allowed}; `{path}` is outside it.",
-                ctx.step
-            ),
-            format!("Write only inside {allowed}, or call next to see the open step."),
-        )
-    };
-    Some(deny(reason, next))
+    None
 }
 
 /// Finds the runs by session.

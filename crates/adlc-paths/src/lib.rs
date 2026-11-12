@@ -7,6 +7,7 @@
 //! - [`glob`]: the matcher for `mayWrite`, frozen and harness-owned patterns;
 //! - [`normalise`]: turns a path from a tool call into a path relative to the
 //!   repository root, or says it is outside;
+//! - [`resolve`]: follows symlinks when the repository exists on disk;
 //! - [`tools`], [`patch`] and [`shell`]: find the files a tool call writes;
 //! - [`config`]: reads the harness-owned patterns from `.adlc/config.json`;
 //! - [`decide`]: puts it together into [`decide::Decision`];
@@ -19,5 +20,6 @@ pub mod decide;
 pub mod glob;
 pub mod normalise;
 pub mod patch;
+mod resolve;
 pub mod shell;
 pub mod tools;

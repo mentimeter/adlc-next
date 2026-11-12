@@ -2,7 +2,7 @@
 //!
 //! This is text work only. It never asks the file system and never uses
 //! `std::path`, which reads `/work/repo` as a relative path on Windows. So a
-//! path means the same on every platform. It does not follow symlinks.
+//! path means the same on every platform. Disk paths go through `resolve` too.
 
 use std::fmt;
 
