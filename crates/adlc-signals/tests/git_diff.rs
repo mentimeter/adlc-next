@@ -671,6 +671,9 @@ fn builtin_attributes_cannot_hide_raw_worktree_bytes() {
             commit(&top);
             std::fs::write(top.join(attributes), format!("a.rs {attribute}\n")).unwrap();
             std::fs::write(top.join("a.rs"), after).unwrap();
+            // Cache the normalized bytes as clean. The reader must compare raw
+            // hashes even when Git's stat checks have nothing left to detect.
+            git(&top, &["add", "--", "a.rs"]);
             let diff = read_diff(&top, Some("HEAD")).unwrap();
             let file = diff
                 .files
@@ -807,4 +810,72 @@ fn tracked_newline_paths_have_an_actionable_error() {
         error.contains("Rename") && error.contains("newline"),
         "{error}"
     );
+}
+
+#[test]
+fn batch_hash_paths_are_literal_and_staged_additions_keep_raw_bytes() {
+    let top = repo("signals-batch-paths");
+    for path in [
+        "space name.rs",
+        "\"quoted.rs",
+        "back\\slash.rs",
+        "tab\tname.rs",
+    ] {
+        std::fs::write(top.join(path), "a\n").unwrap();
+    }
+    commit(&top);
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+    std::fs::write(top.join(".git/info/attributes"), "*.rs text\n").unwrap();
+    std::fs::write(top.join("added.rs"), "a\n").unwrap();
+    git(&top, &["add", "added.rs"]);
+    std::fs::write(top.join("added.rs"), "a\r\n").unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].status, Status::Added);
+    assert_eq!(diff.files[0].new.as_deref(), Some("a\r\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn raw_hash_scan_does_not_follow_symlinks() {
+    use std::os::unix::fs::symlink;
+    let top = repo("signals-batch-symlink");
+    symlink("missing-target", top.join("link.rs")).unwrap();
+    commit(&top);
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+    std::fs::remove_file(top.join("link.rs")).unwrap();
+    symlink("other-target", top.join("link.rs")).unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].new.as_deref(), Some("other-target"));
+}
+
+#[test]
+fn dirty_submodule_stays_visible_after_a_committed_bump_is_reverted() {
+    let source = repo("signals-dirty-reverted-source");
+    std::fs::write(source.join("a.rs"), "a\n").unwrap();
+    commit(&source);
+    let top = repo("signals-dirty-reverted");
+    git(
+        &top,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            source.to_str().unwrap(),
+            "module",
+        ],
+    );
+    commit(&top);
+    let base = oid(&top);
+    let module = top.join("module");
+    let old_head = oid(&module);
+    std::fs::write(module.join("a.rs"), "b\n").unwrap();
+    commit(&module);
+    commit(&top);
+    git(&module, &["checkout", "--quiet", "--detach", &old_head]);
+    std::fs::write(module.join("a.rs"), "c\n").unwrap();
+    let diff = read_diff(&top, Some(&base)).unwrap();
+    assert!(diff.files.iter().any(|f| f.path == "module" && f.binary));
 }
