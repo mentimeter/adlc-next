@@ -59,6 +59,19 @@ pub(crate) fn problem(line: Option<usize>, message: String, next: String) -> Pro
     }
 }
 
+fn track_fence(line: &str, fence: &mut Option<(char, usize)>) {
+    let trimmed = line.trim_start();
+    let marker = trimmed.chars().next();
+    let count = marker.map_or(0, |m| trimmed.chars().take_while(|c| *c == m).count());
+    if let Some((m, length)) = *fence {
+        if marker == Some(m) && count >= length && trimmed[count..].trim().is_empty() {
+            *fence = None;
+        }
+    } else if matches!(marker, Some('`' | '~')) && count >= 3 {
+        *fence = Some((marker.unwrap(), count));
+    }
+}
+
 /// Headings inside backtick or tilde fences are prose, not section boundaries.
 pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
     let normalized = text.replace("\r\n", "\n");
@@ -72,17 +85,8 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
     let mut fence: Option<(char, usize)> = None;
     for (i, raw) in normalized.lines().enumerate() {
         let line = raw.trim_end();
-        let trimmed = line.trim_start();
-        let marker = trimmed.chars().next();
-        let count = marker.map_or(0, |m| trimmed.chars().take_while(|c| *c == m).count());
         let was_fenced = fence.is_some();
-        if let Some((m, length)) = fence {
-            if marker == Some(m) && count >= length && trimmed[count..].trim().is_empty() {
-                fence = None;
-            }
-        } else if matches!(marker, Some('`' | '~')) && count >= 3 {
-            fence = Some((marker.unwrap(), count));
-        }
+        track_fence(line, &mut fence);
         if !was_fenced && fence.is_none() {
             if let Some(name) = line.strip_prefix("# ") {
                 if title || current.is_some() || name.trim().is_empty() {
@@ -165,23 +169,16 @@ impl Spec {
             .collect()
     }
     pub fn checks(&self) -> Vec<Check> {
-        let mut fence: Option<char> = None;
+        let mut fence: Option<(char, usize)> = None;
         self.section(Section::Appendix)
             .unwrap_or_default()
             .lines()
             .enumerate()
             .filter_map(|(offset, line)| {
                 let line = line.trim();
-                if line.starts_with("```") || line.starts_with("~~~") {
-                    let marker = line.chars().next().unwrap();
-                    if fence == Some(marker) {
-                        fence = None;
-                    } else if fence.is_none() {
-                        fence = Some(marker);
-                    }
-                    return None;
-                }
-                if fence.is_some() {
+                let was_fenced = fence.is_some();
+                track_fence(line, &mut fence);
+                if was_fenced || fence.is_some() {
                     return None;
                 }
                 let (number, command) = line.strip_prefix("Check ")?.split_once(':')?;
