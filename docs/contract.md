@@ -362,11 +362,15 @@ processes from earlier steps. This change does not handle those tools or forms.
   unknown non-shell tools keep their existing rules (**decided**, issue #54).
 - A redirect on `cd` is checked from the folder the shell was in before the change, because the shell opens the
   redirect first (**decided**, issue #52).
-- `CDPATH` can move a relative `cd`. A line that assigns `CDPATH` makes a `cd` to a relative folder unknown, unless
-  the folder is `.`, `..`, or starts with `./` or `../`. In broad steps, any `CDPATH` word is denied. When the root is
-  on disk, a `cd` to a relative folder that does not exist there is unknown, unless an earlier command in the line
-  could create it. A `CDPATH` from the harness's environment that matches a folder name that also exists in the
-  worktree is a known gap (**decided**, issue #53).
+- `CDPATH` can move a relative `cd`. When a line assigns `CDPATH`, including through `printf -v CDPATH` or
+  `printf -vCDPATH`, a `cd` to a relative folder is denied in every step, unless the folder is `.`, `..`, or starts
+  with `./` or `../`. In broad steps, any `CDPATH` word is denied. When the root is on disk, a `cd` to such a relative
+  folder that does not exist there is also denied in every step, unless an earlier command could create that folder.
+  Earlier known commands need a write target at, above or below that folder, resolved from each command's working
+  folder; an unrelated write or a read-only command does not count. Unknown commands may create the folder, but still
+  follow the unknown-command rules. Write the cd folder with an explicit `./` or `../` prefix, or run the commands
+  separately so the core can check the folder. A `CDPATH` from the harness's environment that matches a folder name
+  that also exists in the worktree is a known gap (**decided**, issue #53).
 - Copy and move commands that keep links, including `cp -l` and `cp --link`, can put an existing link at a new place.
   Hard-link copies always get these carried-link checks, regardless of `-L`, `-H` or `--dereference`; this covers tools
   that keep the symlink and conservatively checks tools that hard-link its target instead.

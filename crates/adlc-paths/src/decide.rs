@@ -99,10 +99,14 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
         Access::Unknown { why } => {
             if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 && let Some(command) = args["command"].as_str()
-                && let Err(shell::ReadError::Link(why)) =
+                && let Err(error) =
                     shell::read_checked(command, args["workdir"].as_str(), Some(&ctx.root))
             {
-                return unreadable_link(&why);
+                match error {
+                    shell::ReadError::Link(why) => return unreadable_link(&why),
+                    shell::ReadError::Directory(why) => return uncertain_directory(&why),
+                    shell::ReadError::Unknown(_) => {}
+                }
             }
             decide_unknown(ctx, tool, &why, args)
         }
@@ -130,6 +134,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                     }
                     Ok(line) => Some(line),
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
+                    Err(shell::ReadError::Directory(why)) => return uncertain_directory(&why),
                     Err(shell::ReadError::Unknown(why)) => {
                         return decide_unknown(ctx, tool, &why, args);
                     }
@@ -194,6 +199,13 @@ fn restored_link_denial(path: &str, place: &str) -> Decision {
             "`{path}` may go through {place}, which `git restore`/`checkout` in this call may bring back as a link."
         ),
         SEPARATE_RESTORE_COMMANDS.into(),
+    )
+}
+
+fn uncertain_directory(why: &str) -> Decision {
+    deny(
+        format!("Cannot establish the cd folder: {why}."),
+        "Write the cd folder with an explicit ./ or ../ prefix, or run the commands separately so the core can check the folder.".into(),
     )
 }
 

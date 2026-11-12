@@ -66,6 +66,7 @@ pub struct Carried {
 pub(crate) enum ReadError {
     Unknown(String),
     Link(String),
+    Directory(String),
 }
 
 impl From<String> for ReadError {
@@ -716,7 +717,7 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
     read_checked(command, workdir, None).map_err(|error| match error {
-        ReadError::Unknown(why) | ReadError::Link(why) => why,
+        ReadError::Unknown(why) | ReadError::Link(why) | ReadError::Directory(why) => why,
     })
 }
 
@@ -781,8 +782,7 @@ pub(crate) fn read_checked(
                 if beside_pipe {
                     return Err("cd next to a pipe or `&`".into());
                 }
-                let next =
-                    change_directory(&now, &words[1..], cdpath, root, !line.commands.is_empty())?;
+                let next = change_directory(&now, &words[1..], cdpath, root, &line)?;
                 if cmd.after == Some(Sep::And) {
                     union(&mut fallback, &now);
                     now = next;
@@ -1218,13 +1218,27 @@ fn source_is_folder(
 }
 
 fn sets_cd_search_path(command: &Command) -> bool {
-    command.words.iter().any(|word| {
+    let assignment = command.words.iter().any(|word| {
         word.assignment
             && word
                 .text
                 .split_once('=')
                 .is_some_and(|(name, _)| matches!(name, "CDPATH" | "CDPATH+"))
-    })
+    });
+    let words = skip_assignments(&command.words);
+    let printf = words
+        .first()
+        .is_some_and(|word| program_name(word) == Ok("printf"));
+    assignment
+        || printf
+            && words.iter().enumerate().any(|(at, word)| {
+                let variable = if word.text == "-v" {
+                    words.get(at + 1).map(|word| word.text.as_str())
+                } else {
+                    word.text.strip_prefix("-v")
+                };
+                variable.is_some_and(|name| name == "CDPATH" || name.starts_with("CDPATH["))
+            })
 }
 
 fn sets_backup_environment(command: &Command) -> bool {
@@ -2430,7 +2444,7 @@ mod cd_tests {
         let root = scratch.path.canonicalize().unwrap();
         let root_text = root.to_str().unwrap();
         let error = read_checked("cd missing && true", None, Some(root_text)).unwrap_err();
-        assert!(matches!(error, ReadError::Unknown(why) if why.contains("CDPATH")));
+        assert!(matches!(error, ReadError::Directory(why) if why.contains("CDPATH")));
         assert!(read_checked("mkdir missing && cd missing", None, Some(root_text)).is_ok());
         assert!(read_checked("true; cd missing", None, Some(root_text)).is_err());
         std::fs::create_dir(root.join("src")).unwrap();
@@ -2468,8 +2482,8 @@ fn change_directory(
     args: &[Word],
     cdpath: bool,
     root: Option<&str>,
-    earlier_command: bool,
-) -> Result<Directories, String> {
+    earlier: &Line,
+) -> Result<Directories, ReadError> {
     let [arg] = args else {
         return Err("cd without exactly one folder".into());
     };
@@ -2483,24 +2497,24 @@ fn change_directory(
         && !folder.starts_with("./")
         && !folder.starts_with("../");
     if searches_cdpath && cdpath {
-        return Err(format!(
+        return Err(ReadError::Directory(format!(
             "cd to `{folder}` while the line sets CDPATH; write it as ./{folder}"
-        ));
+        )));
     }
     let disk_root = root.map(std::path::Path::new).filter(|root| root.is_dir());
     let mut next = Vec::new();
     for dir in now {
         if searches_cdpath
-            && !earlier_command
             && let Some(root) = disk_root
             && !root
                 .join(dir.as_deref().unwrap_or(""))
                 .join(folder)
                 .is_dir()
+            && !earlier_write_may_create(earlier, root, dir, folder)
         {
-            return Err(format!(
+            return Err(ReadError::Directory(format!(
                 "cd to `{folder}` may use inherited CDPATH because the folder does not exist here; write it as ./{folder} or create the folder first"
-            ));
+            )));
         }
         let moved = match dir {
             Some(dir) if !folder.starts_with('/') && !has_drive(folder) => {
@@ -2511,6 +2525,40 @@ fn change_directory(
         union(&mut next, &[Some(moved)]);
     }
     Ok(next)
+}
+
+fn earlier_write_may_create(
+    earlier: &Line,
+    root: &std::path::Path,
+    cwd: &Option<String>,
+    folder: &str,
+) -> bool {
+    let Some(root) = root.to_str() else {
+        return false;
+    };
+    let Ok(folders) = crate::resolve::resolve(root, cwd.as_deref(), folder) else {
+        return false;
+    };
+    // Unknown programs return before reaching cd; broad steps already treat
+    // them as possibly writing. Known commands need a write at a related path.
+    earlier.targets().iter().any(|target| {
+        let Ok(writes) = crate::resolve::resolve(root, target.cwd.as_deref(), &target.raw) else {
+            return false;
+        };
+        writes.written.iter().any(|write| {
+            folders.written.iter().any(|folder| {
+                write.is_empty()
+                    || folder.is_empty()
+                    || write == folder
+                    || write
+                        .strip_prefix(folder)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                    || folder
+                        .strip_prefix(write)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        })
+    })
 }
 
 pub(crate) fn has_drive(text: &str) -> bool {
