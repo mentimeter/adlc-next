@@ -226,11 +226,17 @@ fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     Ok(questions)
 }
 
+/// The core verifies before a write and records the digest of the bytes written.
+pub enum TicketWrite {
+    Before,
+    After(ticket::Write),
+}
 fn sync_answers(
     plan: &Plan,
     state_dir: &Path,
     questions: &[Question],
     answers: &[(&str, &str)],
+    ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<()>,
 ) -> Result<(), Vec<Problem>> {
     let mut saved = baselines(state_dir)?;
     for question in questions {
@@ -244,13 +250,18 @@ fn sync_answers(
                 ticket::write_json(&state_dir.join("decisions.json"), &saved)
                     .map_err(|e| io_problem("decisions.json", e))?;
             }
-            ticket::record_answer(
+            ticket_written(TicketWrite::Before).map_err(|e| io_problem("ticket.json", e))?;
+            let written = ticket::record_answer(
                 &plan.change_dir.join("ticket.json"),
                 &question.id,
                 &question.text,
                 answer,
             )
             .map_err(|e| io_problem("ticket.json", e))?;
+            if let Some(digest) = written {
+                ticket_written(TicketWrite::After(digest))
+                    .map_err(|e| io_problem("ticket.json", e))?;
+            }
         }
     }
     Ok(())
@@ -263,11 +274,12 @@ pub fn check_step(
     answers: &[(&str, &str)],
     lookup: &program::Lookup,
     stage: Stage,
+    ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<()>,
 ) -> Result<Progress, Vec<Problem>> {
     let mut plan = check_plan(top, run, lookup)?;
     if matches!(stage, Stage::Questions) {
         let questions = questions(&plan)?;
-        sync_answers(&plan, state_dir, &questions, answers)?;
+        sync_answers(&plan, state_dir, &questions, answers, ticket_written)?;
         plan.ticket = ticket::load(&plan.change_dir.join("ticket.json"), run)?;
         let pending: Vec<_> = questions
             .into_iter()

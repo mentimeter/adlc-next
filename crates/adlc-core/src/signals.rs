@@ -399,6 +399,8 @@ pub fn after(
         return Ok(());
     };
     let base = checked_base(&dir, st, &run)?.base.clone();
+    adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
+        .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
     let mut added = vec![];
     let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
     let questions: Value = std::fs::read(changes.join("questions.json"))
@@ -460,7 +462,6 @@ pub fn after(
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;
     run.derived.size = derived.size;
-    save(&dir, &run)?;
     // The gate recomputes signals and unions them with statement signals. Ticket
     // fields describe planning; live requirements stay in signals.json after it.
     // A later approval must not refresh a ticket already used by checked steps.
@@ -472,7 +473,7 @@ pub fn after(
             .take(st.open)
             .any(|step| crate::statements::checked(step) || step == "minimal");
     if matches!(step, "plan" | "questions") || initial_approval {
-        adlc_ticket::set_run_fields(
+        let written = adlc_ticket::set_run_fields(
             &repo
                 .top
                 .join(format!(".adlc/changes/{}/ticket.json", st.run)),
@@ -482,7 +483,12 @@ pub fn after(
             run.signals.contains(SignalId::BehaviorChange),
         )
         .map_err(failure)?;
+        if let Some(written) = written {
+            adlc_packs::freeze::seal_ticket(&repo.top, &st.run, &dir, &written)
+                .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+        }
     }
+    save(&dir, &run)?;
     if !run.signals.contains(SignalId::BehaviorChange)
         && !run
             .derived

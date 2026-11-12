@@ -64,6 +64,12 @@ pub fn check_approval(ctx: &CheckCtx) -> Outcome {
     check(ctx, Stage::Approval)
 }
 fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
+    if let Err(error) = adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir) {
+        return Outcome::NotReady {
+            message: error.message,
+            next: error.next,
+        };
+    }
     let mut answers: Vec<_> = ctx
         .answers
         .iter()
@@ -98,6 +104,17 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         &answers,
         &Lookup::from_env(ctx.top),
         stage,
+        &mut |write| {
+            match write {
+                plan::TicketWrite::Before => {
+                    adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+                }
+                plan::TicketWrite::After(digest) => {
+                    adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &digest)
+                }
+            }
+            .map_err(std::io::Error::other)
+        },
     ) {
         Ok(Progress::Pass) => Outcome::Pass,
         Ok(Progress::Ask(questions)) => Outcome::Ask {

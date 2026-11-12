@@ -1,5 +1,6 @@
 use crate::{Problem, schema};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{io, path::Path};
 
 #[derive(Debug, Clone)]
@@ -10,6 +11,21 @@ pub struct Decision {
     pub by: String,
     pub spec_section: Option<String>,
     pub no_change: bool,
+}
+
+/// Digests captured by the writer, not reconstructed from a later disk read.
+#[derive(Debug, Clone)]
+pub struct Write {
+    previous_sha256: String,
+    sha256: String,
+}
+impl Write {
+    pub fn previous_sha256(&self) -> &str {
+        &self.previous_sha256
+    }
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
 }
 
 fn problem(message: String) -> Problem {
@@ -62,27 +78,45 @@ pub fn decisions(ticket: &Value) -> Vec<Decision> {
         .collect()
 }
 
-pub fn record_answer(path: &Path, id: &str, question: &str, answer: &str) -> io::Result<bool> {
-    let mut value: Value =
-        serde_json::from_str(&std::fs::read_to_string(path)?).map_err(io::Error::other)?;
+pub fn record_answer(
+    path: &Path,
+    id: &str,
+    question: &str,
+    answer: &str,
+) -> io::Result<Option<Write>> {
+    let previous = std::fs::read_to_string(path)?;
+    let mut value: Value = serde_json::from_str(&previous).map_err(io::Error::other)?;
     let decisions = value["decisions"]
         .as_array_mut()
         .ok_or_else(|| io::Error::other("Fix /decisions to be an array in ticket.json."))?;
     if decisions.iter().any(|v| v["id"] == id) {
-        return Ok(false);
+        return Ok(None);
     }
     decisions.push(
         json!({"id":id, "question":question, "answer":answer, "by":"owner", "specSection":null}),
     );
-    write_json(path, &value)?;
-    Ok(true)
+    write_ticket(path, &value, &previous).map(Some)
+}
+
+pub(crate) fn write_ticket(path: &Path, value: &Value, previous: &str) -> io::Result<Write> {
+    let previous_sha256 = format!("{:x}", Sha256::digest(previous.as_bytes()));
+    let sha256 = write_json_with_digest(path, value)?;
+    Ok(Write {
+        previous_sha256,
+        sha256,
+    })
 }
 
 pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
+    write_json_with_digest(path, value).map(|_| ())
+}
+pub(crate) fn write_json_with_digest(path: &Path, value: &Value) -> io::Result<String> {
     let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     text.push('\n');
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
     // Same-directory rename leaves readers with a complete old or new document.
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, path)
+    std::fs::rename(tmp, path)?;
+    Ok(digest)
 }

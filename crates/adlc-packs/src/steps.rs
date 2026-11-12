@@ -108,6 +108,10 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
     verdict(test_first_check(ctx))
 }
 fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
+    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    if freeze::Frozen::load(ctx.run_dir)?.is_some() {
+        Record::load(ctx.run_dir)?.verify(ctx.top, ctx.run_dir)?;
+    }
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
     config::static_checks(ctx.top, manifest::builtin()?)?;
     if !ctx.tests_required && ticket["tests"]["required"] == false {
@@ -158,6 +162,9 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
 }
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
+    if freeze::Frozen::load(ctx.run_dir)?.is_some() {
+        Record::load(ctx.run_dir)?.verify(ctx.top, ctx.run_dir)?;
+    }
     if ticket["tests"]["skipReason"]
         .as_str()
         .is_none_or(|s| s.trim().is_empty())
@@ -175,6 +182,7 @@ fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), Pac
 /// Prepare the config freeze when the run does not require a test-first step.
 pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
     verdict((|| {
+        freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
         let ticket =
             ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
         if ctx.tests_required || ticket["tests"]["required"] != false {

@@ -396,7 +396,13 @@ impl Engine {
             answers: &st.answers,
             on_done: true,
         };
-        let outcome = (open.check)(&ctx);
+        let outcome = match adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir) {
+            Ok(()) => (open.check)(&ctx),
+            Err(error) => Outcome::NotReady {
+                message: error.message,
+                next: error.next,
+            },
+        };
         if let Some(head) = checked_head {
             crate::statements::require_clean(repo, open.id)?;
             if crate::statements::head(repo)? != head {
@@ -652,6 +658,9 @@ impl Engine {
             answers: &st.answers,
             on_done: false,
         };
+        if adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir).is_err() {
+            return;
+        }
         if let Outcome::Ask { questions } = (step.check)(&ctx) {
             self.apply_questions(st, questions);
         }

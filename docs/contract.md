@@ -78,6 +78,16 @@ published JSON Schema.
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
+After `test-first` accepts the run, the **whole** `.adlc/changes/{run}/ticket.json` is frozen with the tests and
+repository config. Skip preparation freezes the ticket too, including a run that goes to `build` without
+`test-first`. Planning edits remain allowed before that freeze. After it, only the core may change the ticket.
+Every step check verifies the whole-file digest. A mismatch refuses the step, whoever edited the file, with the
+next action to restore the ticket; it is not adopted as a new baseline.
+
+The core records a ticket digest in run state after each of its own writes, including owner-answer recording and
+run-field updates. Before a core rewrite it verifies the existing freeze. After a successful rewrite it re-seals the
+whole ticket with the new digest. A core rewrite never blesses an intervening agent edit (**decided**, re-seal policy).
+
 ## 4. The spec
 
 Markdown prose with no ids in it (**decided**). Required headings:
@@ -128,6 +138,11 @@ Rules (**decided**):
 - Signals are computed from the request at the start, from the diff after the build, and by CI on the trusted base.
   During a run a signal can be added, never dropped.
   Signals from the checked statement chain are merged into the run before its steps are derived.
+- Core ticket rewrites are monotonic: they may add signal ids and scheduled steps, including repeat checks, but cannot
+  remove an existing signal or a scheduled occurrence of a step. `tests.required` may change from `false` to `true`,
+  never from `true` to `false`. A rejected rewrite leaves the ticket unchanged and names the next action. Late signals
+  can therefore add requirements and trigger re-approval without invalidating the ticket freeze: the core verifies
+  the old seal and records the new one, as described in [section 3](#3-the-ticket).
 - When the classifier is unsure, the signal is added and the case is written as a lesson record.
 - A repository can add a path-based signal, add steps to a signal, or switch a signal off for a directory. An
   organisation's policy can lock a signal.
@@ -1041,6 +1056,10 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
 
 - Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
   (**decided**). The log holds every request and its answer.
+- `ticket-seal.json` (`adlc.ticket-seal/1`) records the ticket's relative `path`, whole-file `sha256` and `frozen` flag
+  after each core write. Once frozen, its digest must agree with the ticket entry in `frozen.json` and the bytes on disk
+  before any step check or trusted rewrite. Missing or inconsistent seal state refuses the check; it never silently re-seals the
+  current file. Core writes re-seal only the ticket, leaving frozen tests and config unchanged.
 - Copied to `refs/adlc/runs/<ticket id>` on push.
 - A new session resumes with `/adlc-next` and no other text (**decided**, spike 6).
 - Heavy steps (builds, test suites, mutation) take a machine-wide lock. A waiting run says what it waits for.
