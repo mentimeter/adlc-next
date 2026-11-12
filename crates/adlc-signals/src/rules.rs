@@ -231,8 +231,8 @@ fn behavior(file: &FileChange) -> Behavior {
         return Behavior::Add;
     }
     let sensitive = whitespace_sensitive(&file.path);
-    if old.lines().zip(new.lines()).any(|(a, b)| a != b && a.trim_end() == b.trim_end()
-        && (makefile(&file.path) || a.trim_end().ends_with('\\'))) {
+    if changed_lines(old,new).iter().any(|line| line.trim_end()!=*line
+        && (makefile(&file.path) || line.trim_end().ends_with('\\'))) {
         return Behavior::Add;
     }
     if lines(old, sensitive) == lines(new, sensitive) {
