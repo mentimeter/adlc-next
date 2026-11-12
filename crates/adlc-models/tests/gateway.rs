@@ -167,7 +167,8 @@ fn curl_config_escapes_quotes_backslashes_and_controls_in_body() {
 #[test]
 fn unsafe_key_characters_are_refused_without_echoing_the_key() {
     for suffix in ["\"", "\\", "\n", "\r", "\t", " ", "\u{7f}"] {
-        let raw = format!("{}{suffix}", support::secret());
+        // Unsafe characters inside the key remain forbidden after outer trim.
+        let raw = format!("{}{suffix}tail", support::secret());
         let error =
             match GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), "http://127.0.0.1/v1") {
                 Ok(_) => panic!("unsafe key accepted"),

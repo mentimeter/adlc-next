@@ -9,10 +9,11 @@ impl ApiKey {
     pub const ENV: &str = "AI_GATEWAY_API_KEY";
 
     pub fn new(value: String) -> Option<Self> {
-        if value.trim().is_empty() {
+        let value = value.trim();
+        if value.is_empty() {
             None
         } else {
-            Some(Self(value))
+            Some(Self(value.into()))
         }
     }
 
