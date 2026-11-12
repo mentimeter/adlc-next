@@ -10,6 +10,7 @@ pub enum Severity {
     High,
     Critical,
 }
+pub const DELETION_RULE: &str = "For a deletion-only +N,0 hunk cite max(N,1) as its anchor line; for a deleted file cite line 1.";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReportedFinding {
@@ -39,11 +40,11 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
     })?;
     reply.findings.into_iter().enumerate().map(|(i, f)| {
         if f.text.trim().is_empty() || !packet.files.iter().any(|file| file.path == f.path && file.changed_lines.contains(&f.line)) {
-            return Err("A finding does not cite a changed new-side line. Retry this reviewer with changed paths and lines only.".into());
+            return Err("A finding does not cite a changed line or deletion anchor. Retry this reviewer with changed paths and their listed lines only.".into());
         }
         Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)) })
     }).collect()
 }
 pub fn schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1},"text":{"type":"string"}}}}}})
+    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"}}}}}})
 }

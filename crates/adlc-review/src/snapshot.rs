@@ -49,10 +49,21 @@ pub fn tree(top: &Path) -> Result<String> {
         }
     }
     let _remove = Remove(index.clone());
+    let head = command(top)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
+        .output()
+        .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".to_string())?;
+    let start = if head.status.success() {
+        "HEAD"
+    } else if head.status.code() == Some(1) {
+        "--empty"
+    } else {
+        return Err("Cannot inspect HEAD for review. Check git and retry done.".into());
+    };
     output(
         command(top)
             .env("GIT_INDEX_FILE", &index)
-            .args(["read-tree", "--empty"]),
+            .args(["read-tree", start]),
     )?;
     output(
         command(top)

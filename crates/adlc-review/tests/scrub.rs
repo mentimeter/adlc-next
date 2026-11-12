@@ -62,8 +62,8 @@ fn gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment()
     if std::env::var_os(CHILD).is_some() {
         let value = std::env::var(adlc_models::ApiKey::ENV).unwrap();
         assert_eq!(
-            adlc_review::scrub::scrub(&format!("echo {value}")),
-            "echo <redacted:gateway-key>"
+            adlc_review::scrub::scrub(&format!("echo {value} <redacted>")),
+            "echo <redacted:gateway-key> <redacted>"
         );
         return;
     }
@@ -83,4 +83,57 @@ fn gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment()
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+#[test]
+fn ordinary_code_and_distinct_paths_survive_scrubbing() {
+    for input in [
+        "task-a",
+        "EURASIA_CODE",
+        "if password == stored_hash {",
+        "if password != stored_hash {",
+        "password => action",
+        "let tokens: Vec<Token> = x;",
+        "src/task-a.rs",
+        "src/task-b.rs",
+        "literal <redacted>\n",
+    ] {
+        assert_eq!(adlc_review::scrub::scrub(input), input);
+    }
+    let repo = Repo::default();
+    repo.write("src/task-a.rs", "task-a\n");
+    repo.write("src/task-b.rs", "task-b\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    assert_eq!(
+        packet
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        ["src/task-a.rs", "src/task-b.rs"]
+    );
+    assert!(packet.guides.contains_key("REVIEW.md"));
+    let token = ["gh", "p_", &"a".repeat(36)].concat();
+    for prefix in ["x", "_", "-"] {
+        let embedded = format!("{prefix}{token}");
+        assert_eq!(adlc_review::scrub::scrub(&embedded), embedded);
+    }
+    assert_eq!(adlc_review::scrub::scrub(&token), "<redacted:token>");
+    let short = ["gh", "p_", &"a".repeat(15)].concat();
+    assert_eq!(adlc_review::scrub::scrub(&short), short);
+    let minimum = ["gh", "p_", &"a".repeat(16)].concat();
+    assert_eq!(adlc_review::scrub::scrub(&minimum), "<redacted:token>");
+}
+
+#[test]
+fn secret_shaped_paths_are_refused_instead_of_renamed() {
+    let repo = Repo::default();
+    let component = ["gh", "p_", &"a".repeat(36)].concat();
+    repo.write(&format!("src/{component}/a.rs"), "changed\n");
+    let error = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap_err();
+    assert!(error.contains("Rename"), "{error}");
+    assert!(
+        !error.contains(&component),
+        "do not echo the secret in the error"
+    );
 }

@@ -7,6 +7,9 @@ use adlc_review::{
 use support::{RUN, Repo, StandIn};
 
 fn advance(repo: &Repo, provider: &StandIn) -> Action {
+    try_advance(repo, provider).unwrap()
+}
+fn try_advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> adlc_review::Result<Action> {
     step::advance(&Context {
         top: &repo.top,
         run_dir: &repo.dir,
@@ -19,7 +22,6 @@ fn advance(repo: &Repo, provider: &StandIn) -> Action {
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
     })
-    .unwrap()
 }
 #[test]
 fn confirmed_finding_dispatches_fixer_and_rereview_holds_only_fix_diff() {
@@ -364,15 +366,39 @@ fn oversized_packets_fail_every_reviewer_without_a_provider_call() {
     let repo = Repo::default();
     repo.write("src/a.rs", &"a".repeat(512 * 1024));
     let provider = StandIn::default();
-    assert_eq!(advance(&repo, &provider), Action::Failed);
+    let error = try_advance(&repo, &provider).unwrap_err();
+    assert!(error.contains("512 KiB"), "{error}");
+    assert!(error.contains("Split the change"), "{error}");
     assert!(provider.requests.lock().unwrap().is_empty());
-    let saved = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-    assert_eq!(saved.results.len(), 2);
     assert!(
-        saved
-            .results
-            .iter()
-            .all(|r| matches!(r.status, adlc_review::run::Status::Failed))
+        adlc_review::state::load(&repo.dir).unwrap().is_none(),
+        "oversized input must fail before a round is recorded"
+    );
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let mut packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    packet.spec.clear();
+    let fixed_size = packet.render().unwrap().len();
+    packet.spec = "a".repeat(adlc_review::packet::MAX_PACKET_BYTES - fixed_size - 1);
+    assert_eq!(
+        packet.render().unwrap().len(),
+        adlc_review::packet::MAX_PACKET_BYTES - 1
+    );
+    let error = adlc_review::run::run_reviewers(
+        &provider,
+        &ModelsConfig::builtin(),
+        &packet,
+        &["correctness".into(), "tests".into()],
+        &repo.dir,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("512 KiB") && error.contains("Split the change"),
+        "{error}"
+    );
+    assert!(
+        provider.requests.lock().unwrap().is_empty(),
+        "system and prompt bytes count toward the limit too"
     );
 }
 
@@ -456,7 +482,13 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
     };
-    assert!(matches!(step::advance(&context).unwrap(), Action::Owner(_)));
+    let Action::Owner(message) = step::advance(&context).unwrap() else {
+        panic!("a moved change needs the owner");
+    };
+    assert!(
+        message.contains("stop this run and start a new one"),
+        "{message}"
+    );
     let repo = Repo::default();
     repo.write("src/a.rs", "changed\n");
     let clean = StandIn::default();
@@ -474,5 +506,195 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         config: &ModelsConfig::builtin(),
         provider: Some(&clean),
     };
-    assert!(step::advance(&context).is_err());
+    let message = step::advance(&context).unwrap_err();
+    assert!(
+        message.contains("Restore the reviewed tree, then call done"),
+        "{message}"
+    );
+    repo.write("src/a.rs", "changed\n");
+    assert_eq!(step::advance(&context).unwrap(), Action::Pass);
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let failed = StandIn {
+        fail_tests: true,
+        ..Default::default()
+    };
+    assert_eq!(advance(&repo, &failed), Action::Failed);
+    repo.write("src/a.rs", "unreviewed change\n");
+    let clean = StandIn::default();
+    let message = try_advance(&repo, &clean).unwrap_err();
+    assert!(
+        message.contains("Restore the reviewed tree, then call done"),
+        "{message}"
+    );
+    repo.write("src/a.rs", "changed\n");
+    assert_eq!(advance(&repo, &clean), Action::Pass);
+    assert_eq!(
+        clean.requests.lock().unwrap().len(),
+        1,
+        "restore lets only the failed reviewer retry"
+    );
+}
+
+#[test]
+fn deletion_anchors_are_accepted_and_reach_the_verifier() {
+    struct DeletionProvider(support::FixedReply);
+    impl adlc_models::Provider for DeletionProvider {
+        fn send(
+            &self,
+            request: &adlc_models::ModelRequest,
+        ) -> Result<adlc_models::ModelReply, adlc_models::ProviderError> {
+            assert!(
+                request
+                    .system
+                    .contains(adlc_review::findings::DELETION_RULE)
+            );
+            self.0.send(request)
+        }
+    }
+    for (before, after, anchor) in [
+        ("keep\nremove\nlast\n", Some("keep\nlast\n"), 1),
+        ("remove\nkeep\n", Some("keep\n"), 1),
+        ("remove\n", None, 1),
+        ("one\ntwo\nremove\nlast\n", Some("one\ntwo\nlast\n"), 2),
+    ] {
+        let mut repo = Repo::default();
+        repo.write("src/a.rs", before);
+        support::git(&repo.top, &["add", "."]);
+        support::git(
+            &repo.top,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Deletion fixture",
+            ],
+        );
+        repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        match after {
+            Some(text) => repo.write("src/a.rs", text),
+            None => std::fs::remove_file(repo.top.join("src/a.rs")).unwrap(),
+        }
+        let provider = DeletionProvider(support::FixedReply(
+            serde_json::json!({"findings":[{"severity":"high","path":"src/a.rs","line":anchor,"text":"A deletion needs verification"}]}),
+        ));
+        let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+        assert!(packet.files[0].changed_lines.contains(&anchor));
+        assert_eq!(try_advance(&repo, &provider).unwrap(), Action::Continue);
+        assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
+    }
+    assert!(
+        adlc_review::findings::schema()
+            .to_string()
+            .contains("deletion")
+    );
+}
+
+#[test]
+fn verifier_brief_requires_independent_code_and_command_checks() {
+    let brief = adlc_review::verify::BRIEF;
+    for required in [
+        "claim to test",
+        "cited code",
+        "relevant tests or commands",
+        "reason",
+        "what you read and ran",
+        "Leave no new files",
+    ] {
+        assert!(brief.contains(required), "missing {required}: {brief}");
+    }
+}
+
+#[test]
+fn retry_does_not_duplicate_evidence_ids() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let provider = StandIn {
+        fail_tests: true,
+        ..Default::default()
+    };
+    assert_eq!(advance(&repo, &provider), Action::Failed);
+    let before = adlc_review::state::load(&repo.dir)
+        .unwrap()
+        .unwrap()
+        .evidence;
+    assert_eq!(advance(&repo, &provider), Action::Failed);
+    let after = adlc_review::state::load(&repo.dir)
+        .unwrap()
+        .unwrap()
+        .evidence;
+    assert_eq!(before, after);
+    let unique = after
+        .iter()
+        .map(|e| (&e.name, &e.digest))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(unique.len(), after.len());
+}
+
+#[test]
+fn signal_vectors_and_review_use_the_same_reviewer_selection() {
+    for line in include_str!("../../../conformance/vectors/signals/steps.jsonl").lines() {
+        let vector: serde_json::Value = serde_json::from_str(line).unwrap();
+        let mut signals = adlc_signals::SignalSet::default();
+        signals.merge(
+            vector["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| adlc_signals::Signal {
+                    id: adlc_signals::SignalId::parse(s.as_str().unwrap()).unwrap(),
+                    from: adlc_signals::Source::Request,
+                    reason: "Synthetic vector".into(),
+                }),
+        );
+        let available = vector["available"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            adlc_signals::steps::derive(&signals, &available).reviewers,
+            adlc_review::reviewers::select(&signals),
+            "{}",
+            vector["id"]
+        );
+    }
+}
+
+#[test]
+fn snapshot_keeps_tracked_files_that_are_now_ignored() {
+    let repo = Repo::default();
+    repo.write(".gitignore", "src/a.rs\n");
+    repo.write("src/a.rs", "changed ignored file\n");
+    let tree = adlc_review::snapshot::tree(&repo.top).unwrap();
+    assert!(
+        adlc_review::snapshot::paths(&repo.top, &repo.base, &tree)
+            .unwrap()
+            .contains(&"src/a.rs".into())
+    );
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let diff = &packet
+        .files
+        .iter()
+        .find(|file| file.path == "src/a.rs")
+        .unwrap()
+        .diff;
+    assert!(diff.contains("+changed ignored file"), "{diff}");
+    assert!(!diff.contains("deleted file mode"));
+}
+
+#[test]
+fn snapshot_supports_a_repository_without_head() {
+    let repo = Repo::default();
+    let unborn = repo.top.join("unborn");
+    std::fs::create_dir(&unborn).unwrap();
+    support::git(&unborn, &["init", "-q"]);
+    std::fs::write(unborn.join("a.rs"), "new file\n").unwrap();
+    let tree = adlc_review::snapshot::tree(&unborn).unwrap();
+    assert_eq!(
+        support::git(&unborn, &["show", &format!("{tree}:a.rs")]),
+        "new file"
+    );
 }

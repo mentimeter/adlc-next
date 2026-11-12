@@ -3,8 +3,7 @@ pub const SCRUB_VERSION: &str = "adlc.scrub/1";
 
 pub fn scrub(text: &str) -> String {
     let mut text = if let Some(key) = adlc_models::ApiKey::from_env() {
-        key.scrub(text)
-            .replace("<redacted>", "<redacted:gateway-key>")
+        key.scrub_with_marker(text, "<redacted:gateway-key>")
     } else {
         text.into()
     };
@@ -55,6 +54,13 @@ pub fn scrub(text: &str) -> String {
             let end = text[start..]
                 .find(|c: char| !(c.is_ascii_alphanumeric() || "_-.".contains(c)))
                 .map_or(text.len(), |n| start + n);
+            let boundary = start == 0
+                || !text.as_bytes()[start - 1].is_ascii_alphanumeric()
+                    && !b"_-".contains(&text.as_bytes()[start - 1]);
+            if !boundary || end - start - prefix.len() < 16 {
+                offset = start + prefix.len();
+                continue;
+            }
             text.replace_range(start..end, "<redacted:token>");
             offset = start + "<redacted:token>".len();
         }
@@ -68,7 +74,7 @@ pub fn scrub(text: &str) -> String {
         text.replace_range(start..end, "<redacted:bearer>");
         offset = start + "<redacted:bearer>".len();
     }
-    text.lines()
+    text.split_inclusive('\n')
         .map(scrub_assignments)
         .collect::<Vec<_>>()
         .join("\n")
@@ -87,6 +93,13 @@ fn scrub_assignments(line: &str) -> String {
     let mut result = line.to_string();
     let bytes = line.as_bytes();
     for (separator, _) in line.char_indices().filter(|(_, c)| *c == '=' || *c == ':') {
+        if bytes[separator] == b'='
+            && (separator > 0 && b"=!<>+-*/%&|^".contains(&bytes[separator - 1])
+                || bytes.get(separator + 1).is_some_and(|b| b"=>".contains(b)))
+        {
+            continue;
+        }
+        let quoted_key = line[..separator].trim_end().ends_with(['\'', '"']);
         let left = line[..separator]
             .trim_end()
             .trim_end_matches(['\'', '"'])
@@ -115,6 +128,12 @@ fn scrub_assignments(line: &str) -> String {
         let mut start = separator + 1;
         while start < bytes.len() && bytes[start].is_ascii_whitespace() {
             start += 1;
+        }
+        if bytes[separator] == b':'
+            && !quoted_key
+            && !bytes.get(start).is_some_and(|b| [b'\'', b'"'].contains(b))
+        {
+            continue;
         }
         let end = if start < bytes.len() && [b'\'', b'"'].contains(&bytes[start]) {
             let quote = bytes[start];

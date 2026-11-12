@@ -96,10 +96,16 @@ pub fn advance(ctx: &Context) -> Result<Action> {
             }
         }
     };
+    // New mandatory freezes can strengthen a saved run, never widen its writes.
+    for path in &ctx.frozen {
+        if !state.frozen.contains(path) {
+            state.frozen.push(path.clone());
+        }
+    }
     let action = match state.phase {
         Phase::Passed => {
             if crate::snapshot::tree(ctx.top)? != state.to {
-                return Err("The change moved after review passed. Restore the reviewed tree or ask the owner to start a review of the new diff.".into());
+                return Err("The change moved after review passed. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.".into());
             }
             Action::Pass
         }
@@ -127,14 +133,14 @@ fn review(ctx: &Context, state: &mut State) -> Result<Action> {
             state,
             adlc_evidence::StepResult::NotRun {
                 reason:
-                    "No reviewer provider key. Set AI_GATEWAY_API_KEY and start a new review run."
+                    "No reviewer provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one."
                         .into(),
             },
         )?;
         return Ok(Action::NotRun);
     };
     if crate::snapshot::tree(ctx.top)? != state.to {
-        return Err("The change moved during review. Restore the reviewed tree or ask the owner to restart the review run.".into());
+        return Err("The change moved during review. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.".into());
     }
     let packet = Packet::between(
         ctx.top,
@@ -145,19 +151,19 @@ fn review(ctx: &Context, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
+    // Oversized packets are a preparation error, not a reviewer to retry.
+    let manifest = packet.manifest()?;
     pin_snapshot(ctx, state, &packet.to)?;
-    // Even an oversized packet must fail each reviewer, not pass an empty round.
-    if let Ok(manifest) = packet.manifest() {
-        state.evidence.push(
-            adlc_evidence::put_evidence(
-                ctx.top,
-                ctx.run,
-                adlc_evidence::EvidenceKind::ReviewPacket,
-                manifest.to_string().as_bytes(),
-            )
-            .map_err(|e| e.to_string())?,
-        );
-    }
+    add_evidence(
+        state,
+        adlc_evidence::put_evidence(
+            ctx.top,
+            ctx.run,
+            adlc_evidence::EvidenceKind::ReviewPacket,
+            manifest.to_string().as_bytes(),
+        )
+        .map_err(|e| e.to_string())?,
+    );
     let ids = state
         .reviewers
         .iter()
@@ -179,13 +185,14 @@ fn review(ctx: &Context, state: &mut State) -> Result<Action> {
         return owner(
             ctx,
             state,
-            "The change moved while reviewers ran. Ask the owner to restart review for the new diff; the saved answers apply only to the earlier packet.",
+            "The change moved while reviewers ran. Ask the owner to stop this run and start a new one; the saved answers apply only to the earlier packet.",
         );
     }
     // Persist normalized, scrubbed answers only. Never archive arbitrary reply data
     // that could echo the packet's diff (including invalid replies).
     let answer = json!({"round":state.round,"reviewers":state.results});
-    state.evidence.push(
+    add_evidence(
+        state,
         adlc_evidence::put_evidence(
             ctx.top,
             ctx.run,
@@ -272,7 +279,8 @@ fn verify(ctx: &Context, state: &mut State) -> Result<Action> {
                 .any(|d| d.id == f.id && d.verdict == Verdict::Dismissed)
     });
     state.verdicts.extend(decisions);
-    state.evidence.push(
+    add_evidence(
+        state,
         adlc_evidence::put_evidence(
             ctx.top,
             ctx.run,
@@ -339,6 +347,11 @@ fn owner(ctx: &Context, state: &mut State, reason: &str) -> Result<Action> {
     state.owner_reason = Some(reason.into());
     statement(ctx, state, adlc_evidence::StepResult::NeedsAttention)?;
     Ok(Action::Owner(reason.into()))
+}
+fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
+    if !state.evidence.contains(&evidence) {
+        state.evidence.push(evidence);
+    }
 }
 fn statement(ctx: &Context, state: &mut State, result: adlc_evidence::StepResult) -> Result<()> {
     if state.statement_written {

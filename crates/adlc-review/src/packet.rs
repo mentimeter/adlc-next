@@ -34,6 +34,12 @@ pub struct Packet {
 pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
+fn check_path(path: &str) -> Result<()> {
+    if scrub(path) != path {
+        return Err("A review path contains text that requires secret redaction. Rename the path to remove secrets, then call done.".into());
+    }
+    Ok(())
+}
 fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
     snapshot::object(base)?;
     let listed =
@@ -61,6 +67,7 @@ impl Packet {
         let mut files = vec![];
         let mut guide_paths = BTreeSet::new();
         for path in snapshot::paths(top, from, to)? {
+            check_path(&path)?;
             let diff = snapshot::text(
                 top,
                 &[
@@ -78,7 +85,7 @@ impl Packet {
                 ],
             )?;
             files.push(File {
-                path: scrub(&path),
+                path: path.clone(),
                 changed_lines: changed_lines(&diff)?,
                 diff: scrub(&diff),
             });
@@ -93,8 +100,9 @@ impl Packet {
         }
         let mut guides = BTreeMap::new();
         for path in guide_paths {
+            check_path(&path)?;
             if let Some(text) = base_text(top, base, &path)? {
-                guides.insert(scrub(&path), scrub(&text));
+                guides.insert(path, scrub(&text));
             }
         }
         let document = |name| -> Result<String> {
@@ -127,7 +135,7 @@ impl Packet {
         })?;
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {
-            return Err("Review packet exceeds 512 KiB. Split the change and retry review; no data was truncated.".into());
+            return Err("Review packet exceeds 512 KiB. Split the change into smaller runs; ask the owner to stop this run and start a new one.".into());
         }
         Ok(rendered)
     }
@@ -140,6 +148,12 @@ impl Packet {
 }
 pub fn changed_lines(diff: &str) -> Result<BTreeSet<u32>> {
     let mut lines = BTreeSet::new();
+    if diff
+        .lines()
+        .any(|line| line.starts_with("deleted file mode "))
+    {
+        lines.insert(1);
+    }
     for line in diff.lines().filter(|line| line.starts_with("@@ ")) {
         let range = line
             .split_whitespace()
@@ -153,6 +167,10 @@ pub fn changed_lines(diff: &str) -> Result<BTreeSet<u32>> {
         let count: u32 = count
             .parse()
             .map_err(|_| "Invalid diff range. Check git and retry review.".to_string())?;
+        if count == 0 {
+            lines.insert(start.max(1));
+            continue;
+        }
         let end = start
             .checked_add(count)
             .ok_or_else(|| "Diff range overflow. Split the change and retry review.".to_string())?;

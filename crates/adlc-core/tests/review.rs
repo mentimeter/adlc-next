@@ -135,3 +135,183 @@ fn review_stops_after_configured_rounds() {
         1
     );
 }
+
+fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
+    engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"write","args":{"filePath":repo.top.join(path),"content":"synthetic write"}}))
+}
+
+#[test]
+fn fixer_cannot_edit_config_without_a_test_first_freeze() {
+    for config_exists in [true, false] {
+        let repo = Repo::default();
+        if !config_exists {
+            std::fs::remove_file(repo.top.join(".adlc/config.json")).unwrap();
+        }
+        let engine = engine(&repo);
+        let run = start(&repo, &engine);
+        let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+        assert!(!dir.join("frozen.json").exists());
+        repo.write("src/a.rs", "changed\n");
+        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+        verdict(&repo, &run, "confirmed");
+        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+        let state = adlc_review::state::load(&dir).unwrap().unwrap();
+        assert!(state.frozen.contains(&".adlc/config.json".into()));
+        // Runs saved by an older binary must acquire the mandatory freeze too.
+        let mut legacy = adlc_review::state::load(&dir).unwrap().unwrap();
+        legacy.frozen.retain(|path| path != ".adlc/config.json");
+        adlc_review::state::save(&dir, &legacy).unwrap();
+        assert_eq!(
+            write_decision(&engine, &repo, ".adlc/config.json")["decision"],
+            "deny"
+        );
+        repo.write(
+            ".adlc/config.json",
+            r#"{"review":{"rounds":1},"signing":{"mode":"unsigned"}}"#,
+        );
+        let error =
+            adlc_review::fix::check_fix(&repo.top, &state.to, &state.may_write, &state.frozen)
+                .unwrap_err();
+        assert!(
+            error.contains("frozen") && error.contains(".adlc/config.json"),
+            "{error}"
+        );
+        let refused = ask(&engine, "done");
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("frozen"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn review_tool_before_and_packets_follow_phase_permissions_and_fail_closed() {
+    use adlc_paths::decide::RunLookup;
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    let verifying = ask(&engine, "done");
+    let discovered = adlc_core::git::discover(&repo.top).unwrap();
+    let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
+    let lookup = adlc_core::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
+    let response = format!(".adlc/changes/{run}/review-verdicts.json");
+    assert_eq!(
+        write_decision(&engine, &repo, "src/a.rs")["decision"],
+        "deny"
+    );
+    assert_eq!(
+        write_decision(&engine, &repo, &response)["decision"],
+        "allow"
+    );
+    assert_eq!(verifying["mayWrite"], json!([response]));
+    assert_eq!(
+        verifying["mayWrite"],
+        json!(lookup.step_of("review-fixture").unwrap().may_write)
+    );
+    verdict(&repo, &run, "confirmed");
+    let fixing = ask(&engine, "done");
+    assert_eq!(fixing["mayWrite"], json!(["**"]));
+    assert_eq!(
+        fixing["mayWrite"],
+        json!(lookup.step_of("review-fixture").unwrap().may_write)
+    );
+    assert_eq!(
+        write_decision(&engine, &repo, "src/a.rs")["decision"],
+        "allow"
+    );
+    for path in [
+        format!(".adlc/changes/{run}/spec.md"),
+        ".adlc/config.json".into(),
+    ] {
+        assert_eq!(
+            write_decision(&engine, &repo, &path)["decision"],
+            "deny",
+            "{path}"
+        );
+    }
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::write(dir.join("review.json"), "corrupt JSON").unwrap();
+    let context = lookup.step_of("review-fixture").unwrap();
+    assert!(context.may_write.is_empty());
+    assert!(
+        ask(&engine, "next")["mayWrite"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for path in [
+        "src/a.rs",
+        &response,
+        ".adlc/config.json",
+        "new-file",
+        ".git/adlc-next/other",
+    ] {
+        assert_eq!(
+            write_decision(&engine, &repo, path)["decision"],
+            "deny",
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
+    let repo = Repo::default();
+    let provider =
+        adlc_models::ScriptedProvider::new(vec![
+            Err(adlc_models::ProviderError::Transport {
+                message: format!(
+                    "Synthetic failure {}",
+                    ["gh", "p_", &"a".repeat(36)].concat()
+                ),
+                next: "Check the provider configuration."
+            });
+            3
+        ]);
+    let ctx = CheckCtx {
+        top: &repo.top,
+        run: support::RUN,
+        state_dir: &repo.dir,
+        answers: &[],
+        on_done: true,
+    };
+    repo.write("src/a.rs", "changed\n");
+    let Outcome::NotReady { message, .. } =
+        adlc_core::review_step::check_with_provider(&ctx, Some(&provider))
+    else {
+        panic!("provider failure must refuse");
+    };
+    assert!(
+        message.contains("Synthetic failure <redacted:token>"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Check the provider configuration"),
+        "{message}"
+    );
+    let repo = Repo::default();
+    repo.write("src/a.rs", &"x".repeat(512 * 1024));
+    let provider = StandIn::default();
+    let ctx = CheckCtx {
+        top: &repo.top,
+        run: support::RUN,
+        state_dir: &repo.dir,
+        answers: &[],
+        on_done: true,
+    };
+    let Outcome::NotReady { message, .. } =
+        adlc_core::review_step::check_with_provider(&ctx, Some(&provider))
+    else {
+        panic!("oversized packet must refuse");
+    };
+    assert!(
+        message.contains("512 KiB") && message.contains("Split the change"),
+        "{message}"
+    );
+    assert!(provider.requests.lock().unwrap().is_empty());
+}

@@ -87,6 +87,7 @@ impl RunLookup for StoreLookup<'_> {
             adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
                 .unwrap_or_else(|_| vec!["**".into()]);
         if step.id == "review" {
+            frozen.extend(crate::review_step::frozen_paths(&run.run));
             frozen.extend(
                 adlc_review::state::load(&state::run_dir(&self.repo.common_dir, &run.run))
                     .map(|state| state.map_or_else(Vec::new, |state| state.frozen))

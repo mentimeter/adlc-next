@@ -51,10 +51,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
         let mut frozen =
             adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
-        frozen.extend([
-            format!(".adlc/changes/{}/spec.md", ctx.run),
-            format!(".adlc/changes/{}/ticket.json", ctx.run),
-        ]);
+        frozen.extend(frozen_paths(ctx.run));
         let may_write = vec!["**".into()];
         let signal_ids = signals.map_or_else(Vec::new, |s| s.signals.ids());
         step::advance(&Context {
@@ -76,7 +73,10 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         Ok(Action::Owner(text)) => Outcome::Ask { questions: vec![Question { id: "handover-review".into(), text, options: vec!["stop".into()] }] },
         Ok(Action::NotRun) if ctx.answers.iter().any(|a| a.question == "not-run-review" && a.text.trim().eq_ignore_ascii_case("continue")) => Outcome::Pass,
         Ok(Action::NotRun) => Outcome::Ask { questions: vec![Question { id: "not-run-review".into(), text: "Review could not run without a provider key. Continue without review, or stop and configure the provider?".into(), options: vec!["continue".into(), "stop".into()] }] },
-        Ok(Action::Failed) => not_ready("A reviewer failed; successful reviewers are saved. Call done to retry only failed reviewers.".into()),
+        Ok(Action::Failed) => {
+            let errors = adlc_review::state::load(ctx.state_dir).ok().flatten().map(|state| state.results.into_iter().filter_map(|r| r.error.map(|error| format!("{}: {error}", r.id))).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+            not_ready(format!("Reviewers failed: {errors} Successful reviewers are saved. Call done to retry only failed reviewers."))
+        },
         Err(message) => not_ready(message),
     }
 }
@@ -102,4 +102,12 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
 }
 pub fn may_write(ctx: &CheckCtx) -> Vec<String> {
     step::may_write(ctx.state_dir, ctx.run).unwrap_or_default()
+}
+
+pub(crate) fn frozen_paths(run: &str) -> Vec<String> {
+    vec![
+        ".adlc/config.json".into(),
+        format!(".adlc/changes/{run}/spec.md"),
+        format!(".adlc/changes/{run}/ticket.json"),
+    ]
 }
