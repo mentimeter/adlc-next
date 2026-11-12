@@ -169,7 +169,6 @@ fn token_is_absent_from_stdout_stderr_and_log() {
 #[cfg(unix)]
 #[test]
 fn token_is_not_in_curl_argv() {
-    use std::os::unix::fs::PermissionsExt;
     if let Some(dir) = std::env::var_os("ADLC_ARGV_TEST_OUTPUT") {
         let token = ["gh", "p_", &"y".repeat(36)].concat();
         let host = GitHub::new(
@@ -186,8 +185,11 @@ fn token_is_not_in_curl_argv() {
     }
     let dir = repo::Repo::empty();
     let curl = dir.0.join("curl");
-    std::fs::write(&curl, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ADLC_ARGV_TEST_OUTPUT/argv\"\ncat > /dev/null\nprintf '\\n500'\n").unwrap();
-    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+    repo::write_executable(
+        &curl,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ADLC_ARGV_TEST_OUTPUT/argv\"\ncat > /dev/null\nprintf '\\n500'\n",
+        0o700,
+    );
     let path = format!("{}:{}", dir.0.display(), std::env::var("PATH").unwrap());
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "token_is_not_in_curl_argv", "--nocapture"])

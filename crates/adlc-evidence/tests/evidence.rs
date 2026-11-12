@@ -341,12 +341,7 @@ fn close_pushes_without_running_pre_push_hook() {
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
     );
     let hook = hooks.join("pre-push");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    write_executable(&hook, "#!/bin/sh\nexit 1\n", 0o755);
     assert!(
         !output(&repo.0, &["push", "origin", "main"], &[])
             .status

@@ -7,6 +7,36 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub mod command;
 pub use command::{COMMAND_TIMEOUT, output as run_command};
 
+pub fn write_executable(path: &Path, contents: &str, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        // A concurrent spawn can inherit a writer until exec and cause ETXTBSY on Linux.
+        // Keep the executable's write fd in a child and wait for it to close before use.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod \"$2\" \"$1\"", "sh"])
+            .arg(path)
+            .arg(format!("{mode:o}"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mode;
+        std::fs::write(path, contents).unwrap();
+    }
+}
+
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 pub struct Repo(pub PathBuf);
 impl Repo {

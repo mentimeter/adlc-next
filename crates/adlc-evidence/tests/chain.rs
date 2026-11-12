@@ -476,12 +476,11 @@ fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
     // Use the same isolated keyring for signing AND verify-commit.
     let wrapper = repo.0.join("gpg-wrapper");
     let quoted = home.to_str().unwrap().replace('\'', "'\\''");
-    std::fs::write(
+    write_executable(
         &wrapper,
-        format!("#!/bin/sh\nexport GNUPGHOME='{quoted}'\nexec gpg \"$@\"\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        &format!("#!/bin/sh\nexport GNUPGHOME='{quoted}'\nexec gpg \"$@\"\n"),
+        0o700,
+    );
     git(
         &repo.0,
         &["config", "gpg.program", wrapper.to_str().unwrap()],

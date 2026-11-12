@@ -6,7 +6,6 @@ use support::*;
 #[cfg(unix)]
 #[test]
 fn person_approval_rejects_x509_before_updating_or_pushing_ref() {
-    use std::os::unix::fs::PermissionsExt;
     if isolated("person_approval_rejects_x509_before_updating_or_pushing_ref") {
         return;
     }
@@ -27,8 +26,14 @@ fn person_approval_rejects_x509_before_updating_or_pushing_ref() {
         let program = repo.0.join("fake-signer");
         let marker = repo.0.join("signer-called");
         let armor = format!("-----{} SIGNED {}-----", "BEGIN", "MESSAGE");
-        std::fs::write(&program, format!("#!/bin/sh\ncat > /dev/null\nprintf called > '{}'\nprintf '%s\\n' '{armor}'\nprintf '[GNUPG:] SIG_CREATED D 1 8 00 0 synthetic\\n' >&2\n", marker.display())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(
+            &program,
+            &format!(
+                "#!/bin/sh\ncat > /dev/null\nprintf called > '{}'\nprintf '%s\\n' '{armor}'\nprintf '[GNUPG:] SIG_CREATED D 1 8 00 0 synthetic\\n' >&2\n",
+                marker.display()
+            ),
+            0o700,
+        );
         git(&repo.0, &["config", "gpg.format", "x509"]);
         git(
             &repo.0,
