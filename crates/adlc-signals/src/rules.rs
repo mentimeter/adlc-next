@@ -282,11 +282,8 @@ enum Behavior {
     Add,
     Judge,
 }
-fn changed_quotes(old: &str, new: &str) -> bool {
-    changed_lines(old, new)
-        .lines
-        .iter()
-        .any(|line| line.contains(['"', '\'', '`']))
+fn changed_quotes(changed: &[&str]) -> bool {
+    changed.iter().any(|line| line.contains(['"', '\'', '`']))
 }
 struct ChangedLines<'a> {
     lines: Vec<&'a str>,
@@ -397,7 +394,7 @@ fn behavior(file: &FileChange) -> Behavior {
     }
     if old.split_whitespace().eq(new.split_whitespace()) && !sensitive {
         if !newline_insensitive(&file.path)
-            || changed_lines(old, new).lines.iter().any(|line| {
+            || changed.lines.iter().any(|line| {
                 ["//", "/*", "#", "--", ";;"]
                     .iter()
                     .any(|marker| line.contains(marker))
@@ -405,7 +402,7 @@ fn behavior(file: &FileChange) -> Behavior {
         {
             return Behavior::Add;
         }
-        return if changed_quotes(old, new) {
+        return if changed_quotes(&changed.lines) {
             Behavior::Judge
         } else {
             Behavior::None
