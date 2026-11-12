@@ -1,0 +1,596 @@
+mod support;
+use adlc_packs::{
+    changes,
+    steps::{self, Ctx, Verdict},
+};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const RUN: &str = "T-00000000000000000000000000";
+struct Scenario {
+    top: PathBuf,
+    state: PathBuf,
+}
+impl Scenario {
+    fn new(label: &str, required: bool, command: &str) -> Self {
+        let top = support::scratch(label);
+        support::fixture(&top);
+        let state = top.join(".git/adlc-next/runs").join(RUN);
+        std::fs::create_dir_all(&state).unwrap();
+        changes::record_base(&top, &state).unwrap();
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":command}}).to_string(),
+        )
+        .unwrap();
+        let dir = top.join(".adlc/changes").join(RUN);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ticket: Value = serde_json::from_str(include_str!(
+            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(RUN);
+        ticket["tests"] = json!({"required":required,"skipReason":"Synthetic scenario"});
+        std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+        let scenario = Self { top, state };
+        scenario.spec(
+            &support::file_check("Cargo.toml"),
+            &support::file_check("Cargo.lock"),
+        );
+        scenario
+    }
+    fn ctx(&self) -> Ctx<'_> {
+        self.budget(steps::STEP_BUDGET)
+    }
+    fn budget(&self, budget: Duration) -> Ctx<'_> {
+        Ctx {
+            top: &self.top,
+            run: RUN,
+            run_dir: &self.state,
+            deadline: Instant::now() + budget,
+        }
+    }
+    fn spec(&self, one: &str, two: &str) {
+        std::fs::write(self.top.join(".adlc/changes").join(RUN).join("spec.md"),
+            format!("# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `{one}`\nCheck 2: `{two}`\n")).unwrap();
+    }
+    fn red(&self) {
+        std::fs::write(
+            self.top.join("tests/new.rs"),
+            "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+        )
+        .unwrap();
+        assert_eq!(steps::test_first(&self.ctx()), Verdict::Pass);
+    }
+    #[cfg(unix)]
+    fn script(&self, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.top.join("check");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+fn refusal(verdict: Verdict, text: &str) -> String {
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected refusal naming {text}");
+    };
+    assert!(message.contains(text), "{message}");
+    assert!(!next.trim().is_empty());
+    message
+}
+
+#[test]
+fn missing_freeze_cannot_disable_build_or_static_checks() {
+    if !support::isolate_cargo("missing_freeze_cannot_disable_build_or_static_checks") {
+        return;
+    }
+    let s = Scenario::new("missing-freeze", true, "cargo test --offline");
+    s.red();
+    std::fs::remove_file(s.state.join("frozen.json")).unwrap();
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+    refusal(steps::build(&s.ctx()), "frozen.json");
+    refusal(steps::static_checks(&s.ctx()), "frozen.json");
+}
+
+#[test]
+fn skip_records_the_config_freeze_and_build_refuses_command_changes() {
+    if !support::isolate_cargo("skip_records_the_config_freeze_and_build_refuses_command_changes") {
+        return;
+    }
+    let s = Scenario::new("skip-freeze", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let frozen = adlc_packs::freeze::Frozen::load(&s.state)
+        .unwrap()
+        .expect("skip must save an explicit freeze");
+    assert!(
+        frozen
+            .files
+            .iter()
+            .any(|file| file.path == ".adlc/config.json")
+    );
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":support::file_check("Cargo.toml")}}).to_string(),
+    )
+    .unwrap();
+    refusal(steps::build(&s.ctx()), "Frozen test or config");
+}
+
+#[test]
+fn skip_without_config_saves_an_explicit_empty_freeze() {
+    if !support::isolate_cargo("skip_without_config_saves_an_explicit_empty_freeze") {
+        return;
+    }
+    let s = Scenario::new("skip-empty", false, "cargo test --offline");
+    std::fs::remove_file(s.top.join(".adlc/config.json")).unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert!(
+        adlc_packs::freeze::Frozen::load(&s.state)
+            .unwrap()
+            .expect("explicit freeze required")
+            .files
+            .is_empty()
+    );
+}
+
+#[test]
+fn test_first_refuses_a_test_that_rewrites_itself_before_panicking() {
+    if !support::isolate_cargo("test_first_refuses_a_test_that_rewrites_itself_before_panicking") {
+        return;
+    }
+    let s = Scenario::new("self-rewrite", true, "cargo test --offline");
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn rewrites_itself() {\n    std::fs::write(\"tests/new.rs\", \"#[test] fn empty() {}\\n\").unwrap();\n    panic!(\"synthetic failure\");\n}\n").unwrap();
+    refusal(
+        steps::test_first(&s.ctx()),
+        "Test files changed while the test command ran",
+    );
+    assert!(
+        !s.state.join("frozen.json").exists(),
+        "a refused step cannot save an accepted freeze"
+    );
+}
+
+#[test]
+fn static_checks_retest_code_changed_after_build() {
+    if !support::isolate_cargo("static_checks_retest_code_changed_after_build") {
+        return;
+    }
+    let s = Scenario::new("retest", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(s.state.join("built.json").exists());
+    let file = s.top.join("src/lib.rs");
+    let broken = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("else { 500 }", "else { 7 }");
+    std::fs::write(file, broken).unwrap();
+    refusal(steps::static_checks(&s.ctx()), "Test command");
+}
+
+#[test]
+fn static_checks_require_a_saved_build_snapshot() {
+    if !support::isolate_cargo("static_checks_require_a_saved_build_snapshot") {
+        return;
+    }
+    let s = Scenario::new("missing-built", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    refusal(steps::static_checks(&s.ctx()), "built.json");
+}
+
+#[test]
+fn static_checks_retest_code_changed_by_a_static_command() {
+    if !support::isolate_cargo("static_checks_retest_code_changed_by_a_static_command") {
+        return;
+    }
+    let s = Scenario::new("static-rewrite", false, "cargo test --offline");
+    std::fs::write(
+        s.top.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+    if std::env::var("RUSTC_WORKSPACE_WRAPPER")
+        .unwrap_or_default()
+        .contains("clippy-driver")
+    {
+        let source = std::fs::read_to_string("src/lib.rs").unwrap();
+        std::fs::write("src/lib.rs", source.replace("else { 500 }", "else { 7 }")).unwrap();
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let message = refusal(
+        steps::static_checks(&s.ctx()),
+        "A static check changed the code",
+    );
+    assert!(message.contains("src/lib.rs"), "{message}");
+    refusal(steps::static_checks(&s.ctx()), "Test command");
+    assert!(
+        std::fs::read_to_string(s.top.join("src/lib.rs"))
+            .unwrap()
+            .contains("else { 7 }")
+    );
+}
+
+#[test]
+fn built_snapshot_includes_deleted_paths() {
+    if !support::isolate_cargo("built_snapshot_includes_deleted_paths") {
+        return;
+    }
+    let s = Scenario::new("built-deletion", false, "cargo test --offline");
+    std::fs::write(s.top.join("old.txt"), "old synthetic file").unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::remove_file(s.top.join("old.txt")).unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let built: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("built.json")).unwrap()).unwrap();
+    let deleted = built["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "old.txt")
+        .unwrap();
+    assert!(deleted["sha256"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn build_rechecks_frozen_files_and_freeze_bytes_after_commands() {
+    if !support::isolate_cargo("build_rechecks_frozen_files_and_freeze_bytes_after_commands") {
+        return;
+    }
+    for target in ["test", "record"] {
+        let s = Scenario::new(target, false, "./check");
+        s.script("exit 0");
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+        // Use an explicit test freeze as well as the skipped config freeze.
+        std::fs::write(s.top.join("tests/new.rs"), "synthetic frozen test").unwrap();
+        adlc_packs::freeze::freeze(&s.top, &["tests/new.rs".into(), ".adlc/config.json".into()])
+            .unwrap()
+            .save(&s.state)
+            .unwrap();
+        let path = if target == "test" {
+            "tests/new.rs".into()
+        } else {
+            format!(".git/adlc-next/runs/{RUN}/frozen.json")
+        };
+        let content = if target == "test" {
+            "changed"
+        } else {
+            r#"{"files":[]}"#
+        };
+        s.script(&format!("printf '%s' '{content}' > {path}"));
+        refusal(
+            steps::build(&s.ctx()),
+            if target == "test" {
+                "Frozen test or config"
+            } else {
+                "frozen.json"
+            },
+        );
+    }
+}
+
+// These commands exercise POSIX sleep and its timeout, not a Cargo fixture.
+#[cfg(unix)]
+#[test]
+fn a_step_budget_covers_all_commands_and_names_checks_not_run() {
+    if !support::isolate_cargo("a_step_budget_covers_all_commands_and_names_checks_not_run") {
+        return;
+    }
+    let s = Scenario::new("budget", false, "test -f Cargo.toml");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    s.spec("sleep 2", "sleep 2");
+    let started = Instant::now();
+    let message = refusal(steps::build(&s.budget(Duration::from_secs(1))), "Check 1");
+    assert!(
+        started.elapsed() < Duration::from_millis(2500),
+        "the budget must cover the whole step"
+    );
+    assert!(
+        message.contains("Check 2") && message.contains("budget"),
+        "{message}"
+    );
+    assert!(
+        !s.state.join("output/build/check-2.log").exists(),
+        "the second command must not start after expiry"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_a_step_level_timeout() {
+    if !support::isolate_cargo("test_first_refuses_a_step_level_timeout") {
+        return;
+    }
+    let s = Scenario::new("step-timeout", true, "sleep 2");
+    std::fs::write(s.top.join("tests/new.rs"), "synthetic changed test").unwrap();
+    refusal(
+        // Leave room for Git/setup under parallel scenario load. The command
+        // must still start and time out, not be skipped for an expired budget.
+        steps::test_first(&s.budget(Duration::from_secs(1))),
+        "TimedOut",
+    );
+    assert!(s.state.join("output/test-first/test.log").exists());
+}
+
+#[test]
+fn test_first_requires_a_changed_test_file() {
+    if !support::isolate_cargo("test_first_requires_a_changed_test_file") {
+        return;
+    }
+    let s = Scenario::new("no-test-change", true, "cargo test --offline");
+    refusal(
+        steps::test_first(&s.ctx()),
+        "No test file changed since the run started",
+    );
+    assert!(!s.state.join("output/test-first").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn build_refuses_code_changed_by_a_later_check() {
+    if !support::isolate_cargo("build_refuses_code_changed_by_a_later_check") {
+        return;
+    }
+    let s = Scenario::new("check-edits-code", false, "cargo test --offline");
+    s.script("sed -i.bak 's/else { 500 }/else { 7 }/' src/lib.rs\nrm -f src/lib.rs.bak");
+    s.spec("test -f Cargo.toml", "./check");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    refusal(steps::build(&s.ctx()), "changed the code while it ran");
+    assert!(!s.state.join("built.json").exists());
+}
+
+#[test]
+fn static_checks_refuse_code_unformatted_by_a_static_command() {
+    if !support::isolate_cargo("static_checks_refuse_code_unformatted_by_a_static_command") {
+        return;
+    }
+    let s = Scenario::new("static-unformats", false, "cargo test --offline");
+    std::fs::write(
+        s.top.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+    if std::env::var("RUSTC_WORKSPACE_WRAPPER")
+        .unwrap_or_default()
+        .contains("clippy-driver")
+    {
+        let source = std::fs::read_to_string("src/lib.rs").unwrap();
+        let (from, to) = ("else { 500 }", "else {     500     }");
+        std::fs::write("src/lib.rs", source.replace(from, to)).unwrap();
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    refusal(
+        steps::static_checks(&s.ctx()),
+        "A static check changed the code",
+    );
+    refusal(steps::static_checks(&s.ctx()), "rust/format");
+}
+
+#[cfg(unix)]
+#[test]
+fn build_accepts_a_changed_symlink_to_a_directory() {
+    if !support::isolate_cargo("build_accepts_a_changed_symlink_to_a_directory") {
+        return;
+    }
+    let s = Scenario::new("dir-symlink", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::os::unix::fs::symlink("src", s.top.join("linkdir")).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let before = std::fs::read(s.state.join("built.json")).unwrap();
+    std::fs::remove_file(s.top.join("linkdir")).unwrap();
+    std::os::unix::fs::symlink("tests", s.top.join("linkdir")).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_ne!(std::fs::read(s.state.join("built.json")).unwrap(), before);
+}
+
+#[test]
+fn build_snapshots_a_nested_repository_by_its_commit() {
+    if !support::isolate_cargo("build_snapshots_a_nested_repository_by_its_commit") {
+        return;
+    }
+    let s = Scenario::new("nested-repo", false, "cargo test --offline");
+    let nested = s.top.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    support::git(&nested, &["init", "--quiet"]);
+    std::fs::write(nested.join("note"), "one").unwrap();
+    support::commit(&nested);
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let before = std::fs::read(s.state.join("built.json")).unwrap();
+    std::fs::write(nested.join("note"), "two").unwrap();
+    support::commit(&nested);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_ne!(std::fs::read(s.state.join("built.json")).unwrap(), before);
+}
+
+#[test]
+fn cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks() {
+    if !support::isolate_cargo("cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks")
+    {
+        return;
+    }
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .expect("scenario must override CARGO_TARGET_DIR");
+    assert_eq!(target.file_name().unwrap(), "isolated-cargo-target");
+    let s = Scenario::new("cargo-env", false, "cargo test --offline");
+    std::fs::write(
+        s.top.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+    let clippy = std::env::var("RUSTC_WORKSPACE_WRAPPER")
+        .unwrap_or_default()
+        .contains("clippy-driver");
+    let path = if clippy {
+        ".git/static-target"
+    } else {
+        ".git/test-target"
+    };
+    std::fs::write(path, std::env::var("CARGO_TARGET_DIR").unwrap()).unwrap();
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
+    for path in [".git/test-target", ".git/static-target"] {
+        assert_eq!(
+            PathBuf::from(std::fs::read_to_string(s.top.join(path)).unwrap()),
+            target
+        );
+    }
+}
+
+#[test]
+fn saved_state_errors_ask_the_owner_to_restart_the_run() {
+    if !support::isolate_cargo("saved_state_errors_ask_the_owner_to_restart_the_run") {
+        return;
+    }
+    let s = Scenario::new("restart-state", false, "cargo test --offline");
+    let expected = "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.";
+    for verdict in [steps::build(&s.ctx()), steps::static_checks(&s.ctx())] {
+        let Verdict::NotReady { next, .. } = verdict else {
+            panic!("missing freeze must refuse");
+        };
+        assert_eq!(next, expected);
+    }
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let Verdict::NotReady { next, .. } = steps::static_checks(&s.ctx()) else {
+        panic!("missing built.json must refuse");
+    };
+    assert_eq!(next, expected);
+    std::fs::write(s.state.join("built.json"), "broken").unwrap();
+    let Verdict::NotReady { next, .. } = steps::static_checks(&s.ctx()) else {
+        panic!("invalid built.json must refuse");
+    };
+    assert_eq!(next, expected);
+    std::fs::write(s.state.join("frozen.json"), "broken").unwrap();
+    let Verdict::NotReady { next, .. } = steps::build(&s.ctx()) else {
+        panic!("invalid frozen.json must refuse");
+    };
+    assert_eq!(next, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_freeze_records_ask_the_owner_to_restart_the_run() {
+    if !support::isolate_cargo("changed_freeze_records_ask_the_owner_to_restart_the_run") {
+        return;
+    }
+    let s = Scenario::new("changed-state", false, "./check");
+    s.script("exit 0");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    s.script(&format!(
+        "printf '%s' '{{\"files\":[]}}' > .git/adlc-next/runs/{RUN}/frozen.json"
+    ));
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("changed frozen.json must refuse");
+    };
+    assert!(
+        message.contains("frozen.json changed while commands ran"),
+        "{message}"
+    );
+    assert_eq!(
+        next,
+        "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next."
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair() {
+    if !support::isolate_cargo("cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair")
+    {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scenario::new("unreadable", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let file = s.top.join("unreadable");
+    std::fs::write(&file, "synthetic file").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let verdict = steps::build(&s.ctx());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("an unreadable changed file must refuse");
+    };
+    assert!(
+        message.contains("Cannot hash changed file `unreadable`"),
+        "{message}"
+    );
+    assert!(
+        next.contains("readable") && !next.contains("built.json"),
+        "{next}"
+    );
+}
+
+#[test]
+fn build_names_a_generated_lock_file_and_accepts_it_on_retry() {
+    if !support::isolate_cargo("build_names_a_generated_lock_file_and_accepts_it_on_retry") {
+        return;
+    }
+    let s = Scenario::new("generated-lock", false, "cargo test --offline");
+    support::git(&s.top, &["rm", "Cargo.lock"]);
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.spec("cargo test --offline", &support::file_check("Cargo.lock"));
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("a generated lock file must be reported");
+    };
+    assert!(
+        message.contains("changed the code while it ran") && message.contains("Cargo.lock"),
+        "{message}"
+    );
+    assert_eq!(
+        next,
+        "If a check creates a file such as a lock file, keep it and call done again. Otherwise stop the check from editing files, then call done again."
+    );
+    assert!(s.top.join("Cargo.lock").exists());
+    assert!(!s.state.join("built.json").exists());
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_new_tests_ask_for_read_access_not_a_run_restart() {
+    if !support::isolate_cargo("unreadable_new_tests_ask_for_read_access_not_a_run_restart") {
+        return;
+    }
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success());
+    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
+        eprintln!("skipped: root can read files with mode 000");
+        return;
+    }
+    let s = Scenario::new("unreadable-test", true, "cargo test --offline");
+    let test = s.top.join("tests/new.rs");
+    std::fs::write(&test, "synthetic new test").unwrap();
+    std::fs::set_permissions(&test, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let verdict = steps::test_first(&s.ctx());
+    std::fs::set_permissions(&test, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("an unreadable new test must refuse");
+    };
+    assert!(message.contains("tests/new.rs"), "{message}");
+    assert!(
+        next.contains("readable") && !next.contains("restart"),
+        "{next}"
+    );
+    assert!(!s.state.join("output/test-first").exists());
+}

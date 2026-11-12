@@ -240,6 +240,8 @@ impl Engine {
             ));
         }
         let (run, dir) = new_run_dir(&repo.common_dir)?;
+        adlc_packs::changes::record_base(&repo.top, &dir)
+            .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
         self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
         let mut st = RunState {
             run,
@@ -347,6 +349,7 @@ impl Engine {
             run: &st.run,
             state_dir: &state::run_dir(&repo.common_dir, &st.run),
             answers: &st.answers,
+            on_done: true,
         };
         match (open.check)(&ctx) {
             Outcome::Ask { questions } => {
@@ -483,6 +486,7 @@ impl Engine {
             run: &st.run,
             state_dir: &state_dir,
             answers: &st.answers,
+            on_done: false,
         };
         if let Outcome::Ask { questions } = (step.check)(&ctx) {
             self.apply_questions(st, questions);
@@ -594,6 +598,7 @@ impl Engine {
             run: &st.run,
             state_dir: &state_dir,
             answers: &st.answers,
+            on_done: false,
         };
         let dispatch = self
             .open_step(st)

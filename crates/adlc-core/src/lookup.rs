@@ -11,6 +11,7 @@ use crate::state;
 use crate::steps::StepTable;
 use adlc_paths::config;
 use adlc_paths::decide::{RunLookup, StepContext};
+use std::{collections::BTreeSet, path::Path};
 
 /// The only harness the path rules support.
 const HARNESS: &str = "opencode";
@@ -47,6 +48,8 @@ impl<'a> StoreLookup<'a> {
         let mut session = self.session.to_string();
         for _ in 0..32 {
             if let Some(run) = state::find_open_run_of(&self.repo.common_dir, &session) {
+                adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
+                    .map_err(|e| Refusal::new("state-unreadable", e.message, e.next))?;
                 return self
                     .table
                     .check_binding(&state::run_dir(&self.repo.common_dir, &run.run));
@@ -76,13 +79,182 @@ impl RunLookup for StoreLookup<'_> {
         let step = self.table.steps().get(run.open)?;
         // An unreadable config holds no patterns, so fewer paths are allowed.
         let harness_owned = config::load_harness_owned(&self.repo.top).unwrap_or_default();
+        let mut frozen =
+            adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
+                .unwrap_or_else(|_| vec!["**".into()]);
+        // The core owns its state. A shared git dir outside top is already
+        // outside the writable repository; protect an in-repo one explicitly.
+        let common = self
+            .repo
+            .common_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.repo.common_dir.clone());
+        let top = self
+            .repo
+            .top
+            .canonicalize()
+            .unwrap_or_else(|_| self.repo.top.clone());
+        if let Ok(relative) = common.strip_prefix(top) {
+            frozen.push(
+                relative
+                    .join("adlc-next")
+                    .join("**")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+        // Exact ancestors prevent deleting/moving frozen files through a folder.
+        // Keep the empty ancestor: it protects the root, not its writable children.
+        let frozen: BTreeSet<_> = frozen
+            .iter()
+            .flat_map(|path| {
+                Path::new(path)
+                    .ancestors()
+                    .map(|parent| parent.to_string_lossy().replace('\\', "/"))
+            })
+            .collect();
         Some(StepContext {
             harness: HARNESS.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
             may_write: step.may_write_for(&run.run),
-            frozen: Vec::new(),
+            frozen: frozen.into_iter().collect(),
             harness_owned,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{engine::Engine, steps, testutil::temp_repo};
+    use serde_json::json;
+
+    #[test]
+    fn tool_before_denies_shell_deletion_of_run_state() {
+        let top = temp_repo("protect-run-state");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.open = 1; // Build permits general repository writes, but not run-state writes.
+        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, run), &state).unwrap();
+        let path = format!(".git/adlc-next/runs/{run}/frozen.json");
+        let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":format!("rm -f {path}")}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":{"filePath":top.join(path), "content":"{\"files\":[]}"}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+    }
+
+    #[test]
+    fn tool_before_denies_moving_or_deleting_the_run_state_folders() {
+        let top = temp_repo("protect-run-parents");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.open = 1;
+        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, run), &state).unwrap();
+        for command in [
+            "rm -rf .git/adlc-next",
+            "rm -rf .git",
+            "mv .git/adlc-next moved",
+            "mv .git g",
+            "cp -R fake/adlc-next .git",
+            "cd .git && rm -rf adlc-next",
+        ] {
+            let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
+            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        }
+        let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":"cargo test"}}));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+
+    #[test]
+    fn tool_before_denies_frozen_ancestors_and_root_but_allows_sibling_writes() {
+        let top = temp_repo("protect-frozen-ancestors");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let run_dir = crate::state::run_dir(&repo.common_dir, run);
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.open = 1;
+        crate::state::save_atomic(&run_dir, &state).unwrap();
+        std::fs::create_dir_all(top.join("tests/sub")).unwrap();
+        std::fs::write(top.join("tests/sub/a.rs"), "synthetic frozen test").unwrap();
+        adlc_packs::freeze::freeze(&top, &["tests/sub/a.rs".into()])
+            .unwrap()
+            .save(&run_dir)
+            .unwrap();
+        #[cfg(unix)]
+        let absolute = top.display().to_string();
+        // Bash treats backslashes as escapes. Use the same canonical spelling
+        // as the rule root, not the temporary directory's possible 8.3 alias.
+        #[cfg(windows)]
+        let absolute = format!("\"{}\"", repo.top.to_string_lossy().replace('\\', "/"));
+        for command in [
+            format!("rm -rf {absolute}"),
+            format!("rm -rf {absolute}/"),
+            format!("rm -rf {absolute}/."),
+            format!("cd / && rm -rf {absolute}"),
+            "rm -r .".into(),
+            "rm -rf ./".into(),
+            "rm -rf tests".into(),
+            "rm -rf tests/sub".into(),
+            "mv tests x".into(),
+        ] {
+            let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
+            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        }
+        for command in [
+            "echo x > a.rs",
+            "touch new.rs",
+            "mkdir -p tests/new",
+            "echo x > tests/new.rs",
+            "cargo test",
+        ] {
+            let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
+            assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+        }
+    }
+
+    #[test]
+    fn canonical_windows_shell_spelling_matches_the_frozen_root() {
+        use adlc_paths::decide::{StepContext, decide};
+        let root = r"C:\Users\Fixture User\repo";
+        let ctx = StepContext {
+            harness: "opencode".into(),
+            root: root.into(),
+            step: "build".into(),
+            may_write: vec!["**".into()],
+            frozen: vec!["".into()],
+            harness_owned: vec![],
+        };
+        let absolute = format!("\"{}\"", root.replace('\\', "/"));
+        for command in [
+            format!("rm -rf {absolute}"),
+            format!("rm -rf {absolute}/"),
+            format!("rm -rf {absolute}/."),
+            format!("cd / && rm -rf {absolute}"),
+        ] {
+            let reply = decide(&ctx, "bash", &json!({"command":command})).to_json();
+            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+            assert!(
+                reply["reason"].as_str().unwrap().contains("frozen"),
+                "{reply}"
+            );
+        }
+        let reply = decide(
+            &ctx,
+            "bash",
+            &json!({"command":r#"echo x > "C:/Users/Fixture User/repo/new.rs""#}),
+        )
+        .to_json();
+        assert_eq!(reply["decision"], "allow", "{reply}");
     }
 }

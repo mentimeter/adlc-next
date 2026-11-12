@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Language pack",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "files", "testFiles", "test", "staticChecks"],
+  "properties": {
+    "schema": { "const": "adlc.pack/1" },
+    "id": { "type": "string", "minLength": 1 },
+    "files": { "$ref": "#/$defs/globs" },
+    "testFiles": { "$ref": "#/$defs/globs" },
+    "test": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "results"],
+      "properties": {
+        "command": { "type": "null" },
+        "results": { "enum": [null, "junit", "tap"] }
+      }
+    },
+    "staticChecks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "command"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "command": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "syntaxCheck": { "type": "string", "minLength": 1 },
+    "grammars": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["files", "wasm"],
+        "properties": {
+          "files": { "$ref": "#/$defs/globs" },
+          "wasm": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "rules": { "type": "string", "minLength": 1 }
+  },
+  "$defs": {
+    "globs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+  }
+}

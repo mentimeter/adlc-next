@@ -165,9 +165,10 @@ fn engine() -> Result<Engine, Usage> {
         None => steps::builtin(),
         Some(value) if value == "builtin" => steps::builtin(),
         Some(value) if value == "stubs" => steps::stubs(),
+        Some(value) if value == "build-steps" => steps::build_steps(),
         Some(_) => {
             return Err(usage(
-                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin or stubs, or unset it.",
+                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin, stubs or build-steps, or unset it.",
             ));
         }
     };

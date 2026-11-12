@@ -1,0 +1,299 @@
+//! Build-step logic. The workflow engine calls these only for `done`.
+use crate::{
+    PackError, changes,
+    command::{self, Exit, Limits},
+    config,
+    freeze::{self, Record},
+    manifest,
+};
+use adlc_ticket::{program::Lookup, spec, ticket};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+
+// adapters/opencode/index.ts kills `done` at 600 s. Leave room for output
+// draining, state checks and the refusal, rather than giving each command 600 s.
+pub const STEP_BUDGET: Duration = Duration::from_secs(540);
+pub struct Ctx<'a> {
+    pub top: &'a Path,
+    pub run: &'a str,
+    pub run_dir: &'a Path,
+    pub deadline: Instant,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Pass,
+    NotReady { message: String, next: String },
+}
+impl From<PackError> for Verdict {
+    fn from(e: PackError) -> Self {
+        Self::NotReady {
+            message: e.message,
+            next: e.next,
+        }
+    }
+}
+fn verdict(result: Result<(), PackError>) -> Verdict {
+    result.map_or_else(Verdict::from, |()| Verdict::Pass)
+}
+fn change_dir(ctx: &Ctx) -> PathBuf {
+    ctx.top.join(".adlc/changes").join(ctx.run)
+}
+fn changed(ctx: &Ctx) -> Result<Vec<String>, PackError> {
+    changes::changed_files(ctx.top, &changes::base(ctx.run_dir)?)
+}
+fn problems(problems: Vec<adlc_ticket::Problem>) -> PackError {
+    PackError::new(
+        problems
+            .iter()
+            .map(|p| format!("{}: {}", p.file, p.message))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        problems
+            .iter()
+            .map(|p| p.next.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+fn config_freeze(ctx: &Ctx) -> Vec<String> {
+    if ctx.top.join(".adlc/config.json").exists() {
+        vec![".adlc/config.json".into()]
+    } else {
+        Vec::new()
+    }
+}
+fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
+    let remaining = ctx.deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(PackError::new(
+            "The step time budget ran out; this command was not run.",
+            "Reduce the check's runtime or split the change, then call done to retry the checks.",
+        ));
+    }
+    Ok(Limits {
+        timeout: remaining.min(Limits::default().timeout),
+        log: Some(
+            ctx.run_dir
+                .join("output")
+                .join(step)
+                .join(format!("{id}.log")),
+        ),
+        ..Limits::default()
+    })
+}
+fn required_command(top: &Path) -> Result<String, PackError> {
+    config::test_command(top)?.ok_or_else(|| PackError::new("The repository has no test.command.",
+        "Set test.command in .adlc/config.json, for example cargo test --offline, then call done."))
+}
+
+pub fn test_first(ctx: &Ctx) -> Verdict {
+    verdict(test_first_check(ctx))
+}
+fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
+    let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
+    if ticket["tests"]["required"] == false {
+        if ticket["tests"]["skipReason"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(PackError::new(
+                "No failing test is required, but tests.skipReason is blank.",
+                "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
+            ));
+        }
+        return freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.run_dir);
+    }
+    let packs = manifest::builtin()?;
+    let mut tests: Vec<_> = changed(ctx)?
+        .into_iter()
+        .filter(|path| ctx.top.join(path).is_file() && packs.iter().any(|p| p.is_test(path)))
+        .collect();
+    if tests.is_empty() {
+        return Err(PackError::new(
+            "No test file changed since the run started.",
+            "Write a test under a built-in pack's testFiles globs, then call done.",
+        ));
+    }
+    let command = required_command(ctx.top)?;
+    tests.extend(config_freeze(ctx));
+    let frozen = freeze::freeze(ctx.top, &tests)?;
+    let ran = command::run(ctx.top, &command, &limits(ctx, "test-first", "test")?);
+    if !freeze::drift(ctx.top, &frozen).is_empty() {
+        return Err(PackError::new(
+            "Test files changed while the test command ran (or its config changed).",
+            "Restore the tests and config, remove the self-editing behaviour, then call done again.",
+        ));
+    }
+    let ran = ran?;
+    match ran.exit {
+        Exit::Code(0) => {
+            return Err(PackError::new(
+                format!("The test command `{command}` passed; it must fail first."),
+                "Change the test so it fails for the missing behaviour, then call done.",
+            ));
+        }
+        Exit::Code(_) => {}
+        _ => {
+            return Err(PackError::new(
+                format!(
+                    "The test command `{command}` did not exit with a failing code: {:?}.\n{}",
+                    ran.exit, ran.tail
+                ),
+                "Fix the test command so it exits with a nonzero code for the missing behaviour, then call done.",
+            ));
+        }
+    }
+    frozen.save(ctx.run_dir)
+}
+
+fn run_checks(
+    ctx: &Ctx,
+    step: &str,
+    checks: Vec<(String, String, String)>,
+) -> Result<(), PackError> {
+    let mut failures = Vec::new();
+    for (id, label, command) in checks {
+        match limits(ctx, step, &id).and_then(|limits| command::run(ctx.top, &command, &limits)) {
+            Ok(ran) if ran.passed() => {}
+            Ok(ran) => {
+                let exit = match ran.exit {
+                    Exit::Code(code) => format!("exit code {code}"),
+                    Exit::Signal => "a signal".into(),
+                    Exit::TimedOut => "a timeout".into(),
+                };
+                failures.push(format!(
+                    "{label} (`{command}`) failed with {exit}.\n{}",
+                    ran.tail
+                ));
+            }
+            Err(e) => failures.push(format!("{label} (`{command}`): {e}")),
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(PackError::new(
+            failures.join("\n"),
+            "Dispatch the builder to fix every failed check, then call done. The core runs every check itself.",
+        ))
+    }
+}
+pub fn build(ctx: &Ctx) -> Verdict {
+    verdict(build_check(ctx))
+}
+fn build_check(ctx: &Ctx) -> Result<(), PackError> {
+    let built = build_checked(ctx)?;
+    changes::save_built(ctx.run_dir, &built)
+}
+fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
+    let frozen = Record::load(ctx.run_dir)?;
+    frozen.verify(ctx.top, ctx.run_dir)?;
+    let command = required_command(ctx.top)?;
+    let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
+        PackError::new(
+            format!("Cannot read spec.md: {e}."),
+            "Restore spec.md and its Appendix checks, then call done.",
+        )
+    })?;
+    let spec = spec::parse(&text).map_err(problems)?;
+    let issues = spec.check(&Lookup::from_env(ctx.top));
+    let mut checks = vec![("test".into(), "Test command".into(), command)];
+    checks.extend(spec.checks().into_iter().map(|c| {
+        (
+            format!("check-{}", c.number),
+            format!("Check {}", c.number),
+            c.command,
+        )
+    }));
+    // Still run every command when one program is missing. Keep coverage errors
+    // too, so removing a Check cannot turn a broken Appendix into a pass.
+    let before = changes::snapshot(ctx.top, ctx.run_dir)?;
+    let result = run_checks(ctx, "build", checks);
+    frozen.verify(ctx.top, ctx.run_dir)?;
+    if issues.is_empty() {
+        result?;
+        let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
+        if !paths.is_empty() {
+            return Err(code_changed(
+                "The test command or a done-when check",
+                &paths,
+            ));
+        }
+        Ok(before)
+    } else {
+        let mut error = problems(issues);
+        if let Err(failed) = result {
+            error.message.push_str(&format!("\n{}", failed.message));
+            error.next.push_str(&format!("\n{}", failed.next));
+        }
+        Err(error)
+    }
+}
+fn code_changed(what: &str, paths: &[String]) -> PackError {
+    PackError::new(
+        format!(
+            "{what} changed the code while it ran, so the result is not for the code on disk. Changed paths: {}.",
+            paths
+                .iter()
+                .map(|p| format!("`{p}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        "If a check creates a file such as a lock file, keep it and call done again. Otherwise stop the check from editing files, then call done again.",
+    )
+}
+pub fn static_checks(ctx: &Ctx) -> Verdict {
+    verdict(static_check(ctx))
+}
+fn static_check(ctx: &Ctx) -> Result<(), PackError> {
+    let frozen = Record::load(ctx.run_dir)?;
+    frozen.verify(ctx.top, ctx.run_dir)?;
+    let mut built = changes::load_built(ctx.run_dir)?;
+    if changes::snapshot(ctx.top, ctx.run_dir)? != built {
+        built = build_checked(ctx)?;
+        changes::save_built(ctx.run_dir, &built)?;
+    }
+    let files = changed(ctx)?;
+    let mut checks = Vec::new();
+    for pack in manifest::builtin()? {
+        if files
+            .iter()
+            .any(|file| ctx.top.join(file).is_file() && pack.owns(file))
+        {
+            for check in &pack.static_checks {
+                checks.push((
+                    format!("{}-{}", pack.id, check.id),
+                    format!("Static check `{}/{}`", pack.id, check.id),
+                    check.command.clone(),
+                ));
+            }
+        }
+    }
+    let result = run_checks(ctx, "static-checks", checks);
+    frozen.verify(ctx.top, ctx.run_dir)?;
+    let paths = changes::differ(&built, &changes::snapshot(ctx.top, ctx.run_dir)?);
+    if !paths.is_empty() {
+        return Err(code_changed("A static check", &paths));
+    }
+    result
+}
+
+/// Runtime manifests become static step globs once, not once per request.
+pub fn may_write_test_first() -> &'static [&'static str] {
+    static GLOBS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    GLOBS.get_or_init(|| {
+        let union: BTreeSet<_> = manifest::builtin()
+            .expect("built-in packs are validated by tests")
+            .iter()
+            .flat_map(|p| p.test_files.iter().cloned())
+            .collect();
+        union
+            .into_iter()
+            .map(|s| &*Box::leak(s.into_boxed_str()))
+            .collect()
+    })
+}
