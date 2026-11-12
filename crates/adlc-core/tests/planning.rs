@@ -68,7 +68,7 @@ fn broken_models_config_does_not_consume_an_answer() {
     assert_eq!(log.last().unwrap()["reply"]["refusal"]["code"], "config");
     model.replay(vec![Call::write(".adlc/config.json", "{}")]);
     let reply = answer(&mut model, "D1", "CSV");
-    assert_packet(&reply, "questions", [2, 3]);
+    assert_packet(&reply, "questions", [2, 6]);
     assert!(reply["questions"].is_null(), "{reply}");
     assert_eq!(ticket(&model, &run)["decisions"][0]["answer"], "CSV");
 }
@@ -112,7 +112,7 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         "done",
         json!({"step":"plan", "session":"s-retry"}),
     ));
-    assert_packet(&reply, "questions", [2, 3]);
+    assert_packet(&reply, "questions", [2, 6]);
     assert_eq!(reply["questions"][0]["id"], "D1");
     assert_eq!(model.one(Call::send("status"))["flail"]["count"], 0);
 }
@@ -168,18 +168,59 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     answer(&mut model, "D1", "CSV");
     let mut value = ticket(&model, &run);
     value["decisions"][0]["noChange"] = json!(true);
+    value["tests"] = json!({"required":false,"skipReason":"Synthetic dispatch-only change"});
     save_ticket(&mut model, &run, &value);
+    write(
+        &mut model,
+        &run,
+        "spec.md",
+        &SPEC.replace("cargo test", "git --version"),
+    );
     model.replay(vec![Call::write(".adlc/config.json", "{")]);
     let reply = model.one(Call::send("done"));
-    assert_packet(&reply, "plan-approval", [3, 3]);
+    assert_packet(&reply, "plan-approval", [3, 6]);
     assert!(reply["dispatch"].is_null());
-    assert_packet(&model.one(Call::send("next")), "plan-approval", [3, 3]);
+    assert_packet(&model.one(Call::send("next")), "plan-approval", [3, 6]);
     let reply = answer(
         &mut model,
         reply["questions"][0]["id"].as_str().unwrap(),
         "approve",
     );
     assert_eq!(reply["ok"], true, "{reply}");
+    assert_packet(&reply, "plan-approval", [3, 6]);
+    assert!(reply["dispatch"].is_null(), "{reply}");
+
+    // Approval needs no dispatch, but advancing now needs the builder's model.
+    let state_path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&state_path).unwrap();
+    let log_before = model.log(&run).len();
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "config");
+    assert_eq!(std::fs::read(&state_path).unwrap(), before);
+    let log = model.log(&run);
+    assert_eq!(log.len(), log_before + 1);
+    assert_eq!(log.last().unwrap()["request"]["op"], "done");
+    assert_eq!(log.last().unwrap()["reply"]["refusal"]["code"], "config");
+
+    model.replay(vec![Call::write(".adlc/config.json", r#"{"test":{"command":"git --version"},"models":{"roles":{"builder":{"model":"acme/builder","effort":"high"}}}}"#)]);
+    for (step, position) in [("test-first", [4, 6]), ("build", [5, 6])] {
+        let reply = model.one(Call::send("done"));
+        assert_packet(&reply, step, position);
+        assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
+        assert_eq!(reply["dispatch"]["model"], "acme/builder", "{reply}");
+        assert_eq!(reply["dispatch"]["effort"], "high", "{reply}");
+    }
+    let reply = model.one(Call::send("done"));
+    assert_packet(&reply, "static-checks", [6, 6]);
+    assert!(reply["dispatch"].is_null(), "{reply}");
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    assert_eq!(model.one(Call::send("status"))["finished"], true);
+
+    model.replay(vec![Call::write(".adlc/config.json", "{")]);
     for op in ["done", "next", "done"] {
         let reply = model.one(Call::send(op));
         assert_eq!(reply["ok"], true, "{op}: {reply}");
@@ -231,7 +272,7 @@ fn broken_models_config_is_not_needed_without_model_per_dispatch() {
         "start",
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":false}}),
     ));
-    assert_packet(&reply, "plan", [1, 3]);
+    assert_packet(&reply, "plan", [1, 6]);
     let run = reply["run"].as_str().unwrap().to_owned();
     questions(&mut model, &run);
     assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
