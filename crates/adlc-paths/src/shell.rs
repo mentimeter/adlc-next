@@ -2487,6 +2487,64 @@ mod carry_tests {
     }
 
     #[test]
+    fn plain_file_copies_check_the_entry_inside_a_destination_folder() {
+        let mut input = serde_json::json!({
+            "fixture": {
+                "dirs": ["repo/src/b"],
+                "files": ["repo/src/file.rs", "repo/src/existing.rs"]
+            }
+        });
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let root = root.to_str().unwrap();
+        for (command, destinations) in [
+            ("cp src/file.rs src/b", vec!["src/b", "src/b/file.rs"]),
+            ("cp src/file.rs src/new.rs", vec!["src/new.rs"]),
+            ("cp src/file.rs src/existing.rs", vec!["src/existing.rs"]),
+            ("cp -T src/file.rs src/b", vec!["src/b"]),
+            ("cp --no-target-directory src/file.rs src/b", vec!["src/b"]),
+            (
+                "mkdir -p src/m && cp src/file.rs src/m",
+                vec!["src/m", "src/m/file.rs"],
+            ),
+            (
+                "true && cp src/file.rs src/existing.rs",
+                vec!["src/existing.rs"],
+            ),
+        ] {
+            let line = read_checked(command, None, Some(root)).unwrap();
+            let writes = line.commands.last().unwrap();
+            let mut actual = writes.targets.clone();
+            actual.dedup();
+            let expected: Vec<_> = std::iter::once("src/file.rs")
+                .chain(destinations)
+                .map(|raw| target(raw, &None))
+                .collect();
+            assert_eq!(actual, expected, "{command}");
+            assert!(writes.subtrees.is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn plain_file_copies_without_a_real_root_keep_plain_targets() {
+        for root in [None, Some("/missing-copy-repository")] {
+            for command in ["cp a b", "true && cp a b"] {
+                let line = read_checked(command, None, root).unwrap();
+                assert_eq!(
+                    line.commands.last().unwrap().targets,
+                    vec![target("a", &None), target("b", &None)],
+                    "{command}: {root:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_missing_sources_need_conservative_checks_after_an_earlier_command() {
         let mut input = serde_json::json!({
             "fixture": {"dirs": ["repo/src"], "files": ["repo/src/file.rs"]}

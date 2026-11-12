@@ -89,6 +89,39 @@ fn tool_before_vectors_pass() {
 }
 
 #[test]
+fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
+    for case in cases("path-rules/tool-before.jsonl") {
+        if case.get("issue") != &json!(74) || case.get("expect")["decision"] != "deny" {
+            continue;
+        }
+        if !cfg!(unix) && case.get("fixture").get("symlinks").is_some() {
+            eprintln!("skipped: {} needs Unix symlinks", case.id());
+            continue;
+        }
+        let mut input = input_of(&case, &["expect"]);
+        let fixture = materialise_paths(
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        input["context"]["root"] = json!(root.to_str().unwrap());
+        let reply = tool_before_reply(&input);
+        let frozen = input["context"]["frozen"][0].as_str().unwrap();
+        assert_eq!(reply["decision"], "deny", "{}: {reply}", case.id());
+        let reason = reply["reason"].as_str().unwrap();
+        assert!(reason.contains(frozen), "{}: {reply}", case.id());
+        assert!(reason.contains("is frozen"), "{}: {reply}", case.id());
+        assert!(
+            reply["next"].as_str().unwrap().contains("unchanged"),
+            "{}: {reply}",
+            case.id()
+        );
+    }
+}
+
+#[test]
 fn many_double_stars_answer_at_once() {
     let pattern = format!("{}x", "**/".repeat(2_000));
     let path = format!("{}y", "a/".repeat(9_999) + "a");
