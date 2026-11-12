@@ -68,7 +68,7 @@ pub fn materialise_paths(
         fs::create_dir_all(path.parent().expect("relative link has parent"))
             .map_err(|e| e.to_string())?;
     }
-    for link in links {
+    for link in &links {
         let path = root.join(link["path"].as_str().expect("checked link path"));
         let target = link["target"].as_str().expect("checked link target");
         let target = if target.starts_with("{fixture}") {
@@ -83,6 +83,11 @@ pub fn materialise_paths(
             let _ = (target, path);
             return Err("symlink fixtures need a Unix host; run these vectors on Unix".into());
         }
+    }
+    #[cfg(unix)]
+    for link in &links {
+        let path = root.join(link["path"].as_str().expect("checked link path"));
+        check_link_on_disk(&root, &path)?;
     }
     fn expand(value: &mut serde_json::Value, root: &str) {
         match value {
@@ -110,6 +115,59 @@ pub fn materialise_paths(
         .expect("fixture input is an object")
         .remove("fixture");
     Ok(Some(scratch))
+}
+
+/// Check real ancestors too, including dangling targets, without reading files.
+#[cfg(unix)]
+fn check_link_on_disk(root: &Path, path: &Path) -> Result<(), String> {
+    use std::collections::VecDeque;
+
+    let mut pending: VecDeque<_> = path
+        .components()
+        .map(|part| part.as_os_str().to_os_string())
+        .collect();
+    let mut resolved = PathBuf::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut hops = 0;
+    while let Some(part) = pending.pop_front() {
+        if part == "/" {
+            resolved = PathBuf::from("/");
+        } else if part == ".." {
+            resolved.pop();
+        } else if part != "." {
+            resolved.push(part);
+            match fs::symlink_metadata(&resolved) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    // A terminal loop is deliberate test data, not a resolved target.
+                    if !seen.insert((resolved.clone(), pending.clone())) {
+                        return if pending.is_empty() {
+                            Ok(())
+                        } else {
+                            Err("fixture link prefix loops; fix the symlink chain".into())
+                        };
+                    }
+                    hops += 1;
+                    if hops > 40 {
+                        return Err(
+                            "fixture link needs more than 40 hops; fix the symlink chain".into(),
+                        );
+                    }
+                    let target = fs::read_link(&resolved).map_err(|e| e.to_string())?;
+                    resolved.pop();
+                    for part in target.components().rev() {
+                        pending.push_front(part.as_os_str().to_os_string());
+                    }
+                }
+                Ok(_) => resolved = fs::canonicalize(&resolved).map_err(|e| e.to_string())?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+    if !resolved.starts_with(root) {
+        return Err("fixture link target leaves scratch; keep it inside {fixture}".into());
+    }
+    Ok(())
 }
 
 /// Copies the folder `from` into `to`, leaving out `target/` build output.

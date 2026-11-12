@@ -365,6 +365,63 @@ pub fn check_path_fixture(fixture: &Value) -> Result<(), String> {
             }
         }
     }
+    let links: Vec<_> = fixture["symlinks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    for link in &links {
+        check_fixture_link_prefixes(link, &links)?;
+    }
+    Ok(())
+}
+
+/// Expand links before later `..` parts, as the file system does.
+fn check_fixture_link_prefixes(link: &Value, links: &[&Value]) -> Result<(), String> {
+    use std::collections::VecDeque;
+
+    let mut pending: VecDeque<_> = link["path"].as_str().unwrap().split('/').collect();
+    pending.pop_back();
+    pending.extend(link["target"].as_str().unwrap().split('/'));
+    let mut parts = Vec::new();
+    let mut hops = 0;
+    while let Some(part) = pending.pop_front() {
+        match part {
+            "{fixture}" => parts.clear(),
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(
+                        "fixture link target leaves scratch; keep it inside {fixture}".into(),
+                    );
+                }
+            }
+            name => {
+                parts.push(name);
+                // Terminal cycles remain valid fixtures for path-rule denials.
+                if pending.is_empty() {
+                    continue;
+                }
+                let path = parts.join("/");
+                if let Some(link) = links
+                    .iter()
+                    .find(|link| link["path"].as_str() == Some(&path))
+                {
+                    hops += 1;
+                    if hops > 40 {
+                        return Err(
+                            "fixture link prefix needs more than 40 hops; fix the symlink chain"
+                                .into(),
+                        );
+                    }
+                    parts.pop();
+                    for part in link["target"].as_str().unwrap().split('/').rev() {
+                        pending.push_front(part);
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
