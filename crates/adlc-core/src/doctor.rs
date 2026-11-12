@@ -189,6 +189,10 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
             )));
         }
     }
+    match adlc_models::check_curl(adlc_models::curl_program()) {
+        Ok((major, minor, patch)) => writeln!(out, "curl: {major}.{minor}.{patch}")?,
+        Err(message) => writeln!(out, "curl: warning: {message}")?,
+    }
     if state == PluginState::UpToDate {
         writeln!(out, "OK")?;
     }
