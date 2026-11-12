@@ -411,6 +411,8 @@ fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     let id = p["run"].as_str().unwrap();
     assert_eq!(p["step"], "minimal");
     assert_eq!(r.saved(id)["base"], base);
+    // This run must make its own change before checking the whole branch.
+    std::fs::write(r.repo.join("README.md"), "Run's own change\n").unwrap();
     let done = r.call(&["done"]);
     assert_eq!(done["step"], "plan", "{done}");
     assert!(
@@ -491,4 +493,53 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
         }
     }
     assert!(saved["steps"].as_array().unwrap().contains(&json!("questions")));
+}
+fn branch_before_start(r: &Run, reference: &str) -> (String,String) {
+    let git=|args:&[&str]| {
+        let out=Command::new("git").args(args).current_dir(&r.repo).output().unwrap();
+        assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let base=git(&["rev-parse","HEAD"]);git(&["update-ref",reference,&base]);
+    std::fs::create_dir_all(r.repo.join(".github/workflows")).unwrap();
+    std::fs::write(r.repo.join(".github/workflows/ci.yml"),"run: true\n").unwrap();
+    git(&["add","."]);
+    git(&["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","-m","Pre-start workflow"]);
+    (base,git(&["rev-parse","HEAD"]))
+}
+
+#[test]
+fn remote_main_and_master_fallbacks_record_start_head_and_classify_branch() {
+    for name in ["main","master"] {
+        let r=Run::new("signals-base-ref");
+        let reference=format!("refs/remotes/origin/{name}");
+        let (base,head)=branch_before_start(&r,&reference);
+        let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
+        let saved=r.saved(id);
+        assert_eq!(saved["base"],base);assert_eq!(saved["baseRef"],format!("origin/{name}"));assert_eq!(saved["startHead"],head);
+        std::fs::write(r.repo.join("README.md"),"Own change\n").unwrap();
+        let done=r.call(&["done"]);assert_eq!(done["step"],"plan","{done}");
+        assert!(r.saved(id)["signals"].as_array().unwrap().iter().any(|s|s["id"]=="trust-root-change" && s["from"]=="diff"));
+    }
+}
+
+#[test]
+fn minimal_rejects_pre_start_commits_without_a_run_change() {
+    let r=Run::new("signals-pre-start-only");
+    branch_before_start(&r,"refs/remotes/origin/main");
+    assert!(Command::new("git").args(["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main"]).current_dir(&r.repo).status().unwrap().success());
+    let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
+    let done=r.call(&["done"]);assert_eq!(done["refusal"]["code"],"not-ready","{done}");
+    assert_eq!(r.call(&["next"])["step"],"minimal");
+    assert!(r.chain(id).is_empty());
+}
+
+#[test]
+fn legacy_signals_without_base_metadata_still_load_and_run() {
+    let r=Run::new("signals-old-base");let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
+    let mut saved=r.saved(id);for key in ["baseRef","startHead"] {saved.as_object_mut().unwrap().remove(key);}
+    let path=r.repo.join(format!(".git/adlc-next/runs/{id}/signals.json"));std::fs::write(path,saved.to_string()).unwrap();
+    assert_eq!(r.call(&["done"])["refusal"]["code"],"not-ready");
+    std::fs::write(r.repo.join("README.md"),"Own change\n").unwrap();
+    let done=r.call(&["done"]);assert_eq!(done["ok"],true,"{done}");assert!(done["step"].is_null());
 }
