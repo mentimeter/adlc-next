@@ -71,11 +71,28 @@ fn non_json_content_is_bad_reply_and_missing_cost_is_unknown() {
 }
 
 #[test]
+fn safe_bases_are_accepted() {
+    // Construction validates URLs without connecting to any of these hosts.
+    for base in [
+        "https://ai-gateway.vercel.sh/v1",
+        "http://[::1]:12345/v1",
+        "http://localhost:12345/v1",
+    ] {
+        assert!(
+            GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), base).is_ok(),
+            "{base}"
+        );
+    }
+}
+
+#[test]
 fn unsafe_base_urls_are_refused_before_sending() {
     for base in [
         "http://example.test/v1",
         "http://127.0.0.1.evil.test/v1",
         "http://localhost.evil.test/v1",
+        "http://localhost@evil.test/v1",
+        "http://[::ffff:127.0.0.1]/v1",
         "file:///v1",
         "https://user:pass@example.test/v1",
         "http://127.0.0.1/v1?key=value",
