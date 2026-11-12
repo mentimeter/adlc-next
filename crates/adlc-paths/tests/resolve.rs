@@ -47,6 +47,46 @@ fn denied(decision: Decision) -> String {
 }
 
 #[test]
+fn planning_shell_workdir_resolves_to_the_physical_root_only() {
+    let scratch = repo();
+    let root = scratch.path.join("real/repo");
+    symlink(&root, root.join("back")).unwrap();
+    symlink(&scratch.path.join("outside/dir"), root.join("escape")).unwrap();
+    for step in ["questions", "plan-approval"] {
+        let mut ctx = context(&root);
+        ctx.step = step.into();
+        for workdir in [
+            root.clone(),
+            root.join("back"),
+            root.join("src/.."),
+            scratch.path.join("alias/repo"),
+        ] {
+            assert_eq!(
+                decide(
+                    &ctx,
+                    "bash",
+                    &json!({"command":"cat spec.md", "workdir":workdir})
+                ),
+                Decision::Allow,
+                "{}",
+                workdir.display()
+            );
+        }
+        for workdir in [
+            root.join("src"),
+            root.join("escape/.."),
+            root.join("missing"),
+        ] {
+            denied(decide(
+                &ctx,
+                "bash",
+                &json!({"command":"cat spec.md", "workdir":workdir}),
+            ));
+        }
+    }
+}
+
+#[test]
 fn root_via_symlinked_parent_allows_either_spelling() {
     let scratch = repo();
     let real = fs::canonicalize(scratch.path.join("real/repo")).unwrap();

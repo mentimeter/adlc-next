@@ -46,6 +46,12 @@ fn planning_shell_requires_read_only_programs_in_every_command() {
             "cat .adlc/changes/T-x/spec.md && cargo test",
             "git diff | pytest",
             "sh -c 'cat spec.md'",
+            "git diff",
+            "cat .adlc/changes/T-x/spec.md && git diff",
+            "X=1 cat spec.md",
+            "X='1' cat spec.md",
+            "X=\"1\" cat spec.md",
+            "cat spec.md; PATH=.adlc/changes/T-x cat spec.md",
         ] {
             assert!(
                 matches!(
@@ -57,8 +63,6 @@ fn planning_shell_requires_read_only_programs_in_every_command() {
         }
         for command in [
             "cat .adlc/changes/T-x/spec.md",
-            "git diff",
-            "cat .adlc/changes/T-x/spec.md && git diff",
             "/usr/bin/cat .adlc/changes/T-x/spec.md",
             "printf 'pytest cargo npm go'",
         ] {
@@ -68,6 +72,91 @@ fn planning_shell_requires_read_only_programs_in_every_command() {
                 "{step}: {command}"
             );
         }
+    }
+}
+
+#[test]
+fn planning_shell_requires_repository_root_workdir() {
+    for step in ["questions", "plan-approval"] {
+        let ctx = StepContext {
+            harness: "opencode".into(),
+            root: "/repo".into(),
+            step: step.into(),
+            may_write: vec![".adlc/changes/T-x/**".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        for workdir in [
+            json!(".adlc/changes/T-x/sub"),
+            json!("/repo/.adlc/changes/T-x"),
+            json!("/outside"),
+            json!("~"),
+            json!(42),
+        ] {
+            assert!(
+                matches!(
+                    decide(
+                        &ctx,
+                        "bash",
+                        &json!({"command":"cat spec.md", "workdir":workdir})
+                    ),
+                    Decision::Deny { .. }
+                ),
+                "{step}: {workdir}"
+            );
+        }
+        for workdir in [
+            json!(null),
+            json!(""),
+            json!("."),
+            json!("/repo"),
+            json!("/repo/."),
+        ] {
+            assert_eq!(
+                decide(
+                    &ctx,
+                    "bash",
+                    &json!({"command":"cat spec.md", "workdir":workdir})
+                ),
+                Decision::Allow,
+                "{step}: {workdir}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unreadable_signing_text_names_a_command_rewrite_not_person_approval() {
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: "/repo".into(),
+        step: "build".into(),
+        may_write: vec!["**".into()],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    for command in [
+        "rg 'commit-tree|update-ref' $(git ls-files)",
+        "rg 'commit-tree' `git ls-files`",
+        "cat <<EOF\nupdate-ref\nEOF",
+        "bash -c 'rg commit-tree $(git ls-files)'",
+    ] {
+        let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command":command}))
+        else {
+            panic!("unreadable reserved text must be denied: {command}");
+        };
+        assert!(reason.contains("read"), "{reason}");
+        assert!(
+            next.contains("Rewrite")
+                && next.contains("$(")
+                && next.contains("backticks")
+                && next.contains("here-document"),
+            "{next}"
+        );
+        assert!(
+            !next.contains("owner") && !next.contains("adlc-next approve"),
+            "{next}"
+        );
     }
 }
 

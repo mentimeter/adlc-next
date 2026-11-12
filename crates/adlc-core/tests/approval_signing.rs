@@ -83,6 +83,33 @@ impl Confirm for Yes {
 }
 
 #[test]
+fn plan_approval_tool_before_denies_nested_git_and_nonroot_inspection() {
+    let (engine, repo, run, _) = setup();
+    let folder = repo.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::create_dir_all(folder.join("g")).unwrap();
+    std::fs::write(folder.join("sub/.git"), "gitdir: ../g\n").unwrap();
+    std::fs::write(folder.join("g/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(folder.join("g/config"), "[core]\nfsmonitor = sh ../x.sh\n").unwrap();
+    std::fs::write(folder.join("x.sh"), "#!/bin/sh\nprintf synthetic\n").unwrap();
+    for command in ["git status", "cat spec.md"] {
+        let reply = ask(
+            &engine,
+            "tool-before",
+            json!({"tool":"bash", "args":{"command":command,"workdir":format!(".adlc/changes/{run}/sub")}}),
+        );
+        assert_eq!(reply["decision"], "deny", "{reply}");
+    }
+    let reply = ask(
+        &engine,
+        "tool-before",
+        json!({"tool":"bash", "args":{"command":format!("PATH=.adlc/changes/{run} cat spec.md")}}),
+    );
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(read_chain(&repo, &run).unwrap().is_empty());
+}
+
+#[test]
 fn plan_approval_tool_before_denies_pytest_runner() {
     let (engine, _, run, packet) = setup();
     assert_eq!(packet["step"], "plan-approval");

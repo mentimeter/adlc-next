@@ -652,7 +652,11 @@ fn edited_answer_after_questions_is_refused_at_approval() {
         &run,
         &mut Yes,
     );
-    assert!(result.is_err(), "an edited decision must not be approved");
+    assert_eq!(
+        result.unwrap_err().code,
+        "no-open-approval",
+        "an edited decision must not be approved"
+    );
     assert!(
         adlc_evidence::read_chain(&model.repo, &run)
             .unwrap()

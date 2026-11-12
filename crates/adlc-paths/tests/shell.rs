@@ -684,3 +684,55 @@ fn reserved_signing_leaves_unrelated_commands_and_parse_errors_alone() {
         assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
     }
 }
+#[test]
+fn reserved_signing_checks_quoted_assignments_control_words_and_wrappers() {
+    for command in [
+        "X='1' adlc-next approve",
+        "X='1' git update-ref refs/adlc/cert/T-x HEAD",
+        "X='1' git commit-tree -S -p HEAD -m x HEAD^{tree}",
+        "X=\"1\" adlc-next approve",
+        "if :; then git commit-tree -S HEAD^{tree}; fi",
+        "if true; then adlc-next approve; fi",
+        "true && { adlc-next approve; }",
+        "! adlc-next approve",
+        "time adlc-next approve",
+        "while true; do adlc-next approve; done",
+        "until true; do adlc-next approve; done",
+        "if false; then true; elif true; then adlc-next approve; else adlc-next approve; fi",
+        "echo approve | xargs adlc-next",
+        "echo status | xargs git",
+        "xargs -n 1 git status",
+        "env -S 'adlc-next approve'",
+        "env --split-string 'adlc-next approve'",
+        "env --split-string='adlc-next approve'",
+        "sudo -u root adlc-next approve",
+        "sudo -g synthetic -C 3 -D /repo -h localhost -p prompt -U synthetic adlc-next approve",
+        "git -c Alias.u=update-ref u refs/adlc/x HEAD",
+        "git --config-env=alias.u=V u",
+        "git --config-env Alias.u=V u",
+        "stdbuf -o0 adlc-next approve",
+        "stdbuf -o 0 adlc-next approve",
+        "arch -arm64 adlc-next approve",
+        "caffeinate adlc-next approve",
+        "caffeinate -t 5 -w 1 adlc-next approve",
+    ] {
+        assert!(adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}
+
+#[test]
+fn assignment_and_keyword_detection_preserve_literal_arguments() {
+    for command in [
+        "grep approve -r .",
+        "cat approve.txt",
+        "git commit -m 'fix approve flow in adlc-next'",
+        "git push origin HEAD",
+        "echo X='1' adlc-next approve",
+        "'X=1' adlc-next approve",
+        "X\\=1 adlc-next approve",
+        "'if' adlc-next approve",
+        "env -S 'cat approve.txt'",
+    ] {
+        assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}
