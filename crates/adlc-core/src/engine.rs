@@ -240,9 +240,9 @@ impl Engine {
             ));
         }
         let (run, dir) = new_run_dir(&repo.common_dir)?;
-        self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
         adlc_packs::changes::record_base(&repo.top, &dir)
             .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+        self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
         let mut st = RunState {
             run,
             request,

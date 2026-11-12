@@ -102,17 +102,36 @@ impl RunLookup for StoreLookup<'_> {
         let step = self.table.steps().get(run.open)?;
         // An unreadable config holds no patterns, so fewer paths are allowed.
         let harness_owned = config::load_harness_owned(&self.repo.top).unwrap_or_default();
+        let mut frozen =
+            adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
+                .unwrap_or_else(|_| vec!["**".into()]);
+        // The core owns its state. A shared git dir outside top is already
+        // outside the writable repository; protect an in-repo one explicitly.
+        let common = self
+            .repo
+            .common_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.repo.common_dir.clone());
+        let top = self
+            .repo
+            .top
+            .canonicalize()
+            .unwrap_or_else(|_| self.repo.top.clone());
+        if let Ok(relative) = common.strip_prefix(top) {
+            frozen.push(
+                relative
+                    .join("adlc-next")
+                    .join("**")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
         Some(StepContext {
             harness: HARNESS.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
             may_write: step.may_write_for(&run.run),
-            // Corrupt freeze state denies all writes, even for direct RunLookup users.
-            frozen: adlc_packs::freeze::frozen_paths(&state::run_dir(
-                &self.repo.common_dir,
-                &run.run,
-            ))
-            .unwrap_or_else(|_| vec!["**".into()]),
+            frozen,
             harness_owned,
         })
     }
