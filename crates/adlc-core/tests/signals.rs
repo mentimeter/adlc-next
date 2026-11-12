@@ -266,6 +266,35 @@ fn rewritten_signal_base_refuses_a_minimal_certificate() {
 }
 
 #[test]
+fn legacy_run_without_signal_base_refuses_done_with_restart_instructions() {
+    if signing_fixture::isolated(
+        "legacy_run_without_signal_base_refuses_done_with_restart_instructions",
+    ) {
+        return;
+    }
+    let r = Run::new("signals-legacy-state");
+    let p = r.call(&["start", "Edit README.md"]);
+    let id = p["run"].as_str().unwrap();
+    let dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
+    let path = dir.join("state.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved.as_object_mut().unwrap().remove("signal_base");
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "signals-state", "{done}");
+    assert_eq!(
+        done["refusal"]["next"],
+        format!(
+            "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run.",
+            dir.display()
+        )
+    );
+    assert!(r.chain(id).is_empty());
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(saved.get("signal_base").is_none_or(Value::is_null));
+}
+
+#[test]
 fn missing_signal_state_refuses_done() {
     if signing_fixture::isolated("missing_signal_state_refuses_done") {
         return;
