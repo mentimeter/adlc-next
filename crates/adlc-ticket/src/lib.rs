@@ -1,5 +1,6 @@
 //! Ticket, spec and approval checks, independent of the workflow engine.
 pub mod approval;
+mod pattern;
 pub mod plan;
 pub mod program;
 pub mod schema;
