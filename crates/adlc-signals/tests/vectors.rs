@@ -53,3 +53,7 @@ fn step_vectors_pass() {
         adlc_signals::conformance::steps_reply,
     );
 }
+#[test]
+fn why_vectors_pass() {
+    check(include_str!("../../../conformance/vectors/signals/why.jsonl"),adlc_signals::conformance::reply);
+}

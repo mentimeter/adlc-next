@@ -367,3 +367,16 @@ fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     let done=r.call(&["done"]);assert_eq!(done["step"],"plan","{done}");
     assert!(r.saved(id)["signals"].as_array().unwrap().iter().any(|s|s["id"]=="trust-root-change" && s["from"]=="diff"));
 }
+#[test]
+fn why_uses_saved_step_states_and_marks_absent_signals_would_add() {
+    let r=Run::new("signals-why-saved");let p=r.call(&["start","Edit .github/workflows/ci.yml"]);
+    let id=p["run"].as_str().unwrap();let mut saved=r.saved(id);
+    let not_run=saved["notRun"].as_array_mut().unwrap().iter_mut().find(|n|n["step"]=="second-opinion").unwrap();
+    not_run["reason"]=json!("saved review limitation");
+    std::fs::write(r.repo.join(format!(".git/adlc-next/runs/{id}/signals.json")),saved.to_string()).unwrap();
+    let present=r.call(&["why","trust-root-change"]);
+    let step=present["steps"].as_array().unwrap().iter().find(|s|s["step"]=="second-opinion").unwrap();
+    assert_eq!(step["state"],"not-run");assert_eq!(step["reason"],"saved review limitation");
+    let absent=r.call(&["why","behavior-change"]);assert_eq!(absent["present"],false);
+    assert!(absent["steps"].as_array().unwrap().iter().all(|s|s["state"]=="would-add"));
+}

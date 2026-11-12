@@ -201,8 +201,10 @@ Also `status` (where the run is and who is waiting) and `why` (why a signal or a
 No verb writes a `plan-approval` statement. `answer` with `approve` is refused; ask the owner to run `adlc-next approve`.
 
 **Proposed (#5).** `why <signal>` returns `signal`, `present`, `from`, `reason` and the steps it adds,
-each with `step`, `state` (`in-run` or `not-run`) and a reason when not run. An absent signal returns
-`present: false` and the steps it would add. `why <step>` also lists the signals that added it.
+each with `step`, `state` (`in-run` or `not-run`) and the saved reason when not run. A present signal
+uses the run's recorded steps and `notRun`, not a fresh derivation. An absent signal returns
+`present: false` and the steps it would add, each with state `would-add`.
+`why <step>` also lists the signals that added it.
 
 A **step packet**, the answer to `start`, `next` and a successful `done`:
 

@@ -101,6 +101,19 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file:"signals/why.jsonl",id_prefix:"why.",
+        fields:&[req("kind",Ty::OneOf(&["why"])),req("signal",Ty::OneOf(SIGNAL_IDS)),req("present",Ty::Bool),req("steps",Ty::StrList),req("notRun",Ty::List),req("available",Ty::StrList),req("expect",Ty::Obj)],
+        check:|v| {
+            for item in v["notRun"].as_array().unwrap() {check_fields(item,&[req("step",Ty::NonEmptyStr),req("reason",Ty::NonEmptyStr)],"notRun[]")?;}
+            check_fields(&v["expect"],&[req("steps",Ty::List)],"expect")?;
+            for item in v["expect"]["steps"].as_array().unwrap() {
+                check_fields(item,&[req("step",Ty::NonEmptyStr),req("state",Ty::OneOf(&["in-run","not-run","would-add"])),opt("reason",Ty::NonEmptyStr)],"steps[]")?;
+                if (item["state"]=="not-run") != item.get("reason").is_some() {return Err("only not-run steps need a reason".into());}
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signals/rules.jsonl",
         id_prefix: "signals.",
         fields: &[
