@@ -172,7 +172,8 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let Some(base) = base else {
         return Ok(RepoRules::default());
     };
-    let out = Command::new("git")
+    let out = adlc_evidence::git_read_command(top)
+        .map_err(config_error)?
         .args(["show", &format!("{base}:.adlc/config.json")])
         .current_dir(top)
         .output()

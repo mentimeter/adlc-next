@@ -112,8 +112,6 @@ pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
 pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), Error> {
     if let Verify::AllowedSigners(file) = verify {
         let config = format!("gpg.ssh.allowedSignersFile={}", config_path(file));
-        git::run(repo, &["-c", "gpg.format=ssh", "-c", &config, "verify-commit", commit], &[])
-            .map_err(|e| Error::new(format!("Signature check failed for commit {commit}: {}", e.message), "Restore the original signed statement, or ask its author to certify the change again."))?;
         let raw = git::run(repo, &["cat-file", "commit", commit], &[])?;
         let format = git::text(repo, &["rev-parse", "--show-object-format"], &[])?;
         let expected = match format.as_str() {
@@ -132,6 +130,36 @@ pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), E
                     "Commit {commit} must carry exactly one SSH signature header for {format}."
                 ),
                 "Sign the statement with an SSH key from the allowed signers file, then check the chain again.",
+            ));
+        }
+        let program = crate::program::trusted_program("ssh-keygen", repo)?;
+        let output = crate::git_read_command(repo)?
+            .args([
+                "-c",
+                "gpg.format=ssh",
+                "-c",
+                &config,
+                "-c",
+                &format!("gpg.ssh.program={}", config_path(&program.executable)),
+                "-c",
+                "gpg.ssh.revocationFile=",
+                "verify-commit",
+                commit,
+            ])
+            .output()
+            .map_err(|_| {
+                Error::new(
+                    "Cannot run git to verify the SSH signature.",
+                    "Install git and ssh-keygen outside the repository, then retry verification.",
+                )
+            })?;
+        if !output.status.success() {
+            return Err(Error::new(
+                format!(
+                    "Signature check failed for commit {commit}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+                "Restore the original signed statement, or ask its author to certify the change again.",
             ));
         }
     }

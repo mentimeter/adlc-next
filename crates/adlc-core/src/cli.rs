@@ -125,6 +125,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             });
         }
         "verify" => {
+            #[cfg(not(unix))]
+            eprintln!(
+                "Note: the trusted-program write-access check is Unix-only; on this platform only program location is checked."
+            );
             return if rest.iter().any(|arg| arg == "--chain") {
                 verify_chain(&rest)
             } else {

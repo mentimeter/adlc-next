@@ -5,9 +5,9 @@ use std::{
     process::Command,
 };
 
-#[cfg(all(unix, test))]
-fn owner_trusted(_uid: u32, _user: u32) -> bool {
-    false
+#[cfg(unix)]
+fn owner_trusted(uid: u32, user: u32) -> bool {
+    uid == 0 || uid == user
 }
 
 #[cfg(all(unix, test))]
@@ -36,21 +36,92 @@ fn repository_top(path: &Path, directory: &str, next: &str) -> Result<PathBuf, E
         .canonicalize()
         .map_err(|_| Error::new(format!("Cannot locate the {directory}."), next))?;
     path.ancestors()
-        .find(|p| p.join(".git").exists() || p.join("HEAD").is_file() && p.join("objects").is_dir())
+        .find(|p| p.join(".git").exists())
+        .or_else(|| {
+            path.ancestors()
+                .find(|p| p.join("HEAD").is_file() && p.join("objects").is_dir())
+        })
         .map(Path::to_path_buf)
         .ok_or_else(|| Error::new(format!("The {directory} is not inside a git clone."), next))
 }
 
-fn trusted_permissions(path: &Path) -> bool {
+#[cfg(unix)]
+fn current_uid() -> Result<u32, Error> {
+    use std::{
+        fs::OpenOptions,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+        sync::OnceLock,
+    };
+    static UID: OnceLock<Result<u32, String>> = OnceLock::new();
+    UID.get_or_init(|| {
+        let temp = std::env::temp_dir();
+        for attempt in 0..16 {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = temp.join(format!("adlc-uid-{}-{stamp}-{attempt}", std::process::id()));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(file) => {
+                    let uid = file.metadata().map(|metadata| metadata.uid());
+                    drop(file);
+                    let removed = std::fs::remove_file(&path);
+                    return uid.and_then(|uid| removed.map(|()| uid)).map_err(|error| {
+                        format!(
+                            "Cannot determine the current user in {}: {error}.",
+                            temp.display()
+                        )
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "Cannot determine the current user in {}: {error}.",
+                        temp.display()
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "Cannot create a unique user-check file in {}.",
+            temp.display()
+        ))
+    })
+    .clone()
+    .map_err(|message| {
+        Error::new(
+            message,
+            "Set TMPDIR to a writable temporary directory and retry.",
+        )
+    })
+}
+
+fn trusted_permissions(path: &Path, user: u32) -> Result<(), PathBuf> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|metadata| metadata.permissions().mode() & 0o022 == 0)
+        use std::os::unix::fs::MetadataExt;
+        for (index, part) in path.ancestors().enumerate() {
+            let metadata = part.metadata().map_err(|_| part.to_path_buf())?;
+            let sticky_parent = index > 0 && metadata.is_dir() && metadata.mode() & 0o1000 != 0;
+            if !owner_trusted(metadata.uid(), user)
+                || metadata.mode() & 0o022 != 0 && !sticky_parent
+            {
+                return Err(part.to_path_buf());
+            }
+        }
+        Ok(())
     }
     #[cfg(not(unix))]
     {
+        let _ = user;
         path.exists()
+            .then_some(())
+            .ok_or_else(|| path.to_path_buf())
     }
 }
 
@@ -72,14 +143,15 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// Git command for object inspection. User/system config and environment overrides
-/// are disabled. Clone config is still read, but readers do not run hooks,
-/// fsmonitor, filters, external diff or signature programs. The safe.directory
-/// setting names only the canonical clone.
-/// On Unix, write-bit checks cover PATH folders, resolved git files and their
-/// real parent folders, but not ownership. On non-Unix, permission checks only
-/// test existence.
-pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
+pub(crate) struct TrustedProgram {
+    pub(crate) executable: PathBuf,
+    path: std::ffi::OsString,
+    top: PathBuf,
+}
+
+/// Resolve an inspection tool outside both checkouts. On Unix, require trusted
+/// ownership and write permissions on the file, PATH folder and their ancestors.
+pub(crate) fn trusted_program(name: &str, repo: &Path) -> Result<TrustedProgram, Error> {
     let top = repository_top(
         repo,
         "repository directory",
@@ -90,33 +162,48 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
         .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?;
     let cwd_top = repository_top(&cwd, "working directory", cwd_next)?;
     let outside = |p: &Path| !p.starts_with(&top) && !p.starts_with(&cwd_top);
-    let git_name = if cfg!(windows) { "git.exe" } else { "git" };
+    let program_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.into()
+    };
+    #[cfg(unix)]
+    let user = current_uid()?;
+    #[cfg(not(unix))]
+    let user = 0;
     let mut skipped = None;
     let paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute() && outside(p))
-        .filter_map(|p| p.canonicalize().ok())
-        .filter(|p| outside(p))
-        .filter(|p| {
-            if trusted_permissions(p) {
-                true
-            } else {
-                if p.join(git_name).symlink_metadata().is_ok() {
-                    skipped = Some(p.clone());
+        .filter_map(|p| {
+            if let Err(folder) = trusted_permissions(&p, user) {
+                if p.join(&program_name).symlink_metadata().is_ok() {
+                    skipped = Some(folder);
                 }
-                false
+                return None;
+            }
+            let p = p.canonicalize().ok()?;
+            if !outside(&p) {
+                return None;
+            }
+            if let Err(folder) = trusted_permissions(&p, user) {
+                if p.join(&program_name).symlink_metadata().is_ok() {
+                    skipped = Some(folder);
+                }
+                None
+            } else {
+                Some(p)
             }
         })
         .collect();
-    let git = paths
+    let program = paths
         .iter()
         .filter_map(|folder| {
-            let git = folder.join(git_name).canonicalize().ok()?;
-            let real_folder = git.parent()?;
-            if trusted_permissions(real_folder) && trusted_permissions(&git) {
-                Some(git)
-            } else {
-                skipped = Some(real_folder.to_path_buf());
+            let program = folder.join(&program_name).canonicalize().ok()?;
+            if let Err(folder) = trusted_permissions(&program, user) {
+                skipped = Some(folder);
                 None
+            } else {
+                Some(program)
             }
         })
         .find(|p| outside(p) && executable(p))
@@ -124,20 +211,37 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
             Error::new(
                 match skipped {
                     Some(folder) => format!(
-                        "Cannot find a trusted git executable. Skipped untrusted git directory: {}.",
+                        "Cannot find a trusted {name} executable. Skipped untrusted {name} directory or file: {}.",
                         folder.display()
                     ),
-                    None => "Cannot find a trusted git executable.".into(),
+                    None => format!("Cannot find a trusted {name} executable."),
                 },
-                "Install git or put git and its directory on PATH outside the repository without group or other write permission, then retry.",
+                format!("Install {name} or put it on an absolute PATH outside the repository. Make the named file and folders owned by you or root, remove group and other write permission, and retry. Writable parent folders must be sticky and owned by you or root."),
             )
         })?;
     let path = std::env::join_paths(paths).map_err(|_| {
         Error::new(
             "Cannot read PATH.",
-            "Put git on an absolute PATH entry outside the repository, then retry.",
+            format!("Put {name} on an absolute PATH entry outside the repository, then retry."),
         )
     })?;
+    Ok(TrustedProgram {
+        executable: program,
+        path,
+        top,
+    })
+}
+
+/// Git command for object inspection. User/system config and environment overrides
+/// are disabled. Clone config is still read, but readers do not run hooks,
+/// fsmonitor, filters, external diff or signature programs. The safe.directory
+/// setting names only the canonical clone. Permission checks are Unix-only.
+pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
+    let TrustedProgram {
+        executable: git,
+        path,
+        top,
+    } = trusted_program("git", repo)?;
     let mut command = Command::new(git);
     command
         .current_dir(repo)

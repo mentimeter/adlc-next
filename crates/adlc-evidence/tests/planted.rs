@@ -46,6 +46,7 @@ fn nested_head_and_objects_do_not_move_repository_top() {
     }
     let repo = Repo::new();
     std::fs::create_dir_all(repo.0.join("sub/objects")).unwrap();
+    std::fs::write(repo.0.join("sub/objects/keep"), "synthetic\n").unwrap();
     std::fs::create_dir(repo.0.join("bin")).unwrap();
     std::fs::write(repo.0.join("sub/HEAD"), "synthetic\n").unwrap();
     script(

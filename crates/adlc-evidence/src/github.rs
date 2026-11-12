@@ -83,25 +83,10 @@ impl GitHub {
         }
         // curl's personal config is disabled. A relative PATH or a shim in the
         // current checkout is not allowed to intercept the authorization data.
-        let cwd = std::env::current_dir().unwrap_or_default();
-        let root = cwd
-            .ancestors()
-            .find(|p| p.join(".git").exists())
-            .unwrap_or(&cwd);
-        let executable = {
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .filter(|p| p.is_absolute())
-                .filter_map(|p| {
-                    p.join(if cfg!(windows) { "curl.exe" } else { "curl" })
-                        .canonicalize()
-                        .ok()
-                })
-                .find(|p| !p.starts_with(root) && p.is_file())
-                .ok_or_else(|| {
-                    invalid("Cannot find a trusted curl; install curl outside the checkout.")
-                })?
-        };
-        let mut child = Command::new(executable)
+        let cwd = std::env::current_dir()
+            .map_err(|_| invalid("Cannot locate the working directory; run from the clone."))?;
+        let executable = crate::program::trusted_program("curl", &cwd)?;
+        let mut child = Command::new(executable.executable)
             .args([
                 "-q",
                 "--silent",
