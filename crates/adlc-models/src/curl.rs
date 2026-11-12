@@ -364,7 +364,7 @@ pub(crate) fn send(
                         "Check the curl installation before making another paid call.",
                     )
                 } else {
-                    timeout_failure(request.timeout)
+                    timeout_failure(request.timeout, "")
                 });
             }
         }
@@ -374,10 +374,10 @@ pub(crate) fn send(
     let remaining = || limit.saturating_sub(started.elapsed());
     let response = response
         .or_else(|| response_rx.recv_timeout(remaining()).ok())
-        .ok_or_else(|| timeout_failure(request.timeout))?;
+        .ok_or_else(|| timeout_failure(request.timeout, ""))?;
     let stderr = errors_rx
         .recv_timeout(remaining())
-        .map_err(|_| timeout_failure(request.timeout))?;
+        .map_err(|_| timeout_failure(request.timeout, ""))?;
     let stderr = String::from_utf8_lossy(&stderr);
     if let Err(ReadFailure {
         limit: true,
@@ -397,13 +397,13 @@ pub(crate) fn send(
             return Err(read_failure(http_status));
         }
         if status.code() == Some(28) {
-            return Err(timeout_failure(request.timeout));
+            return Err(timeout_failure(request.timeout, &key.scrub(&stderr)));
         }
         return Err(curl_failure(status.code(), &stderr, key));
     }
     let input = input_rx
         .recv_timeout(remaining())
-        .map_err(|_| timeout_failure(request.timeout))?;
+        .map_err(|_| timeout_failure(request.timeout, ""))?;
     if input.is_err() {
         return Err(transport(
             "Cannot write the request to curl stdin.",
@@ -413,13 +413,16 @@ pub(crate) fn send(
     response.map_err(|failure| read_failure(failure.status))
 }
 
-fn timeout_failure(timeout: Duration) -> ProviderError {
+fn timeout_failure(timeout: Duration, scrubbed_stderr: &str) -> ProviderError {
     transport(
-        &format!(
-            "The AI Gateway request timed out (limit {} s).",
-            timeout.as_secs_f64()
+        &with_stderr(
+            &format!(
+                "The AI Gateway request timed out (call limit {} s; connect limit 10 s).",
+                timeout.as_secs_f64()
+            ),
+            scrubbed_stderr,
         ),
-        "Retry once after checking ADLC_AI_GATEWAY_URL and the network, then shorten the packet or use the harness route.",
+        "Check ADLC_AI_GATEWAY_URL and the network. Retry once, then shorten the packet or use the harness route.",
     )
 }
 
@@ -534,12 +537,6 @@ fn read_failure(status: Option<u16>) -> ProviderError {
 }
 
 fn curl_failure(code: Option<i32>, stderr: &str, key: &ApiKey) -> ProviderError {
-    let stderr = key.scrub(stderr);
-    let stderr = stderr
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
     let (message, next) = match code {
         Some(28) => (
             "The AI Gateway request timed out.",
@@ -555,12 +552,19 @@ fn curl_failure(code: Option<i32>, stderr: &str, key: &ApiKey) -> ProviderError 
         ),
     };
     ProviderError::Transport {
-        message: if stderr.is_empty() {
-            message.into()
-        } else {
-            format!("{message} {stderr}")
-        },
+        message: with_stderr(message, &key.scrub(stderr)),
         next,
+    }
+}
+
+fn with_stderr(message: &str, scrubbed_stderr: &str) -> String {
+    match scrubbed_stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+    {
+        Some(line) => format!("{message} {line}"),
+        None => message.into(),
     }
 }
 

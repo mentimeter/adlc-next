@@ -91,6 +91,37 @@ fn stalled_gateway_call_is_refused_with_next_action() {
 
 #[cfg(unix)]
 #[test]
+fn curl_timeout_names_both_limits_and_keeps_scrubbed_stderr() {
+    let raw = support::secret();
+    let program = support::fake_curl(&format!(
+        "cat >/dev/null\nprintf '\\n  curl: (28) Connection timed out; peer echoed {raw}  \\nsecond line\\n' >&2\nexit 28"
+    ));
+    let provider = GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), "http://127.0.0.1/v1")
+        .unwrap()
+        .with_curl(&program);
+    for seconds in [60, 180, 600] {
+        let mut request = support::request();
+        request.timeout = Duration::from_secs(seconds);
+        let error = provider.send(&request).unwrap_err();
+        let ProviderError::Transport { message, next } = &error else {
+            panic!("expected transport error: {error}");
+        };
+        assert_eq!(
+            message,
+            &format!(
+                "The AI Gateway request timed out (call limit {seconds} s; connect limit 10 s). curl: (28) Connection timed out; peer echoed <redacted>"
+            )
+        );
+        assert!(next.starts_with("Check ADLC_AI_GATEWAY_URL and the network"));
+        for text in ["Retry once", "shorten", "harness"] {
+            assert!(next.contains(text), "{error}");
+        }
+        assert!(!format!("{error:?} {error}").contains(&raw));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn gateway_wall_clock_backstop_kills_curl_that_ignores_max_time() {
     let program = support::fake_curl("exec /bin/sleep 20");
     let provider = GatewayProvider::new(
