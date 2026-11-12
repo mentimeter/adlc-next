@@ -4,6 +4,53 @@ use adlc_packs::command::{Exit, Limits, run};
 use std::time::Duration;
 
 #[test]
+fn detached_descendant_cannot_hold_output_readers_past_timeout() {
+    use std::{os::unix::fs::PermissionsExt, process::Command, time::Instant};
+    let top = support::scratch("detached");
+    let python = adlc_ticket::program::Lookup::from_env(&top)
+        .find("python3")
+        .ok();
+    let Some(python) = python else {
+        eprintln!("skipped: python3 is needed to create a setsid-detached descendant");
+        return;
+    };
+    std::fs::write(top.join("detach.py"), "import os, time\nif os.fork() == 0:\n    os.setsid()\n    open('detached.pid', 'w').write(str(os.getpid()))\n    time.sleep(30)\nelse:\n    time.sleep(30)\n").unwrap();
+    let script = top.join("wait");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nexec {} detach.py\n", python.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A watchdog also bounds this regression on the unfixed implementation.
+    // Kill the detached child even if the core gets stuck joining its readers.
+    let cleanup_top = top.clone();
+    let cleanup = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        let pid = std::fs::read_to_string(cleanup_top.join("detached.pid")).unwrap();
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", pid.trim()])
+            .status();
+    });
+    let start = Instant::now();
+    let result = run(
+        &top,
+        "./wait",
+        &Limits {
+            timeout: Duration::from_millis(300),
+            ..Limits::default()
+        },
+    );
+    let elapsed = start.elapsed();
+    cleanup.join().unwrap();
+    assert_eq!(result.unwrap().exit, Exit::TimedOut);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "output readers held the core for {elapsed:?}"
+    );
+}
+
+#[test]
 fn whitespace_environment_cwd_stdin_and_exit_code() {
     let top = support::scratch("command");
     let result = run(

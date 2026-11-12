@@ -299,3 +299,26 @@ fn build_attempts_other_checks_when_a_program_is_missing() {
     );
     assert!(s.state().join("output/build/test.log").exists());
 }
+
+#[test]
+fn deleting_the_freeze_and_weakening_the_test_cannot_finish_build() {
+    let mut s = Scenario::new("deleted-freeze", true, "");
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+    )
+    .unwrap();
+    assert_eq!(s.done()["step"], "build");
+    s.spec("cargo test --offline", "test -f Cargo.toml");
+    std::fs::remove_file(s.state().join("frozen.json")).unwrap();
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("frozen.json"),
+        "{reply}"
+    );
+}

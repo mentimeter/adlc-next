@@ -15,6 +15,7 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
         top: &top,
         run: "T-00000000000000000000000000",
         run_dir: &run_dir,
+        deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
     };
     assert_eq!(static_checks(&ctx), Verdict::Pass);
     std::fs::write(&file, formatted + "pub fn extra( )->u32{1}\n").unwrap();

@@ -47,6 +47,7 @@ fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
         top: ctx.top,
         run: ctx.run,
         run_dir: ctx.state_dir,
+        deadline: std::time::Instant::now() + steps::STEP_BUDGET,
     }) {
         Verdict::Pass => Outcome::Pass,
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },

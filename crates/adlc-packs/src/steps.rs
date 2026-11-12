@@ -11,12 +11,15 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::OnceLock,
+    time::{Duration, Instant},
 };
 
+pub const STEP_BUDGET: Duration = Duration::from_secs(540);
 pub struct Ctx<'a> {
     pub top: &'a Path,
     pub run: &'a str,
     pub run_dir: &'a Path,
+    pub deadline: Instant,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
