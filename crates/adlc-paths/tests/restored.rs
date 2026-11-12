@@ -82,15 +82,112 @@ fn branch_switches_and_magic_cover_the_whole_worktree_even_after_cd() {
     ctx.may_write = vec!["**".into()];
     for checkout in [
         "git checkout main",
-        "git checkout -b x",
-        "git checkout -B x",
-        "git checkout --orphan x",
+        "git checkout -b x main",
+        "git checkout -B x main",
+        "git checkout --orphan x main",
         "git checkout --detach R",
         "git restore ':top:src/a.rs'",
     ] {
         restored_denied(
             &ctx,
             &format!("cd src && {checkout} && echo x > ../other.rs"),
+        );
+    }
+}
+
+#[test]
+fn branch_creation_without_a_start_point_allows_unrelated_writes() {
+    let (_scratch, mut ctx) = context();
+    ctx.may_write = vec!["**".into()];
+    for checkout in [
+        "git checkout -b feat",
+        "git checkout -B feat",
+        "git checkout --orphan feat",
+        "git checkout --detach",
+    ] {
+        assert_eq!(
+            decide(
+                &ctx,
+                "bash",
+                &json!({"command": format!("{checkout} && echo x > src/a.rs")})
+            ),
+            Decision::Allow,
+            "{checkout}"
+        );
+    }
+}
+
+#[test]
+fn whole_worktree_denial_names_the_place() {
+    let (_scratch, mut ctx) = context();
+    ctx.may_write = vec!["**".into()];
+    let decision = decide(
+        &ctx,
+        "bash",
+        &json!({"command": "git checkout main && echo x > src/a.rs"}),
+    );
+    assert!(
+        matches!(decision, Decision::Deny { reason, .. } if reason.contains("the whole worktree") && !reason.contains("``"))
+    );
+}
+
+#[test]
+fn review_vectors_have_specific_denials_in_frozen_and_broad_steps() {
+    let (_scratch, mut ctx) = context();
+    ctx.may_write = vec!["**".into()];
+    let cases = adlc_conformance::vectors::load("path-rules/tool-before.jsonl").unwrap();
+    let mut failures = Vec::new();
+    for case in cases
+        .iter()
+        .filter(|case| case.id().starts_with("tool-before.git-review-"))
+    {
+        let command = case.value["request"]["args"]["command"].as_str().unwrap();
+        ctx.frozen = serde_json::from_value(case.value["context"]["frozen"].clone()).unwrap();
+        ctx.may_write = serde_json::from_value(case.value["context"]["mayWrite"].clone()).unwrap();
+        let decision = decide(&ctx, "bash", &json!({"command": command}));
+        let passed = match (
+            &decision,
+            case.value["expect"]["decision"].as_str().unwrap(),
+        ) {
+            (Decision::Allow, "allow") => true,
+            (Decision::Deny { reason, next }, "deny")
+                if case.value["note"] == "Unknown option or pathspec file." =>
+            {
+                reason.contains("Cannot find") && !next.is_empty()
+            }
+            (Decision::Deny { reason, next }, "deny") => {
+                reason.contains("may bring back as a link") && next.contains("restore or check out")
+            }
+            _ => false,
+        };
+        if !passed {
+            failures.push(format!("{}: {command}: {decision:?}", case.id()));
+        }
+    }
+    assert!(
+        cases
+            .iter()
+            .any(|case| case.id().starts_with("tool-before.git-review-"))
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn unreadable_git_long_options_use_the_existing_broad_text_scan() {
+    let (_scratch, mut ctx) = context();
+    ctx.may_write = vec!["**".into()];
+    ctx.frozen.clear();
+    for option in ["--made-up", "--p", "--pathspec-from=l"] {
+        assert_eq!(
+            decide(
+                &ctx,
+                "bash",
+                &json!({"command": format!("git restore {option} src/a.rs")})
+            ),
+            Decision::Allow
+        );
+        assert!(
+            matches!(decide(&ctx, "bash", &json!({"command": format!("git restore {option} ../outside")})), Decision::Deny { reason, next } if reason.contains("Cannot find") && next == "Run the commands separately, or without bash -c.")
         );
     }
 }

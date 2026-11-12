@@ -1975,9 +1975,9 @@ mod carry_tests {
     #[test]
     fn checkout_branch_forms_record_the_whole_worktree_not_the_cwd() {
         for command in [
-            "git checkout -b x",
-            "git checkout -B x",
-            "git checkout --orphan x",
+            "git checkout -b x main",
+            "git checkout -B x main",
+            "git checkout --orphan x main",
             "git checkout --detach R",
             "git checkout main",
             "git restore ':top:src/a.rs'",
@@ -1988,11 +1988,58 @@ mod carry_tests {
         let line = read("git checkout -b x", None).unwrap();
         assert!(line.targets().is_empty());
         assert!(line.commands[0].restored.is_empty());
+        assert!(!line.commands[0].restores_worktree);
         let line = read("git checkout main", None).unwrap();
         assert_eq!(line.commands[0].restored, vec![target("main", &None)]);
         let line = read("git checkout R -- a", None).unwrap();
         assert_eq!(line.commands[0].restored, vec![target("a", &None)]);
         assert!(!line.commands[0].restores_worktree);
+    }
+
+    #[test]
+    fn checkout_without_pathspecs_covers_the_worktree_unless_only_creating_a_branch() {
+        for command in [
+            "git checkout",
+            "git checkout -f",
+            "git checkout --force",
+            "git checkout -f --",
+            "git checkout -fq",
+            "git checkout main --",
+            "git checkout -f main --",
+            "git checkout --no-overlay main --",
+        ] {
+            let line = read(command, Some("src")).unwrap();
+            assert!(line.commands[0].restores_worktree, "{command}");
+            assert!(line.commands[0].restored.is_empty(), "{command}");
+        }
+        for command in [
+            "git checkout -b feat",
+            "git checkout -B feat",
+            "git checkout --orphan feat",
+            "git checkout --detach",
+        ] {
+            let line = read(command, Some("src")).unwrap();
+            assert!(!line.commands[0].restores_worktree, "{command}");
+        }
+    }
+
+    #[test]
+    fn backslash_pathspec_places_start_before_the_escape() {
+        for (command, place) in [
+            (r"git restore -s main 'src\/t'", "."),
+            (r"git checkout main 'sr\c/t'", "."),
+            (r"git checkout main -- 'sr\c/t'", "."),
+            (r"git restore 'src/t\?/a.rs'", "src"),
+        ] {
+            let line = read(command, Some("src")).unwrap();
+            assert!(
+                line.commands[0]
+                    .restored
+                    .contains(&target(place, &Some("src".into()))),
+                "{command}: {:?}",
+                line.commands[0].restored
+            );
+        }
     }
 
     #[test]
