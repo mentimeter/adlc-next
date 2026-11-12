@@ -97,17 +97,47 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
     let reply = model.one(Call::send_with("start", json!({"request":request})));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     let run = reply["run"].as_str().unwrap();
-    let path = format!(".adlc/changes/{run}/request.md");
     assert!(brief.split_whitespace().count() <= 300, "{brief}");
     assert!(
         brief.contains("request cut at") && brief.contains("full text in"),
         "{brief}"
     );
-    assert!(brief.contains(&path), "{brief}");
-    assert_eq!(
-        std::fs::read(model.repo.join(path)).unwrap(),
-        request.as_bytes()
+    let path = std::path::PathBuf::from(
+        brief
+            .split("full text in `")
+            .nth(1)
+            .unwrap()
+            .split('`')
+            .next()
+            .unwrap(),
     );
+    assert!(path.is_absolute(), "{brief}");
+    assert_eq!(
+        path.parent().unwrap().canonicalize().unwrap(),
+        model
+            .repo
+            .join(".git/adlc-next/runs")
+            .join(run)
+            .canonicalize()
+            .unwrap()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), request.as_bytes());
+    let change_dir = model.repo.join(format!(".adlc/changes/{run}"));
+    assert!(!change_dir.join("request.md").exists());
+    assert!(!change_dir.exists() || std::fs::read_dir(&change_dir).unwrap().next().is_none());
+    let run = run.to_string();
+    valid_files(&mut model, &run);
+    for step in ["plan", "questions", "plan-approval"] {
+        assert_eq!(model.one(Call::send("next"))["step"], step);
+        let reply = model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":"write","args":{"filePath":path,"content":"Overwritten"}}),
+        ));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        if step != "plan-approval" {
+            assert_eq!(model.one(Call::send("done"))["ok"], true);
+        }
+    }
 }
 
 #[test]
@@ -128,13 +158,119 @@ fn short_request_keeps_line_breaks_in_the_brief() {
 fn plan_approval_dispatches_the_planner_for_changes() {
     let (mut model, run) = start("planning-approval-dispatch");
     let reply = approval(&mut model, &run);
-    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    assert!(reply["dispatch"].is_null(), "{reply}");
     let instruction = reply["instruction"].as_str().unwrap();
     assert!(
         instruction.contains("ask what to change") && instruction.contains("dispatch the planner"),
         "{instruction}"
     );
     assert!(instruction.split_whitespace().count() <= 300);
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "change",
+    );
+    assert!(reply["dispatch"].is_null(), "{reply}");
+    let followup = &reply["questions"][0];
+    assert!(
+        followup["id"].as_str().unwrap().starts_with("change-"),
+        "{reply}"
+    );
+    assert_eq!(followup["options"], json!([]));
+    let change = "  Keep the header.\n\nExport CSV, not TSV.  ";
+    let reply = answer(&mut model, followup["id"].as_str().unwrap(), change);
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains(change), "{brief}");
+    assert!(brief.split_whitespace().count() <= 300);
+    write(
+        &mut model,
+        &run,
+        "spec.md",
+        &SPEC.replace("Rows are exported.", "Rows are saved."),
+    );
+    let reply = model.one(Call::send("done"));
+    assert!(reply["dispatch"].is_null(), "{reply}");
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    );
+    assert!(reply["dispatch"].is_null(), "{reply}");
+}
+
+#[test]
+fn change_refusal_delegates_edits_to_planner() {
+    let (mut model, run) = start("planning-change-refusal");
+    let reply = approval(&mut model, &run);
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "change",
+    );
+    if let Some(id) = reply["questions"][0]["id"].as_str() {
+        answer(&mut model, id, "Keep the header.");
+    }
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("Dispatch the planner") && next.contains("owner"),
+        "{next}"
+    );
+}
+
+#[test]
+fn long_approval_change_is_preserved_in_private_dispatch_source() {
+    let (mut model, run) = start("planning-long-change");
+    let reply = approval(&mut model, &run);
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "change",
+    );
+    let id = reply["questions"][0]["id"]
+        .as_str()
+        .expect("a change follow-up")
+        .to_string();
+    let change = format!(
+        "  Keep lines.\r\n{}FinalChangeMarker  ",
+        "synthetic change ".repeat(180)
+    );
+    let reply = answer(&mut model, &id, &change);
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    assert!(brief.contains("change cut at"), "{brief}");
+    let path = std::path::PathBuf::from(
+        brief
+            .split("full text in `")
+            .nth(1)
+            .unwrap()
+            .split('`')
+            .next()
+            .unwrap(),
+    );
+    assert!(path.is_absolute());
+    assert_eq!(
+        path.parent().unwrap().canonicalize().unwrap(),
+        model
+            .repo
+            .join(".git/adlc-next/runs")
+            .join(&run)
+            .canonicalize()
+            .unwrap()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), change.as_bytes());
+    let reply = model.one(Call::send_with(
+        "tool-before",
+        json!({"tool":"write","args":{"filePath":path,"content":"Overwritten"}}),
+    ));
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let log = model.log(&run);
+    assert!(
+        log.iter()
+            .any(|entry| entry["request"]["question"] == id && entry["request"]["text"] == change)
+    );
 }
 
 #[test]
@@ -326,11 +462,15 @@ fn done_when_edit_voids_approval_and_shows_only_its_diff() {
 fn change_answer_keeps_approval_open() {
     let (mut model, run) = start("planning-change");
     let reply = approval(&mut model, &run);
-    answer(
+    let reply = answer(
         &mut model,
         reply["questions"][0]["id"].as_str().unwrap(),
         "change",
     );
+    let id = reply["questions"][0]["id"]
+        .as_str()
+        .expect("a change follow-up");
+    answer(&mut model, id, "Save the rows.");
     let reply = model.one(Call::send("done"));
     assert_refusal(&reply, "not-ready");
     assert_eq!(model.one(Call::send("status"))["step"], "plan-approval");

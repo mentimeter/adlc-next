@@ -89,8 +89,46 @@ fn table_mismatch_is_refused_for_tool_before() {
         "id":"table-check", "op":"tool-before", "session":"child", "parentSession":"cli",
         "tool":"write", "args":{"filePath":format!(".adlc/changes/{}/stub-one.md", started["run"].as_str().unwrap()),"content":"Synthetic note"}
     }).to_string(), std::time::Duration::from_secs(30)).unwrap();
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["refusal"]["code"], "table-mismatch", "{reply}");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(
+        reply["reason"].as_str().unwrap().contains("step table"),
+        "{reply}"
+    );
+    assert!(
+        reply["next"]
+            .as_str()
+            .unwrap()
+            .contains("ADLC_NEXT_STEP_TABLE"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn missing_table_binding_is_unknown_not_a_planning_run() {
+    let repo = scratch_repo("cli-unknown-run-table");
+    let (code, started) = run(&repo, &["start", "Export rows"]);
+    assert_eq!(code, 0);
+    let dir = repo
+        .join(".git/adlc-next/runs")
+        .join(started["run"].as_str().unwrap());
+    std::fs::remove_file(dir.join("step-table.json")).unwrap();
+    for table in ["builtin", "stubs"] {
+        for op in ["status", "done"] {
+            let out = Command::new(BIN)
+                .arg(op)
+                .env("ADLC_NEXT_STEP_TABLE", table)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{reply}");
+            assert_eq!(reply["refusal"]["code"], "table-unknown", "{reply}");
+            assert!(reply.get("step").is_none(), "{reply}");
+            let next = reply["refusal"]["next"].as_str().unwrap();
+            assert!(next.contains("start") && next.contains("folder"), "{reply}");
+        }
+    }
 }
 
 #[test]
