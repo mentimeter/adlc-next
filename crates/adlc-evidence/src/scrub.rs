@@ -17,7 +17,7 @@ pub fn scrub(text: &str, known: &[&str]) -> String {
     known.dedup();
     let mut text = text.to_string();
     loop {
-        let next = known_values(&patterns(&text), &known);
+        let next = patterns(&known_values(&text, &known));
         if next == text {
             return next;
         }
@@ -62,7 +62,7 @@ fn patterns(text: &str) -> String {
             .or_else(|| field(text, i, "authorization", true))
             .or_else(|| bearer(text, i))
             .or_else(|| {
-                ["token", "secret", "password", "api_key"]
+                ["token", "secret", "password", "api_key", "apikey"]
                     .iter()
                     .find_map(|key| field(text, i, key, false))
             })
@@ -84,7 +84,9 @@ fn private_key(text: &str) -> Option<usize> {
     let rest = text.strip_prefix("-----BEGIN ")?;
     let header = rest.find("-----")?;
     let label = &rest[..header];
-    if !(label == "PRIVATE KEY" || label.ends_with(" PRIVATE KEY"))
+    if !(label == "PRIVATE KEY"
+        || label.ends_with(" PRIVATE KEY")
+        || label.ends_with(" PRIVATE KEY BLOCK"))
         || !label.bytes().all(|b| b.is_ascii_uppercase() || b == b' ')
     {
         return None;
@@ -119,7 +121,8 @@ fn horizontal(bytes: &[u8], mut i: usize) -> usize {
 }
 
 fn field(text: &str, i: usize, key: &str, header: bool) -> Option<(usize, usize)> {
-    if !boundary(text, i) || !starts_case(&text[i..], key) {
+    let key_boundary = boundary(text, i) || (!header && text[..i].ends_with('_'));
+    if !key_boundary || !starts_case(&text[i..], key) {
         return None;
     }
     let bytes = text.as_bytes();

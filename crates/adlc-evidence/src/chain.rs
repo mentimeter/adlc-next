@@ -153,7 +153,12 @@ pub fn check_statements(
                     "subject must name one change with hex digests",
                 )
             })?;
-        let hex = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit());
+        let hex = |text: &str| {
+            !text.is_empty()
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        };
         let oid = |text: &str| matches!(text.len(), 40 | 64) && hex(text);
         if subjects.len() != 1
             || subjects[0].name != "change"
