@@ -30,6 +30,12 @@ pub struct ModelReply {
     pub id: Option<String>,
 }
 
+impl ModelReply {
+    pub(crate) fn to_json(&self) -> Value {
+        serde_json::json!({"answer":self.answer,"usage":{"tokens_in":self.usage.tokens_in,"tokens_out":self.usage.tokens_out,"cost_usd":self.usage.cost_usd},"model":self.model,"id":self.id})
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ProviderError {
     NoKey,
@@ -79,7 +85,7 @@ impl ProviderError {
         match self {
             Self::HarnessRole => "Dispatch this role through the harness.",
             Self::Spend { .. } => {
-                "Make the run folder writable and recover the saved result. Do not retry the call; it was already paid."
+                "Make the run folder writable and save the paid reply. Do not repeat the provider call."
             }
             Self::NoKey => "Set AI_GATEWAY_API_KEY or use the harness route.",
             Self::Http { .. } => "Check AI_GATEWAY_API_KEY and the model id, then retry.",

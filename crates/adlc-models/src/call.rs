@@ -67,16 +67,33 @@ impl DebugCall {
         });
         let mut output = match result {
             Ok(reply) => {
-                let usage = serde_json::json!({"tokens_in":reply.usage.tokens_in,"tokens_out":reply.usage.tokens_out,"cost_usd":reply.usage.cost_usd});
-                serde_json::json!({"ok":true,"answer":reply.answer,"usage":usage,"model":reply.model,"id":reply.id})
+                let mut output = reply.to_json();
+                output["ok"] = Value::Bool(true);
+                output
             }
             Err(error) => {
-                serde_json::json!({"ok":false,"refusal":{"code":"provider","message":error.to_string(),"next":error.next_action()}})
+                let mut output = serde_json::json!({"ok":false,"refusal":{"code":"provider","message":error.to_string(),"next":error.next_action()}});
+                if let ProviderError::Spend { result } = &error
+                    && let Ok(reply) = result.as_ref()
+                {
+                    output["reply"] = reply.to_json();
+                }
+                output
             }
         };
         output["note"] = serde_json::json!(resolution.note);
         let event = serde_json::json!({"event":"provider-call","request":{"role":self.role.as_str(),"model":request.model.as_str(),"effort":request.effort,"system":request.system,"packet":request.packet,"schema":request.schema},"reply":output});
         (provider.scrub_value(&output), provider.scrub_value(&event))
+    }
+
+    /// The paid output must survive even when the core cannot save its log entry.
+    pub fn log_failure(output: Value) -> Value {
+        let paid = if output["ok"] == true {
+            output.clone()
+        } else {
+            output["reply"].clone()
+        };
+        serde_json::json!({"ok":false,"reply":paid,"note":output["note"],"refusal":{"code":"provider-log","message":"Cannot append log.jsonl. Recover the paid reply from this output.","next":"Make the run folder writable and save the paid reply. Do not repeat the provider call."}})
     }
 }
 

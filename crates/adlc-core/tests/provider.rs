@@ -39,6 +39,68 @@ fn completion(answer: Value) -> Value {
 }
 
 #[test]
+fn debug_spend_failure_recovers_paid_reply() {
+    paid_reply_survives_evidence_failure("spend.jsonl");
+}
+
+#[test]
+fn debug_log_failure_recovers_paid_reply() {
+    paid_reply_survives_evidence_failure("log.jsonl");
+}
+
+fn paid_reply_survives_evidence_failure(file: &str) {
+    let repo = scratch_repo("provider-evidence-failure");
+    let started = run(&repo, &["start", "Synthetic change"], None, None);
+    assert!(started.status.success());
+    let start: Value = serde_json::from_slice(&started.stdout).unwrap();
+    let dir = repo
+        .join(".git/adlc-next/runs")
+        .join(start["run"].as_str().unwrap());
+    let path = dir.join(file);
+    if path.exists() {
+        std::fs::rename(&path, dir.join("start-log.jsonl")).unwrap();
+    }
+    std::fs::create_dir(&path).unwrap();
+    let raw = secret();
+    let mut response = completion(json!({"answer":format!("pong {raw}")}));
+    response["usage"]["cost"] = json!(0.02);
+    response["id"] = json!(format!("generation-{raw}"));
+    let stub = Stub::start(vec![Response::json(200, response)]);
+    let out = run(
+        &repo,
+        &["debug", "provider", "--role", "judge", "ping"],
+        Some(&raw),
+        Some(&stub.url()),
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let output: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        output["reply"]["answer"],
+        json!({"answer":"pong <redacted>"})
+    );
+    assert_eq!(output["reply"]["usage"]["tokens_in"], 3);
+    assert_eq!(output["reply"]["usage"]["tokens_out"], 2);
+    assert_eq!(output["reply"]["usage"]["cost_usd"], 0.02);
+    assert_eq!(output["reply"]["id"], "generation-<redacted>");
+    let next = output["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("writable") && next.contains("Do not repeat"),
+        "{next}"
+    );
+    assert!(!next.to_lowercase().contains("retry"), "{next}");
+    for bytes in [&out.stdout, &out.stderr] {
+        assert!(!String::from_utf8_lossy(bytes).contains(&raw));
+    }
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].headers["authorization"],
+        format!("Bearer {raw}")
+    );
+    scan(&repo, &raw);
+}
+
+#[test]
 fn debug_provider_answers_from_stub() {
     let repo = scratch_repo("provider-answer");
     let stub = Stub::start(vec![Response::json(

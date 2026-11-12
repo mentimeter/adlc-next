@@ -38,11 +38,13 @@ pub fn provider(args: &[String], run_id: Option<&str>) -> Result<i32, String> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64)
             );
-            state::append_log(&dir, &event).map_err(|_| "Cannot append log.jsonl. Make the run folder writable before retrying; the provider call may already have completed.".to_string())?;
+            if state::append_log(&dir, &event).is_err() {
+                return Ok(DebugCall::log_failure(reply));
+            }
         }
         Ok(reply)
     })();
-    let reply = result.unwrap_or_else(|message| json!({"ok":false,"refusal":{"code":"provider","message":message,"next":"Fix the named setting or file, then retry debug provider."}}));
+    let reply = result.unwrap_or_else(|message| json!({"ok":false,"refusal":{"code":"provider","message":message,"next":"Fix the named setting or file. Do not repeat a provider call that already completed."}}));
     println!("{reply}");
     Ok(if reply["ok"] == true { 0 } else { 1 })
 }
