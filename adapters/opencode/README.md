@@ -37,6 +37,7 @@ If the core cannot start, exits, sends junk or an unknown reply id, or stops ans
 a core that started but failed tells you to run `adlc-next doctor` and restart OpenCode.
 Only the oldest pending request runs a timer: 10 seconds, or 10 minutes for `done`'s step check.
 Queued requests get their full timeout once earlier replies arrive; waiting behind `done` does not use it up.
+A reply for a non-head request does not extend the oldest request's clock.
 
 The shim resolves `adlc-next` through **OpenCode's own `PATH`**. A GUI launch can have a different `PATH` from
 your shell. `ADLC_NEXT_BIN` overrides that lookup; an absolute binary path avoids the difference.

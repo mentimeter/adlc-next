@@ -25,7 +25,8 @@ export default { id: "adlc-next", async setup(ctx) {
   const lines = createInterface({ input: child.stdout });
   lines.on("close", failed);
   lines.on("line", line => {
-    try { const r = JSON.parse(line), p = pending.get(r?.id); if (!p) return failed(); pending.delete(r.id); arm(); p.resolve(r); }
+    try { const r = JSON.parse(line), p = pending.get(r?.id), head = pending.keys().next().value; if (!p) return failed();
+      pending.delete(r.id); if (r.id === head) arm(); p.resolve(r); }
     catch { failed(); }
   });
   const ask = async (session, op, args = {}) => {
