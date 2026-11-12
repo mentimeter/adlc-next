@@ -202,6 +202,7 @@ impl Engine {
         session: &str,
     ) -> Result<Value, Refusal> {
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
+        crate::models::load(&repo.top)?;
         let request = match obj.get("request").and_then(Value::as_str) {
             Some(r) if !r.trim().is_empty() => r.to_string(),
             _ => {
@@ -577,6 +578,29 @@ impl Engine {
             .open_step(st)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
+        let dispatch = match dispatch
+            .as_ref()
+            .map(|d| -> Result<Value, Refusal> {
+                let brief = d.brief_for(&st.run, &st.request, &state_dir.join("request.txt"));
+                if st.capabilities.get("modelPerDispatch") == Some(&true) {
+                    let config = crate::models::load(&repo.top)?;
+                    let role = adlc_models::Role::parse(d.role).map_err(|message| {
+                        Refusal::new(
+                            "config",
+                            message,
+                            "Use a supported model role for the step dispatch.",
+                        )
+                    })?;
+                    Ok(adlc_models::resolve(&config, &role).dispatch(&brief))
+                } else {
+                    Ok(json!({"role":d.role, "model":d.model, "effort":d.effort, "brief":brief}))
+                }
+            })
+            .transpose()
+        {
+            Ok(dispatch) => dispatch,
+            Err(refusal) => return refusal.to_json(),
+        };
         json!({
             "ok": true,
             "run": st.run,
@@ -584,10 +608,7 @@ impl Engine {
             "position": self.position(st),
             "instruction": instruction,
             "mayWrite": may_write,
-            "dispatch": dispatch.as_ref().map(|d| {
-                json!({ "role": d.role, "model": d.model, "effort": d.effort,
-                    "brief": d.brief_for(&st.run, &st.request, &state::run_dir(&repo.common_dir, &st.run).join("request.txt")) })
-            }),
+            "dispatch": dispatch,
             "questions": questions,
             "waitingFor": st.waiting_for,
         })

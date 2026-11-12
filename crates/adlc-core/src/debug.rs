@@ -1,7 +1,7 @@
 //! Wire the provider probe to repository settings and the run's evidence files.
 
 use crate::{git, ids, state};
-use adlc_models::{GatewayProvider, ModelsConfig, call::DebugCall};
+use adlc_models::{GatewayProvider, call::DebugCall};
 use serde_json::{Value, json};
 
 /// Invalid arguments return a usage error; all operational failures are refusals.
@@ -12,12 +12,8 @@ pub fn provider(args: &[String], run_id: Option<&str>) -> Result<i32, String> {
         let cwd = std::env::current_dir()
             .map_err(|_| "Run from an existing repository folder.".to_string())?;
         let repo = git::discover(&cwd).map_err(|e| e.message)?;
-        let text = match std::fs::read_to_string(repo.top.join(".adlc/config.json")) {
-            Ok(text) => Some(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err("Make .adlc/config.json readable, then retry.".into()),
-        };
-        let config = ModelsConfig::from_config_json(text.as_deref()).map_err(|e| e.to_string())?;
+        let config =
+            crate::models::load(&repo.top).map_err(|e| format!("{} {}", e.message, e.next))?;
         let run = match run_id {
             Some(id) if ids::is_ticket_id(id) => {
                 Some(state::load(&repo.common_dir, id).map_err(|e| e.message)?)
