@@ -983,13 +983,12 @@ pub(crate) fn read_checked(
                 });
             }
             if let Some(transfer) = &file_transfer {
-                for raw in transfer.write_destinations(
+                for path in transfer.write_destinations(
                     root,
                     cwd,
                     &vec![false; transfer.sources.len()],
                     earlier_destination_command,
                 )? {
-                    let path = target(&raw, cwd);
                     if !found.targets.contains(&path) {
                         found.targets.push(path);
                     }
@@ -1007,12 +1006,12 @@ pub(crate) fn read_checked(
                     found
                         .targets
                         .extend(transfer.sources.iter().map(|raw| target(raw, cwd)));
-                    found.targets.extend(
-                        transfer
-                            .write_destinations(root, cwd, &folders, earlier_destination_command)?
-                            .iter()
-                            .map(|raw| target(raw, cwd)),
-                    );
+                    found.targets.extend(transfer.write_destinations(
+                        root,
+                        cwd,
+                        &folders,
+                        earlier_destination_command,
+                    )?);
                 }
             }
             if let Some(transfer) = &backup_transfer
@@ -1190,31 +1189,39 @@ impl TransferOperands {
         cwd: &Option<String>,
         folders: &[bool],
         earlier_command: bool,
-    ) -> Result<Vec<String>, ReadError> {
+    ) -> Result<Vec<Target>, ReadError> {
         let mut paths = Vec::new();
         for (source, folder) in self.sources.iter().zip(folders) {
             if *folder {
                 if self.folder {
-                    paths.extend(self.places(source));
+                    paths.extend(self.places(source).iter().map(|raw| target(raw, cwd)));
                 } else {
-                    paths.push(self.destination.clone());
+                    paths.push(target(&self.destination, cwd));
                 }
             } else if self.no_directory || self.parents {
-                paths.extend(self.places(source));
+                paths.extend(self.places(source).iter().map(|raw| target(raw, cwd)));
             } else {
                 // Unlike a folder transfer, a file writes one concrete entry,
                 // not every path below the destination folder.
-                let into_folder = self.folder
-                    || destination_is_folder(root, cwd, &self.destination, earlier_command)?;
-                if into_folder {
+                let folders = if self.folder {
+                    vec![target(&self.destination, cwd)]
+                } else {
+                    destination_is_folder(root, cwd, &self.destination, earlier_command)?
+                };
+                if !folders.is_empty() {
                     let name = source
                         .trim_end_matches('/')
                         .rsplit('/')
                         .next()
                         .unwrap_or("");
-                    paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+                    for folder in folders {
+                        paths.push(target(
+                            &format!("{}/{name}", folder.raw.trim_end_matches('/')),
+                            &folder.cwd,
+                        ));
+                    }
                 } else {
-                    paths.push(self.destination.clone());
+                    paths.push(target(&self.destination, cwd));
                 }
             }
         }
@@ -1309,33 +1316,63 @@ fn destination_is_folder(
     cwd: &Option<String>,
     destination: &str,
     earlier_command: bool,
-) -> Result<bool, ReadError> {
-    let Some(root) = root else { return Ok(false) };
+) -> Result<Vec<Target>, ReadError> {
+    let Some(root) = root else {
+        return Ok(Vec::new());
+    };
     match std::fs::metadata(root) {
         Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => return Ok(false),
+        Ok(_) => return Ok(Vec::new()),
         Err(error)
             if matches!(
                 error.kind(),
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
-            return Ok(false);
+            return Ok(Vec::new());
         }
-        Err(_) => return Ok(true),
+        Err(_) => return Ok(vec![target(destination, cwd)]),
     }
     let physical = std::path::Path::new(root)
         .join(cwd.as_deref().unwrap_or(""))
         .join(destination);
+    // Resolve the cd folder before adding children, so path resolution does not
+    // also put a child below a different spelling that is a file.
+    let physical_cwd = cwd
+        .as_deref()
+        .and_then(|cwd| {
+            let folder = std::fs::canonicalize(std::path::Path::new(root).join(cwd)).ok()?;
+            let canonical_root = std::fs::canonicalize(root).ok()?;
+            Some(
+                folder
+                    .strip_prefix(&canonical_root)
+                    .unwrap_or(&folder)
+                    .to_str()?
+                    .to_string(),
+            )
+        })
+        .or_else(|| cwd.clone());
+    let mut candidates = vec![(physical, target(destination, &physical_cwd))];
     // cd folds its folder logically; the operand still goes to the kernel as written.
     let logical = cwd.as_deref().and_then(|cwd| {
         crate::normalise::normalise(root, None, cwd)
             .ok()
-            .map(|path| std::path::Path::new(root).join(path).join(destination))
+            .map(|path| {
+                let spelling = std::path::Path::new(&path).join(destination);
+                (
+                    std::path::Path::new(root).join(&spelling),
+                    target(
+                        spelling.to_str().expect("UTF-8 path parts stay UTF-8"),
+                        &None,
+                    ),
+                )
+            })
     });
-    for path in std::iter::once(physical).chain(logical) {
+    candidates.extend(logical);
+    let mut folders = Vec::new();
+    for (path, spelling) in candidates {
         match std::fs::metadata(path) {
-            Ok(metadata) if metadata.is_dir() => return Ok(true),
+            Ok(metadata) if metadata.is_dir() => folders.push(spelling),
             Ok(_) => {}
             Err(error)
                 if matches!(
@@ -1345,15 +1382,15 @@ fn destination_is_folder(
             {
                 // An earlier command may create this destination as a folder.
                 if earlier_command {
-                    return Ok(true);
+                    folders.push(spelling);
                 }
             }
             // Keep the possible child target and let path resolution explain the
             // unreadable path, rather than calling the copy a link command.
-            Err(_) => return Ok(true),
+            Err(_) => folders.push(spelling),
         }
     }
-    Ok(false)
+    Ok(folders)
 }
 
 fn source_is_folder(
@@ -2161,6 +2198,53 @@ pub(crate) const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"
 #[cfg(test)]
 mod carry_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn file_children_use_only_the_destination_spellings_that_are_folders() {
+        let mut input = serde_json::json!({
+            "fixture": {
+                "dirs": ["repo/src/a/b", "repo/src/a/dest"],
+                "files": ["repo/src/dest"],
+                "symlinks": [{"path": "repo/src/ab", "target": "a/b"}]
+            }
+        });
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let root = root.to_str().unwrap();
+        let transfer = transfer("cp file dest");
+        let cwd = Some("src/ab/..".into());
+        assert_eq!(
+            transfer
+                .write_destinations(Some(root), &cwd, &[false], false)
+                .unwrap(),
+            vec![target("dest/file", &Some("src/a".into()))],
+        );
+        std::fs::remove_file(std::path::Path::new(root).join("src/dest")).unwrap();
+        std::fs::create_dir(std::path::Path::new(root).join("src/dest")).unwrap();
+        assert_eq!(
+            transfer
+                .write_destinations(Some(root), &cwd, &[false], false)
+                .unwrap(),
+            vec![
+                target("dest/file", &Some("src/a".into())),
+                target("src/dest/file", &None),
+            ],
+        );
+        std::fs::remove_dir(std::path::Path::new(root).join("src/a/dest")).unwrap();
+        std::fs::write(std::path::Path::new(root).join("src/a/dest"), "").unwrap();
+        assert_eq!(
+            transfer
+                .write_destinations(Some(root), &cwd, &[false], false)
+                .unwrap(),
+            vec![target("src/dest/file", &None)],
+        );
+    }
 
     #[test]
     fn recursive_hard_link_sources_keep_their_working_folder() {
