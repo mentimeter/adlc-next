@@ -98,7 +98,7 @@ impl Engine {
             st.session = session;
         }
         let result = match op {
-            "next" => Ok(self.packet(&st)),
+            "next" => Ok(self.packet(&st, &repo)),
             "done" => self.done(&mut st, &repo, obj),
             "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st)),
@@ -142,7 +142,9 @@ impl Engine {
         };
         let runs = StoreLookup::new(repo, &self.table, session, parent);
         if let Err(refusal) = runs.check_table_binding() {
-            return Ok(json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}));
+            return Ok(
+                json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
+            );
         }
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
@@ -232,13 +234,11 @@ impl Engine {
             answers: Vec::new(),
         };
         if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
-            let path = repo.top.join(crate::steps::request_file(&st.run));
-            std::fs::create_dir_all(path.parent().expect("request files have a parent"))
-                .and_then(|()| std::fs::write(&path, st.request.as_bytes()))
-                .map_err(|e| state_io(&path, &e))?;
+            let path = dir.join("request.txt");
+            std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
         }
         self.probe(&mut st, repo);
-        let reply = self.packet(&st);
+        let reply = self.packet(&st, repo);
         let request = Value::Object(obj.clone());
         persist(&dir, &st, &request, &reply, None)?;
         Ok(reply)
@@ -251,7 +251,7 @@ impl Engine {
         obj: &Map<String, Value>,
     ) -> Result<Value, Refusal> {
         match st.status {
-            RunStatus::Finished => return Ok(self.packet(st)),
+            RunStatus::Finished => return Ok(self.packet(st, repo)),
             RunStatus::Stopped => {
                 return Err(Refusal::new(
                     "run-stopped",
@@ -300,7 +300,7 @@ impl Engine {
                         ),
                     ));
                 }
-                Some(index) if index < st.open => return Ok(self.packet(st)),
+                Some(index) if index < st.open => return Ok(self.packet(st, repo)),
                 Some(index) if index > st.open => {
                     return Err(self.flail(
                         st,
@@ -321,7 +321,7 @@ impl Engine {
         match (open.check)(&ctx) {
             Outcome::Ask { questions } => {
                 self.apply_questions(st, questions);
-                Ok(self.packet(st))
+                Ok(self.packet(st, repo))
             }
             Outcome::NotReady { message, next } => Err(self.flail(st, "not-ready", message, next)),
             Outcome::Pass => {
@@ -332,7 +332,7 @@ impl Engine {
                     st.waiting_for = WaitingFor::Owner;
                 }
                 self.probe(st, repo);
-                Ok(self.packet(st))
+                Ok(self.packet(st, repo))
             }
         }
     }
@@ -424,7 +424,7 @@ impl Engine {
             st.waiting_for = WaitingFor::Agent;
         }
         self.probe(st, repo);
-        Ok(self.packet(st))
+        Ok(self.packet(st, repo))
     }
 
     /// Checks on open and after an answer may ask, but never pass or flail.
@@ -519,7 +519,7 @@ impl Engine {
     }
 
     /// The step packet of contract 7.2, with `ok: true`.
-    pub fn packet(&self, st: &RunState) -> Value {
+    pub fn packet(&self, st: &RunState, repo: &Repo) -> Value {
         let (step, instruction, may_write) = match self.open_step(st) {
             Some(step) => (
                 json!(step.id),
@@ -552,7 +552,7 @@ impl Engine {
             "mayWrite": may_write,
             "dispatch": self.open_step(st).and_then(|s| s.dispatch.as_ref()).map(|d| {
                 json!({ "role": d.role, "model": d.model, "effort": d.effort,
-                    "brief": d.brief_for(&st.run, &st.request) })
+                    "brief": d.brief_for(&st.run, &st.request, &state::run_dir(&repo.common_dir, &st.run).join("request.txt")) })
             }),
             "questions": questions,
             "waitingFor": st.waiting_for,

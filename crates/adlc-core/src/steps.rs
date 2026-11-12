@@ -14,8 +14,8 @@ pub struct Dispatch {
 
 impl Dispatch {
     /// Preserve the request's whitespace; a bounded excerpt always names its source.
-    pub fn brief_for(&self, run: &str, request: &str) -> String {
-        let path = request_file(run);
+    pub fn brief_for(&self, run: &str, request: &str, request_file: &Path) -> String {
+        let path = request_file.to_string_lossy();
         let template = fill(self.brief, run).replace("{requestFile}", &path);
         let full = template.replace("{request}", request);
         if word_count(&full) <= MAX_INSTRUCTION_WORDS {
@@ -47,11 +47,6 @@ impl Dispatch {
             &format!("{}\n{}", &request[..end], marker(count)),
         )
     }
-}
-
-/// Like the ticket's request.text, this source text belongs to the change.
-pub fn request_file(run: &str) -> String {
-    format!(".adlc/changes/{run}/request.md")
 }
 
 /// The most words an instruction may have (contract 6).
@@ -163,11 +158,16 @@ impl StepTable {
         };
         let saved: Value = match std::fs::read_to_string(run_dir.join("step-table.json")) {
             Ok(text) => serde_json::from_str(&text).map_err(|e| unreadable(e.to_string()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Refusal::new(
-                "table-unknown",
-                "This run has no recorded step table. It may have been started by an older binary.",
-                format!("Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run. Do not guess its step table.", run_dir.display()),
-            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Refusal::new(
+                    "table-unknown",
+                    "This run has no recorded step table. It may have been started by an older binary.",
+                    format!(
+                        "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run. Do not guess its step table.",
+                        run_dir.display()
+                    ),
+                ));
+            }
             Err(e) => return Err(unreadable(e.to_string())),
         };
         if saved == self.binding() {
