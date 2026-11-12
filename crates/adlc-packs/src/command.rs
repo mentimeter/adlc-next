@@ -190,12 +190,7 @@ pub fn run(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError>
                 return Err(error(format!("Cannot wait for `{command}`: {e}.")));
             }
         };
-        // A child can exit while a descendant still holds the pipes. The deadline
-        // covers draining output too, so those descendants cannot hang the core.
-        if let Some(status) = status
-            && stdout.is_finished()
-            && stderr.is_finished()
-        {
+        if let Some(status) = status {
             break status.code().map_or(Exit::Signal, Exit::Code);
         }
         if started.elapsed() >= limits.timeout {
@@ -211,11 +206,20 @@ pub fn run(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError>
         }
         thread::sleep(Duration::from_millis(50));
     };
+    // A descendant can leave the process group and keep a pipe open even after
+    // kill. Drain for a bounded grace period on both normal exit and timeout;
+    // unfinished readers are detached, never joined without a deadline.
+    let drain_deadline = Instant::now() + Duration::from_millis(500);
+    while !(stdout.is_finished() && stderr.is_finished()) && Instant::now() < drain_deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
     for handle in [stdout, stderr] {
-        handle
-            .join()
-            .map_err(|_| error("Command output reader stopped. Check the run log and retry."))?
-            .map_err(|e| error(format!("Cannot capture command output: {e}.")))?;
+        if handle.is_finished() {
+            handle
+                .join()
+                .map_err(|_| error("Command output reader stopped. Check the run log and retry."))?
+                .map_err(|e| error(format!("Cannot capture command output: {e}.")))?;
+        }
     }
     let capture = capture
         .lock()
