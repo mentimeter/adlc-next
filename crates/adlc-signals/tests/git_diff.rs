@@ -114,6 +114,7 @@ fn gitlink_add_move_and_nested_repo_are_binary_changes() {
     std::fs::write(nested.join("x.rs"),"fn x() {}\n").unwrap();commit(&nested);
     let changed=read_diff(&top,Some("HEAD")).unwrap();
     assert!(changed.files.iter().any(|f|f.binary && f.old.as_deref()==Some(&sha) && f.new.as_deref()==Some(oid(&nested).as_str())));
+    git(&nested,&["checkout","--quiet","--detach",&sha]);
     git(&top,&["update-index","--force-remove","module"]);
     std::fs::rename(&nested,top.join("moved")).unwrap();
     git(&top,&["update-index","--add","--cacheinfo",&format!("160000,{sha},moved")]);
