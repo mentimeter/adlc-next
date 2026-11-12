@@ -1159,6 +1159,7 @@ fn transfer_operands(
     let mut parents = false;
     let mut backups = Backups::default();
     let mut keeps_links = matches!(program, "mv" | "git");
+    let mut hard_links = false;
     let mut follows_links = None;
     while let Some(word) = args.next() {
         let text = word.text.as_str();
@@ -1203,7 +1204,8 @@ fn transfer_operands(
                 match name {
                     "--archive" | "--no-dereference" => follows_links = Some(false),
                     "--dereference" => follows_links = Some(true),
-                    "--recursive" | "--link" => keeps_links = true,
+                    "--recursive" => keeps_links = true,
+                    "--link" => hard_links = true,
                     _ => {}
                 }
             }
@@ -1247,7 +1249,8 @@ fn transfer_operands(
                     match flag {
                         'P' | 'H' | 'a' | 'd' => follows_links = Some(false),
                         'L' => follows_links = Some(true),
-                        'R' | 'r' | 'l' => keeps_links = true,
+                        'R' | 'r' => keeps_links = true,
+                        'l' => hard_links = true,
                         _ => {}
                     }
                 }
@@ -1325,7 +1328,9 @@ fn transfer_operands(
         folder,
         no_directory,
         backup_suffix,
-        keeps_links: follows_links.map_or(keeps_links, |follows| !follows),
+        // BSD hard-link copies can keep symlinks even with -L. Checking the
+        // carried links also guards GNU copies that hard-link their targets.
+        keeps_links: hard_links || follows_links.map_or(keeps_links, |follows| !follows),
         parents,
     }))
 }

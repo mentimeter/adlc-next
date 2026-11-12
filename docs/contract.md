@@ -340,6 +340,8 @@ processes from earlier steps. This change does not handle those tools or forms.
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
   unknown non-shell tools keep their existing rules (**decided**, issue #54).
 - Copy and move commands that keep links, including `cp -l` and `cp --link`, can put an existing link at a new place.
+  Hard-link copies always get these carried-link checks, regardless of `-L`, `-H` or `--dereference`; this covers tools
+  that keep the symlink and conservatively checks tools that hard-link its target instead.
   A relative target is read again from the new place's folder. With `cp --parents`, the place keeps the source path
   under the destination folder, not just its basename; leading `./` is removed. Sources with `..` segments or absolute
   paths are denied for this form. The core reads every carried link, including links inside a copied folder. These
