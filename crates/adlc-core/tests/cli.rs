@@ -36,6 +36,64 @@ fn binary_table_starts_with_plan() {
 }
 
 #[test]
+fn stubs_cannot_finish_a_planning_run() {
+    let repo = scratch_repo("cli-table-binding");
+    let default = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(args)
+            .env_remove("ADLC_NEXT_STEP_TABLE")
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let started = default(&["start", "Export rows"]);
+    let dir = repo.join(format!(
+        ".adlc/changes/{}",
+        started["run"].as_str().unwrap()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        std::fs::write(dir.join(format!("{step}.md")), "Synthetic note\n").unwrap();
+    }
+    let (code, reply) = run(&repo, &["done"]);
+    assert_eq!(code, 1, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "table-mismatch", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("ADLC_NEXT_STEP_TABLE") && next.contains("builtin"),
+        "{reply}"
+    );
+    assert_eq!(default(&["status"])["step"], "plan");
+}
+
+#[test]
+fn table_mismatch_is_refused_for_tool_before() {
+    let repo = scratch_repo("cli-tool-table-binding");
+    let out = Command::new(BIN)
+        .args(["start", "Export rows"])
+        .env_remove("ADLC_NEXT_STEP_TABLE")
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let started: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut serve = adlc_conformance::core::Serve::start_with_env(
+        Path::new(BIN),
+        &repo,
+        &[("ADLC_NEXT_STEP_TABLE", "stubs")],
+    )
+    .unwrap();
+    let reply = serve.ask(&serde_json::json!({
+        "id":"table-check", "op":"tool-before", "session":"child", "parentSession":"cli",
+        "tool":"write", "args":{"filePath":format!(".adlc/changes/{}/stub-one.md", started["run"].as_str().unwrap()),"content":"Synthetic note"}
+    }).to_string(), std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "table-mismatch", "{reply}");
+}
+
+#[test]
 fn unknown_step_table_exits_2() {
     let out = Command::new(BIN)
         .current_dir(scratch_repo("cli-unknown-table"))

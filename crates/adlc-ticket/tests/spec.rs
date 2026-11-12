@@ -54,6 +54,16 @@ fn unknown_h2_refused() {
 fn fenced_heading_ignored() {
     assert!(spec::parse(&fixture("fenced-heading")).is_ok());
 }
+
+#[test]
+fn shorter_fence_does_not_expose_an_example_check() {
+    let text = "# Rows\n## Intent\nExport rows.\n## Done when\nRows work.\n## Out of scope\n## Appendix\n````markdown\n```\nCheck 1: `cargo test`\n```\n````\n";
+    let problems = spec::parse(text).unwrap().check(&lookup(Path::new(".")));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(5));
+    assert!(problems[0].message.contains("line 1") && problems[0].message.contains("Rows work."));
+    assert!(problems[0].next.contains("Check 1:"));
+}
 #[test]
 fn missing_program_refused() {
     let problems = spec::parse(&fixture("missing-program"))

@@ -86,6 +86,96 @@ fn start_dispatches_the_planner() {
     assert!(brief.contains(&run) && brief.contains("Export rows as text"));
     assert!(brief.split_whitespace().count() <= 300);
 }
+
+#[test]
+fn long_request_is_available_verbatim_beyond_the_brief_budget() {
+    let mut model = Model::builtin("planning-long-request");
+    let request = format!(
+        "  Preserve these lines.\r\n\n{}FinalRequirementMarker  \n",
+        "synthetic word ".repeat(180)
+    );
+    let reply = model.one(Call::send_with("start", json!({"request":request})));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    let run = reply["run"].as_str().unwrap();
+    let path = format!(".adlc/changes/{run}/request.md");
+    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    assert!(
+        brief.contains("request cut at") && brief.contains("full text in"),
+        "{brief}"
+    );
+    assert!(brief.contains(&path), "{brief}");
+    assert_eq!(
+        std::fs::read(model.repo.join(path)).unwrap(),
+        request.as_bytes()
+    );
+}
+
+#[test]
+fn short_request_keeps_line_breaks_in_the_brief() {
+    let mut model = Model::builtin("planning-short-request");
+    let request = "  Export rows.\n\nKeep  these\r\nline breaks.  ";
+    let reply = model.one(Call::send_with("start", json!({"request":request})));
+    assert!(
+        reply["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains(request),
+        "{reply}"
+    );
+}
+
+#[test]
+fn plan_approval_dispatches_the_planner_for_changes() {
+    let (mut model, run) = start("planning-approval-dispatch");
+    let reply = approval(&mut model, &run);
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("ask what to change") && instruction.contains("dispatch the planner"),
+        "{instruction}"
+    );
+    assert!(instruction.split_whitespace().count() <= 300);
+}
+
+#[test]
+fn decision_cannot_claim_a_section_change_and_no_change() {
+    let (mut model, run) = start("planning-conflicting-decision");
+    questions(&mut model, &run);
+    answer(&mut model, "D1", "CSV");
+    write(
+        &mut model,
+        &run,
+        "spec.md",
+        &SPEC.replace("Use plain text.", "Use CSV."),
+    );
+    let mut value = ticket(&model, &run);
+    value["decisions"][0]["specSection"] = json!("Behavior");
+    value["decisions"][0]["noChange"] = json!(true);
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    assert!(reply["refusal"]["message"].as_str().unwrap().contains("D1"));
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("specSection") && next.contains("noChange"),
+        "{next}"
+    );
+    assert_eq!(model.one(Call::send("status"))["step"], "questions");
+}
+
+#[test]
+fn edited_answer_after_questions_is_refused_at_approval() {
+    let (mut model, run) = start("planning-approval-edited-answer");
+    let reply = approval(&mut model, &run);
+    let mut value = ticket(&model, &run);
+    value["decisions"][0]["answer"] = json!("TSV");
+    save_ticket(&mut model, &run, &value);
+    approve(&mut model, &reply);
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    assert!(reply["refusal"]["message"].as_str().unwrap().contains("D1"));
+    assert_eq!(model.one(Call::send("status"))["step"], "plan-approval");
+}
 #[test]
 fn plan_refuses_bad_ticket_then_accepts() {
     let (mut model, run) = start("planning-ticket");
