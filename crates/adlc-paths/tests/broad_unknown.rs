@@ -5,6 +5,127 @@ use adlc_paths::shell::{ShellTargets, targets};
 use serde_json::json;
 
 #[test]
+fn braces_quotes_and_shell_prefixes_cannot_hide_risks() {
+    let mut failures = Vec::new();
+    for command in [
+        "python3 -c \"print('{')\"; python3 gen.py ../x",
+        "python3 -c \"print('{')\"; python3 gen.py /outside/x",
+        "awk '{print > \"/outside/x\"}' a.txt",
+        "{ python3 gen.py /outside/x; }",
+        "python3 gen.py .''./x",
+        "python3 gen.py .\"\"./x",
+        "! link a b",
+        "if link a b; then :; fi",
+        "timeout 5 link a b",
+        "nice link a b",
+        "while link a b; do :; done",
+        "until link a b; do :; done",
+        "if true; then link a b; else link a b; fi",
+    ] {
+        let decision = decide(&context(), "bash", &json!({"command":command}));
+        if !matches!(decision, Decision::Deny { .. }) {
+            failures.push((command, decision));
+        }
+    }
+    assert!(failures.is_empty(), "allowed risky commands: {failures:?}");
+}
+
+#[test]
+fn urls_code_slashes_and_shell_braces_stay_allowed() {
+    let mut failures = Vec::new();
+    for command in [
+        "python3 fetch.py https://example.com/a",
+        "pip install git+https://github.com/x/y",
+        "python3 -c \"x = 10 // 3\"",
+        "npx prettier --write 'src/**/*.ts'",
+        "awk '{print $1}' a.txt | python3 x.py",
+        "{ ls; }",
+        "python3 gen.py --out {f,g}",
+    ] {
+        assert!(
+            matches!(targets(command, None), ShellTargets::Unknown { .. }),
+            "{command}"
+        );
+        let decision = decide(&context(), "bash", &json!({"command":command}));
+        if decision != Decision::Allow {
+            failures.push((command, decision));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "denied harmless commands: {failures:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn brace_alternatives_and_recursive_globs_check_links_without_following_them() {
+    use adlc_conformance::fixture::materialise_paths;
+    use adlc_paths::conformance::tool_before_reply;
+    let mut failures = Vec::new();
+    for (command, outside_nested, want) in [
+        ("python3 gen.py --out {f,g}", false, "deny"),
+        ("python3 -c \"print(2 * 3)\"", false, "allow"),
+        ("python3 -c \"x=[1,2]; print(x)\"", false, "allow"),
+        ("npx prettier --write 'src/**/*.ts'", false, "allow"),
+        ("npx prettier --write 'src/**/*.ts'", true, "deny"),
+    ] {
+        let mut links = vec![
+            json!({"path":"repo/up","target":".."}),
+            json!({"path":"repo/f","target":"{fixture}/outside_file_x"}),
+            json!({"path":"repo/src/loop","target":"."}),
+        ];
+        if outside_nested {
+            links.push(json!({"path":"repo/src/deep/out","target":"{fixture}/outside_file_x"}));
+        }
+        let mut input = json!({
+            "id":"second-review",
+            "fixture":{"dirs":["repo/src/deep"],"files":["outside_file_x","repo/src/deep/a.ts"],"symlinks":links},
+            "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
+            "request":{"tool":"bash","args":{"command":command}}
+        });
+        let _fixture = materialise_paths(
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            &mut input,
+        )
+        .unwrap();
+        let reply = tool_before_reply(&input);
+        if reply["decision"] != want {
+            failures.push((command, outside_nested, reply));
+        }
+    }
+    assert!(failures.is_empty(), "wrong link decisions: {failures:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn recursive_glob_walk_uses_the_real_shared_disk_budget() {
+    use adlc_conformance::fixture::materialise_paths;
+    use adlc_paths::conformance::tool_before_reply;
+    let dirs: Vec<_> = (0..1100).map(|i| format!("repo/src/d{i}")).collect();
+    let mut input = json!({
+        "id":"recursive-budget",
+        "fixture":{"dirs":dirs},
+        "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
+        "request":{"tool":"bash","args":{"command":"npx prettier --write 'src/**/*.ts'"}}
+    });
+    let _fixture = materialise_paths(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &mut input,
+    )
+    .unwrap();
+    let reply = tool_before_reply(&input);
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(
+        reply["reason"]
+            .as_str()
+            .unwrap()
+            .contains("glob disk scan limit"),
+        "{reply}"
+    );
+}
+
+#[test]
 fn glued_options_and_expanded_paths_cannot_hide_risks() {
     let mut failures = Vec::new();
     for command in [

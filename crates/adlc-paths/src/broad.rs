@@ -374,6 +374,44 @@ mod tests {
     use super::risk;
 
     #[test]
+    fn quoted_braces_and_adjacent_quotes_do_not_hide_paths() {
+        for command in [
+            "python3 -c \"print('{')\"; python3 gen.py ../x",
+            "python3 -c \"print('{')\"; python3 gen.py /outside/x",
+            "awk '{print > \"/outside/x\"}' a.txt",
+            "{ python3 gen.py /outside/x; }",
+            "python3 gen.py .''./x",
+            "python3 gen.py .\"\"./x",
+            "! link a b",
+            "if link a b; then :; fi",
+            "timeout 5 link a b",
+        ] {
+            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn urls_slash_operators_and_missing_recursive_globs_are_allowed() {
+        for command in [
+            "python3 fetch.py https://example.com/a",
+            "pip install git+https://github.com/x/y",
+            "python3 -c \"x = 10 // 3\"",
+            "npx prettier --write 'src/**/*.ts'",
+            "awk '{print $1}' a.txt | python3 x.py",
+            "{ ls; }",
+        ] {
+            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn brace_expansion_uses_a_bounded_candidate_budget() {
+        let command = format!("python3 gen.py {}", "{a,b}".repeat(12));
+        let why = risk(&command, None, "/work/repo").expect("brace expansion must be bounded");
+        assert!(why.contains("limit"), "{why}");
+    }
+
+    #[test]
     fn option_values_and_brace_paths_are_checked() {
         for command in [
             "python3 gen.py -o../x",
