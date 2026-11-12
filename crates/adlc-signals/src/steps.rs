@@ -13,9 +13,16 @@ pub const ORDER: &[&str] = &[
     "second-opinion",
 ];
 
-/// Canonical checks may run again when an earlier requirement is introduced.
+/// Only build and checks of the final code may occur more than once.
 pub fn repeatable(step: &str) -> bool {
-    ORDER.contains(&step)
+    step == "build" || post_build(step)
+}
+
+fn post_build(step: &str) -> bool {
+    matches!(
+        step,
+        "static-checks" | "mutation" | "review" | "second-opinion"
+    )
 }
 
 /// Keep history stable and rebuild pending checks in the derived order.
@@ -24,19 +31,22 @@ pub fn reschedule(recorded: &[String], open: usize, derived: &[String]) -> Vec<S
     let completed = &recorded[..boundary];
     let queued = &recorded[boundary..];
     let mut steps = completed.to_vec();
-    if let Some(first_pending) = derived
-        .iter()
-        .position(|step| !completed.contains(step) || queued.contains(step))
-    {
-        steps.extend(
-            derived[first_pending..]
-                .iter()
-                .filter(|step| {
-                    !completed.contains(step) || queued.contains(step) || repeatable(step)
-                })
-                .cloned(),
-        );
+    let rebuild = completed.iter().any(|step| step == "build")
+        && derived
+            .iter()
+            .position(|step| step == "build")
+            .is_some_and(|build| derived[..build].iter().any(|step| !recorded.contains(step)));
+    let mut pending = Vec::new();
+    for step in derived {
+        let not_passed = !completed.contains(step);
+        let already_queued = repeatable(step) && queued.contains(step);
+        let build_again = step == "build" && rebuild;
+        let check_after_build = post_build(step) && pending.iter().any(|step| step == "build");
+        if not_passed || already_queued || build_again || check_after_build {
+            pending.push(step.clone());
+        }
     }
+    steps.extend(pending);
     steps
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
