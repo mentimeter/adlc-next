@@ -45,6 +45,8 @@ pub struct CommandWrites {
     pub(crate) redirects: Vec<Target>,
     /// Operands that may carry a folder's links to another place.
     pub(crate) sources: Vec<Target>,
+    /// Folders whose descendants may be overwritten or removed.
+    pub(crate) subtrees: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
 }
@@ -748,6 +750,7 @@ pub(crate) fn read_checked(
         let mut flat_raws = None;
         let mut backup_transfer = None;
         let mut carried_transfer = None;
+        let mut recursive_transfer = None;
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -785,7 +788,12 @@ pub(crate) fn read_checked(
                 let paths = program_targets(words)?;
                 if let Some(transfer) = transfer_operands(words, &paths)? {
                     sources.extend(transfer.sources.iter().cloned());
-                    if transfer.folder {
+                    if transfer.recursive && !transfer.destination.is_empty() {
+                        let mut flat = raws.clone();
+                        flat.extend(paths);
+                        flat_raws = Some(flat);
+                        recursive_transfer = Some(transfer.clone());
+                    } else if transfer.folder {
                         let mut flat = raws.clone();
                         flat.extend(paths);
                         flat_raws = Some(flat);
@@ -793,6 +801,9 @@ pub(crate) fn read_checked(
                         raws.extend(transfer.destinations());
                     } else {
                         raws.extend(paths);
+                    }
+                    if transfer.recursive && transfer.destination.is_empty() {
+                        recursive_transfer = Some(transfer.clone());
                     }
                     if transfer.backup_suffix.is_some() {
                         backup_transfer = Some(transfer.clone());
@@ -825,6 +836,26 @@ pub(crate) fn read_checked(
                     cwd: cwd.clone(),
                 });
             }
+            if let Some(transfer) = &recursive_transfer {
+                let folders = transfer.source_folders(root, cwd, !line.commands.is_empty())?;
+                found.subtrees.extend(
+                    transfer
+                        .subtrees(&folders)
+                        .iter()
+                        .map(|raw| target(raw, cwd)),
+                );
+                if !transfer.destination.is_empty() {
+                    found
+                        .targets
+                        .extend(transfer.sources.iter().map(|raw| target(raw, cwd)));
+                    found.targets.extend(
+                        transfer
+                            .write_destinations(root, cwd, &folders)?
+                            .iter()
+                            .map(|raw| target(raw, cwd)),
+                    );
+                }
+            }
             if let Some(transfer) = &backup_transfer
                 && let Some(suffix) = &transfer.backup_suffix
             {
@@ -848,11 +879,18 @@ pub(crate) fn read_checked(
                             .iter()
                             .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
-                    if links.iter().any(|link| !link.symbolic)
-                        && let Some(transfer) = transfer_operands(words, &program_targets(words)?)?
-                        && transfer.keeps_links
-                    {
-                        found.carried.extend(transfer.carried(cwd));
+                    if let Some(transfer) = transfer_operands(words, &program_targets(words)?)? {
+                        let folders =
+                            transfer.source_folders(root, cwd, !line.commands.is_empty())?;
+                        found.subtrees.extend(
+                            transfer
+                                .subtrees(&folders)
+                                .iter()
+                                .map(|raw| target(raw, cwd)),
+                        );
+                        if links.iter().any(|link| !link.symbolic) && transfer.keeps_links {
+                            found.carried.extend(transfer.carried(cwd));
+                        }
                     }
                 }
                 found.links.extend(links);
@@ -875,9 +913,150 @@ struct TransferOperands {
     backup_suffix: Option<String>,
     keeps_links: bool,
     parents: bool,
+    recursive: bool,
+    moving: bool,
+    target_directory: bool,
+    follows_source_links: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Dereference {
+    Keep,
+    Sources,
+    All,
 }
 
 impl TransferOperands {
+    fn source_folders(
+        &self,
+        root: Option<&str>,
+        cwd: &Option<String>,
+        earlier_command: bool,
+    ) -> Result<Vec<bool>, ReadError> {
+        self.sources
+            .iter()
+            .map(|source| {
+                if !self.recursive || self.destination.is_empty() {
+                    return Ok(true);
+                }
+                source_is_folder(
+                    root,
+                    cwd,
+                    source,
+                    self.follows_source_links,
+                    earlier_command,
+                )
+            })
+            .collect()
+    }
+
+    fn subtrees(&self, folders: &[bool]) -> Vec<String> {
+        if !self.recursive {
+            return Vec::new();
+        }
+        // Uncertain options retain every literal operand, not a guessed dest.
+        if self.destination.is_empty() {
+            return self.sources.clone();
+        }
+        let sources: Vec<_> = self
+            .sources
+            .iter()
+            .zip(folders)
+            .filter_map(|(source, folder)| folder.then_some(source))
+            .collect();
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        let mut paths = Vec::new();
+        if self.no_directory {
+            paths.push(self.destination.clone());
+        } else if self.parents {
+            paths.extend(sources.iter().flat_map(|source| self.places(source)));
+        } else {
+            if self.sources.len() == 1 && !self.target_directory {
+                paths.push(self.destination.clone());
+            }
+            for source in &sources {
+                let name = source
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("");
+                // Keep . and .. in the joined path: resolution checks both
+                // text and disk parents rather than losing a symlink's parent.
+                paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+                if source.ends_with('/') || source.ends_with("/.") {
+                    paths.push(self.destination.clone());
+                }
+            }
+        }
+        if self.moving {
+            paths.extend(sources.into_iter().cloned());
+        }
+        paths
+    }
+
+    fn write_destinations(
+        &self,
+        root: Option<&str>,
+        cwd: &Option<String>,
+        folders: &[bool],
+    ) -> Result<Vec<String>, ReadError> {
+        let mut paths = Vec::new();
+        for (source, folder) in self.sources.iter().zip(folders) {
+            if *folder {
+                if self.folder {
+                    paths.extend(self.places(source));
+                } else {
+                    paths.push(self.destination.clone());
+                }
+            } else if self.no_directory || self.parents {
+                paths.extend(self.places(source));
+            } else {
+                // Unlike a folder transfer, a file writes one concrete entry,
+                // not every path below the destination folder.
+                let into_folder = if self.folder {
+                    true
+                } else if let Some(root) = root {
+                    match std::fs::metadata(
+                        std::path::Path::new(root)
+                            .join(cwd.as_deref().unwrap_or(""))
+                            .join(&self.destination),
+                    ) {
+                        Ok(metadata) => metadata.is_dir(),
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            false
+                        }
+                        Err(error) => {
+                            return Err(ReadError::Link(format!(
+                                "cannot inspect destination `{}`: {error}; use a readable destination",
+                                self.destination
+                            )));
+                        }
+                    }
+                } else {
+                    false
+                };
+                if into_folder {
+                    let name = source
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("");
+                    paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+                } else {
+                    paths.push(self.destination.clone());
+                }
+            }
+        }
+        Ok(paths)
+    }
+
     fn places(&self, source: &str) -> Vec<String> {
         if self.parents {
             let mut source = source;
@@ -958,6 +1137,62 @@ impl TransferOperands {
         }
         // No root or no entry on disk: either file or folder form may run.
         self.destinations()
+    }
+}
+
+fn source_is_folder(
+    root: Option<&str>,
+    cwd: &Option<String>,
+    source: &str,
+    follows_source_links: bool,
+    earlier_command: bool,
+) -> Result<bool, ReadError> {
+    if source.ends_with('/') || source.ends_with("/.") {
+        return Ok(true);
+    }
+    let Some(root) = root else { return Ok(true) };
+    match std::fs::metadata(root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        // Without a real root, no source can be proven to be a file. Preserve
+        // the conservative text-only checks used by synthetic callers.
+        Ok(_) => return Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(true);
+        }
+        Err(error) => {
+            return Err(ReadError::Link(format!(
+                "cannot inspect repository root `{root}`: {error}; use a readable repository root"
+            )));
+        }
+    }
+    let path = std::path::Path::new(root)
+        .join(cwd.as_deref().unwrap_or(""))
+        .join(source);
+    let metadata = if follows_source_links {
+        std::fs::metadata(&path)
+    } else {
+        std::fs::symlink_metadata(&path)
+    };
+    match metadata {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            // An earlier command may create this source as a folder before
+            // the transfer runs. A single-command missing source stays a file.
+            Ok(earlier_command)
+        }
+        Err(error) => Err(ReadError::Link(format!(
+            "cannot inspect source `{source}`: {error}; use a readable source"
+        ))),
     }
 }
 
@@ -1052,6 +1287,7 @@ fn long_transfer_option(program: &str, option: &str) -> Option<TransferOption> {
         "--update" if matches!(program, "cp" | "mv") => Some(OptionalValue),
         "--archive"
         | "--link"
+        | "--symbolic-link"
         | "--recursive"
         | "--no-dereference"
         | "--dereference"
@@ -1095,7 +1331,7 @@ fn short_transfer_option(program: &str, flag: char) -> Option<TransferOption> {
         'b' | 'v' | 'T' => Some(Flag),
         'd' if program == "install" => Some(Mkdir),
         'm' | 'o' | 'g' if program == "install" => Some(Value),
-        c if program == "cp" && "aRrfinpdHLPulxZ".contains(c) => Some(Flag),
+        c if program == "cp" && "aRrfinpdHLPulsxZ".contains(c) => Some(Flag),
         c if program == "mv" && "finuZ".contains(c) => Some(Flag),
         c if program == "install" && "cCDpsZ".contains(c) => Some(Flag),
         _ => None,
@@ -1104,7 +1340,7 @@ fn short_transfer_option(program: &str, flag: char) -> Option<TransferOption> {
 
 /// Unknown options may consume words that look like other options. Preserve
 /// the old path checks and every literal operand, including skipped values.
-fn conservative_transfer(args: &[Word], paths: &[String]) -> TransferOperands {
+fn conservative_transfer(program: &str, args: &[Word], paths: &[String]) -> TransferOperands {
     let mut sources = paths.to_vec();
     let mut options_end = false;
     for word in args {
@@ -1134,6 +1370,10 @@ fn conservative_transfer(args: &[Word], paths: &[String]) -> TransferOperands {
         backup_suffix: None,
         keeps_links: true,
         parents: false,
+        recursive: matches!(program, "cp" | "mv" | "git"),
+        moving: matches!(program, "mv" | "git"),
+        target_directory: false,
+        follows_source_links: false,
     }
 }
 
@@ -1159,8 +1399,9 @@ fn transfer_operands(
     let mut parents = false;
     let mut backups = Backups::default();
     let mut keeps_links = matches!(program, "mv" | "git");
+    let mut recursive = matches!(program, "mv" | "git");
     let mut hard_links = false;
-    let mut follows_links = None;
+    let mut dereference = None;
     while let Some(word) = args.next() {
         let text = word.text.as_str();
         if options_end || !text.starts_with('-') || text == "-" {
@@ -1201,9 +1442,10 @@ fn transfer_operands(
                 }
             }
             if program == "cp" {
+                recursive |= matches!(name, "--archive" | "--recursive");
                 match name {
-                    "--archive" | "--no-dereference" => follows_links = Some(false),
-                    "--dereference" => follows_links = Some(true),
+                    "--archive" | "--no-dereference" => dereference = Some(Dereference::Keep),
+                    "--dereference" => dereference = Some(Dereference::All),
                     "--recursive" => keeps_links = true,
                     "--link" => hard_links = true,
                     _ => {}
@@ -1246,9 +1488,11 @@ fn transfer_operands(
                     }
                 }
                 if program == "cp" {
+                    recursive |= matches!(flag, 'a' | 'r' | 'R');
                     match flag {
-                        'P' | 'H' | 'a' | 'd' => follows_links = Some(false),
-                        'L' => follows_links = Some(true),
+                        'P' | 'a' | 'd' => dereference = Some(Dereference::Keep),
+                        'H' => dereference = Some(Dereference::Sources),
+                        'L' => dereference = Some(Dereference::All),
                         'R' | 'r' => keeps_links = true,
                         'l' => hard_links = true,
                         _ => {}
@@ -1296,11 +1540,12 @@ fn transfer_operands(
         return Err("the backup destinations are not known; use plain copy or move options with an explicit simple suffix".into());
     }
     if uncertain {
-        return Ok(Some(conservative_transfer(operands, paths)));
+        return Ok(Some(conservative_transfer(program, operands, paths)));
     }
     if mkdir {
         return Ok(None);
     }
+    let target_directory = directory.is_some();
     let (destination, folder) = if let Some(dir) = directory {
         (dir, true)
     } else if let Some(dest) = files.pop() {
@@ -1318,10 +1563,10 @@ fn transfer_operands(
     {
         return Err(ReadError::Link("--parents with an absolute source or a `..` segment has unsupported destinations; use a repository-relative source without `..`, or copy without --parents in a separate command".into()));
     }
-    let folder = folder || parents;
-    if no_directory && folder {
+    if no_directory && (files.len() > 1 || target_directory || parents) {
         return Err("the destination is both a folder and -T; name one file or remove -T".into());
     }
+    let folder = !no_directory && (folder || parents);
     Ok(Some(TransferOperands {
         sources: files,
         destination,
@@ -1330,8 +1575,14 @@ fn transfer_operands(
         backup_suffix,
         // BSD hard-link copies can keep symlinks even with -L. Checking the
         // carried links also guards GNU copies that hard-link their targets.
-        keeps_links: hard_links || follows_links.map_or(keeps_links, |follows| !follows),
+        // -H follows operand links, but links inside a copied folder stay links.
+        keeps_links: hard_links
+            || dereference.map_or(keeps_links, |mode| !matches!(mode, Dereference::All)),
         parents,
+        recursive,
+        moving: matches!(program, "mv" | "git"),
+        target_directory,
+        follows_source_links: matches!(dereference, Some(Dereference::Sources | Dereference::All)),
     }))
 }
 
@@ -1420,6 +1671,15 @@ fn basename(source: &str) -> Result<&str, String> {
     }
 }
 
+fn link_transfer_name(source: &str, recursive_copy: bool) -> Result<&str, String> {
+    if recursive_copy
+        && let Some(name @ ("." | "..")) = source.trim_end_matches('/').rsplit('/').next()
+    {
+        return Ok(name);
+    }
+    basename(source)
+}
+
 pub(crate) fn make_link(
     source: &str,
     places: Vec<String>,
@@ -1458,6 +1718,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
     let mut directory = None;
     let mut no_directory = false;
     let mut options_end = false;
+    let mut recursive_copy = false;
     while let Some(word) = args.next() {
         let text = word.literal()?;
         if program == "mklink" && text.starts_with('/') {
@@ -1482,7 +1743,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
                 "--relative" if program == "ln" => relative = true,
                 "--no-target-directory" => no_directory = true,
                 "--force" | "--no-dereference" | "--verbose" | "--interactive" | "--logical" | "--physical" => {},
-                "--recursive" if program == "cp" => {},
+                "--recursive" if program == "cp" => recursive_copy = true,
                 "--target-directory" => {
                     directory = Some(args.next().ok_or("a link target directory is missing; give -t a folder")?.literal()?.to_string());
                 }
@@ -1496,7 +1757,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
                             's' => symbolic = true,
                             'l' if program == "cp" => symbolic = false,
                             'r' if program == "ln" => relative = true,
-                            'r' | 'R' if program == "cp" => {},
+                            'r' | 'R' if program == "cp" => recursive_copy = true,
                             'T' => no_directory = true,
                             'f' | 'n' | 'v' | 'i' | 'L' | 'P' => {},
                             't' => {
@@ -1543,7 +1804,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
             let path = format!(
                 "{}/{name}",
                 dir.trim_end_matches('/'),
-                name = basename(&source)?
+                name = link_transfer_name(&source, recursive_copy)?
             );
             result.push(make_link(&source, vec![path], &cwd, symbolic, relative));
         }
@@ -1567,11 +1828,11 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
         }
         for source in sources {
             let mut places = Vec::new();
-            if !many && !dest.ends_with('/') {
+            if !many && (!dest.ends_with('/') || (program == "cp" && no_directory)) {
                 places.push(dest.clone());
             }
             if !no_directory {
-                match basename(&source) {
+                match link_transfer_name(&source, recursive_copy) {
                     Ok(name) => places.push(format!("{}/{name}", dest.trim_end_matches('/'))),
                     // A directory cannot receive another entry named `.` or `..`.
                     // With an explicit destination, only the file form can run.
@@ -1725,6 +1986,195 @@ mod carry_tests {
             assert_eq!(
                 transfer(&command).places(source),
                 vec!["src/z/src/a/up"],
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn recursive_transfers_record_subtrees_without_reading_disk() {
+        for (command, expected) in [
+            ("cp -r src/a/. tests/unit/", vec!["tests/unit"]),
+            ("cp -r src/a/. tests/unit", vec!["tests/unit"]),
+            ("cp -rT src/a tests/unit/", vec!["tests/unit"]),
+            ("cp -rT src/a tests/unit", vec!["tests/unit"]),
+            ("cp -rt tests/unit src/a/.", vec!["tests/unit"]),
+            (
+                "cp -R -t tests/unit src/a/",
+                vec!["tests/unit/a", "tests/unit"],
+            ),
+            ("cp src/a/. -r tests/unit", vec!["tests/unit"]),
+            ("cp -r -- src/a/. tests/unit", vec!["tests/unit"]),
+            (
+                "cp -r src/b src/a/. tests/unit/",
+                vec!["tests/unit/b", "tests/unit"],
+            ),
+            ("cp -a src/a/. tests/unit", vec!["tests/unit"]),
+            (
+                "cp --archive src/a tests/unit",
+                vec!["tests/unit", "tests/unit/a"],
+            ),
+            (
+                "cp --recursive src/a tests/unit/",
+                vec!["tests/unit", "tests/unit/a"],
+            ),
+            ("cp -rl src/a/. tests/unit", vec!["tests/unit"]),
+            ("cp -rs src/a/. tests/unit", vec!["tests/unit"]),
+            ("cp -rlT src/a tests/unit/", vec!["tests/unit"]),
+            ("cp -rl -t tests/unit src/a/.", vec!["tests/unit"]),
+            (
+                "cp -r --parents ./src/a/. tests/unit",
+                vec!["tests/unit/src/a"],
+            ),
+            (
+                "cp -r src/a src/b tests/unit",
+                vec!["tests/unit/a", "tests/unit/b"],
+            ),
+            ("cp -rt tests/unit src/a/..", vec!["tests"]),
+            ("mv -T src/a tests/unit", vec!["tests/unit", "src/a"]),
+            ("mv src/a src/b", vec!["src/b", "src/b/a", "src/a"]),
+            ("git mv src/a src/b", vec!["src/b", "src/b/a", "src/a"]),
+            (
+                "mv src/a src/b tests/unit/",
+                vec!["tests/unit/a", "tests/unit/b", "src/a", "src/b"],
+            ),
+            ("cp --mystery src/a tests/unit", vec!["src/a", "tests/unit"]),
+            (
+                "mv --mystery=tests/unit src/a src/b",
+                vec!["src/a", "src/b", "tests/unit"],
+            ),
+            ("cp src/a src/b", vec![]),
+            ("cp -P src/a src/b", vec![]),
+            ("cp -l src/a src/b", vec![]),
+            ("install src/a src/b", vec![]),
+            ("install --mystery src/a src/b", vec![]),
+        ] {
+            let line = read(command, None).unwrap_or_else(|why| panic!("{command}: {why}"));
+            // Text normalisation is host-independent and does not read disk.
+            let mut actual = Vec::new();
+            for path in &line.commands[0].subtrees {
+                let path =
+                    crate::normalise::normalise("/repo", path.cwd.as_deref(), &path.raw).unwrap();
+                if !actual.contains(&path) {
+                    actual.push(path);
+                }
+            }
+            assert_eq!(actual, expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn subtree_targets_keep_working_directories_but_stay_out_of_public_targets() {
+        let line = read("cd src && cp -r a b", None).unwrap();
+        assert_eq!(
+            line.targets(),
+            vec![
+                target("a", &Some("src".into())),
+                target("b", &Some("src".into()))
+            ]
+        );
+        assert_eq!(
+            line.commands[1].subtrees,
+            vec![
+                target("b", &Some("src".into())),
+                target("b/a", &Some("src".into()))
+            ]
+        );
+        let line = read("cd src; cp -r a b", None).unwrap();
+        assert_eq!(line.commands[1].subtrees.len(), 4);
+    }
+
+    #[test]
+    fn no_directory_accepts_one_source_with_a_slash_destination_only() {
+        assert!(!transfer("cp -rT src/a tests/unit/").folder);
+        for command in [
+            "cp -rT src/a src/b tests/unit/",
+            "cp -rT -t tests/unit src/a",
+        ] {
+            assert!(read(command, None).is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn real_file_transfers_have_plain_destinations_and_no_subtrees() {
+        let mut input = serde_json::json!({
+            "fixture": {
+                "dirs": ["repo/src/a", "repo/src/b", "repo/src/folder.rs"],
+                "files": ["repo/src/file.rs", "repo/src/a/x"]
+            }
+        });
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let root = root.to_str().unwrap();
+        for (command, source, destination) in [
+            ("mv src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
+            ("git mv src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
+            ("cp -r src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
+            ("mv src/file.rs src/b/", "src/file.rs", "src/b/file.rs"),
+            ("mv -t src/b src/file.rs", "src/file.rs", "src/b/file.rs"),
+            ("mv -T src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
+            ("mv src/a/x src/b/y", "src/a/x", "src/b/y"),
+            ("mv src/missing src/new.rs", "src/missing", "src/new.rs"),
+        ] {
+            let line = read_checked(command, None, Some(root)).unwrap();
+            assert!(
+                line.commands[0].subtrees.is_empty(),
+                "{command}: {:?}",
+                line.commands[0]
+            );
+            assert_eq!(
+                line.commands[0].targets,
+                vec![target(source, &None), target(destination, &None)],
+                "{command}"
+            );
+        }
+        for command in [
+            "mv src/a src/c",
+            "mv src/folder.rs src/new.rs",
+            "mv src/missing/ src/new.rs",
+        ] {
+            let line = read_checked(command, None, Some(root)).unwrap();
+            assert!(!line.commands[0].subtrees.is_empty(), "{command}");
+        }
+        let line = read_checked("mv file.rs new.rs", Some("src"), Some(root)).unwrap();
+        assert!(line.commands[0].subtrees.is_empty());
+        assert!(
+            line.commands[0]
+                .targets
+                .iter()
+                .all(|path| path.cwd.as_deref() == Some("src"))
+        );
+    }
+
+    #[test]
+    fn only_missing_sources_need_conservative_checks_after_an_earlier_command() {
+        let mut input = serde_json::json!({
+            "fixture": {"dirs": ["repo/src"], "files": ["repo/src/file.rs"]}
+        });
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let root = root.to_str().unwrap();
+        for (command, has_subtrees) in [
+            ("mv src/missing src/new", false),
+            ("true && mv src/missing src/new", true),
+            ("true; cp -r src/missing src/new", true),
+            ("true && mv src/file.rs src/new.rs", false),
+            ("true; cp -r src/file.rs src/new.rs", false),
+        ] {
+            let line = read_checked(command, None, Some(root)).unwrap();
+            assert_eq!(
+                !line.commands.last().unwrap().subtrees.is_empty(),
+                has_subtrees,
                 "{command}"
             );
         }

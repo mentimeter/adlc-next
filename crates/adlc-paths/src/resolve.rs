@@ -13,6 +13,8 @@ pub(crate) enum ResolveError {
     Path(PathError),
     #[cfg(unix)]
     Disk(String),
+    #[cfg(unix)]
+    NotDirectory(String),
 }
 
 impl From<PathError> for ResolveError {
@@ -100,7 +102,12 @@ fn physical(
         Path::new(root).join(cwd.unwrap_or("")).join(raw)
     };
     let disk_error = |error: std::io::Error| {
-        ResolveError::Disk(format!("Cannot resolve `{raw}` on disk: {error}."))
+        let reason = format!("Cannot resolve `{raw}` on disk: {error}.");
+        if error.kind() == std::io::ErrorKind::NotADirectory {
+            ResolveError::NotDirectory(reason)
+        } else {
+            ResolveError::Disk(reason)
+        }
     };
     let absolute = std::path::absolute(absolute).map_err(disk_error)?;
     let relative = |path: &Path| -> Result<String, ResolveError> {

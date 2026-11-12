@@ -160,6 +160,13 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                     return denial;
                 }
             }
+            if let Some(line) = &line {
+                for subtree in line.commands.iter().flat_map(|cmd| &cmd.subtrees) {
+                    if let Some(denial) = check_subtree(ctx, subtree) {
+                        return denial;
+                    }
+                }
+            }
             Decision::Allow
         }
     }
@@ -405,31 +412,7 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
 fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
-        Err(ResolveError::Path(PathError::OutsideRoot { raw })) => {
-            return Some(deny(
-                format!("`{raw}` is outside the repository {}.", ctx.root),
-                format!("Use a path inside {}.", ctx.root),
-            ));
-        }
-        Err(ResolveError::Path(PathError::Home { raw })) => {
-            return Some(deny(
-                format!(
-                    "`{raw}` starts with `~`, which the core does not expand, so it is not known to be inside the repository {}.",
-                    ctx.root
-                ),
-                format!("Use a path inside {}.", ctx.root),
-            ));
-        }
-        #[cfg(unix)]
-        Err(ResolveError::Disk(reason)) => {
-            return Some(deny(
-                reason,
-                format!(
-                    "Use the file's real path inside {}, or fix the symlink.",
-                    ctx.root
-                ),
-            ));
-        }
+        Err(error) => return Some(resolution_denial(ctx, error)),
     };
     for path in paths.text.iter().chain(&paths.written) {
         if !glob::any_match(&ctx.frozen, path) {
@@ -462,27 +445,89 @@ fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Opt
         if allowed(&ctx.harness_owned) || allowed(&ctx.may_write) {
             continue;
         }
-        let (reason, next) = if ctx.may_write.is_empty() {
-            (
-                format!(
-                    "Step `{}` may write no files; `{path}` is outside it.",
-                    ctx.step
-                ),
-                "Do not write files in this step; call next to see the open step.".to_string(),
-            )
-        } else {
-            let allowed = ctx.may_write.join(", ");
-            (
-                format!(
-                    "Step `{}` may write only {allowed}; `{path}` is outside it.",
-                    ctx.step
-                ),
-                format!("Write only inside {allowed}, or call next to see the open step."),
-            )
-        };
-        return Some(deny(reason, next));
+        return Some(outside_step(ctx, path));
     }
     None
+}
+
+fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
+    match error {
+        ResolveError::Path(PathError::OutsideRoot { raw }) => deny(
+            format!("`{raw}` is outside the repository {}.", ctx.root),
+            format!("Use a path inside {}.", ctx.root),
+        ),
+        ResolveError::Path(PathError::Home { raw }) => deny(
+            format!(
+                "`{raw}` starts with `~`, which the core does not expand, so it is not known to be inside the repository {}.",
+                ctx.root
+            ),
+            format!("Use a path inside {}.", ctx.root),
+        ),
+        #[cfg(unix)]
+        ResolveError::Disk(reason) | ResolveError::NotDirectory(reason) => deny(
+            reason,
+            format!(
+                "Use the file's real path inside {}, or fix the symlink.",
+                ctx.root
+            ),
+        ),
+    }
+}
+
+fn check_subtree(ctx: &StepContext, target: &Target) -> Option<Decision> {
+    let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
+        Ok(paths) => paths,
+        // A hypothetical dest/name cannot be written below an existing file.
+        // The destination itself and all ordinary targets are still checked.
+        #[cfg(unix)]
+        Err(ResolveError::NotDirectory(_)) => return None,
+        Err(error) => return Some(resolution_denial(ctx, error)),
+    };
+    for path in paths.text.iter().chain(&paths.written) {
+        if let Some(pattern) = ctx
+            .frozen
+            .iter()
+            .find(|pattern| glob::may_match_below(pattern, path))
+        {
+            return Some(deny(
+                format!("`{path}` may hold frozen `{pattern}`; a folder copy or move there can overwrite or remove it."),
+                "Copy into a new folder named in full, such as `cp -r src/a tests/unit/a`, or copy single files.".into(),
+            ));
+        }
+    }
+    for path in &paths.written {
+        if !ctx
+            .may_write
+            .iter()
+            .chain(&ctx.harness_owned)
+            .any(|pattern| glob::covers_below(pattern, path))
+        {
+            return Some(outside_step(ctx, path));
+        }
+    }
+    None
+}
+
+fn outside_step(ctx: &StepContext, path: &str) -> Decision {
+    let (reason, next) = if ctx.may_write.is_empty() {
+        (
+            format!(
+                "Step `{}` may write no files; `{path}` is outside it.",
+                ctx.step
+            ),
+            "Do not write files in this step; call next to see the open step.".to_string(),
+        )
+    } else {
+        let allowed = ctx.may_write.join(", ");
+        (
+            format!(
+                "Step `{}` may write only {allowed}; `{path}` is outside it.",
+                ctx.step
+            ),
+            format!("Write only inside {allowed}, or call next to see the open step."),
+        )
+    };
+    deny(reason, next)
 }
 
 /// Finds the runs by session.
