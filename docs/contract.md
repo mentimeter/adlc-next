@@ -416,6 +416,16 @@ processes from earlier steps. This change does not handle those tools or forms.
   A source ending in `/.` or `/`, and `-T`, put the contents in the destination itself. To copy a folder next to frozen
   files, name the new folder in full, such as
   `cp -r src/a tests/unit/a` (**decided**, issue #55).
+- A recursive removal (`rm` with `-r`, `-R` in any short-option cluster, or a prefix of `--recursive`; `git rm -r`)
+  removes the folder and everything below it. The core denies it when a frozen pattern could match the folder or a
+  path below it, or when `mayWrite` does not cover every path below it. The core reads whether each operand is a folder,
+  as for a folder transfer; a known file or link gets the plain check. `.` and the root count too. A `git rm` glob
+  pathspec counts from its folder before the first glob segment, and leading `:` magic counts as the whole worktree.
+  `git rm` with `--pathspec-from-file` or an unknown long option is an unknown command. `rmdir` removes only empty
+  folders and keeps the plain check. A `git checkout` or `git restore` place, and the whole worktree when the #50 bullet
+  counts it, may overwrite every path below it. The core denies it when a frozen pattern could match at or below the
+  place. For the whole worktree, it also denies when `mayWrite` does not match every path. Index-only forms (`--staged`,
+  `--cached`) get the same checks (**decided**, issue #89).
 - On Windows, a name with trailing dots or spaces is the same file as the name without them. On every host, the core
   checks each path part with its trailing dots and spaces removed, as well as the part as written. A frozen pattern or a
   link made in the same call that matches either spelling denies the write. Both spellings must be allowed for the step.

@@ -51,6 +51,8 @@ pub struct CommandWrites {
     pub(crate) sources: Vec<Target>,
     /// Folders whose descendants may be overwritten or removed.
     pub(crate) subtrees: Vec<Target>,
+    /// Folders and git pathspec places whose descendants may be removed.
+    pub(crate) removed: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
 }
@@ -770,6 +772,7 @@ pub(crate) fn read_checked(
         let mut carried_transfer = None;
         let mut recursive_transfer = None;
         let mut restored = Vec::new();
+        let mut removal = Removal::default();
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -820,6 +823,7 @@ pub(crate) fn read_checked(
                         continue;
                     }
                 };
+                removal = recursive_removal(words)?;
                 if program_name(&words[0])? == "git"
                     && let Some(sub) = words.get(1)
                     && matches!(sub.text.as_str(), "restore" | "checkout")
@@ -868,6 +872,14 @@ pub(crate) fn read_checked(
             found
                 .restored
                 .extend(restored.iter().map(|raw| target(raw, cwd)));
+            for operand in &removal.operands {
+                if source_is_folder(root, cwd, operand, false, !line.commands.is_empty())? {
+                    found.removed.push(target(operand, cwd));
+                }
+            }
+            found
+                .removed
+                .extend(removal.places.iter().map(|raw| target(raw, cwd)));
             if let Some(transfer) = &carried_transfer {
                 found.carried.extend(transfer.carried(cwd));
             }
@@ -945,6 +957,9 @@ pub(crate) fn read_checked(
             found
                 .sources
                 .extend(sources.iter().map(|raw| target(raw, cwd)));
+        }
+        if removal.worktree {
+            found.removed.push(target(".", &None));
         }
         if let Some(operands) = plain_mkdir_operands(cmd) {
             for cwd in &before {
@@ -2981,11 +2996,99 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     } else if matches!(sub, "checkout" | "restore") {
         Ok(git_restore(sub, rest)?.targets)
-    } else if matches!(sub, "rm" | "mv") {
+    } else if sub == "rm" {
+        let mut options_end = false;
+        for word in rest {
+            if !options_end && word.text == "--" {
+                options_end = true;
+            } else if !options_end && word.text.starts_with("--") {
+                git_rm_long_option(&word.text)?;
+            }
+        }
+        operands(rest, &[])
+    } else if sub == "mv" {
         operands(rest, &[])
     } else {
         Err(format!("git {sub}"))
     }
+}
+
+fn git_rm_long_option(option: &str) -> Result<(), String> {
+    const OPTIONS: &[&str] = &[
+        "--dry-run",
+        "--quiet",
+        "--cached",
+        "--force",
+        "--ignore-unmatch",
+        "--sparse",
+        "--pathspec-file-nul",
+        "--pathspec-from-file",
+    ];
+    let name = option.split_once('=').map_or(option, |(name, _)| name);
+    let found = if OPTIONS.contains(&name) {
+        Some(name)
+    } else {
+        let mut matches = OPTIONS
+            .iter()
+            .filter(|candidate| candidate.starts_with(name));
+        let first = matches.next().copied();
+        if matches.next().is_some() {
+            None
+        } else {
+            first
+        }
+    };
+    match found {
+        Some("--pathspec-from-file") => {
+            Err("git rm --pathspec-from-file has unknown paths; name the paths directly".into())
+        }
+        Some(_) if !option.contains('=') => Ok(()),
+        _ => Err(format!(
+            "unknown or ambiguous git rm option {option}; use a supported plain option"
+        )),
+    }
+}
+
+#[derive(Default)]
+struct Removal {
+    operands: Vec<String>,
+    places: Vec<String>,
+    worktree: bool,
+}
+
+fn recursive_removal(words: &[Word]) -> Result<Removal, String> {
+    let program = program_name(&words[0])?;
+    let git = program == "git" && words.get(1).is_some_and(|word| word.text == "rm");
+    let args = if program == "rm" {
+        &words[1..]
+    } else if git {
+        &words[2..]
+    } else {
+        return Ok(Removal::default());
+    };
+    let recursive = args
+        .iter()
+        .take_while(|word| word.text != "--")
+        .any(|word| {
+            let text = word.text.as_str();
+            if text.starts_with("--") {
+                !git && "--recursive".starts_with(text)
+            } else {
+                text.starts_with('-')
+                    && text[1..].contains(if git { &['r'][..] } else { &['r', 'R'][..] })
+            }
+        });
+    let mut removal = Removal::default();
+    let mut pathspecs = Vec::new();
+    for operand in operands(args, &[])? {
+        if git && (operand.starts_with(':') || operand.contains(['*', '?', '[', '\\'])) {
+            pathspecs.push(operand);
+        } else if recursive {
+            removal.operands.push(operand);
+        }
+    }
+    (removal.places, removal.worktree) = pathspec_places(&pathspecs);
+    Ok(removal)
 }
 
 #[derive(Default)]
@@ -3163,19 +3266,28 @@ fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
     } else {
         patch && restore.targets.is_empty()
     };
-    for path in &restore.targets {
+    let (places, worktree) = pathspec_places(&restore.targets);
+    restore.places = places;
+    restore.worktree |= worktree;
+    Ok(restore)
+}
+
+fn pathspec_places(paths: &[String]) -> (Vec<String>, bool) {
+    let mut places = Vec::new();
+    let mut worktree = false;
+    for path in paths {
         if path.starts_with(':') {
-            restore.worktree = true;
+            worktree = true;
         } else if let Some(glob) = path.find(['*', '?', '[', '\\']) {
             let folder = path[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
                 if folder.is_empty() { "/" } else { folder }
             });
-            restore.places.push(folder.into());
+            places.push(folder.into());
         } else {
-            restore.places.push(path.clone());
+            places.push(path.clone());
         }
     }
-    Ok(restore)
+    (places, worktree)
 }
 
 /// `find` reads, unless it deletes, runs a command, or prints to a file.
