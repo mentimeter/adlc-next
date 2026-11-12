@@ -2351,6 +2351,81 @@ fn skip_assignments(words: &[Word]) -> &[Word] {
     &words[skip..]
 }
 
+#[cfg(test)]
+mod cd_tests {
+    use super::*;
+
+    #[test]
+    fn cd_redirects_use_the_folders_before_the_change() {
+        for command in [
+            "cd src > a.rs && true",
+            "cd src > a.rs; true",
+            "cd src > a.rs || true",
+        ] {
+            let line = read(command, None).unwrap();
+            let expected = vec![target("a.rs", &None)];
+            assert_eq!(line.commands[0].redirects, expected, "{command}");
+            assert_eq!(line.commands[0].targets, expected, "{command}");
+            assert_eq!(line.targets(), expected, "{command}");
+        }
+        let line = read("cd src > x; echo > y", None).unwrap();
+        assert_eq!(line.commands[0].redirects, vec![target("x", &None)]);
+        assert_eq!(
+            line.commands[1].redirects,
+            vec![target("y", &None), target("y", &Some("src".into()))]
+        );
+        let line = read("cd a > r || echo > s", None).unwrap();
+        assert_eq!(line.commands[0].redirects, vec![target("r", &None)]);
+    }
+
+    #[test]
+    fn cdpath_assignments_make_bare_relative_cd_unknown() {
+        for command in [
+            "CDPATH=x cd src",
+            "CDPATH+=x; cd src",
+            "CDPATH=x; cd src/..",
+            "cd src; CDPATH=x",
+        ] {
+            let why = read(command, None).unwrap_err();
+            assert!(why.contains("CDPATH"), "{command}: {why}");
+        }
+    }
+
+    #[test]
+    fn explicit_relative_cd_does_not_search_cdpath() {
+        for command in [
+            "FOO=CDPATH cd src",
+            "CDPATH=x; cd ../src",
+            "CDPATH=x; cd ./src",
+            "CDPATH=x; cd .",
+            "CDPATH=x; cd ..",
+            "CDPATH+=x; cd ./src",
+        ] {
+            assert!(read(command, None).is_ok(), "{command}");
+        }
+    }
+
+    #[test]
+    fn missing_cd_folders_are_unknown_only_with_a_real_root_and_no_earlier_command() {
+        let scratch = adlc_conformance::fixture::Scratch::new(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            "cd-unit",
+        )
+        .unwrap();
+        let root = scratch.path.canonicalize().unwrap();
+        let root_text = root.to_str().unwrap();
+        let error = read_checked("cd missing && true", None, Some(root_text)).unwrap_err();
+        assert!(matches!(error, ReadError::Unknown(why) if why.contains("CDPATH")));
+        assert!(read_checked("mkdir missing && cd missing", None, Some(root_text)).is_ok());
+        assert!(read_checked("true; cd missing", None, Some(root_text)).is_ok());
+        std::fs::create_dir(root.join("src")).unwrap();
+        assert!(read_checked("cd src && true", None, Some(root_text)).is_ok());
+        assert!(read_checked("cd missing", Some("src"), Some(root_text)).is_err());
+        let absent_root = root.join("absent-root");
+        assert!(read_checked("cd missing && true", None, absent_root.to_str()).is_ok());
+    }
+}
+
 fn assignment_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())

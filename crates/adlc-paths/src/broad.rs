@@ -519,6 +519,48 @@ mod tests {
     }
 
     #[test]
+    fn cdpath_words_are_risks_even_in_quotes_and_wrappers() {
+        let (_scratch, root) = scratch_root();
+        for command in [
+            "CDPATH=sub; cd src",
+            "declare -x CDPATH=sub",
+            "\"CDPATH=sub\"",
+            "env CDPATH=. cd src",
+            "export CDPATH=sub && cd src && make",
+            "echo CDPATH",
+            "CDPATH+=sub",
+        ] {
+            assert_eq!(
+                risk(command, None, &root).as_deref(),
+                Some("sets CDPATH, which can move cd"),
+                "{command}"
+            );
+        }
+        assert_eq!(risk("echo cdpath", None, &root), None);
+        assert_eq!(risk("FOO=CDPATH", None, &root), None);
+    }
+
+    #[test]
+    fn cd_redirects_are_checked_from_the_pre_change_folder() {
+        let (scratch, root) = scratch_root();
+        std::fs::create_dir(scratch.path.join("src")).unwrap();
+        assert!(risk("cd src/a > ../evil && python3 gen.py", None, &root).is_some());
+        assert_eq!(
+            risk("cd src > src/log.txt && python3 gen.py", None, &root),
+            None
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("../outside", scratch.path.join("log")).unwrap();
+            assert!(risk("cd src > log && python3 gen.py", None, &root).is_some());
+            assert_eq!(
+                risk("cd src > src/log && python3 gen.py", None, &root),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn quoted_braces_and_adjacent_quotes_do_not_hide_paths() {
         for command in [
             "python3 -c \"print('{')\"; python3 gen.py ../x",
