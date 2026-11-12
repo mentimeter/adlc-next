@@ -33,9 +33,19 @@ pub(crate) fn commit(
     let message = format!("{message}\n\nAdlc-Actor: {actor}\nAdlc-Signer: {mode}\n");
     args.extend(["-F", "-"]);
     git::text(repo, &args, message.as_bytes()).map_err(|error| {
-        if ["Author identity unknown", "Committer identity unknown", "unable to auto-detect email address", "empty ident name", "empty ident email"]
-            .iter().any(|message| error.message.contains(message)) {
-            Error::new(error.message, "Set your identity for this repository with `git config user.name \"Your Name\"` and `git config user.email \"you@example.com\"`, then retry the step.")
+        let missing_identity = [
+            "Author identity unknown",
+            "Committer identity unknown",
+            "unable to auto-detect email address",
+            "empty ident name",
+            "empty ident email",
+        ]
+        .iter()
+        .any(|message| error.message.contains(message));
+        if missing_identity {
+            let next = "Set your identity for this repository with `git config user.name \"Your Name\"` \
+                        and `git config user.email \"you@example.com\"`, then retry the step.";
+            Error::new(error.message, next)
         } else {
             match signer {
                 Signer::Unsigned => error,

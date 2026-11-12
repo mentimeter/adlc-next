@@ -154,7 +154,10 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
 }
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
-    if ticket["tests"]["skipReason"].as_str().is_none_or(|s| s.trim().is_empty()) {
+    if ticket["tests"]["skipReason"]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty())
+    {
         return Err(PackError::new(
             "No failing test is required, but tests.skipReason is blank.",
             "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
@@ -166,9 +169,13 @@ fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), Pac
 /// Prepare the config freeze when the run does not require a test-first step.
 pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
     verdict((|| {
-        let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
+        let ticket =
+            ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
         if ticket["tests"]["required"] != false {
-            return Err(PackError::new("This run requires a failing test before build.", "Finish test-first, then call done for build."));
+            return Err(PackError::new(
+                "This run requires a failing test before build.",
+                "Finish test-first, then call done for build.",
+            ));
         }
         freeze_without_tests(ctx, &ticket)
     })())

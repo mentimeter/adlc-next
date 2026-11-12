@@ -316,13 +316,31 @@ pub fn after(
     )
     .map_err(failure)?;
     if !run.signals.contains(SignalId::BehaviorChange)
-        && run.derived.steps.get(st.open + 1).is_some_and(|next| next == "build")
+        && run
+            .derived
+            .steps
+            .get(st.open + 1)
+            .is_some_and(|next| next == "build")
     {
-        let ctx = CheckCtx {top: &repo.top, run: &st.run, state_dir: &dir, answers: &st.answers, on_done: true};
+        let ctx = CheckCtx {
+            top: &repo.top,
+            run: &st.run,
+            state_dir: &dir,
+            answers: &st.answers,
+            on_done: true,
+        };
         match crate::build_steps::prepare_without_test_first(&ctx) {
-            Outcome::Pass => {},
-            Outcome::NotReady {message, next} => return Err(Refusal::new("not-ready", message, next)),
-            Outcome::Ask {..} => return Err(Refusal::new("not-ready", "The build preparation needs a decision.", "Call next and ask the owner before starting build.")),
+            Outcome::Pass => {}
+            Outcome::NotReady { message, next } => {
+                return Err(Refusal::new("not-ready", message, next));
+            }
+            Outcome::Ask { .. } => {
+                return Err(Refusal::new(
+                    "not-ready",
+                    "The build preparation needs a decision.",
+                    "Call next and ask the owner before starting build.",
+                ));
+            }
         }
     }
     let planning = ["plan", "questions"].contains(&step)

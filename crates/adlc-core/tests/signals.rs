@@ -699,15 +699,35 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
     let started = r.call(&["start", "Improve it"]);
     let id = started["run"].as_str().unwrap();
     let saved = r.saved(id);
-    assert_eq!(saved["steps"], json!(["plan", "questions", "plan-approval", "test-first", "build", "static-checks"]));
+    assert_eq!(
+        saved["steps"],
+        json!([
+            "plan",
+            "questions",
+            "plan-approval",
+            "test-first",
+            "build",
+            "static-checks"
+        ])
+    );
     for step in ["test-first", "build", "static-checks"] {
-        assert!(!saved["notRun"].as_array().unwrap().iter().any(|n| n["step"] == step));
+        assert!(
+            !saved["notRun"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["step"] == step)
+        );
     }
     support::planning::write_plan(&r.repo, id);
     assert_eq!(r.call(&["done"])["step"], "questions");
     let approval = r.call(&["done"]);
     assert_eq!(approval["step"], "plan-approval");
-    r.call(&["answer", approval["questions"][0]["id"].as_str().unwrap(), "approve"]);
+    r.call(&[
+        "answer",
+        approval["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    ]);
     let test_first = r.call(&["done"]);
     assert_eq!(test_first["step"], "test-first", "{test_first}");
     for question in test_first["questions"].as_array().unwrap() {
@@ -716,16 +736,36 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
     }
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-    assert!(refused["refusal"]["message"].as_str().unwrap().contains("No test file changed"), "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("No test file changed"),
+        "{refused}"
+    );
 }
 #[test]
 fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
     let mut r = Run::new("signals-real-trust-build");
     r.table = "builtin";
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
-    std::fs::write(r.repo.join(".adlc/config.json"), r#"{"test":{"command":"git --version"}}"#).unwrap();
-    for args in [vec!["add", "."], vec!["commit", "--quiet", "-m", "Fixture checks"]] {
-        assert!(Command::new("git").args(args).current_dir(&r.repo).status().unwrap().success());
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"test":{"command":"git --version"}}"#,
+    )
+    .unwrap();
+    for args in [
+        vec!["add", "."],
+        vec!["commit", "--quiet", "-m", "Fixture checks"],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&r.repo)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = started["run"].as_str().unwrap();
@@ -738,17 +778,31 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ticket["signals"] = json!([]);
     std::fs::write(path, ticket.to_string()).unwrap();
-    std::fs::write(dir.join("spec.md"), support::planning::SPEC.replace("cargo test", "git --version")).unwrap();
+    std::fs::write(
+        dir.join("spec.md"),
+        support::planning::SPEC.replace("cargo test", "git --version"),
+    )
+    .unwrap();
     std::fs::write(r.repo.join("README.md"), "Own docs change\n").unwrap();
     let approval = r.call(&["done"]);
-    r.call(&["answer", approval["questions"][0]["id"].as_str().unwrap(), "approve"]);
+    r.call(&[
+        "answer",
+        approval["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    ]);
     let build = r.call(&["done"]);
     assert_eq!(build["step"], "build", "{build}");
-    assert_eq!(r.saved(id)["steps"], json!(["plan", "plan-approval", "build", "static-checks"]));
+    assert_eq!(
+        r.saved(id)["steps"],
+        json!(["plan", "plan-approval", "build", "static-checks"])
+    );
     let checked = r.call(&["done"]);
     assert_eq!(checked["step"], "static-checks", "{checked}");
     let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");
     assert!(finished["step"].is_null(), "{finished}");
-    assert_eq!(r.chain(id).last().unwrap()["predicate"]["step"], "certificate");
+    assert_eq!(
+        r.chain(id).last().unwrap()["predicate"]["step"],
+        "certificate"
+    );
 }

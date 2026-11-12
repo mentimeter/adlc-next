@@ -48,7 +48,11 @@ pub fn scratch_repo(label: &str) -> PathBuf {
         ("commit.gpgsign", "false"),
         ("core.autocrlf", "false"),
     ] {
-        let status = Command::new("git").args(["config", "--local", key, value]).current_dir(&dir).status().unwrap();
+        let status = Command::new("git")
+            .args(["config", "--local", key, value])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
         assert!(status.success(), "cannot set {key} in {}", dir.display());
     }
     dir

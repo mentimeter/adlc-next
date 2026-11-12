@@ -8,30 +8,56 @@ fn missing_statement_identity_names_git_configuration_not_signal_state() {
     let repo = support::scratch_repo("signals-no-identity");
     let commit = Command::new("git")
         .args([
-            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Fixture",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Fixture",
         ])
         .current_dir(&repo)
         .output()
         .unwrap();
     assert!(commit.status.success());
-    assert!(Command::new("git").args(["config", "user.useConfigOnly", "true"]).current_dir(&repo).status().unwrap().success());
+    assert!(
+        Command::new("git")
+            .args(["config", "user.useConfigOnly", "true"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success()
+    );
     for key in ["user.name", "user.email"] {
-        let _ = Command::new("git").args(["config", "--local", "--unset-all", key]).current_dir(&repo).output().unwrap();
+        let _ = Command::new("git")
+            .args(["config", "--local", "--unset-all", key])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
     }
     let home = repo.join("empty-home");
     std::fs::create_dir(&home).unwrap();
     let global = home.join("empty-gitconfig");
     std::fs::write(&global, "").unwrap();
     let mut command = support::command();
-    command.args(["start", "Edit .github/workflows/ci.yml"])
+    command
+        .args(["start", "Edit .github/workflows/ci.yml"])
         .current_dir(&repo)
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("XDG_CONFIG_HOME", &home)
         .env("GIT_CONFIG_GLOBAL", global)
         .env("GIT_CONFIG_NOSYSTEM", "1");
-    for name in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"] {
+    for name in [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ] {
         command.env_remove(name);
     }
     let out = command.output().unwrap();
