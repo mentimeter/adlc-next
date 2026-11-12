@@ -1903,6 +1903,61 @@ mod carry_tests {
             assert!(read(command, None).is_err(), "{command}");
         }
     }
+
+    #[test]
+    fn real_file_transfers_have_plain_destinations_and_no_subtrees() {
+        let mut input = serde_json::json!({
+            "fixture": {
+                "dirs": ["repo/src/a", "repo/src/b", "repo/src/folder.rs"],
+                "files": ["repo/src/file.rs", "repo/src/a/x"]
+            },
+            "context": {"root": "{fixture}/repo"}
+        });
+        let _fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap();
+        let root = input["context"]["root"].as_str().unwrap();
+        for (command, source, destination) in [
+            ("mv src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
+            ("git mv src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
+            ("cp -r src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
+            ("mv src/file.rs src/b/", "src/file.rs", "src/b/file.rs"),
+            ("mv -t src/b src/file.rs", "src/file.rs", "src/b/file.rs"),
+            ("mv -T src/file.rs src/new.rs", "src/file.rs", "src/new.rs"),
+            ("mv src/a/x src/b/y", "src/a/x", "src/b/y"),
+            ("mv src/missing src/new.rs", "src/missing", "src/new.rs"),
+        ] {
+            let line = read_checked(command, None, Some(root)).unwrap();
+            assert!(
+                line.commands[0].subtrees.is_empty(),
+                "{command}: {:?}",
+                line.commands[0]
+            );
+            assert_eq!(
+                line.commands[0].targets,
+                vec![target(source, &None), target(destination, &None)],
+                "{command}"
+            );
+        }
+        for command in [
+            "mv src/a src/c",
+            "mv src/folder.rs src/new.rs",
+            "mv src/missing/ src/new.rs",
+        ] {
+            let line = read_checked(command, None, Some(root)).unwrap();
+            assert!(!line.commands[0].subtrees.is_empty(), "{command}");
+        }
+        let line = read_checked("mv file.rs new.rs", Some("src"), Some(root)).unwrap();
+        assert!(line.commands[0].subtrees.is_empty());
+        assert!(
+            line.commands[0]
+                .targets
+                .iter()
+                .all(|path| path.cwd.as_deref() == Some("src"))
+        );
+    }
 }
 
 /// The words of a command without its leading `NAME=value` assignments.

@@ -103,3 +103,74 @@ fn subtree_checks_follow_existing_destination_links() {
         "{reply}"
     );
 }
+
+#[test]
+fn file_moves_keep_narrow_and_frozen_glob_allowances() {
+    let mut input = json!({
+        "id": "file-move",
+        "fixture": {
+            "dirs": ["repo/src/a", "repo/src/b", "repo/tests/unit"],
+            "files": ["repo/src/file.rs", "repo/src/a/x", "repo/src/new.rs"]
+        },
+        "context": {
+            "harness": "opencode", "step": "build", "root": "{fixture}/repo",
+            "mayWrite": [], "frozen": [], "harnessOwned": []
+        },
+        "request": {"tool": "bash", "args": {"command": ""}}
+    });
+    let _fixture = materialise_paths(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &mut input,
+    )
+    .unwrap();
+    for program in ["mv", "git mv", "cp -r"] {
+        input["request"]["args"]["command"] = json!(format!("{program} src/file.rs src/new.rs"));
+        for (may_write, frozen) in [
+            (vec!["src/*.rs"], vec![]),
+            (vec!["src/file.rs", "src/new.rs"], vec![]),
+            (vec!["**"], vec!["**/*_test.rs"]),
+        ] {
+            input["context"]["mayWrite"] = json!(may_write);
+            input["context"]["frozen"] = json!(frozen);
+            let reply = tool_before_reply(&input);
+            assert_eq!(reply["decision"], "allow", "{program}: {reply}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_moved_symlink_is_not_a_folder_but_unreadable_sources_still_deny() {
+    let mut input = json!({
+        "id": "move-link",
+        "fixture": {
+            "dirs": ["repo/src", "repo/tests/unit"],
+            "symlinks": [
+                {"path": "repo/src/ua", "target": "../tests/unit"},
+                {"path": "repo/src/loop", "target": "loop"}
+            ]
+        },
+        "context": {
+            "harness": "opencode", "step": "build", "root": "{fixture}/repo",
+            "mayWrite": ["src/**", "tests/**"],
+            "frozen": ["tests/unit/fee_test.rs"], "harnessOwned": []
+        },
+        "request": {"tool": "bash", "args": {"command": "mv src/ua src/x"}}
+    });
+    let _fixture = materialise_paths(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &mut input,
+    )
+    .unwrap();
+    let reply = tool_before_reply(&input);
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    for command in [
+        "mv src/loop/file src/x",
+        "mv src/$SOURCE src/x",
+        "mv src/* src/x",
+    ] {
+        input["request"]["args"]["command"] = json!(command);
+        let reply = tool_before_reply(&input);
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+    }
+}
