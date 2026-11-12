@@ -253,6 +253,27 @@ fn opencode_silent_core_times_out_and_blocks_writes() {
     broken_core("silent");
 }
 #[test]
+fn opencode_non_head_replies_do_not_extend_the_oldest_deadline() {
+    let Some(r) = fake_scaled(
+        "skip-oldest",
+        0.2,
+        &[
+            json!({"kind":"non-head-replies","deadline":6000}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["reply"]["decision"], "deny", "{r:?}");
+    assert_recovery_message(&r[0]["reply"]);
+    for reply in r[0]["later"].as_array().unwrap() {
+        assert_eq!(reply["decision"], "allow", "{r:?}");
+    }
+    let elapsed = r[0]["elapsed"].as_u64().unwrap();
+    assert!((9900..14000).contains(&elapsed), "{r:?}");
+    assert_eq!(r[1], json!([10000]), "{r:?}");
+}
+#[test]
 fn opencode_requires_an_explicit_allow() {
     for mode in [
         "missing-decision",
@@ -309,6 +330,37 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
     assert!(timers.contains(&json!(600000)), "{r:?}");
     assert!(timers.contains(&json!(10000)), "{r:?}");
 }
+#[test]
+fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
+    let Some(r) = fake_scaled(
+        "slow-done",
+        0.1,
+        &[json!({"kind":"queued-behind-done","turn":true,"deadline":12000})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["done"]["result"]["ok"], true, "{r:?}");
+    assert_eq!(r[0]["write"]["decision"], "allow", "{r:?}");
+    assert!(r[0]["elapsed"].as_u64().unwrap() >= 30000, "{r:?}");
+    assert_eq!(r[0]["prompts"][0]["sessionID"], "turn-session", "{r:?}");
+    assert_eq!(r[0]["prompts"][0]["text"], "Queued turn answered.", "{r:?}");
+}
+
+#[test]
+fn opencode_queued_write_still_times_out_after_slow_done() {
+    let Some(r) = fake_scaled(
+        "slow-done-then-silent",
+        0.1,
+        &[json!({"kind":"queued-behind-done","deadline":12000})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["done"]["result"]["ok"], true, "{r:?}");
+    assert_eq!(r[0]["write"]["decision"], "deny", "{r:?}");
+    assert_recovery_message(&r[0]["write"]);
+    assert!(r[0]["afterDone"].as_u64().unwrap() >= 9900, "{r:?}");
+}
+
 #[test]
 fn opencode_later_hook_rejections_do_not_stall_done() {
     let Some(r) = fake_scaled(

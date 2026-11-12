@@ -69,6 +69,36 @@ fn bad_json_gets_null_id_and_serve_keeps_going() {
 }
 
 #[test]
+fn unknown_and_missing_op_list_every_op() {
+    let repo = scratch_repo("serve-every-op");
+    let mut serve = core::Serve::start(Path::new(BIN), &repo).unwrap();
+    for (line, code) in [
+        (
+            r#"{"id":"unknown","session":"s-1","op":"no-such-op"}"#,
+            "unknown-op",
+        ),
+        (r#"{"id":"missing","session":"s-1"}"#, "bad-request"),
+    ] {
+        let reply = ask(&mut serve, line);
+        assert_refusal(&reply, code);
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        for op in [
+            "start",
+            "next",
+            "done",
+            "answer",
+            "status",
+            "why",
+            "tool-before",
+            "command",
+            "turn-ended",
+        ] {
+            assert!(next.contains(op), "missing {op}: {next}");
+        }
+    }
+}
+
+#[test]
 fn missing_session_is_refused() {
     let repo = scratch_repo("serve-no-session");
     let mut serve = core::Serve::start(Path::new(BIN), &repo).unwrap();

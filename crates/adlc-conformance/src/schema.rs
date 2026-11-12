@@ -731,6 +731,7 @@ fn check_serve(v: &Value) -> Result<(), String> {
                 opt("nudge", Ty::Null),
                 opt("textNonEmpty", Ty::Bool),
                 opt("refusal", Ty::Bool),
+                opt("nextIncludes", Ty::StrList),
                 opt("idNull", Ty::Bool),
             ],
             &format!("{what}.expect"),

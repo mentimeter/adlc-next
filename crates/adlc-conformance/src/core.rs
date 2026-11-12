@@ -353,5 +353,15 @@ fn check_serve_reply(step: &Value, reply: &Value) -> Option<String> {
             "a refusal needs ok false and a non-empty refusal.code, .message and .next".into(),
         );
     }
+    for needle in expect["nextIncludes"].as_array().into_iter().flatten() {
+        let needle = needle.as_str().unwrap();
+        if !reply["refusal"]["next"]
+            .as_str()
+            .unwrap_or("")
+            .contains(needle)
+        {
+            return Some(format!("refusal.next should include {needle:?}"));
+        }
+    }
     None
 }

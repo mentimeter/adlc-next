@@ -74,7 +74,11 @@ impl Engine {
             None => {
                 return Err(bad_request(
                     "The request has no `op`.",
-                    format!("Add an `op` field: one of {}.", OPS.join(", ")),
+                    format!(
+                        "Add an `op` field: one of {}, {}.",
+                        OPS.join(", "),
+                        adapter::ADAPTER_OPS.join(", ")
+                    ),
                 ));
             }
         };

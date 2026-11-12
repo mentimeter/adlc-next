@@ -60,6 +60,32 @@ export function fakeContext(directory, options = {}) {
       await turn(action.session ?? "s-1"); return prompts.splice(0);
     }
     if (action.kind === "pause") { await turn("unrelated-barrier-session"); return null; }
+    if (action.kind === "non-head-replies") {
+      const start = Date.now();
+      const oldest = call({ tool: "write", args: { filePath: "note.md" } })
+        .catch(error => ({ decision: "deny", message: error.message }))
+        .then(reply => ({ reply, elapsed: Date.now() - start }));
+      const later = [];
+      for (let i = 0; i < 3; i++) {
+        await delay(500);
+        later.push(await call({ tool: "read", args: {} }));
+      }
+      return { ...await oldest, later };
+    }
+    if (action.kind === "queued-behind-done") {
+      let doneAt;
+      const done = call({ args: { action: "done" } }).catch(error => ({ decision: "deny", message: error.message }))
+        .then(reply => { doneAt = Date.now(); return reply; });
+      await options.waitSlowDone();
+      const start = Date.now();
+      const write = call({ session: "other-session", tool: "write", args: { filePath: "note.md" } })
+        .catch(error => ({ decision: "deny", message: error.message }));
+      const ended = action.turn ? turn("turn-session") : Promise.resolve();
+      const result = { done: await done, write: await write };
+      const afterDone = Date.now() - doneAt;
+      await ended;
+      return { ...result, elapsed: Date.now() - start, afterDone, prompts: prompts.splice(0) };
+    }
     if (action.kind === "isolated-done") {
       let started, release;
       const admitted = new Promise(resolve => { started = resolve; });

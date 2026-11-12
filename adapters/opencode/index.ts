@@ -12,11 +12,12 @@ export default { id: "adlc-next", async setup(ctx) {
   const prune = () => { for (const [id, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); };
   const finish = e => { if (!tracked(e)) return; const id = callID(e), c = calls.get(id); if (c && --c.count === 0) calls.delete(id); };
   const abort = new AbortController();
-  let failure = "", serial = 0, spawned = false;
+  let failure = "", serial = 0, spawned = false, timer;
   const failed = () => {
     if (failure) return; failure = spawned ? recover : install;
-    for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error(failure)); } pending.clear(); child.kill();
+    clearTimeout(timer); for (const p of pending.values()) p.reject(new Error(failure)); pending.clear(); child.kill();
   };
+  const arm = () => { clearTimeout(timer); const p = pending.values().next().value; if (p) timer = setTimeout(failed, p.timeout); };
   const ready = new Promise(resolve => {
     child.once("spawn", () => { spawned = true; resolve(); }); child.once("error", () => { failed(); resolve(); });
   });
@@ -24,15 +25,15 @@ export default { id: "adlc-next", async setup(ctx) {
   const lines = createInterface({ input: child.stdout });
   lines.on("close", failed);
   lines.on("line", line => {
-    try { const r = JSON.parse(line), p = pending.get(r?.id); if (!p) return failed(); clearTimeout(p.timer); pending.delete(r.id); p.resolve(r); }
+    try { const r = JSON.parse(line), p = pending.get(r?.id), head = pending.keys().next().value; if (!p) return failed();
+      pending.delete(r.id); if (r.id === head) arm(); p.resolve(r); }
     catch { failed(); }
   });
   const ask = async (session, op, args = {}) => {
     await ready;
-    if (failure) throw new Error(failure);
-    const id = ++serial;
+    if (failure) throw new Error(failure); const id = ++serial;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject, timer: setTimeout(failed, op === "done" ? 600000 : 10000) });
+      pending.set(id, { resolve, reject, timeout: op === "done" ? 600000 : 10000 }); if (pending.size === 1) arm();
       child.stdin.write(JSON.stringify({ ...args, id, session, op }) + "\n");
     });
   };

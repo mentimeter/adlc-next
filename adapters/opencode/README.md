@@ -10,6 +10,11 @@ Doctor installs [index.ts](index.ts) and [package.json](package.json) in
 `$XDG_CONFIG_HOME/opencode/plugins/adlc-next/`, or `$HOME/.config/opencode/plugins/adlc-next/`.
 Relative `XDG_CONFIG_HOME` values are ignored. On Windows, `USERPROFILE` replaces an unset `HOME`.
 The selected config folder must be absolute and contain no `..` components.
+OpenCode 2.2.7 reads a non-empty `OPENCODE_CONFIG_DIR` first, then a non-empty
+`XDG_CONFIG_HOME` joined with `opencode` (including relative values), then the home folder's
+`.config/opencode` (on Windows, `USERPROFILE` takes priority over `HOME`).
+Doctor warns when that folder differs from its install folder; it does not move the install or fail the check.
+Unset the override or align the config folders, then run doctor again.
 Run it again to check the install; an unchanged, healthy install ends with `OK`.
 OpenCode loads user-level plugin folders automatically. No repository config is needed.
 
@@ -30,7 +35,9 @@ and returns `not-ready` if work has not reached disk.
 If the core cannot start, exits, sends junk or an unknown reply id, or stops answering, known reads
 (`read`, `glob`, `grep`, `list`) pass. All other calls are blocked. A failed spawn gives installation instructions;
 a core that started but failed tells you to run `adlc-next doctor` and restart OpenCode.
-Requests time out after 10 seconds; `done` gets 10 minutes for the core's step check.
+Only the oldest pending request runs a timer: 10 seconds, or 10 minutes for `done`'s step check.
+Queued requests get their full timeout once earlier replies arrive; waiting behind `done` does not use it up.
+A reply for a non-head request does not extend the oldest request's clock.
 
 The shim resolves `adlc-next` through **OpenCode's own `PATH`**. A GUI launch can have a different `PATH` from
 your shell. `ADLC_NEXT_BIN` overrides that lookup; an absolute binary path avoids the difference.
@@ -43,6 +50,8 @@ checked it**. This shim cannot validate that later version of the call. Only loa
 the checked tool name and arguments.
 
 ## Local checks
+
+See the [live OpenCode check](live-check.md) for the recorded model-backed adapter run and its stopping point.
 
 The fake context in [test/fake-context.mjs](test/fake-context.mjs) matches the Promise plugin API:
 tool hooks receive `input`; command executors receive `prompt` and `delivery`; events hold `data.sessionID`;

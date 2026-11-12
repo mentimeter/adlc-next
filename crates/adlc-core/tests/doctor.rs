@@ -8,6 +8,7 @@ fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
     c.arg("doctor")
         .env("HOME", root)
         .env_remove("USERPROFILE")
+        .env_remove("OPENCODE_CONFIG_DIR")
         .env("PATH", path)
         .env_remove("ADLC_NEXT_BIN");
     if xdg {
@@ -36,6 +37,7 @@ fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("PATH", binary_dir())
         .env("ADLC_CURL", curl)
+        .env_remove("OPENCODE_CONFIG_DIR")
         .env(
             "AI_GATEWAY_API_KEY",
             ["synthetic", "doctor", "key"].join("-"),
@@ -109,6 +111,90 @@ fn doctor_installs_then_reports_ok() {
     assert_eq!(
         String::from_utf8_lossy(&r.stdout).lines().last(),
         Some("OK")
+    );
+}
+
+#[test]
+fn doctor_warns_when_opencode_reads_an_override_folder() {
+    let root = scratch_repo("doctor-override");
+    let reads = root.join("override");
+    let installs = root.join("config").join("opencode");
+    let output = support::command()
+        .arg("doctor")
+        .env("HOME", &root)
+        .env_remove("USERPROFILE")
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("OPENCODE_CONFIG_DIR", &reads)
+        .env("PATH", binary_dir())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let warning = text
+        .lines()
+        .find(|line| line.starts_with("opencode: warning:"))
+        .expect("config mismatch warning");
+    for needle in [
+        reads.to_str().unwrap(),
+        installs.to_str().unwrap(),
+        "OPENCODE_CONFIG_DIR",
+        "OpenCode reads",
+        "where doctor installs the plugin",
+        "Unset",
+    ] {
+        assert!(warning.contains(needle), "{warning}");
+    }
+    assert!(installs.join("plugins/adlc-next/index.ts").is_file());
+    assert!(!reads.exists());
+}
+
+#[test]
+fn doctor_does_not_warn_when_override_matches_install_folder() {
+    let root = scratch_repo("doctor-same-folder");
+    let output = support::command()
+        .arg("doctor")
+        .env("HOME", &root)
+        .env_remove("USERPROFILE")
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("OPENCODE_CONFIG_DIR", root.join("config/opencode"))
+        .env("PATH", binary_dir())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("opencode: warning:"));
+}
+
+#[test]
+fn doctor_warns_when_opencode_reads_relative_xdg() {
+    let root = scratch_repo("doctor-relative-xdg");
+    let output = support::command()
+        .arg("doctor")
+        .env("HOME", &root)
+        .env_remove("USERPROFILE")
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env("XDG_CONFIG_HOME", "relative-config")
+        .env("PATH", binary_dir())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let warning = text
+        .lines()
+        .find(|line| line.starts_with("opencode: warning:"))
+        .expect("relative XDG warning");
+    for needle in [
+        Path::new("relative-config")
+            .join("opencode")
+            .to_str()
+            .unwrap(),
+        root.join(".config/opencode").to_str().unwrap(),
+        "XDG_CONFIG_HOME",
+    ] {
+        assert!(warning.contains(needle), "{warning}");
+    }
+    assert!(
+        root.join(".config/opencode/plugins/adlc-next/index.ts")
+            .is_file()
     );
 }
 #[test]

@@ -257,6 +257,7 @@ An error that prevents a report, including bad settings, a missing token or a ho
 names the next action. It never turns a failed verification request into a certified report.
 
 Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
+For an unknown or missing `op`, the refusal's `next` lists every op, including `command` and `turn-ended`.
 
 ### 7.4 Handoffs
 

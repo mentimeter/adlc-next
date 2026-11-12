@@ -25,8 +25,39 @@ pub fn opencode_config_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<Pat
         .filter(|path| safe_config(path))
 }
 
+fn opencode_reads_variable(env: &impl Fn(&str) -> Option<OsString>) -> &'static str {
+    [
+        "OPENCODE_CONFIG_DIR",
+        "XDG_CONFIG_HOME",
+        #[cfg(windows)]
+        "USERPROFILE",
+        "HOME",
+    ]
+    .into_iter()
+    .find(|key| env(key).is_some_and(|value| !value.is_empty()))
+    .unwrap_or("HOME")
+}
+
+/// The config folder OpenCode 2.2.7 reads, not doctor's safe install folder.
+pub fn opencode_reads_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let variable = opencode_reads_variable(&env);
+    let path = PathBuf::from(env(variable).filter(|value| !value.is_empty())?);
+    Some(match variable {
+        "OPENCODE_CONFIG_DIR" => path,
+        "XDG_CONFIG_HOME" => path.join("opencode"),
+        _ => path.join(".config/opencode"),
+    })
+}
+
 fn safe_config(path: &Path) -> bool {
     path.is_absolute() && !path.components().any(|c| c == Component::ParentDir)
+}
+
+fn config_alignment_advice(variable: &str) -> String {
+    if variable == "USERPROFILE" {
+        return "Unset HOME or set it to USERPROFILE, then run adlc-next doctor again".into();
+    }
+    format!("Unset {variable} or align the config folders, then run adlc-next doctor again")
 }
 
 const CONFIG_ACTION: &str = "Set HOME (or USERPROFILE on Windows) or XDG_CONFIG_HOME to an absolute folder without .. components, then run adlc-next doctor again";
@@ -169,6 +200,18 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         PluginState::UpToDate => "up to date",
     };
     writeln!(out, "plugin: {label} ({})", plugin_path(&config).display())?;
+    if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
+        && reads != config
+    {
+        let variable = opencode_reads_variable(&|name| std::env::var_os(name));
+        let advice = config_alignment_advice(variable);
+        writeln!(
+            out,
+            "opencode: warning: OpenCode reads {} ({variable}), not {} where doctor installs the plugin. {advice}.",
+            reads.display(),
+            config.display()
+        )?;
+    }
     let running = std::env::current_exe()?;
     match check_binary(std::env::var_os("PATH"), &running) {
         BinaryCheck::Found(path) => writeln!(
@@ -202,6 +245,62 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn userprofile_warning_aligns_home_with_opencode() {
+        assert_eq!(
+            config_alignment_advice("USERPROFILE"),
+            "Unset HOME or set it to USERPROFILE, then run adlc-next doctor again"
+        );
+        for variable in ["OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"] {
+            assert_eq!(
+                config_alignment_advice(variable),
+                format!(
+                    "Unset {variable} or align the config folders, then run adlc-next doctor again"
+                )
+            );
+        }
+    }
+    #[test]
+    fn opencode_reads_dir_matches_config_environment_precedence() {
+        let root = crate::testutil::temp_dir("opencode-reads");
+        let home = root.join("home");
+        let profile = root.join("profile");
+        let xdg = root.join("xdg");
+        let override_dir = root.join("override");
+        let resolve = |override_value: Option<&Path>, xdg_value: Option<&Path>| {
+            opencode_reads_dir(|key| match key {
+                "OPENCODE_CONFIG_DIR" => override_value.map(|p| p.as_os_str().to_owned()),
+                "XDG_CONFIG_HOME" => xdg_value.map(|p| p.as_os_str().to_owned()),
+                "HOME" => Some(home.clone().into_os_string()),
+                "USERPROFILE" => Some(profile.clone().into_os_string()),
+                _ => None,
+            })
+        };
+        assert_eq!(resolve(Some(&override_dir), Some(&xdg)), Some(override_dir));
+        assert_eq!(
+            resolve(Some(Path::new("")), Some(&xdg)),
+            Some(xdg.join("opencode"))
+        );
+        assert_eq!(
+            resolve(None, Some(Path::new("relative-config"))),
+            Some(PathBuf::from("relative-config/opencode"))
+        );
+        let expected_home = if cfg!(windows) { &profile } else { &home };
+        assert_eq!(
+            resolve(None, Some(Path::new(""))),
+            Some(expected_home.join(".config/opencode"))
+        );
+        assert_eq!(
+            resolve(None, None),
+            Some(expected_home.join(".config/opencode"))
+        );
+        assert_eq!(opencode_reads_dir(|_| None), None);
+        assert_eq!(opencode_reads_dir(|_| Some(OsString::new())), None);
+        assert_eq!(
+            opencode_reads_dir(|key| (key == "HOME").then(|| home.clone().into_os_string())),
+            Some(home.join(".config/opencode"))
+        );
+    }
     #[test]
     fn config_folder_uses_xdg_then_home() {
         let root = crate::testutil::temp_dir("doctor-config");
