@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const targets = {
@@ -13,6 +13,25 @@ const targets = {
 };
 
 function main(args) {
+  if (args[0] === 'publish') {
+    const [, version, folder] = args;
+    if (args.length !== 3) throw new Error('Use: node release/npm/pack.mjs publish <version> <tarballs-folder>.');
+    const names = Object.keys(targets).map((platform) => `@mentimeter/adlc-next-${platform}`).concat('@mentimeter/adlc-next');
+    for (const name of names) {
+      const existing = spawnSync('npm', ['view', `${name}@${version}`, 'version'], { encoding: 'utf8' });
+      if (existing.error) throw existing.error;
+      if (existing.status === 0 && existing.stdout.trim() === version) {
+        console.log(`Already published ${name}@${version}; skipping.`);
+        continue;
+      }
+      const tarball = join(resolve(folder), `${name.slice(1).replace('/', '-')}-${version}.tgz`);
+      execFileSync('npm', [
+        'publish', tarball, '--provenance', '--access', 'public',
+        ...(version.includes('-') ? ['--tag', 'next'] : []),
+      ], { stdio: 'inherit' });
+    }
+    return;
+  }
   if (args[0] === 'check-tag') {
     const [, tag, version] = args;
     if (args.length !== 3 || tag !== `v${version}`) {
