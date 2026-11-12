@@ -22,6 +22,9 @@ pub struct Ctx<'a> {
     pub run: &'a str,
     pub run_dir: &'a Path,
     pub deadline: Instant,
+    /// The run may require tests even when its saved planning ticket did not.
+    /// False retains ticket-based requirements; it never waives them.
+    pub tests_required: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -107,7 +110,7 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
     config::static_checks(ctx.top, manifest::builtin()?)?;
-    if ticket["tests"]["required"] == false {
+    if !ctx.tests_required && ticket["tests"]["required"] == false {
         return freeze_without_tests(ctx, &ticket);
     }
     let packs = manifest::builtin()?;
@@ -171,7 +174,7 @@ pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
     verdict((|| {
         let ticket =
             ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
-        if ticket["tests"]["required"] != false {
+        if ctx.tests_required || ticket["tests"]["required"] != false {
             return Err(PackError::new(
                 "This run requires a failing test before build.",
                 "Finish test-first, then call done for build.",
