@@ -33,6 +33,80 @@ impl Drop for Scratch {
     }
 }
 
+/// Builds a tool-before fixture and expands `{fixture}` in its input.
+/// Keep the returned scratch folder alive until the decision has been checked.
+pub fn materialise_paths(
+    base: &Path,
+    input: &mut serde_json::Value,
+) -> Result<Option<Scratch>, String> {
+    let Some(fixture) = input.get("fixture") else {
+        return Ok(None);
+    };
+    crate::schema::check_path_fixture(fixture)?;
+    let scratch = Scratch::new(base, "paths").map_err(|e| e.to_string())?;
+    let root = fs::canonicalize(&scratch.path).map_err(|e| e.to_string())?;
+    // Create all real entries before links, so no write can follow a fixture link.
+    for key in ["dirs", "files"] {
+        for entry in fixture[key].as_array().into_iter().flatten() {
+            let path = root.join(entry.as_str().expect("checked fixture name"));
+            if key == "dirs" {
+                fs::create_dir_all(path).map_err(|e| e.to_string())?;
+            } else {
+                fs::create_dir_all(path.parent().expect("relative file has parent"))
+                    .map_err(|e| e.to_string())?;
+                fs::write(path, "").map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    let links: Vec<_> = fixture["symlinks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    for link in &links {
+        let path = root.join(link["path"].as_str().expect("checked link path"));
+        fs::create_dir_all(path.parent().expect("relative link has parent"))
+            .map_err(|e| e.to_string())?;
+    }
+    for link in links {
+        let path = root.join(link["path"].as_str().expect("checked link path"));
+        let target = root.join(link["target"].as_str().expect("checked link target"));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, path).map_err(|e| e.to_string())?;
+        #[cfg(not(unix))]
+        {
+            let _ = (target, path);
+            return Err("symlink fixtures need a Unix host; run these vectors on Unix".into());
+        }
+    }
+    fn expand(value: &mut serde_json::Value, root: &str) {
+        match value {
+            serde_json::Value::String(text) => *text = text.replace("{fixture}", root),
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    expand(item, root);
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for item in fields.values_mut() {
+                    expand(item, root);
+                }
+            }
+            _ => {}
+        }
+    }
+    for key in ["context", "request"] {
+        if let Some(value) = input.get_mut(key) {
+            expand(value, &root.to_string_lossy());
+        }
+    }
+    input
+        .as_object_mut()
+        .expect("fixture input is an object")
+        .remove("fixture");
+    Ok(Some(scratch))
+}
+
 /// Copies the folder `from` into `to`, leaving out `target/` build output.
 /// Each name must be one plain path component, so a copy never leaves `to`.
 pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {

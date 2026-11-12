@@ -91,6 +91,7 @@ pub const SPECS: &[Spec] = &[
             req("context", Ty::Obj),
             req("request", Ty::Obj),
             req("expect", Ty::Obj),
+            opt("fixture", Ty::Obj),
         ],
         check: check_tool_before,
     },
@@ -272,6 +273,9 @@ fn check_request(request: &Value) -> Result<(), String> {
 }
 
 fn check_tool_before(v: &Value) -> Result<(), String> {
+    if let Some(fixture) = v.get("fixture") {
+        check_path_fixture(fixture)?;
+    }
     check_fields(
         &v["context"],
         &[
@@ -286,6 +290,48 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
     )?;
     check_request(&v["request"])?;
     check_fields(&v["expect"], &[req("decision", DECISION)], "expect")
+}
+
+/// Fixture names are relative to the scratch folder, including link targets.
+pub fn check_path_fixture(fixture: &Value) -> Result<(), String> {
+    check_fields(
+        fixture,
+        &[
+            opt("dirs", Ty::StrList),
+            opt("files", Ty::StrList),
+            opt("symlinks", Ty::List),
+        ],
+        "fixture",
+    )?;
+    let name = |value: &Value| -> Result<(), String> {
+        let text = value.as_str().unwrap_or("");
+        if text.is_empty()
+            || text.contains(['\\', ':'])
+            || text
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err(format!(
+                "fixture name {text:?} must be relative, with no empty, . or .. parts"
+            ));
+        }
+        Ok(())
+    };
+    for key in ["dirs", "files"] {
+        for entry in fixture[key].as_array().into_iter().flatten() {
+            name(entry)?;
+        }
+    }
+    for link in fixture["symlinks"].as_array().into_iter().flatten() {
+        check_fields(
+            link,
+            &[req("path", Ty::NonEmptyStr), req("target", Ty::NonEmptyStr)],
+            "fixture.symlinks[]",
+        )?;
+        name(&link["path"])?;
+        name(&link["target"])?;
+    }
+    Ok(())
 }
 
 fn check_test_repo(v: &Value) -> Result<(), String> {
@@ -406,6 +452,38 @@ mod tests {
 
     fn glob_spec() -> &'static Spec {
         spec_for("path-rules/glob.jsonl").unwrap()
+    }
+
+    #[test]
+    fn path_fixtures_check_every_name_and_nested_field() {
+        check_path_fixture(&json!({"dirs":["repo/src"],"files":["outside/x"],"symlinks":[{"path":"repo/src/out", "target":"outside/x"}]})).unwrap();
+        for bad in [
+            "",
+            "/outside",
+            "../outside",
+            "repo/../x",
+            "repo//x",
+            "./repo",
+            "C:/repo",
+            "repo\\x",
+        ] {
+            for key in ["dirs", "files"] {
+                assert!(check_path_fixture(&json!({key: [bad]})).is_err());
+            }
+            for key in ["path", "target"] {
+                let mut fixture = json!({"symlinks":[{"path":"repo/link","target":"outside"}]});
+                fixture["symlinks"][0][key] = json!(bad);
+                assert!(check_path_fixture(&fixture).is_err());
+            }
+        }
+        for fixture in [
+            json!({"dir":[]}),
+            json!({"dirs":3}),
+            json!({"symlinks":[{"path":"a"}]}),
+            json!({"symlinks":[{"path":"a","target":"b","extra":true}]}),
+        ] {
+            assert!(check_path_fixture(&fixture).is_err());
+        }
     }
 
     #[test]

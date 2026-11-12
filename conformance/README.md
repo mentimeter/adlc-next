@@ -50,6 +50,16 @@ The expected reply fields are in the checks in [`tests/core.rs`](../crates/adlc-
 A vector states the contract, so never change an expected answer to make a build pass. If a vector is wrong, say so in
 the pull request.
 
+### Path fixtures
+
+Tool-before vectors may have a `fixture` object with `dirs` and `files` (lists of names), and `symlinks` (a list of
+`{ "path", "target" }` objects). Every name, including a link target, is relative to a fresh scratch folder. Names must
+have no empty, `.` or `..` parts, backslashes or colons. Files start empty. Link targets may be missing.
+
+The runner replaces `{fixture}` in `context` and `request` with the canonical scratch path. It removes `fixture` before
+sending the input. Symlink fixtures run on Unix; other hosts print a skip message. The library vector tests run them
+even when `ADLC_NEXT_BIN` is unset.
+
 ## The rule
 
 **A change to the contract ships with its vector change, in the same pull request** (contract 15). A change to a vector
