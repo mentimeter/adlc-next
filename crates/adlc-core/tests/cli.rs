@@ -185,3 +185,19 @@ fn conformance_usage_errors_exit_2() {
         }
     }
 }
+
+#[test]
+fn every_conformance_area_has_a_handler() {
+    assert_eq!(adlc_core::conformance::AREAS, &["glob", "tool-before"]);
+    for area in adlc_core::conformance::AREAS {
+        let replies = conformance(area, "{\"id\":\"probe\"}\n");
+        assert_eq!(replies.len(), 1, "{area}");
+        assert_eq!(replies[0]["id"], "probe", "{area}");
+    }
+    let error = adlc_core::conformance::run("x", &b""[..], Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "`x` is not a conformance area. Use `glob` or `tool-before`."
+    );
+}

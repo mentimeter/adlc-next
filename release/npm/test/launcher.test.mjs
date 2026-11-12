@@ -4,7 +4,9 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, chmo
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import vm from 'node:vm';
 
 const launcher = fileURLToPath(new URL('../adlc-next/bin/adlc-next.js', import.meta.url));
@@ -62,6 +64,7 @@ test('missing platform package names the next action', (t) => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /missing.*@mentimeter\/adlc-next-/i);
   assert.match(result.stderr, /(?:reinstall|install).*optional/i);
+  assert.match(result.stderr, /-g.*global/i);
 });
 
 test('passes binary arguments and exit code through', (t) => {
@@ -74,4 +77,38 @@ test('passes binary signal through', (t) => {
   const result = spawnSync(process.execPath, [entry]);
   assert.equal(result.status, null);
   assert.equal(result.signal, 'SIGTERM');
+});
+
+test('SIGTERM to the launcher stops its child', { timeout: 10000 }, async (t) => {
+  const entry = fixture(t, '#!/bin/sh\nprintf "%s" "$$" > "$1"\nexec sleep 30\n');
+  const pidFile = join(entry, '..', 'child.pid');
+  const parent = spawn(process.execPath, [entry, pidFile], { stdio: 'ignore' });
+  const exited = once(parent, 'exit');
+  let childPid;
+  t.after(() => {
+    parent.kill('SIGKILL');
+    if (childPid) {
+      try { process.kill(childPid, 'SIGKILL'); } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+    }
+  });
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { childPid = Number(readFileSync(pidFile, 'utf8')); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (childPid) break;
+    await delay(20);
+  }
+  assert.ok(childPid > 0, 'the child must start and write its pid');
+  parent.kill('SIGTERM');
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { process.kill(childPid, 0); } catch (error) {
+      assert.equal(error.code, 'ESRCH');
+      assert.deepEqual(await exited, [null, 'SIGTERM']);
+      return;
+    }
+    await delay(20);
+  }
+  assert.fail(`launcher left child ${childPid} running after SIGTERM`);
 });
