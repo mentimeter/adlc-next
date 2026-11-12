@@ -2,11 +2,15 @@ mod support;
 use serde_json::{Value, json};
 use support::model::assert_refusal;
 use support::scenario::Scenario;
-fn prepared(label: &str) -> Scenario {
+fn building(label: &str) -> Scenario {
     let mut s = Scenario::new(label, true, "");
     std::fs::write(s.top.join("tests/free.rs"),"use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_free() {\n    assert!(shipping_fee(0, false) < 100);\n}\n").unwrap();
     s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
     assert_eq!(s.done()["step"], "build");
+    s
+}
+fn prepared(label: &str) -> Scenario {
+    let mut s = building(label);
     let file = s.top.join("src/lib.rs");
     let source = std::fs::read_to_string(&file).unwrap().replace(
         "    if weight_kg > 30 {",
@@ -16,6 +20,76 @@ fn prepared(label: &str) -> Scenario {
     assert_eq!(s.done()["step"], "static-checks");
     assert_eq!(s.done()["step"], "mutation");
     s
+}
+
+fn flip_tests_required(s: &Scenario) -> (std::path::PathBuf, Vec<u8>) {
+    let path = s.top.join(format!(".adlc/changes/{}/ticket.json", s.run));
+    let original = std::fs::read(&path).unwrap();
+    let mut ticket: Value = serde_json::from_slice(&original).unwrap();
+    ticket["tests"] = json!({"required":false,"skipReason":"Attempted late skip"});
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    (path, original)
+}
+
+fn assert_ticket_frozen(reply: &Value, run: &str) {
+    assert_refusal(reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!(".adlc/changes/{run}/ticket.json")),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("Restore"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn tests_required_flip_during_build_cannot_bypass_mutation() {
+    let mut s = building("mutation-ticket-build");
+    let file = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&file).unwrap().replace(
+        "    if weight_kg > 30 {",
+        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+    );
+    std::fs::write(file, source).unwrap();
+    let (path, original) = flip_tests_required(&s);
+    assert_ticket_frozen(&s.done(), &s.run);
+    assert_eq!(s.ask("next", json!({}))["step"], "build");
+    std::fs::write(path, original).unwrap();
+    assert_eq!(s.done()["step"], "static-checks");
+    assert_eq!(s.done()["step"], "mutation");
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("integer-plus-one"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn tests_required_flip_during_mutation_cannot_hide_a_survivor() {
+    let mut s = prepared("mutation-ticket-survivor");
+    let first = s.done();
+    assert_refusal(&first, "not-ready");
+    assert!(
+        first["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("integer-plus-one"),
+        "{first}"
+    );
+    flip_tests_required(&s);
+    assert_ticket_frozen(&s.done(), &s.run);
+    assert_eq!(s.ask("next", json!({}))["step"], "mutation");
 }
 #[test]
 fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() {

@@ -1,4 +1,47 @@
 mod support;
+
+// Only these literal build-protocol tokens are exempt, and only in build.rs.
+const BUILD_PROTOCOL_TOKENS: &[&str] = &[
+    "cargo:rerun-if-changed",
+    "CARGO_MANIFEST_DIR",
+    "OUT_DIR",
+    "builtin_packs.rs",
+];
+fn without_build_protocol(source: &str) -> String {
+    BUILD_PROTOCOL_TOKENS
+        .iter()
+        .fold(source.to_owned(), |text, token| text.replace(token, ""))
+}
+
+#[test]
+fn build_script_uses_plain_build_protocol_tokens() {
+    let source =
+        std::fs::read_to_string(support::root().join("crates/adlc-packs/build.rs")).unwrap();
+    for token in BUILD_PROTOCOL_TOKENS {
+        assert!(
+            source.contains(token),
+            "write {token} plainly rather than splitting it to bypass the scan"
+        );
+    }
+}
+
+#[test]
+fn build_protocol_exceptions_leave_other_language_words_visible() {
+    let protocol = BUILD_PROTOCOL_TOKENS.join(" ");
+    assert!(without_build_protocol(&protocol).trim().is_empty());
+    for word in [
+        "rust",
+        "cargo",
+        ".rs",
+        "typescript",
+        "tsx",
+        "integer_literal",
+        "binary_expression",
+    ] {
+        let text = without_build_protocol(&format!("{protocol} {word}"));
+        assert!(text.contains(word), "do not exempt {word}");
+    }
+}
 #[test]
 fn engine_and_pack_loader_have_no_language_specific_code() {
     let mut files = std::fs::read_dir(support::root().join("crates/adlc-mutator/src"))
@@ -10,7 +53,13 @@ fn engine_and_pack_loader_have_no_language_specific_code() {
         support::root().join("crates/adlc-packs/build.rs"),
     ]);
     for file in files {
-        let text = std::fs::read_to_string(&file).unwrap().to_lowercase();
+        let source = std::fs::read_to_string(&file).unwrap();
+        let text = if file == support::root().join("crates/adlc-packs/build.rs") {
+            without_build_protocol(&source)
+        } else {
+            source
+        }
+        .to_lowercase();
         for forbidden in [
             "rust",
             "cargo",

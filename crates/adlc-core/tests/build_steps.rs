@@ -50,7 +50,11 @@ fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen
     let frozen: Value =
         serde_json::from_str(&std::fs::read_to_string(s.state().join("frozen.json")).unwrap())
             .unwrap();
-    for path in ["tests/free.rs", ".adlc/config.json"] {
+    for path in [
+        "tests/free.rs".to_string(),
+        ".adlc/config.json".to_string(),
+        format!(".adlc/changes/{}/ticket.json", s.run),
+    ] {
         let entry = frozen["files"]
             .as_array()
             .unwrap()
@@ -150,8 +154,16 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
     let frozen = adlc_packs::freeze::Frozen::load(&s.state())
         .unwrap()
         .expect("skip saves an explicit freeze");
-    assert_eq!(frozen.files.len(), 1);
-    assert_eq!(frozen.files[0].path, ".adlc/config.json");
+    assert_eq!(frozen.files.len(), 2);
+    for path in [
+        ".adlc/config.json".to_string(),
+        format!(".adlc/changes/{}/ticket.json", s.run),
+    ] {
+        assert!(
+            frozen.files.iter().any(|file| file.path == path),
+            "{path} must be frozen"
+        );
+    }
     s.ask("next", json!({}));
     assert!(!s.state().join("output/build").exists());
     s.spec(

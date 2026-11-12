@@ -122,20 +122,178 @@ fn skip_records_the_config_freeze_and_build_refuses_command_changes() {
 }
 
 #[test]
-fn skip_without_config_saves_an_explicit_empty_freeze() {
-    if !support::isolate_cargo("skip_without_config_saves_an_explicit_empty_freeze") {
+fn skip_without_config_freezes_the_ticket() {
+    if !support::isolate_cargo("skip_without_config_freezes_the_ticket") {
         return;
     }
     let s = Scenario::new("skip-empty", false, "cargo test --offline");
     std::fs::remove_file(s.top.join(".adlc/config.json")).unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    assert!(
-        adlc_packs::freeze::Frozen::load(&s.state)
-            .unwrap()
-            .expect("explicit freeze required")
-            .files
-            .is_empty()
+    let frozen = adlc_packs::freeze::Frozen::load(&s.state)
+        .unwrap()
+        .expect("explicit freeze required");
+    assert_eq!(frozen.files.len(), 1);
+    assert_eq!(
+        frozen.files[0].path,
+        format!(".adlc/changes/{RUN}/ticket.json")
     );
+    assert_eq!(
+        steps::mutation(&s.ctx()),
+        Verdict::Pass,
+        "a skip declared before test-first still passes"
+    );
+    std::fs::write(s.top.join(&frozen.files[0].path), "{}").unwrap();
+    refusal(steps::mutation(&s.ctx()), "Frozen");
+}
+
+fn mutation_ready(label: &str) -> Scenario {
+    let command = format!("./.git/mutation-baseline{}", std::env::consts::EXE_SUFFIX);
+    let s = Scenario::new(label, true, &command);
+    // The helper models a baseline whose result changes without editing frozen
+    // files or implementation. Its control files stay outside the code snapshot.
+    std::fs::write(
+        s.top.join(".git/baseline_helper.rs"),
+        r#"
+use std::{fs,process,thread,time::Duration};
+fn main() {
+    match fs::read_to_string(".git/baseline-mode").unwrap_or_default().as_str() {
+        "pass" => {},
+        "wait" => {
+            fs::write(".git/baseline-started", "yes").unwrap();
+            thread::sleep(Duration::from_secs(30));
+        },
+        _ => process::exit(1),
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new("rustc")
+        .arg(".git/baseline_helper.rs")
+        .arg("-o")
+        .arg(command.trim_start_matches("./"))
+        .current_dir(&s.top)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    s.red();
+    std::fs::write(s.top.join(".git/baseline-mode"), "pass").unwrap();
+    let file = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&file).unwrap().replace(
+        "    if weight_kg > 30 {",
+        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+    );
+    std::fs::write(file, source).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    s
+}
+
+fn mutation_refusal(verdict: Verdict) -> (String, String) {
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected mutation refusal")
+    };
+    (message, next)
+}
+
+#[test]
+fn baseline_failure_names_allowed_test_repairs_and_restoring_the_build() {
+    let s = mutation_ready("baseline-repair");
+    std::fs::write(s.top.join(".git/baseline-mode"), "fail").unwrap();
+    let (message, next) = mutation_refusal(steps::mutation(&s.ctx()));
+    assert!(message.contains("without mutants"), "{message}");
+    assert!(next.contains("Fix or remove the new test files"), "{next}");
+    assert!(
+        next.contains("no new tests") && next.contains("restore the implementation from build"),
+        "{next}"
+    );
+}
+
+fn assert_baseline_budget(verdict: Verdict) {
+    let (message, next) = mutation_refusal(verdict);
+    assert!(
+        message.contains("baseline") && message.contains("budget"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("fails"),
+        "a budget cut is not a failing baseline: {message}"
+    );
+    assert!(
+        next.to_lowercase().contains("call done to continue"),
+        "{next}"
+    );
+}
+
+#[test]
+fn expired_baseline_budget_names_the_budget_and_continuation() {
+    let s = mutation_ready("baseline-expired");
+    assert_baseline_budget(steps::mutation(&s.budget(Duration::ZERO)));
+}
+
+#[test]
+fn running_baseline_budget_cut_is_not_reported_as_test_failure() {
+    let s = mutation_ready("baseline-budget-cut");
+    std::fs::write(s.top.join(".git/baseline-mode"), "wait").unwrap();
+    assert_baseline_budget(steps::mutation(&s.budget(Duration::from_secs(2))));
+    assert!(
+        s.top.join(".git/baseline-started").is_file(),
+        "exercise a running baseline, not just an expired deadline"
+    );
+}
+
+#[test]
+fn malformed_mutation_notes_name_the_run_file_and_required_schema() {
+    let s = mutation_ready("mutation-notes-schema");
+    let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));
+    let expected = format!(
+        "Fix .adlc/changes/{RUN}/mutation.json to schema adlc.mutation-notes/1 with {{mutant, reason}} entries."
+    );
+    for text in [
+        "{".to_string(),
+        json!({"schema":"other","explanations":[]}).to_string(),
+        json!({"schema":"adlc.mutation-notes/1","explanations":{}}).to_string(),
+        json!({"schema":"adlc.mutation-notes/1","explanations":[{"mutant":7,"reason":"reason"}]})
+            .to_string(),
+        json!({"schema":"adlc.mutation-notes/1","explanations":[{"mutant":"id"}]}).to_string(),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
+        assert_eq!(next, expected, "invalid notes: {text}");
+    }
+}
+
+#[test]
+fn rejected_explanations_name_the_mutant_and_reason_limits() {
+    let s = mutation_ready("mutation-reason-limits");
+    mutation_refusal(steps::mutation(&s.ctx()));
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("mutation/result.json")).unwrap())
+            .unwrap();
+    let id = report["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["outcome"] == "survived")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));
+    for reason in ["  ".to_string(), "x".repeat(2001)] {
+        std::fs::write(&path, json!({"schema":"adlc.mutation-notes/1","explanations":[{"mutant":id,"reason":reason}]}).to_string()).unwrap();
+        let (message, next) = mutation_refusal(steps::mutation(&s.ctx()));
+        assert!(
+            message.contains(&format!("Rejected explanation for `{id}`")),
+            "{message}"
+        );
+        assert!(
+            next.contains("non-blank") && next.contains("at most 2000 characters"),
+            "{next}"
+        );
+    }
 }
 
 #[test]

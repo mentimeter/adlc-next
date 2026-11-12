@@ -106,3 +106,65 @@ fn panic_restores_and_crash_journal_recovers() {
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
     assert!(!state.join("restore.json").exists());
 }
+
+#[test]
+fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
+    struct NeedsTime {
+        calls: usize,
+    }
+    impl Runner for NeedsTime {
+        fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+            self.calls += 1;
+            Ok(if timeout < Duration::from_secs(3) {
+                RunResult::TimedOut
+            } else {
+                RunResult::Passed
+            })
+        }
+    }
+    let (s, mut mutants, source, runner) = setup("budget-cut");
+    mutants.truncate(2);
+    let state = s.path.join("state");
+    adlc_mutator::save(&state, &serde_json::json!({"mutants":mutants})).unwrap();
+    let mut needs_time = NeedsTime { calls: 0 };
+    adlc_mutator::run(
+        &s.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_secs(2),
+        Duration::from_secs(5),
+        &mut needs_time,
+    )
+    .unwrap();
+    assert_eq!(needs_time.calls, 1, "stop at the budget-cut mutant");
+    assert!(
+        mutants.iter().all(|m| m.outcome == "pending"),
+        "a budget timeout is not a completed outcome"
+    );
+    let result: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state.join("result.json")).unwrap()).unwrap();
+    assert!(
+        result["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["outcome"] == "pending")
+    );
+    assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+    assert!(!state.join("restore.json").exists());
+    adlc_mutator::run(
+        &s.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_secs(10),
+        Duration::from_secs(5),
+        &mut needs_time,
+    )
+    .unwrap();
+    assert_eq!(
+        needs_time.calls, 3,
+        "retry the interrupted mutant as well as the next one"
+    );
+    assert!(mutants.iter().all(|m| m.outcome == "survived"));
+    assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+}

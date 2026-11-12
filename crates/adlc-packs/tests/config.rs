@@ -133,12 +133,12 @@ fn late_override_scenario() -> support::TypeScriptScenario {
     );
     std::fs::remove_file(s.top.join(".adlc/config.json")).unwrap();
     assert_eq!(steps::test_first(&s.ctx()), steps::Verdict::Pass);
-    assert!(
-        adlc_packs::freeze::Frozen::load(&s.state)
-            .unwrap()
-            .unwrap()
-            .files
-            .is_empty()
+    let frozen = adlc_packs::freeze::Frozen::load(&s.state).unwrap().unwrap();
+    // No config was present, but the accepted ticket must still be frozen.
+    assert_eq!(frozen.files.len(), 1);
+    assert_eq!(
+        frozen.files[0].path,
+        format!(".adlc/changes/{}/ticket.json", s.ctx().run)
     );
     std::fs::write(
         s.top.join(".adlc/config.json"),

@@ -14,6 +14,74 @@ fn git(top: &std::path::Path, args: &[&str]) -> String {
     );
     String::from_utf8(out.stdout).unwrap().trim().into()
 }
+
+fn attributed_fixture(label: &str, attributes: &str) -> (std::path::PathBuf, String) {
+    let top = support::scratch(label);
+    std::fs::create_dir_all(top.join("src")).unwrap();
+    let original = (1..=12)
+        .map(|line| format!("// line {line}\n"))
+        .collect::<String>();
+    std::fs::write(top.join("src/value.rs"), &original).unwrap();
+    std::fs::write(top.join(".gitattributes"), attributes).unwrap();
+    support::commit(&top);
+    let base = git(&top, &["rev-parse", "HEAD"]);
+    let edited = original
+        .replace("// line 2\n", "// edited 2\n")
+        .replace("// line 9\n", "// edited 9\n");
+    std::fs::write(top.join("src/value.rs"), edited).unwrap();
+    (top, base)
+}
+
+fn assert_only_edited_lines(top: &std::path::Path, base: &str) {
+    assert_eq!(
+        changes::changed_lines(top, base, "src/value.rs")
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [2, 9]
+    );
+}
+
+#[test]
+fn binary_attributes_do_not_hide_changed_source_lines() {
+    let (top, base) = attributed_fixture("changed-binary-attribute", "*.rs -diff\n");
+    assert_only_edited_lines(&top, &base);
+}
+
+#[test]
+fn textconv_cannot_hide_changed_source_lines() {
+    let (top, base) = attributed_fixture("changed-textconv", "*.rs diff=constant\n");
+    git(&top, &["config", "diff.constant.textconv", "git --version"]);
+    assert!(
+        git(&top, &["diff", "--textconv", &base, "--", "src/value.rs"]).is_empty(),
+        "the configured driver must hide the edit in an ordinary diff"
+    );
+    assert_only_edited_lines(&top, &base);
+}
+
+#[test]
+fn user_inter_hunk_context_cannot_include_unchanged_lines() {
+    let (top, base) = attributed_fixture("changed-inter-hunk", "");
+    git(&top, &["config", "diff.interHunkContext", "10"]);
+    let ordinary = git(
+        &top,
+        &[
+            "-c",
+            "diff.interHunkContext=10",
+            "diff",
+            "--unified=0",
+            &base,
+            "--",
+            "src/value.rs",
+        ],
+    );
+    assert!(
+        ordinary.contains("@@ -2,8 +2,8 @@"),
+        "exercise merged hunks: {ordinary}"
+    );
+    assert_only_edited_lines(&top, &base);
+}
 #[test]
 fn added_edited_deleted_untracked_and_zero_count_hunks() {
     let top = support::scratch("changed-lines");
