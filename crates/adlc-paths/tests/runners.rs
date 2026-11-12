@@ -140,3 +140,52 @@ fn splitting_runner_words_does_not_add_link_or_cdpath_detection() {
         );
     }
 }
+#[test]
+fn ordinary_runner_filters_are_not_split_on_whitespace() {
+    for command in [
+        "npm test -- -t \"GET /api/users\"",
+        "pytest -k \"test_x and not /tmp\"",
+        "pytest -k \"not slow and not ~x\"",
+        "cargo test -- --skip \"foo ~bar\"",
+        "cargo test 'a ..'",
+        r"cargo run -- --config 'value=some\thing'",
+        r"cargo test '$\x2fx'",
+        r"cargo test '$' '\x2fx'",
+    ] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command": command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn runner_option_values_check_glued_and_escaped_paths() {
+    for command in [
+        "RUSTFLAGS=-o/x cargo build",
+        "RUSTFLAGS='-v -o/x' cargo build",
+        r"PYTEST_ADDOPTS='--basetemp \/x' pytest",
+        r"PYTEST_ADDOPTS='--basetemp .\./x' pytest",
+        r#"cargo build --config 'build.target-dir="\u002fx"'"#,
+        r#"cargo build --config='build.target-dir="\u002fx"'"#,
+        r"cargo build --target-dir $'\x2fx'",
+        r"cargo build --target-dir $'\057x'",
+        r"CARGO_TARGET_DIR=$'\x2fx' cargo build",
+    ] {
+        for narrow in [false, true] {
+            let mut ctx = context();
+            if narrow {
+                ctx.may_write = vec!["src/**".into()];
+            }
+            let decision = decide(&ctx, "bash", &json!({"command": command}));
+            let Decision::Deny { reason, .. } = decision else {
+                panic!("allowed {command}");
+            };
+            assert!(
+                reason.contains("may write only inside the worktree"),
+                "{command}: {reason}"
+            );
+        }
+    }
+}
