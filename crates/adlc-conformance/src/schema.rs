@@ -487,6 +487,36 @@ mod tests {
     }
 
     #[test]
+    fn fixture_link_targets_are_relative_to_the_link_parent() {
+        for target in [
+            "../../outside",
+            "../outside",
+            "repo/../x",
+            "./repo",
+            "{fixture}/outside",
+        ] {
+            check_path_fixture(&json!({"symlinks":[{"path":"repo/src/out", "target":target}]}))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn fixture_link_targets_cannot_escape_scratch() {
+        for target in [
+            "../../../outside",
+            "{fixture}/../outside",
+            "/outside",
+            "{fixture}suffix/outside",
+        ] {
+            assert!(
+                check_path_fixture(&json!({"symlinks":[{"path":"repo/src/out", "target":target}]}))
+                    .is_err(),
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
     fn accepts_a_good_vector() {
         let v = json!({"id":"glob.a","section":"8","pattern":"*","path":"a","match":true});
         check_vector(glob_spec(), &v).unwrap();

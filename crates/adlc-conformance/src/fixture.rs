@@ -205,6 +205,48 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
+    fn path_fixture_keeps_relative_link_targets() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({
+            "fixture": {
+                "files": ["repo/src/outside/x"],
+                "symlinks": [{"path":"repo/src/out", "target":"outside"}]
+            },
+            "context": {"root":"{fixture}/repo"}
+        });
+        let _scratch = materialise_paths(&base, &mut input).unwrap().unwrap();
+        let root = Path::new(input["context"]["root"].as_str().unwrap());
+        assert_eq!(
+            fs::read_link(root.join("src/out")).unwrap(),
+            Path::new("outside")
+        );
+        assert_eq!(
+            fs::canonicalize(root.join("src/out/x")).unwrap(),
+            fs::canonicalize(root.join("src/outside/x")).unwrap()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn path_fixture_expands_absolute_link_targets() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({
+            "fixture": {
+                "dirs": ["repo/src", "outside"],
+                "symlinks": [{"path":"repo/src/out", "target":"{fixture}/outside"}]
+            },
+            "context": {"root":"{fixture}/repo"}
+        });
+        let scratch = materialise_paths(&base, &mut input).unwrap().unwrap();
+        let root = fs::canonicalize(&scratch.path).unwrap();
+        assert_eq!(
+            fs::read_link(root.join("repo/src/out")).unwrap(),
+            root.join("outside")
+        );
+    }
+
+    #[test]
     fn runs_only_cargo_test() {
         let here = Path::new(".");
         for bad in ["", "sh -c true", "cargo build", "rm -rf x"] {

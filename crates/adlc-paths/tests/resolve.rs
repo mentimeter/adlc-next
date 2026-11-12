@@ -155,3 +155,50 @@ fn frozen_link_and_text_forms_are_denied() {
     ctx.frozen = vec!["src/link/b.rs".into()];
     assert!(denied(decide(&ctx, "write", &json!({"filePath":"src/link/b.rs"}))).contains("frozen"));
 }
+
+#[test]
+fn symlink_after_missing_dot_dot_is_followed() {
+    let scratch = repo();
+    let root = scratch.path.join("real/repo");
+    fs::write(root.join("frozen.rs"), "").unwrap();
+    symlink("../../../outside", root.join("src/out")).unwrap();
+    symlink("../frozen.rs", root.join("src/fz")).unwrap();
+    let mut ctx = context(&root);
+    ctx.frozen.push("frozen.rs".into());
+    let outside = decide(
+        &ctx,
+        "write",
+        &json!({"filePath":"src/missing/../out/x.rs"}),
+    );
+    let frozen = decide(&ctx, "write", &json!({"filePath":"src/missing/../fz"}));
+    assert!(
+        matches!(&outside, Decision::Deny { .. })
+            && matches!(&frozen, Decision::Deny { reason, .. } if reason.contains("frozen")),
+        "outside: {outside:?}; frozen: {frozen:?}"
+    );
+}
+
+#[test]
+fn text_reading_of_dot_dot_is_checked_too() {
+    let scratch = repo();
+    let root = scratch.path.join("real/repo");
+    fs::create_dir_all(root.join("src/a/b/c")).unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    symlink("a/b/c", root.join("src/deep")).unwrap();
+    symlink("../src/a", root.join("docs/l")).unwrap();
+    let decisions = [
+        write(&root, "src/deep/../../../x"),
+        write(&root, "docs/l/../x.rs"),
+        decide(
+            &context(&root),
+            "bash",
+            &json!({"command":"cd src/deep/../../.. && echo hi > x"}),
+        ),
+    ];
+    assert!(
+        decisions
+            .iter()
+            .all(|decision| matches!(decision, Decision::Deny { .. })),
+        "write outside, write outside mayWrite, bash cd: {decisions:?}"
+    );
+}
