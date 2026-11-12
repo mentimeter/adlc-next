@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod model;
+pub mod planning;
 
 use std::path::PathBuf;
 use std::process::Command;

@@ -58,28 +58,45 @@ fn command_text_without_arguments_resumes() {
 #[test]
 fn turn_ended_nudges_only_the_owner() {
     let (_, e) = engine();
-    started(&e);
+    let started = started(&e);
+    assert_eq!(started["step"], "plan");
     assert_eq!(turn(&e, "other"), json!({"ok":true,"nudge":null}));
     let r = turn(&e, "s-1");
     assert_eq!(r["ok"], true, "{r}");
     assert!(
-        r["nudge"].as_str().is_some_and(|s| s.contains("stub-one")),
+        r["nudge"].as_str().is_some_and(|s| s.contains("`plan`")),
         "{r}"
     );
+    assert_eq!(turn(&e, "other"), json!({"ok":true,"nudge":null}));
 }
 #[test]
 fn turn_ended_stops_after_three_nudges_per_step() {
     let (repo, e) = engine();
     let r = started(&e);
+    assert_eq!(r["step"], "plan");
     for _ in 0..3 {
-        assert!(turn(&e, "s-1")["nudge"].is_string());
+        let reply = turn(&e, "s-1");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(
+            reply["nudge"].as_str().unwrap().contains("`plan`"),
+            "{reply}"
+        );
     }
     assert!(turn(&e, "s-1")["nudge"].is_null());
-    let dir = repo.join(".adlc/changes").join(r["run"].as_str().unwrap());
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("stub-one.md"), "done").unwrap();
-    assert_eq!(ask(&e, "s-1", "done", json!({}))["step"], "stub-two");
-    assert!(turn(&e, "s-1")["nudge"].is_string());
+    support::planning::write_plan(&repo, r["run"].as_str().unwrap());
+    let advanced = ask(&e, "s-1", "done", json!({}));
+    assert_eq!(advanced["ok"], true, "{advanced}");
+    assert_eq!(advanced["step"], "questions", "{advanced}");
+    assert_eq!(advanced["waitingFor"], "agent", "{advanced}");
+    for _ in 0..3 {
+        let reply = turn(&e, "s-1");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(
+            reply["nudge"].as_str().unwrap().contains("`questions`"),
+            "{reply}"
+        );
+    }
+    assert!(turn(&e, "s-1")["nudge"].is_null());
 }
 #[test]
 fn turn_ended_after_resume_nudges_the_new_session() {

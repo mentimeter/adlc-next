@@ -7,7 +7,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "exit") process.exit(0);
   if (mode === "junk") { console.log("not JSON"); continue; }
   if (mode === `silent-${r.op}` || mode === "silent") continue;
-  let reply = { id: r.id, ok: true, decision: "allow", step: "stub-two", nudge: null, text: "Call adlc_next with action next." };
+  let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
   if (mode === "null-id") reply.id = null;
   if (mode === "unknown-id") reply.id += 999;
   if (mode === "missing-decision") delete reply.decision;

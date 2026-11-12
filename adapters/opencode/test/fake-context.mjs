@@ -44,7 +44,7 @@ export function fakeContext(directory, options = {}) {
       if (action.write) {
         const { mkdir, writeFile } = await import("node:fs/promises");
         const { dirname } = await import("node:path");
-        await mkdir(dirname(action.write), { recursive: true }); await writeFile(action.write, "done\n");
+        await mkdir(dirname(action.write), { recursive: true }); await writeFile(action.write, action.content ?? "done\n");
       }
       result = action.nested ? { content: JSON.stringify(await call(action.nested, event)) } : tools.has(tool) ? await tools.get(tool).execute(event.input, { ...event, signal: controller.signal }) : { content: "read" };
       return { decision: "allow", result: typeof result?.content === "string" ? JSON.parse(tool === "adlc_next" || action.nested ? result.content : "null") : result };

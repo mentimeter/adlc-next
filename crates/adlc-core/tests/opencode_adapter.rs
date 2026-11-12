@@ -90,7 +90,7 @@ fn opencode_shim_drives_a_run() {
             .contains("Synthetic request"),
         "{r:?}"
     );
-    assert_eq!(r[1]["result"]["step"], "stub-one", "{r:?}");
+    assert_eq!(r[1]["result"]["step"], "plan", "{r:?}");
     let engine = adlc_core::engine::Engine::new(repo.clone(), adlc_core::steps::builtin());
     let denied = engine.handle(&json!({"session":"s-2","op":"tool-before","tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}));
     assert_eq!(denied["decision"], "deny");
@@ -150,6 +150,9 @@ fn opencode_done_waits_for_the_turns_other_calls() {
     };
     assert_eq!(r[0]["result"]["ok"], true, "{r:?}");
     let run = r[0]["result"]["run"].as_str().unwrap();
+    assert_eq!(r[0]["result"]["step"], "plan");
+    support::planning::write_ticket(&repo, run);
+    let spec_path = format!(".adlc/changes/{run}/spec.md");
     let Some(r) = drive(
         "done-waits",
         Path::new(BIN),
@@ -157,7 +160,7 @@ fn opencode_done_waits_for_the_turns_other_calls() {
         &[
             json!({"args":{"action":"done"}}),
             json!({"kind":"parallel","actions":[
-                {"tool":"read","args":{"filePath":"README.md"},"delay":150,"write":repo.join(".adlc/changes").join(run).join("stub-one.md")},
+                {"tool":"write","args":{"filePath":spec_path,"content":support::planning::SPEC},"delay":150,"write":repo.join(&spec_path),"content":support::planning::SPEC},
                 {"args":{"action":"done"}}
             ]}),
         ],
@@ -165,7 +168,9 @@ fn opencode_done_waits_for_the_turns_other_calls() {
         return;
     };
     assert_eq!(r[0]["result"]["refusal"]["code"], "not-ready", "{r:?}");
-    assert_eq!(r[1][1]["result"]["step"], "stub-two", "{r:?}");
+    assert_eq!(r[1][0]["decision"], "allow", "{r:?}");
+    assert_eq!(r[1][1]["result"]["ok"], true, "{r:?}");
+    assert_eq!(r[1][1]["result"]["step"], "questions", "{r:?}");
 }
 #[test]
 fn opencode_core_that_exits_blocks_writes() {
@@ -320,7 +325,7 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
     };
     assert!(r[1]["message"].as_str().unwrap().contains("later hook"));
     for reply in [&r[2], &r[5]] {
-        assert_eq!(reply["result"]["step"], "stub-two", "{r:?}");
+        assert_eq!(reply["result"]["step"], "fixture-step", "{r:?}");
     }
     assert!(
         r[3].as_u64().unwrap() - r[0].as_u64().unwrap() < 150000,
@@ -347,7 +352,7 @@ fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
         r[0]["elapsed"].as_u64().unwrap() >= 30000,
         "done stopped waiting at the 10 s prune: {r:?}"
     );
-    assert_eq!(r[0]["done"]["result"]["step"], "stub-two", "{r:?}");
+    assert_eq!(r[0]["done"]["result"]["step"], "fixture-step", "{r:?}");
 }
 
 #[test]
@@ -369,7 +374,7 @@ fn opencode_refused_writes_do_not_make_done_poll() {
             .unwrap()
             .contains("outside the step")
     );
-    assert_eq!(r[1]["result"]["step"], "stub-two", "{r:?}");
+    assert_eq!(r[1]["result"]["step"], "fixture-step", "{r:?}");
     assert!(
         !r[2].as_array().unwrap().contains(&json!(10)),
         "a refused write leaked its before-hook entry: {r:?}"
@@ -387,7 +392,7 @@ fn opencode_execute_wrappers_do_not_deadlock_nested_done() {
     ) else {
         return;
     };
-    assert_eq!(r[0]["result"]["result"]["step"], "stub-two", "{r:?}");
+    assert_eq!(r[0]["result"]["result"]["step"], "fixture-step", "{r:?}");
     assert_eq!(r[1]["codemode"], false, "{r:?}");
     assert!(
         !r[2].as_array().unwrap().contains(&json!(10)),
@@ -409,7 +414,7 @@ fn opencode_done_does_not_wait_for_other_messages_or_sessions() {
         ) else {
             return;
         };
-        assert_eq!(r[0]["result"]["step"], "stub-two", "{r:?}");
+        assert_eq!(r[0]["result"]["step"], "fixture-step", "{r:?}");
         assert!(
             !r[1].as_array().unwrap().contains(&json!(10)),
             "done polled an unrelated call: {r:?}"
@@ -427,13 +432,14 @@ fn opencode_allows_a_write_inside_the_core_packet() {
     ) else {
         return;
     };
-    let path = r[0]["result"]["mayWrite"][0].as_str().unwrap();
+    let run = r[0]["result"]["run"].as_str().unwrap();
+    let path = format!(".adlc/changes/{run}/spec.md");
     let Some(r) = drive(
         "allowed-write",
         Path::new(BIN),
         &repo,
         &[
-            json!({"tool":"write","args":{"filePath":path,"content":"done"},"write":repo.join(path)}),
+            json!({"tool":"write","args":{"filePath":path,"content":"done"},"write":repo.join(&path)}),
         ],
     ) else {
         return;
@@ -459,6 +465,6 @@ fn opencode_queues_a_prompt_when_synthetic_delivery_fails() {
     assert_eq!(r[1][0]["kind"], "prompt", "{r:?}");
     assert_eq!(r[1][0]["sessionID"], "s-1");
     assert_eq!(r[1][0]["delivery"], "queue");
-    assert!(r[1][0]["text"].as_str().unwrap().contains("stub-one"));
+    assert!(r[1][0]["text"].as_str().unwrap().contains("`plan`"));
     assert_eq!(r[2], json!([]));
 }
