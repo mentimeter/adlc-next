@@ -1585,6 +1585,13 @@ mod carry_tests {
             ("-R", true),
             ("-r", true),
             ("-H", true),
+            ("-l", true),
+            ("--link", true),
+            ("-lP", true),
+            ("-lR", true),
+            ("-lL", false),
+            ("--link --dereference", false),
+            ("--link --no-dereference", true),
             ("--no-dereference", true),
             ("--archive", true),
             ("--recursive", true),
@@ -1639,6 +1646,40 @@ mod carry_tests {
                 target("b/a", &Some("src".into()))
             ]
         );
+    }
+
+    #[test]
+    fn hard_link_copies_record_carried_operands_without_disk_access() {
+        for command in ["cp -l a b", "cp --link a b", "cp -lP a b", "cp -lR a b"] {
+            let line = read(command, Some("src")).unwrap();
+            let carried = &line.commands[0].carried;
+            assert_eq!(carried.len(), 1, "{command}");
+            assert_eq!(carried[0].source, target("a", &Some("src".into())));
+            assert_eq!(
+                carried[0].places,
+                vec![
+                    target("b", &Some("src".into())),
+                    target("b/a", &Some("src".into()))
+                ]
+            );
+        }
+        assert!(
+            read("cp -lL a b", None).unwrap().commands[0]
+                .carried
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn parents_places_keep_the_source_path_instead_of_its_basename() {
+        for source in ["src/a/up", "./src/a/up", "././src/a/up"] {
+            let command = format!("cp --parents -P {source} src/z");
+            assert_eq!(
+                transfer(&command).places(source),
+                vec!["src/z/src/a/up"],
+                "{command}"
+            );
+        }
     }
 }
 

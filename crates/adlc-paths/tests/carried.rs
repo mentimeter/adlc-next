@@ -131,3 +131,111 @@ fn unreadable_link_text_fails_closed() {
     );
     assert!(reason.contains("UTF-8"), "{reason}");
 }
+
+#[test]
+fn hard_link_copies_carry_existing_symlinks() {
+    let (_scratch, mut ctx) = repo();
+    for command in [
+        "cp -lP src/a/b/up src/up",
+        "cp -l src/a/b/up src/up && echo hi > src/up",
+        "cp --link -P src/a/b/up src/up",
+        "cp --link src/a/b/up src/up && echo hi > src/up",
+        "cp -lR src/a/b src/b",
+    ] {
+        let (reason, _) = denied(&ctx, command);
+        assert!(reason.contains("outside"), "{command}: {reason}");
+    }
+    ctx.may_write = vec!["**".into()];
+    for command in [
+        "cp -lP src/a/b/up up && echo hi > up",
+        "cp -lR src/a/b bb && echo hi > bb/up",
+    ] {
+        let (reason, _) = denied(&ctx, command);
+        assert!(reason.contains("outside"), "{command}: {reason}");
+    }
+}
+
+#[test]
+fn hard_link_copies_still_allow_regular_files_and_safe_carried_links() {
+    let (_scratch, ctx) = repo();
+    for command in [
+        "cp -l src/x src/copy && echo hi > src/copy",
+        "cp --link src/x src/copy",
+        "cp -lP src/a/b/up src/a/c/up",
+        "cp --link src/a/b/up src/a/c/up",
+    ] {
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+    let (_, next) = denied(&ctx, "cp -lP src/a/b/up src/a/c/up && echo hi > src/a/c/up");
+    assert!(next.contains("copy or move the link"), "{next}");
+}
+
+#[test]
+fn parents_sources_with_parent_segments_or_absolute_paths_fail_closed() {
+    let (scratch, mut ctx) = repo();
+    fs::create_dir_all(scratch.path.join("repo/src/a/b/k")).unwrap();
+    for (patterns, command) in [
+        (
+            vec!["**".into()],
+            "cp --parents -P ../up ../.. && echo hi > ../../../up",
+        ),
+        (vec!["src/**".into()], "cp --parents -P ../up .."),
+    ] {
+        ctx.may_write = patterns;
+        let decision = decide(
+            &ctx,
+            "bash",
+            &json!({"command":command, "workdir":"src/a/b/k"}),
+        );
+        assert!(
+            matches!(decision, Decision::Deny { .. }),
+            "{command}: {decision:?}"
+        );
+    }
+    ctx.may_write = vec!["**".into()];
+    let command = format!("cp --parents -P {}/src/a/b/up src/z", ctx.root);
+    denied(&ctx, &command);
+}
+
+#[test]
+fn parents_copy_checks_the_full_destination_path() {
+    let (scratch, ctx) = repo();
+    fs::create_dir_all(scratch.path.join("repo/src/z")).unwrap();
+    for source in ["src/a/b/up", "./src/a/b/up"] {
+        let command = format!("cp --parents -P {source} src/z");
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+        let (_, next) = denied(&ctx, &format!("{command} && echo hi > src/z/src/a/b/up"));
+        assert!(next.contains("copy or move the link"), "{next}");
+    }
+}
+
+#[test]
+fn carried_scans_share_one_budget_across_sources_and_commands() {
+    let (scratch, ctx) = repo();
+    for dir in ["first", "second"] {
+        fs::create_dir_all(scratch.path.join(format!("repo/src/{dir}"))).unwrap();
+        for index in 0..600 {
+            fs::write(scratch.path.join(format!("repo/src/{dir}/f{index}")), "").unwrap();
+        }
+        let command = format!("cp -a src/{dir} src/copy");
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow
+        );
+    }
+    for command in [
+        "cp -a src/first src/second src/copies/",
+        "cp -a src/first src/copy1 && cp -a src/second src/copy2",
+    ] {
+        let (reason, _) = denied(&ctx, command);
+        assert!(reason.contains("limit"), "{reason}");
+    }
+}
