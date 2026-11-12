@@ -329,3 +329,34 @@ fn carried_scans_share_one_budget_across_sources_and_commands() {
         assert!(reason.contains("limit"), "{reason}");
     }
 }
+#[test]
+fn mklink_hard_links_carry_existing_symlinks() {
+    let (_scratch, ctx) = repo();
+    let (reason, _) = denied(&ctx, "mklink /H src/up src/a/b/up");
+    assert!(reason.contains("outside"), "{reason}");
+}
+
+#[test]
+fn ln_carried_links_check_frozen_targets_at_the_new_depth() {
+    let (scratch, mut ctx) = repo();
+    fs::write(scratch.path.join("repo/frozen.txt"), "").unwrap();
+    symlink("../frozen.txt", scratch.path.join("repo/src/a/q")).unwrap();
+    ctx.may_write = vec!["**".into()];
+    ctx.frozen = [
+        "",
+        ".git",
+        ".git/adlc-next",
+        ".git/adlc-next/**",
+        "frozen.txt",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let (reason, _) = denied(&ctx, "ln src/a/q src/q");
+    assert!(reason.contains("frozen"), "{reason}");
+    assert!(reason.contains("frozen.txt"), "{reason}");
+    assert_eq!(
+        decide(&ctx, "bash", &json!({"command":"ln src/a/q src/a/c/q"})),
+        Decision::Allow
+    );
+}
