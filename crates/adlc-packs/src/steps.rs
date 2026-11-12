@@ -298,6 +298,11 @@ fn code_changed(what: &str, paths: &[String]) -> PackError {
 pub fn static_checks(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx))
 }
+
+/// Let the workflow refresh a minimal run without invoking build's plan checks.
+pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
+    Ok(changes::snapshot(ctx.top, ctx.run_dir)? != changes::load_built(ctx.run_dir)?)
+}
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;

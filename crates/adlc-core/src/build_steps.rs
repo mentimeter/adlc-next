@@ -34,6 +34,37 @@ fn build(ctx: &CheckCtx) -> Outcome {
     check_core_test_setting(ctx, steps::build)
 }
 fn static_checks(ctx: &CheckCtx) -> Outcome {
+    if ctx.on_done {
+        let state = match crate::signals::load(ctx.state_dir) {
+            Ok(state) => state,
+            Err(refusal) => {
+                return Outcome::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                };
+            }
+        };
+        // Escalated runs must retain their real test-first/build freezes.
+        let minimal = state.is_some_and(|state| {
+            state.derived.steps.iter().any(|step| step == "minimal")
+                && !state.derived.steps.iter().any(|step| step == "build")
+        });
+        if minimal {
+            match steps::built_snapshot_moved(&pack_context(ctx)) {
+                Ok(true) => match crate::signals::minimal(ctx) {
+                    Outcome::Pass => {}
+                    other => return other,
+                },
+                Ok(false) => {}
+                Err(error) => {
+                    return Outcome::NotReady {
+                        message: error.message,
+                        next: error.next,
+                    };
+                }
+            }
+        }
+    }
     check(ctx, steps::static_checks)
 }
 pub fn record_minimal(ctx: &CheckCtx) -> Outcome {
@@ -46,15 +77,33 @@ fn check_core_test_setting(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome 
     if ctx.on_done {
         let signals = match crate::signals::load(ctx.state_dir) {
             Ok(signals) => signals,
-            Err(refusal) => return Outcome::NotReady {message: refusal.message, next: refusal.next},
+            Err(refusal) => {
+                return Outcome::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                };
+            }
         };
-        if signals.is_some_and(|state| state.signals.contains(adlc_signals::SignalId::BehaviorChange)) {
-            let path = ctx.top.join(format!(".adlc/changes/{}/ticket.json", ctx.run));
-            let ticket: Option<serde_json::Value> = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
-            if ticket.as_ref().is_none_or(|ticket| ticket["tests"]["required"] != true) {
+        if signals.is_some_and(|state| {
+            state
+                .signals
+                .contains(adlc_signals::SignalId::BehaviorChange)
+        }) {
+            let path = ctx
+                .top
+                .join(format!(".adlc/changes/{}/ticket.json", ctx.run));
+            let ticket: Option<serde_json::Value> = std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            if ticket
+                .as_ref()
+                .is_none_or(|ticket| ticket["tests"]["required"] != true)
+            {
                 return Outcome::NotReady {
                     message: "tests.required is set by the core for a behavior-change run.".into(),
-                    next: "Restore tests.required to true and write a failing test, then call done.".into(),
+                    next:
+                        "Restore tests.required to true and write a failing test, then call done."
+                            .into(),
                 };
             }
         }
@@ -68,14 +117,17 @@ fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
             next: "Call done when the work is on disk.".into(),
         };
     }
-    match run(&Ctx {
+    match run(&pack_context(ctx)) {
+        Verdict::Pass => Outcome::Pass,
+        Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
+    }
+}
+fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
+    Ctx {
         top: ctx.top,
         run: ctx.run,
         run_dir: ctx.state_dir,
         deadline: std::time::Instant::now() + steps::STEP_BUDGET,
-    }) {
-        Verdict::Pass => Outcome::Pass,
-        Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
     }
 }
 #[cfg(test)]
