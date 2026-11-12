@@ -29,6 +29,24 @@ fn reply(command: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> 
 }
 
 #[test]
+fn trailing_dot_destination_checks_frozen_descendants_and_patterns() {
+    for (command, frozen) in [
+        ("cp -r src/a 'tests/unit.'", "tests/unit/fee_test.rs"),
+        ("cp -r src/a tests/unit", "tests/unit./fee_test.rs"),
+    ] {
+        let result = reply(command, &["src/**", "tests/**"], &[frozen], &[]);
+        assert_eq!(result["decision"], "deny", "{result}");
+        assert!(
+            result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("may hold frozen"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
 fn recursive_transfers_explain_frozen_descendants_even_when_missing_on_disk() {
     for command in [
         "cp -r src/a/. tests/unit/",

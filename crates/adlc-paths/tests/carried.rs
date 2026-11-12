@@ -32,6 +32,16 @@ fn denied(ctx: &StepContext, command: &str) -> (String, String) {
 }
 
 #[test]
+fn carried_trailing_dot_place_blocks_its_folded_spelling() {
+    let (scratch, mut ctx) = repo();
+    ctx.may_write.push("link".into());
+    symlink("src/a", scratch.path.join("repo").join("link")).unwrap();
+    let (reason, next) = denied(&ctx, "cp -P link 'src/y.' && echo > src/y/a");
+    assert!(reason.contains("goes through the link"), "{reason}");
+    assert!(next.contains("copy or move the link"), "{next}");
+}
+
+#[test]
 fn kept_links_are_checked_at_their_new_depth() {
     let (_scratch, ctx) = repo();
     for command in [

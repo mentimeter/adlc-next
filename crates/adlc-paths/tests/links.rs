@@ -95,6 +95,27 @@ fn through_link_denied(decision: Decision) {
 }
 
 #[test]
+fn trailing_dot_and_space_link_places_check_both_spellings() {
+    for text in [
+        "ln -s ../tests/unit src/x. && echo x > src/x/fee_test.rs",
+        "ln -s ../tests/unit 'src/x ' && echo x > src/x/fee_test.rs",
+        "ln -s ../tests/unit src/x && echo x > src/x./fee_test.rs",
+        "ln -s ../tests/unit src/x && echo x > src/x./../a.rs",
+    ] {
+        through_link_denied(command("/work/repo", text));
+    }
+    assert_eq!(
+        command(
+            "/work/repo",
+            "ln -s ../tests/unit src/x. && echo x > src/elsewhere/a.rs"
+        ),
+        Decision::Allow
+    );
+    let line = read("ln -s ../tests/unit src/x.", None).unwrap();
+    assert_eq!(line.commands[0].links[0].places[0].path.raw, "src/x.");
+}
+
+#[test]
 fn write_through_new_link_is_denied_and_says_run_separately() {
     for separator in ["&&", ";", "\n", "|", "&", "||"] {
         through_link_denied(command(

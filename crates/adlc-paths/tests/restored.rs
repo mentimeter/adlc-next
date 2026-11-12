@@ -37,6 +37,12 @@ fn restored_denied(ctx: &StepContext, command: &str) {
 }
 
 #[test]
+fn restored_trailing_dot_place_blocks_its_folded_spelling() {
+    let (_scratch, ctx) = context();
+    restored_denied(&ctx, "git restore src/x. && echo > src/x/a");
+}
+
+#[test]
 fn restore_own_operands_are_exempt_but_redirects_are_not() {
     let (_scratch, ctx) = context();
     assert_eq!(
