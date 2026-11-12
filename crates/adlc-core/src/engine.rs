@@ -340,7 +340,12 @@ impl Engine {
             }
         };
         if let Some(id) = named {
-            match steps.iter().position(|step| step == id) {
+            let position = if open.id == id {
+                Some(st.open)
+            } else {
+                steps.iter().position(|step| step == id)
+            };
+            match position {
                 None => {
                     return Err(self.flail(
                         st,

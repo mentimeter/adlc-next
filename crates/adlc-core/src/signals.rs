@@ -57,10 +57,10 @@ pub fn ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal> {
         |s| s.derived.steps,
     );
     if ids.is_empty()
-        || ids
-            .iter()
-            .enumerate()
-            .any(|(i, id)| table.index_of(id).is_none() || ids[..i].contains(id))
+        || ids.iter().enumerate().any(|(i, id)| {
+            table.index_of(id).is_none()
+                || (ids[..i].contains(id) && !adlc_signals::steps::repeatable(id))
+        })
     {
         return Err(failure("missing, repeated or unavailable step ids"));
     }
@@ -293,14 +293,8 @@ pub fn after(
     }
     run.signals.merge(added);
     let derived = adlc_signals::steps::derive(&run.signals, &table.ids());
-    // Keep completed and open steps stable; insert newly required steps just after the open step.
-    let mut insertion = st.open + 1;
-    for id in &derived.steps {
-        if !run.derived.steps.contains(id) {
-            run.derived.steps.insert(insertion, id.clone());
-            insertion += 1;
-        }
-    }
+    run.derived.steps =
+        adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;
     run.derived.size = derived.size;

@@ -12,6 +12,33 @@ pub const ORDER: &[&str] = &[
     "review",
     "second-opinion",
 ];
+
+/// Canonical checks may run again when an earlier requirement is introduced.
+pub fn repeatable(step: &str) -> bool {
+    ORDER.contains(&step)
+}
+
+/// Keep history stable and rebuild pending checks in the derived order.
+pub fn reschedule(recorded: &[String], open: usize, derived: &[String]) -> Vec<String> {
+    let boundary = open.saturating_add(1).min(recorded.len());
+    let completed = &recorded[..boundary];
+    let queued = &recorded[boundary..];
+    let mut steps = completed.to_vec();
+    if let Some(first_pending) = derived
+        .iter()
+        .position(|step| !completed.contains(step) || queued.contains(step))
+    {
+        steps.extend(
+            derived[first_pending..]
+                .iter()
+                .filter(|step| {
+                    !completed.contains(step) || queued.contains(step) || repeatable(step)
+                })
+                .cloned(),
+        );
+    }
+    steps
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotRun {
     pub step: String,
