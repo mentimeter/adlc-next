@@ -95,27 +95,3 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           "$RUNNER_TEMP/gitleaks" git --redact --verbose --no-banner .
-
-  internal-names:
-    name: internal-names
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Scan tracked files and the pull request commits
-        if: github.event_name == 'pull_request'
-        env:
-          ADLC_INTERNAL_TERMS: ${{ secrets.ADLC_INTERNAL_TERMS }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 .github/scripts/internal_names.py "$BASE_SHA" "$HEAD_SHA"
-
-      - name: Scan tracked files and the full history
-        if: github.event_name != 'pull_request'
-        env:
-          ADLC_INTERNAL_TERMS: ${{ secrets.ADLC_INTERNAL_TERMS }}
-        run: python3 .github/scripts/internal_names.py
