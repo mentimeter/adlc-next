@@ -34,8 +34,10 @@ edits that comment. GitHub Actions job tokens use `github-actions[bot]` when Git
 denies their `/user` lookup. Every output and comment passes through `Secret::scrub`.
 
 The gate makes no model calls and runs no check command from the change. It reads
-git objects only. Frozen tests come from the `test-first` subject commit; later
-edits, including edits restored before head, fail. The CI-only statement-removal
+git objects only. Code-state checks use the last statement for each step;
+signature and identity checks cover every statement. Frozen tests come from the
+last `test-first` subject commit; later edits, including edits restored before
+head, fail. The CI-only statement-removal
 store in contract 9.5 is reported as `not-checked`. Inline threads, fork pull
 requests and other hosts are outside this version.
 

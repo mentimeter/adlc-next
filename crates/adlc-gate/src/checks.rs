@@ -5,7 +5,7 @@ use crate::{
 use adlc_evidence::{Error, HostVerifier, Secret, Signer, Statement, StepResult, Verify};
 use adlc_signals::{Signal, SignalId, SignalSet, Source, Status};
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 // Contract 9.2 records these checks, not every workflow instruction in section 6.
 const CHECKED_STEPS: &[&str] = &[
@@ -131,11 +131,15 @@ pub(crate) fn check(
             report.signatures.summary
         ));
     }
+    // Keep authentication and add-only signals for the whole history above.
+    // Verdict and code-state checks share one last-statement-per-step view.
+    let latest: BTreeMap<_, _> = statements
+        .iter()
+        .map(|statement| (statement.predicate.step.as_str(), statement))
+        .collect();
     for step in required {
-        if !statements
-            .iter()
-            .rev()
-            .find(|s| s.predicate.step == step)
+        if !latest
+            .get(step.as_str())
             .is_some_and(|s| s.predicate.result == StepResult::Pass)
         {
             findings.push(format!(
@@ -145,7 +149,7 @@ pub(crate) fn check(
         }
     }
     let expected = adlc_evidence::subject(top, head, Some(base))?;
-    for statement in &statements {
+    for statement in latest.values() {
         let changes: Vec<_> = statement
             .subject
             .iter()
@@ -181,8 +185,8 @@ pub(crate) fn check(
         let ancestor = git::is_ancestor(top, &subject, head)?;
         // A clean merge advances the merge base past earlier PR subjects. Reject
         // base history instead of requiring subjects to descend from that tip.
-        let in_change = statement.predicate.step == "plan-approval"
-            || !git::is_ancestor(top, &subject, base)?;
+        let in_change =
+            statement.predicate.step == "plan-approval" || !git::is_ancestor(top, &subject, base)?;
         if digest.git_commit != subject || !ancestor || !in_change {
             findings.push(format!(
                 "Wrong subject for {}; certify a commit in this pull request's history.",
