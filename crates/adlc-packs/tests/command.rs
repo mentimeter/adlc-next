@@ -8,12 +8,12 @@ fn whitespace_environment_cwd_stdin_and_exit_code() {
     let top = support::scratch("command");
     let result = run(
         &top,
-        "  FIXTURE_VALUE=hello   /usr/bin/env  ",
+        "  FIXTURE_VALUE=hello   printenv FIXTURE_VALUE  ",
         &Limits::default(),
     )
     .unwrap();
     assert!(result.passed());
-    assert!(result.tail.contains("FIXTURE_VALUE=hello"));
+    assert_eq!(result.tail, "hello\n");
     assert_eq!(
         run(&top, "test -f missing", &Limits::default())
             .unwrap()
@@ -49,7 +49,7 @@ fn timeout_kills_the_process_group() {
     use std::os::unix::fs::PermissionsExt;
     let top = support::scratch("timeout");
     let script = top.join("wait");
-    std::fs::write(&script, "#!/bin/sh\nsleep 2\ntouch escaped\n").unwrap();
+    std::fs::write(&script, "#!/bin/sh\n(sleep 2; touch escaped) &\nwait\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let limits = Limits {
         timeout: Duration::from_millis(300),
@@ -81,10 +81,14 @@ fn output_tail_and_log_are_bounded_and_preserve_the_end() {
 #[test]
 fn git_environment_is_removed_even_from_leading_assignments() {
     let top = support::scratch("git-env");
+    let limits = Limits {
+        tail_bytes: 1024 * 1024,
+        ..Limits::default()
+    };
     let ran = run(
         &top,
         "GIT_DIR=elsewhere GIT_WORK_TREE=elsewhere GIT_INDEX_FILE=elsewhere /usr/bin/env",
-        &Limits::default(),
+        &limits,
     )
     .unwrap();
     for key in ["GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE="] {

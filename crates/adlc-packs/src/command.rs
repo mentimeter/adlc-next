@@ -1,0 +1,234 @@
+//! No shell: whitespace arguments, leading environment assignments, bounded output.
+use crate::PackError;
+use adlc_ticket::program::Lookup;
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+const LOG_BYTES: usize = 1024 * 1024;
+pub struct Limits {
+    pub timeout: Duration,
+    pub tail_bytes: usize,
+    pub log: Option<PathBuf>,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(600),
+            tail_bytes: 4096,
+            log: None,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Code(i32),
+    Signal,
+    TimedOut,
+}
+#[derive(Debug)]
+pub struct Ran {
+    pub exit: Exit,
+    pub tail: String,
+    pub took: Duration,
+}
+impl Ran {
+    pub fn passed(&self) -> bool {
+        self.exit == Exit::Code(0)
+    }
+}
+
+fn error(message: impl Into<String>) -> PackError {
+    PackError::new(
+        message,
+        "Fix the command or install its program, then call done. Put shell pipelines in a repository script and call the script.",
+    )
+}
+fn assignment(word: &str) -> Option<(&str, &str)> {
+    word.split_once('=').filter(|(name, _)| {
+        !name.is_empty()
+            && name
+                .chars()
+                .enumerate()
+                .all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
+    })
+}
+
+struct Capture {
+    log: Option<File>,
+    written: usize,
+    tail: VecDeque<u8>,
+    limit: usize,
+}
+impl Capture {
+    fn push(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let count = bytes.len().min(LOG_BYTES.saturating_sub(self.written));
+        if let Some(file) = &mut self.log {
+            file.write_all(&bytes[..count])?;
+        }
+        self.written += count;
+        if bytes.len() >= self.limit {
+            self.tail.clear();
+            self.tail.extend(&bytes[bytes.len() - self.limit..]);
+        } else {
+            let discard = (self.tail.len() + bytes.len()).saturating_sub(self.limit);
+            self.tail.drain(..discard);
+            self.tail.extend(bytes);
+        }
+        Ok(())
+    }
+}
+fn reader(
+    mut stream: impl Read + Send + 'static,
+    capture: Arc<Mutex<Capture>>,
+) -> thread::JoinHandle<std::io::Result<()>> {
+    thread::spawn(move || {
+        let mut buffer = [0; 8192];
+        loop {
+            let count = stream.read(&mut buffer)?;
+            if count == 0 {
+                return Ok(());
+            }
+            capture
+                .lock()
+                .map_err(|_| std::io::Error::other("Output reader lock failed"))?
+                .push(&buffer[..count])?;
+        }
+    })
+}
+fn kill(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // CommandExt starts a fresh group; kill cargo and its children together.
+        let status = Command::new("/bin/kill")
+            .args(["-KILL", &format!("-{}", child.id())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+    child.kill()
+}
+
+pub fn run(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError> {
+    if let Some(character) = command
+        .chars()
+        .find(|c| "|&;<>()$`'\"\\*?~\n\r".contains(*c))
+    {
+        return Err(error(format!(
+            "Command contains shell character {character:?}; no command was run."
+        )));
+    }
+    if command.trim_start().starts_with('#') {
+        return Err(error("A command cannot start with #; no command was run."));
+    }
+    let program = Lookup::from_env(top).find(command).map_err(error)?;
+    let mut words = command.split_whitespace().peekable();
+    let mut child = Command::new(program);
+    while let Some((name, value)) = words.peek().and_then(|word| assignment(word)) {
+        child.env(name, value);
+        words.next();
+    }
+    words.next(); // The resolved program, not an argument.
+    child
+        .args(words)
+        .current_dir(top)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        child.process_group(0);
+    }
+    let log = limits
+        .log
+        .as_ref()
+        .map(|path| {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            File::create(path)
+        })
+        .transpose()
+        .map_err(|e| {
+            error(format!(
+                "Cannot create command log: {e}. Check the run folder's permissions."
+            ))
+        })?;
+    let capture = Arc::new(Mutex::new(Capture {
+        log,
+        written: 0,
+        tail: VecDeque::new(),
+        limit: limits.tail_bytes,
+    }));
+    let started = Instant::now();
+    let mut child = child
+        .spawn()
+        .map_err(|e| error(format!("Cannot start `{command}`: {e}.")))?;
+    let stdout = reader(child.stdout.take().expect("piped stdout"), capture.clone());
+    let stderr = reader(child.stderr.take().expect("piped stderr"), capture.clone());
+    let exit = loop {
+        let status = match child.try_wait() {
+            Ok(status) => status,
+            Err(e) => {
+                let _ = kill(&mut child);
+                let _ = child.wait();
+                return Err(error(format!("Cannot wait for `{command}`: {e}.")));
+            }
+        };
+        // A child can exit while a descendant still holds the pipes. The deadline
+        // covers draining output too, so those descendants cannot hang the core.
+        if let Some(status) = status
+            && stdout.is_finished()
+            && stderr.is_finished()
+        {
+            break status.code().map_or(Exit::Signal, Exit::Code);
+        }
+        if started.elapsed() >= limits.timeout {
+            kill(&mut child).map_err(|e| {
+                error(format!(
+                    "Cannot stop timed-out `{command}`: {e}. Stop its process group and retry."
+                ))
+            })?;
+            child
+                .wait()
+                .map_err(|e| error(format!("Cannot reap `{command}`: {e}.")))?;
+            break Exit::TimedOut;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    for handle in [stdout, stderr] {
+        handle
+            .join()
+            .map_err(|_| error("Command output reader stopped. Check the run log and retry."))?
+            .map_err(|e| error(format!("Cannot capture command output: {e}.")))?;
+    }
+    let capture = capture
+        .lock()
+        .map_err(|_| error("Cannot read captured output. Retry the command."))?;
+    let bytes: Vec<_> = capture.tail.iter().copied().collect();
+    // Lossy decoding can expand a partial character; still honor the byte cap.
+    let mut tail = String::from_utf8_lossy(&bytes).into_owned();
+    while tail.len() > limits.tail_bytes {
+        tail.drain(..tail.chars().next().unwrap().len_utf8());
+    }
+    Ok(Ran {
+        exit,
+        tail,
+        took: started.elapsed(),
+    })
+}

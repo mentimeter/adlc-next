@@ -1,6 +1,11 @@
 //! Language packs and core-driven build checks.
 
+pub mod changes;
+pub mod command;
+pub mod config;
+pub mod freeze;
 pub mod manifest;
+pub mod steps;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackError {
