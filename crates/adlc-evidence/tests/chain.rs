@@ -38,6 +38,52 @@ fn statement_without_final_newline_is_not_canonical() {
 }
 
 #[test]
+fn subject_digest_shapes_and_head_binding() {
+    let repo = Repo::new();
+    let mut st = statement(&repo.0, "build");
+    for width in [40, 64] {
+        st.subject[0].digest = Digest {
+            git_commit: "a".repeat(width),
+            git_tree: "b".repeat(width),
+            patch_id: Some("c".repeat(width)),
+        };
+        let head = st.subject[0].digest.clone();
+        check_statements(TICKET, &[bytes(&st)], Some(&head)).unwrap();
+        for field in ["commit", "tree", "patch"] {
+            let mut bad = st.clone();
+            let digest = &mut bad.subject[0].digest;
+            match field {
+                "commit" => digest.git_commit = "z".repeat(width),
+                "tree" => digest.git_tree = "b".repeat(39),
+                _ => digest.patch_id = Some("not-hex".into()),
+            }
+            assert!(
+                check_statements(TICKET, &[bytes(&bad)], None)
+                    .unwrap_err()
+                    .message
+                    .starts_with("bad-subject:")
+            );
+        }
+        let mut other = head.clone();
+        other.git_tree = "d".repeat(width);
+        assert!(
+            check_statements(TICKET, &[bytes(&st)], Some(&other))
+                .unwrap_err()
+                .message
+                .starts_with("wrong-subject:")
+        );
+        other = head;
+        other.patch_id = None;
+        assert!(
+            check_statements(TICKET, &[bytes(&st)], Some(&other))
+                .unwrap_err()
+                .message
+                .starts_with("wrong-subject:")
+        );
+    }
+}
+
+#[test]
 fn three_statements_round_trip() {
     let repo = Repo::new();
     let entries = chain(&repo.0, &Signer::Unsigned);

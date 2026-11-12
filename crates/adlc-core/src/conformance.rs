@@ -11,6 +11,7 @@ pub const AREAS: &[&str] = &[
     "signing",
     "local-signature",
     "signals",
+    "statements",
 ];
 
 /// The next action for a missing or unknown conformance area.
@@ -44,6 +45,7 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         "signing" => signing_reply,
         "local-signature" => local_signature_reply,
         "signals" => adlc_signals::conformance::reply,
+        "statements" => statements_reply,
         _ => unreachable!("every conformance area has a handler"),
     };
     for line in input.lines() {
@@ -61,6 +63,37 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         output.flush()?;
     }
     Ok(())
+}
+
+fn statements_reply(input: &Value) -> Value {
+    let result: Result<_, &str> = (|| {
+        let ticket = input["ticket"].as_str().ok_or("Use a ticket string.")?;
+        let entries = input["statements"]
+            .as_array()
+            .ok_or("Use an array of statement strings.")?
+            .iter()
+            .map(|s| {
+                s.as_str()
+                    .map(|s| format!("{s}\n").into_bytes())
+                    .ok_or("Use statement strings.")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let head: Option<adlc_evidence::Digest> = input
+            .get("head")
+            .map(|head| serde_json::from_value(head.clone()))
+            .transpose()
+            .map_err(|_| "Use a head digest with gitCommit and gitTree.")?;
+        Ok(adlc_evidence::check_statements(
+            ticket,
+            &entries,
+            head.as_ref(),
+        ))
+    })();
+    match result {
+        Ok(Ok(())) => json!({"id":input["id"], "outcome":"valid"}),
+        Ok(Err(error)) => json!({"id":input["id"], "outcome":error.message.split(':').next()}),
+        Err(error) => json!({"id":input["id"], "error":error}),
+    }
 }
 
 fn local_signature_reply(input: &Value) -> Value {

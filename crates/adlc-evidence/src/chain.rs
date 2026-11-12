@@ -1,6 +1,6 @@
 use crate::{
-    ChainReport, Error, PREDICATE_TYPE, STATEMENT_TYPE, Signer, Statement, Verify, git, sha, sign,
-    statement,
+    ChainReport, Digest, Error, PREDICATE_TYPE, STATEMENT_TYPE, Signer, Statement, Subject, Verify,
+    git, sha, sign, statement,
 };
 use std::path::Path;
 
@@ -94,31 +94,108 @@ fn check_entries(
     verify: &Verify,
     entries: &[(String, Vec<u8>)],
 ) -> Result<(), Error> {
+    let statements: Vec<_> = entries.iter().map(|(_, bytes)| bytes.clone()).collect();
+    check_statements(ticket, &statements, None).map_err(|mut error| {
+        for (i, (commit, _)) in entries.iter().enumerate() {
+            error.message = error.message.replace(
+                &format!("Statement {}:", i + 1),
+                &format!("Certificate commit {commit}:"),
+            );
+        }
+        error
+    })?;
+    for (commit, _) in entries {
+        sign::verify(repo, commit, verify)?;
+    }
+    Ok(())
+}
+
+/// Checks stored bytes, shape, links and an optional expected subject without git.
+pub fn check_statements(
+    ticket: &str,
+    statements: &[Vec<u8>],
+    head: Option<&Digest>,
+) -> Result<(), Error> {
     let mut previous = None;
-    for (i, (commit, bytes)) in entries.iter().enumerate() {
-        let st = statement::decode(commit, bytes)?;
+    for (i, bytes) in statements.iter().enumerate() {
+        let invalid = |outcome: &str, reason: &str| {
+            Error::new(
+                format!("{outcome}: Statement {}: {reason}.", i + 1),
+                "Restore the original certificate ref, then check the chain again.",
+            )
+        };
+        let value: serde_json::Value = serde_json::from_slice(bytes)
+            .map_err(|_| invalid("not-canonical", "statement is not valid JSON"))?;
+        if value["_type"] != STATEMENT_TYPE || value["predicateType"] != PREDICATE_TYPE {
+            return Err(invalid("wrong-type", "statement type does not match"));
+        }
+        let predicate = &value["predicate"];
+        if predicate["ticket"] != ticket {
+            return Err(invalid("wrong-ticket", "statement ticket does not match"));
+        }
+        let valid_result = match predicate["result"].as_str() {
+            Some("pass" | "fail" | "needs-attention") => predicate.get("reason").is_none(),
+            Some("not-run") => predicate["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.trim().is_empty()),
+            _ => false,
+        };
+        if !valid_result {
+            return Err(invalid(
+                "bad-result",
+                "only not-run requires a non-empty reason; use a known result",
+            ));
+        }
+        let subjects: Vec<Subject> =
+            serde_json::from_value(value["subject"].clone()).map_err(|_| {
+                invalid(
+                    "bad-subject",
+                    "subject must name one change with hex digests",
+                )
+            })?;
+        let hex = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit());
+        let oid = |text: &str| matches!(text.len(), 40 | 64) && hex(text);
+        if subjects.len() != 1
+            || subjects[0].name != "change"
+            || !oid(&subjects[0].digest.git_commit)
+            || !oid(&subjects[0].digest.git_tree)
+            || subjects[0]
+                .digest
+                .patch_id
+                .as_deref()
+                .is_some_and(|id| !hex(id))
+        {
+            return Err(invalid(
+                "bad-subject",
+                "subject must name one change with hex digests",
+            ));
+        }
+        let st: Statement = serde_json::from_value(value)
+            .map_err(|_| invalid("not-canonical", "statement fields do not match the schema"))?;
         if statement::encode(&st)? != *bytes {
             return Err(invalid(
-                commit,
+                "not-canonical",
                 "statement bytes are not canonical JSON followed by one newline",
             ));
         }
-        if st._type != STATEMENT_TYPE
-            || st.predicate_type != PREDICATE_TYPE
-            || st.predicate.ticket != ticket
-        {
-            return Err(invalid(commit, "statement type or ticket does not match"));
+        if head.is_some_and(|head| subjects[0].digest != *head) {
+            return Err(invalid(
+                "wrong-subject",
+                "subject does not match the expected head",
+            ));
         }
         if st.predicate.previous != previous {
             return Err(invalid(
-                commit,
+                "broken-chain",
                 "previous does not match the preceding statement's SHA-256",
             ));
         }
-        if closing(&st.predicate.step) && i + 1 != entries.len() {
-            return Err(invalid(commit, "a closing statement must be last"));
+        if closing(&st.predicate.step) && i + 1 != statements.len() {
+            return Err(invalid(
+                "closing-not-last",
+                "a closing statement must be last",
+            ));
         }
-        sign::verify(repo, commit, verify)?;
         previous = Some(sha::digest(bytes));
     }
     Ok(())
