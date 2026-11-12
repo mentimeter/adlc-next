@@ -263,8 +263,9 @@ impl Engine {
         let reply = match self.packet(&st, repo) {
             Ok(reply) => reply,
             Err(refusal) => {
-                // This directory was just minted; a refused start must leave no run.
-                std::fs::remove_dir_all(&dir).map_err(|e| state_io(&dir, &e))?;
+                // Keep the refusal if cleanup fails: a leftover directory has no
+                // state.json, so run lookups skip it.
+                let _ = std::fs::remove_dir_all(&dir);
                 return Err(refusal);
             }
         };
