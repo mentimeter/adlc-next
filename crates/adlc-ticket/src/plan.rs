@@ -114,6 +114,14 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
             problems.push(decision_problem(id, "id is repeated."));
             continue;
         }
+        if decision.spec_section.is_some() && decision.no_change {
+            problems.push(problem(
+                "ticket.json",
+                format!("Decision {id}: specSection and noChange: true cannot both be set."),
+                format!("For {id}, remove noChange to keep specSection, or set specSection to null to keep noChange: true. Call done again."),
+            ));
+            continue;
+        }
         let answer = answers.iter().find(|(question, _)| *question == id);
         if answer.is_none() {
             problems.push(decision_problem(id, "has no answer from the core."));
