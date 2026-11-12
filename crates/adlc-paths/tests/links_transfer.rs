@@ -255,3 +255,206 @@ fn hard_link_copy_cannot_carry_a_new_symlink() {
         assert!(next.contains("separately"), "{next}");
     }
 }
+fn transfer_repo() -> Scratch {
+    let scratch = repo();
+    for dir in ["repo/src/a", "repo/src/copies"] {
+        fs::create_dir_all(scratch.path.join(dir)).unwrap();
+    }
+    for file in [
+        "repo/src/a.rs",
+        "repo/src/a/lib.rs",
+        "repo/src/lib.rs",
+        "repo/src/x",
+    ] {
+        fs::write(scratch.path.join(file), "").unwrap();
+    }
+    scratch
+}
+
+fn unicode_alias_denied(link: &str, alias: &str) {
+    let scratch = repo();
+    let ctx = context(&scratch, false);
+    let command = format!("ln -s ../tests/unit src/{link} && echo x > src/{alias}/fee_test.rs");
+    let (_, next) = denied(decide(&ctx, "bash", &json!({"command":command})));
+    assert!(next.contains("separately"), "{next}");
+}
+
+#[test]
+fn new_links_match_unicode_case_aliases() {
+    unicode_alias_denied("Ä", "ä");
+}
+
+#[test]
+fn new_links_match_unicode_normalization_aliases() {
+    unicode_alias_denied("é", "e\u{301}");
+}
+
+#[test]
+fn new_links_match_kelvin_sign_aliases() {
+    unicode_alias_denied("K", "k");
+}
+
+#[test]
+fn new_links_match_sharp_s_aliases() {
+    unicode_alias_denied("ẞ", "ß");
+}
+
+#[test]
+fn non_ascii_segments_are_conservative_without_matching_other_segments() {
+    unicode_alias_denied("Ä", "different");
+    unicode_alias_denied("different", "Ä");
+    let scratch = repo();
+    let ctx = context(&scratch, false);
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"ln -s a src/d/Ä && echo x > src/other/a"})
+        ),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"ln -s a src/link && echo x > src/linked/a"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn transfer_sources_match_unicode_parent_aliases() {
+    let scratch = repo();
+    let ctx = context(&scratch, true);
+    let (_, next) = denied(decide(
+        &ctx,
+        "bash",
+        &json!({"command":"mkdir -p src/Ä/b/c && ln -s ../../../../outside src/Ä/b/c/up && mv src/ä src/m"}),
+    ));
+    assert!(next.contains("separately"), "{next}");
+}
+
+#[test]
+fn symbolic_file_copy_does_not_carry_its_own_destination() {
+    let scratch = transfer_repo();
+    let mut ctx = context(&scratch, false);
+    ctx.may_write = vec!["src/**".into()];
+    ctx.frozen.clear();
+    for flag in ["-s", "--symbolic-link"] {
+        let command = format!("cp {flag} {}/src/a.rs src/s.rs", ctx.root);
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn recursive_symbolic_copy_does_not_carry_its_own_links() {
+    let scratch = transfer_repo();
+    let ctx = context(&scratch, false);
+    let command = format!("cp -rs {}/src/a src/s", ctx.root);
+    assert_eq!(
+        decide(&ctx, "bash", &json!({"command":command})),
+        Decision::Allow
+    );
+    let command = format!(
+        "cp -s -t src/copies {}/src/a.rs {}/src/lib.rs",
+        ctx.root, ctx.root
+    );
+    assert_eq!(
+        decide(&ctx, "bash", &json!({"command":command})),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn moving_to_a_later_links_parent_stays_allowed() {
+    let scratch = transfer_repo();
+    let ctx = context(&scratch, false);
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"mv src/a src/b && ln -s lib.rs src/b/alias.rs"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn copying_to_a_later_links_parent_stays_allowed() {
+    let scratch = transfer_repo();
+    let ctx = context(&scratch, false);
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"cp -r src/a src/b && ln -s ../lib.rs src/b/alias.rs"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn install_directory_has_no_transfer_source() {
+    let scratch = transfer_repo();
+    let ctx = context(&scratch, false);
+    for command in [
+        "install -d src/n && ln -s ../lib.rs src/n/alias.rs",
+        "install --directory src/n && ln -s ../lib.rs src/n/alias.rs",
+        "install -vd -m 755 src/n && ln -s ../lib.rs src/n/alias.rs",
+    ] {
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn copy_destination_folder_is_not_a_transfer_source() {
+    let scratch = transfer_repo();
+    let mut ctx = context(&scratch, false);
+    ctx.may_write = vec!["src/**".into()];
+    ctx.frozen.clear();
+    for command in [
+        "cp src/a.rs src/ && ln -s lib.rs src/alias.rs",
+        "cp -t src/copies src/a.rs && ln -s lib.rs src/copies/alias.rs",
+        "cp -rt src/copies src/a && ln -s lib.rs src/copies/alias.rs",
+        "mv --target-directory=src/copies src/a && ln -s lib.rs src/copies/alias.rs",
+    ] {
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"cp x . && ln -s lib.rs alias.rs", "workdir":"src"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn sources_stay_order_insensitive_and_refusal_names_a_working_order() {
+    let scratch = transfer_repo();
+    let ctx = context(&scratch, false);
+    for command in [
+        "mv src/a src/b && ln -s lib.rs src/a/alias.rs",
+        "ln -s lib.rs src/a/alias.rs && cp -r src/a src/b",
+    ] {
+        let (_, next) = denied(decide(&ctx, "bash", &json!({"command":command})));
+        assert!(
+            next.contains("Make the link after the move or copy, in a separate command."),
+            "{next}"
+        );
+    }
+}
