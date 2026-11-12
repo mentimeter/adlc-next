@@ -300,7 +300,7 @@ fn missing_signal_state_refuses_each_signal_reader() {
     let table = adlc_core::steps::signals_fixture();
     let results = [
         adlc_core::signals::ids(&dir, &table).map(|_| ()),
-        adlc_core::signals::signal_ids(&dir).map(|_| ()),
+        adlc_core::signals::signal_ids(&dir, &table).map(|_| ()),
         adlc_core::signals::after(&repo, &mut state, &table, "minimal", true),
     ];
     for result in results {

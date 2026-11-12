@@ -271,6 +271,7 @@ impl Engine {
             answers: Vec::new(),
             capabilities,
             nudges: BTreeMap::new(),
+            signal_base: None,
         };
         if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
             let path = dir.join("request.txt");
@@ -326,6 +327,7 @@ impl Engine {
         }
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let steps = crate::signals::ids(&dir, &self.table)?;
+        crate::signals::check_state(&dir, st, &self.table)?;
         let open = crate::signals::step_at(&dir, &self.table, st.open).ok_or_else(|| {
             Refusal::new(
                 "signals-state",
@@ -392,7 +394,7 @@ impl Engine {
             }
             Outcome::Pass => {
                 let notice = if self.table.signal_driven() {
-                    crate::statements::record(repo, st, open.id)?
+                    crate::statements::record(repo, st, open.id, &self.table)?
                 } else {
                     None
                 };
@@ -415,7 +417,7 @@ impl Engine {
                         repo: &repo.top,
                         ticket: &st.run,
                         branch: st.branch.as_deref(),
-                        signals: &crate::signals::signal_ids(&dir)?,
+                        signals: &crate::signals::signal_ids(&dir, &self.table)?,
                         signer: &crate::signing::load_for_approval(&repo.top)?.signer,
                     });
                     if self.table.signal_driven()

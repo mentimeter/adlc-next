@@ -3,6 +3,7 @@ use crate::{
     git::Repo,
     refusal::Refusal,
     state::{self, RunState},
+    steps::StepTable,
 };
 use adlc_evidence::{
     PREDICATE_TYPE, Predicate, STATEMENT_TYPE, Statement, StepResult, Subject, Tool,
@@ -45,7 +46,12 @@ fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
 
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
-pub fn record(repo: &Repo, st: &RunState, step: &str) -> Result<Option<String>, Refusal> {
+pub fn record(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    table: &StepTable,
+) -> Result<Option<String>, Refusal> {
     if !checked(step) || closed(repo, st)? {
         return Ok(None);
     }
@@ -135,7 +141,7 @@ pub fn record(repo: &Repo, st: &RunState, step: &str) -> Result<Option<String>, 
             ticket: st.run.clone(),
             step: step.into(),
             result,
-            signals: crate::signals::signal_ids(&state::run_dir(&repo.common_dir, &st.run))?,
+            signals: crate::signals::signal_ids(&state::run_dir(&repo.common_dir, &st.run), table)?,
             reviewers: vec![],
             missing_capabilities: vec![],
             evidence: vec![],

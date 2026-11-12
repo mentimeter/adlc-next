@@ -42,6 +42,12 @@ pub struct Answer {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignalBase {
+    pub base: Option<String>,
+    pub start_head: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run: String,
     pub request: String,
@@ -61,6 +67,9 @@ pub struct RunState {
     /// Nudges sent, by step id. Older run files have none.
     #[serde(default)]
     pub nudges: BTreeMap<String, u32>,
+    /// The signal engine's original diff boundaries, independent of signals.json.
+    #[serde(default)]
+    pub signal_base: Option<SignalBase>,
 }
 
 /// `<git common dir>/adlc-next/runs`.
@@ -238,6 +247,7 @@ mod tests {
             }],
             capabilities: BTreeMap::new(),
             nudges: BTreeMap::new(),
+            signal_base: None,
         }
     }
 
