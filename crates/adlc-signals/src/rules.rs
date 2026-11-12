@@ -109,10 +109,18 @@ pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
     }
 }
 fn docs(path: &str) -> bool {
+    docs_type(path) && !fixture_path(path)
+}
+fn fixture_path(path: &str) -> bool {
+    path.split('/').any(|part| ["tests", "test", "testdata", "fixtures", "__snapshots__", "golden"].contains(&part))
+}
+fn docs_type(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
+    if name == "CMakeLists.txt" || (name.ends_with(".txt") && ["requirements", "constraints"].iter().any(|prefix| name.starts_with(prefix))) {
+        return false;
+    }
     ["md", "markdown", "rst", "adoc", "txt"].contains(&path.rsplit('.').next().unwrap_or(""))
-        || name.starts_with("LICENSE")
-        || name.starts_with("CHANGELOG")
+        || ["LICENSE", "CHANGELOG"].iter().any(|prefix| name.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || (rest.starts_with('-') && !rest.contains('.'))))
         || ["AUTHORS", "NOTICE"].contains(&name)
 }
 fn whitespace_sensitive(path: &str) -> bool {
@@ -187,6 +195,7 @@ fn newline_significant(path: &str, old: &str, new: &str) -> bool {
     }))
 }
 fn behavior(file: &FileChange) -> Behavior {
+    if fixture_path(&file.path) && docs_type(&file.path) { return Behavior::Add; }
     if docs(&file.path) && !matches!(&file.status,Status::Renamed{from} if !docs(from)) {
         return Behavior::None;
     }
