@@ -54,6 +54,9 @@ fn safe_config(path: &Path) -> bool {
 }
 
 fn config_alignment_advice(variable: &str) -> String {
+    if variable == "USERPROFILE" {
+        return "Unset HOME or set it to USERPROFILE, then run adlc-next doctor again".into();
+    }
     format!("Unset {variable} or align the config folders, then run adlc-next doctor again")
 }
 
