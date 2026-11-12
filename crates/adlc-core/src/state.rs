@@ -5,7 +5,8 @@ use crate::refusal::Refusal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,34 +59,96 @@ pub struct RunState {
 }
 
 /// `<git common dir>/adlc-next/runs`.
-pub fn runs_dir(_common_dir: &Path) -> PathBuf {
-    unimplemented!("state")
+pub fn runs_dir(common_dir: &Path) -> PathBuf {
+    common_dir.join("adlc-next").join("runs")
 }
 
-/// `<git common dir>/adlc-next/runs/<run>`.
-pub fn run_dir(_common_dir: &Path, _run: &str) -> PathBuf {
-    unimplemented!("state")
+/// `<git common dir>/adlc-next/runs/<run>`. The caller has checked `run` with
+/// [`crate::ids::is_ticket_id`].
+pub fn run_dir(common_dir: &Path, run: &str) -> PathBuf {
+    runs_dir(common_dir).join(run)
 }
+
+const STATE_FILE: &str = "state.json";
+const LOG_FILE: &str = "log.jsonl";
 
 /// Loads a run's state. Refuses `unknown-run` when there is none.
-pub fn load(_common_dir: &Path, _run: &str) -> Result<RunState, Refusal> {
-    unimplemented!("state")
+pub fn load(common_dir: &Path, run: &str) -> Result<RunState, Refusal> {
+    let path = run_dir(common_dir, run).join(STATE_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|_| {
+        Refusal::new(
+            "unknown-run",
+            format!("There is no run {run} in this repository."),
+            "Call next on the branch of the run, or call start <request> to begin a new run.",
+        )
+    })?;
+    serde_json::from_str(&text).map_err(|e| {
+        Refusal::new(
+            "state-unreadable",
+            format!("The state of run {run} is not valid ({}): {e}.", path.display()),
+            "Do not edit the file by hand. Ask the owner to move it away, then call start <request> again.",
+        )
+    })
 }
 
 /// Writes `state.json` through a temporary file and a rename, so a reader
 /// sees the old state or the new one, never half of one.
-pub fn save_atomic(_dir: &Path, _state: &RunState) -> io::Result<()> {
-    unimplemented!("state")
+pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
+    let tmp = dir.join("state.json.tmp");
+    let target = dir.join(STATE_FILE);
+    let mut text = serde_json::to_string_pretty(state).map_err(io::Error::other)?;
+    text.push('\n');
+    let mut file = File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    // `rename` replaces an existing file on every platform Rust supports.
+    std::fs::rename(&tmp, &target)?;
+    sync_dir(dir);
+    Ok(())
+}
+
+/// Makes the rename durable where the platform allows it. Best effort: a
+/// folder cannot be opened this way on Windows.
+fn sync_dir(dir: &Path) {
+    if let Ok(handle) = File::open(dir) {
+        let _ = handle.sync_all();
+    }
 }
 
 /// Appends one line to `log.jsonl` and syncs it.
-pub fn append_log(_dir: &Path, _entry: &Value) -> io::Result<()> {
-    unimplemented!("state")
+pub fn append_log(dir: &Path, entry: &Value) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LOG_FILE))?;
+    let mut line = entry.to_string();
+    line.push('\n');
+    file.write_all(line.as_bytes())?;
+    file.sync_all()
 }
 
 /// The run of `branch`: the newest open one, else the newest of any status.
-pub fn find_run(_common_dir: &Path, _branch: &str) -> Option<RunState> {
-    unimplemented!("state")
+/// Ids sort by creation time, so the largest id is the newest.
+pub fn find_run(common_dir: &Path, branch: &str) -> Option<RunState> {
+    let mut best: Option<RunState> = None;
+    for entry in std::fs::read_dir(runs_dir(common_dir)).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !crate::ids::is_ticket_id(&name) {
+            continue;
+        }
+        let Ok(state) = load(common_dir, &name) else {
+            continue;
+        };
+        if state.branch.as_deref() != Some(branch) {
+            continue;
+        }
+        let rank = |s: &RunState| (s.status == RunStatus::Open, s.run.clone());
+        if best.as_ref().is_none_or(|b| rank(&state) > rank(b)) {
+            best = Some(state);
+        }
+    }
+    best
 }
 
 #[cfg(test)]

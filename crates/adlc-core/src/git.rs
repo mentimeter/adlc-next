@@ -2,6 +2,7 @@
 
 use crate::refusal::Refusal;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Where a request runs. Looked up on every request.
 #[derive(Debug, Clone, PartialEq)]
@@ -15,8 +16,48 @@ pub struct Repo {
 }
 
 /// Finds the repository that holds `cwd`. Refuses `no-repo` outside one.
-pub fn discover(_cwd: &Path) -> Result<Repo, Refusal> {
-    unimplemented!("git")
+pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
+    let out = git(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"])?;
+    let mut lines = out.lines();
+    let (Some(top), Some(common)) = (lines.next(), lines.next()) else {
+        return Err(no_repo(cwd, "git printed an unexpected answer"));
+    };
+    // The shared git folder may be relative to where git ran.
+    let common_dir = cwd.join(common);
+    // `symbolic-ref` works before the first commit; it fails on a detached HEAD.
+    let branch = git(cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .ok()
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty());
+    Ok(Repo {
+        top: PathBuf::from(top),
+        common_dir,
+        branch,
+    })
+}
+
+fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        return Err(no_repo(cwd, why.trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn no_repo(cwd: &Path, why: &str) -> Refusal {
+    Refusal::new(
+        "no-repo",
+        format!(
+            "{} is not inside a git working tree ({why}).",
+            cwd.display()
+        ),
+        "Run adlc-next inside a git repository, or install git and put it on PATH, then repeat the request.",
+    )
 }
 
 #[cfg(test)]
