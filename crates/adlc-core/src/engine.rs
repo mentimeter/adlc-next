@@ -102,17 +102,27 @@ impl Engine {
         let mut st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
         self.table.check_binding(&dir)?;
-        let adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
+        let original = st.clone();
+        let mut adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
         if adopted.is_some() {
             st.session = session;
         }
         let result = match op {
-            "next" => Ok(self.packet(&st, &repo)),
+            "next" => self.packet(&st, &repo),
             "done" => self.done(&mut st, &repo, obj),
             "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st)),
             _ => self.why(&st, obj),
         };
+        if result
+            .as_ref()
+            .is_err_and(|refusal| refusal.code == "config")
+        {
+            // A missing dispatch packet must not consume the verb or session adoption.
+            // Persist the original state, but still log the request and its refusal.
+            st = original;
+            adopted = None;
+        }
         let reply = result.unwrap_or_else(|refusal| refusal.to_json());
         persist(&dir, &st, req, &reply, adopted)?;
         Ok(reply)
@@ -250,7 +260,15 @@ impl Engine {
             std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
         }
         self.probe(&mut st, repo);
-        let reply = self.packet(&st, repo);
+        let reply = match self.packet(&st, repo) {
+            Ok(reply) => reply,
+            Err(refusal) => {
+                // Keep the refusal if cleanup fails: a leftover directory has no
+                // state.json, so run lookups skip it.
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(refusal);
+            }
+        };
         let request = Value::Object(obj.clone());
         persist(&dir, &st, &request, &reply, None)?;
         Ok(reply)
@@ -263,7 +281,7 @@ impl Engine {
         obj: &Map<String, Value>,
     ) -> Result<Value, Refusal> {
         match st.status {
-            RunStatus::Finished => return Ok(self.packet(st, repo)),
+            RunStatus::Finished => return self.packet(st, repo),
             RunStatus::Stopped => {
                 return Err(Refusal::new(
                     "run-stopped",
@@ -312,7 +330,7 @@ impl Engine {
                         ),
                     ));
                 }
-                Some(index) if index < st.open => return Ok(self.packet(st, repo)),
+                Some(index) if index < st.open => return self.packet(st, repo),
                 Some(index) if index > st.open => {
                     return Err(self.flail(
                         st,
@@ -333,7 +351,7 @@ impl Engine {
         match (open.check)(&ctx) {
             Outcome::Ask { questions } => {
                 self.apply_questions(st, questions);
-                Ok(self.packet(st, repo))
+                self.packet(st, repo)
             }
             Outcome::NotReady { message, next } => Err(self.flail(st, "not-ready", message, next)),
             Outcome::Pass => {
@@ -355,7 +373,7 @@ impl Engine {
                     state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
                 }
                 self.probe(st, repo);
-                Ok(self.packet(st, repo))
+                self.packet(st, repo)
             }
         }
     }
@@ -446,8 +464,12 @@ impl Engine {
         if st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
         }
+        // Check the tentative answer's dispatch before the probe records it in ticket.json.
+        // At plan approval, the probe's change file is rewritten on retry and used only
+        // when its contents match the recorded answer.
+        self.packet(st, repo)?;
         self.probe(st, repo);
-        Ok(self.packet(st, repo))
+        self.packet(st, repo)
     }
 
     /// Checks on open and after an answer may ask, but never pass or flail.
@@ -542,7 +564,7 @@ impl Engine {
     }
 
     /// The step packet of contract 7.2, with `ok: true`.
-    pub fn packet(&self, st: &RunState, repo: &Repo) -> Value {
+    fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
         let (step, instruction, may_write) = match self.open_step(st) {
             Some(step) => (
                 json!(step.id),
@@ -577,20 +599,36 @@ impl Engine {
             .open_step(st)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
-        json!({
+        let dispatch = dispatch
+            .as_ref()
+            .map(|d| -> Result<Value, Refusal> {
+                let brief = d.brief_for(&st.run, &st.request, &state_dir.join("request.txt"));
+                if st.capabilities.get("modelPerDispatch") == Some(&true) {
+                    let config = crate::models::load(&repo.top)?;
+                    let role = adlc_models::Role::parse(d.role).map_err(|message| {
+                        Refusal::new(
+                            "config",
+                            message,
+                            "Use a supported model role for the step dispatch.",
+                        )
+                    })?;
+                    Ok(adlc_models::resolve(&config, &role).dispatch(&brief))
+                } else {
+                    Ok(json!({"role":d.role, "model":d.model, "effort":d.effort, "brief":brief}))
+                }
+            })
+            .transpose()?;
+        Ok(json!({
             "ok": true,
             "run": st.run,
             "step": step,
             "position": self.position(st),
             "instruction": instruction,
             "mayWrite": may_write,
-            "dispatch": dispatch.as_ref().map(|d| {
-                json!({ "role": d.role, "model": d.model, "effort": d.effort,
-                    "brief": d.brief_for(&st.run, &st.request, &state::run_dir(&repo.common_dir, &st.run).join("request.txt")) })
-            }),
+            "dispatch": dispatch,
             "questions": questions,
             "waitingFor": st.waiting_for,
-        })
+        }))
     }
 }
 

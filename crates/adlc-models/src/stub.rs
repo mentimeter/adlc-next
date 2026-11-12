@@ -15,6 +15,7 @@ pub struct Response {
     status: u16,
     body: String,
     raw: Option<String>,
+    stall: Option<Duration>,
 }
 impl Response {
     pub fn json(status: u16, body: Value) -> Self {
@@ -22,6 +23,7 @@ impl Response {
             status,
             body: body.to_string(),
             raw: None,
+            stall: None,
         }
     }
     pub fn text(status: u16, body: String) -> Self {
@@ -29,6 +31,7 @@ impl Response {
             status,
             body,
             raw: None,
+            stall: None,
         }
     }
     /// Exact bytes for truncated replies, redirects and other protocol fixtures.
@@ -37,6 +40,17 @@ impl Response {
             status: 0,
             body: String::new(),
             raw: Some(wire),
+            stall: None,
+        }
+    }
+
+    /// Hold the connection without sending headers or a body, then close it.
+    pub fn stall(duration: Duration) -> Self {
+        Self {
+            status: 0,
+            body: String::new(),
+            raw: None,
+            stall: Some(duration),
         }
     }
 }
@@ -80,7 +94,9 @@ impl Stub {
                     let response = replies.pop_front().unwrap_or_else(|| {
                         Response::text(500, "Add a scripted HTTP reply.".into())
                     });
-                    if let Some(raw) = response.raw {
+                    if let Some(duration) = response.stall {
+                        std::thread::sleep(duration);
+                    } else if let Some(raw) = response.raw {
                         let _ = stream.write_all(raw.as_bytes());
                     } else {
                         let _ = write!(

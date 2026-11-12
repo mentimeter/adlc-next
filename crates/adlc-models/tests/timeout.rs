@@ -1,0 +1,145 @@
+mod support;
+use adlc_models::*;
+use serde_json::json;
+use std::time::{Duration, Instant};
+
+#[test]
+fn curl_max_time_follows_the_request_timeout() {
+    let key = ApiKey::new(support::secret()).unwrap();
+    for seconds in [1, 60, 180, 600] {
+        let request = gateway::build_curl_request_with_timeout(
+            &key,
+            "http://127.0.0.1/v1",
+            &json!({}),
+            Duration::from_secs(seconds),
+        )
+        .unwrap();
+        assert!(
+            request
+                .argv()
+                .windows(2)
+                .any(|args| args == ["--max-time", &seconds.to_string()])
+        );
+    }
+    let request = gateway::build_curl_request(&key, "http://127.0.0.1/v1", &json!({})).unwrap();
+    assert!(
+        request
+            .argv()
+            .windows(2)
+            .any(|args| args == ["--max-time", "60"])
+    );
+}
+
+#[test]
+fn strengths_have_increasing_bounded_timeouts() {
+    assert_eq!(Strength::Cheap.timeout(), Duration::from_secs(60));
+    assert_eq!(Strength::Mid.timeout(), Duration::from_secs(180));
+    assert_eq!(Strength::Frontier.timeout(), Duration::from_secs(600));
+    let provider = ScriptedProvider::new(vec![Ok(support::reply(None))]);
+    let resolution = resolve(&support::config(), &Role::Judge);
+    call_role(&provider, &resolution, "test", "packet", json!({}), None).unwrap();
+    assert_eq!(provider.requests()[0].timeout, resolution.timeout);
+}
+
+#[test]
+fn pinned_model_role_uses_its_default_strength_timeout() {
+    let config = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"roles":{"planner":"acme/pinned","judge":"acme/pinned"}}}"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        resolve(&config, &Role::Planner).timeout,
+        Strength::Frontier.timeout()
+    );
+    assert_eq!(
+        resolve(&config, &Role::Judge).timeout,
+        Strength::Cheap.timeout()
+    );
+    let config =
+        ModelsConfig::from_config_json(Some(r#"{"models":{"roles":{"planner":"cheap"}}}"#))
+            .unwrap();
+    assert_eq!(
+        resolve(&config, &Role::Planner).timeout,
+        Strength::Cheap.timeout()
+    );
+}
+
+#[test]
+fn stalled_gateway_call_is_refused_with_next_action() {
+    // Only this loopback integration needs the optional system executable.
+    if std::process::Command::new("curl")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let stub = stub::Stub::start(vec![stub::Response::stall(Duration::from_secs(2))]);
+    let provider =
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    let mut request = support::request();
+    request.timeout = Duration::from_millis(100);
+    let started = Instant::now();
+    let error = provider.send(&request).unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(matches!(error, ProviderError::Transport { .. }), "{error}");
+    assert!(error.to_string().contains("0.1"), "{error}");
+    for text in ["Retry once", "shorten", "harness"] {
+        assert!(error.next_action().contains(text), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn curl_timeout_names_both_limits_and_keeps_scrubbed_stderr() {
+    let raw = support::secret();
+    let program = support::fake_curl(&format!(
+        "cat >/dev/null\nprintf '\\n  curl: (28) Connection timed out; peer echoed {raw}  \\nsecond line\\n' >&2\nexit 28"
+    ));
+    let provider = GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), "http://127.0.0.1/v1")
+        .unwrap()
+        .with_curl(&program);
+    for seconds in [60, 180, 600] {
+        let mut request = support::request();
+        request.timeout = Duration::from_secs(seconds);
+        let error = provider.send(&request).unwrap_err();
+        let ProviderError::Transport { message, next } = &error else {
+            panic!("expected transport error: {error}");
+        };
+        assert_eq!(
+            message,
+            &format!(
+                "The AI Gateway request timed out (call limit {seconds} s; connect limit 10 s). curl: (28) Connection timed out; peer echoed <redacted>"
+            )
+        );
+        assert!(next.starts_with("Check ADLC_AI_GATEWAY_URL and the network"));
+        for text in ["Retry once", "shorten", "harness"] {
+            assert!(next.contains(text), "{error}");
+        }
+        assert!(!format!("{error:?} {error}").contains(&raw));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gateway_wall_clock_backstop_kills_curl_that_ignores_max_time() {
+    let program = support::fake_curl("exec /bin/sleep 20");
+    let provider = GatewayProvider::new(
+        ApiKey::new(support::secret()).unwrap(),
+        "http://127.0.0.1/v1",
+    )
+    .unwrap()
+    .with_curl(&program);
+    let mut request = support::request();
+    request.timeout = Duration::from_millis(100);
+    let started = Instant::now();
+    let error = provider.send(&request).unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "backstop took {:?}",
+        started.elapsed()
+    );
+    assert!(matches!(error, ProviderError::Transport { .. }), "{error}");
+    assert!(error.to_string().contains("0.1"), "{error}");
+    assert!(error.next_action().contains("harness"), "{error}");
+}

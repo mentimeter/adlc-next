@@ -2,6 +2,9 @@
 //! HTTPS uses system curl: no TLS code or C crypto toolchain in the static musl binary.
 
 mod curl;
+pub use curl::{
+    CURL_FLAG_VERSIONS, MIN_CURL_VERSION, check_curl, curl_program, parse_curl_version,
+};
 
 pub mod call;
 pub mod config;
