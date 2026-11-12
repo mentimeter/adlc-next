@@ -347,3 +347,23 @@ fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
         assert!(!reason.chars().any(char::is_control));assert!(signal.get("extra").is_none());
     }
 }
+#[test]
+fn committed_branch_changes_before_start_are_classified_from_merge_base() {
+    let r=Run::new("signals-branch-base");
+    let git=|args:&[&str]| {
+        let out=Command::new("git").args(args).current_dir(&r.repo).output().unwrap();
+        assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let base=git(&["rev-parse","HEAD"]);
+    git(&["update-ref","refs/remotes/origin/main",&base]);
+    git(&["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main"]);
+    std::fs::create_dir_all(r.repo.join(".github/workflows")).unwrap();
+    std::fs::write(r.repo.join(".github/workflows/ci.yml"),"run: true\n").unwrap();
+    git(&["add","."]);
+    git(&["-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false","commit","-m","Workflow fixture"]);
+    let p=r.call(&["start","Edit README.md"]);let id=p["run"].as_str().unwrap();
+    assert_eq!(p["step"],"minimal");assert_eq!(r.saved(id)["base"],base);
+    let done=r.call(&["done"]);assert_eq!(done["step"],"plan","{done}");
+    assert!(r.saved(id)["signals"].as_array().unwrap().iter().any(|s|s["id"]=="trust-root-change" && s["from"]=="diff"));
+}
