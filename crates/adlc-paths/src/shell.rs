@@ -2248,12 +2248,106 @@ mod carry_tests {
 
     #[test]
     fn recursive_hard_link_sources_keep_their_working_folder() {
+        let mut input = serde_json::json!({"fixture": {"dirs": ["repo/work/tests/unit"]}});
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
         for command in ["cp -rl tests/unit src/u", "cp --link -R tests/unit src/u"] {
-            let line = read(command, Some("work")).unwrap();
+            let line = read_checked(command, Some("work"), root.to_str()).unwrap();
             assert_eq!(
-                line.commands[0].sources,
+                line.commands[0].hard_link_sources,
                 vec![target("tests/unit", &Some("work".into()))]
             );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_checks_keep_logical_cd_through_a_root_alias() {
+        let mut input = serde_json::json!({"fixture": {
+            "dirs": ["repo/src/a/b", "repo/src/folder"],
+            "symlinks": [
+                {"path": "repo/src/ab", "target": "a/b"},
+                {"path": "alias", "target": "repo"}
+            ]
+        }});
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let real = fixture.path.canonicalize().unwrap().join("repo");
+        let alias = fixture.path.canonicalize().unwrap().join("alias");
+        for (root, cd_root) in [(&real, &alias), (&alias, &real)] {
+            let cwd = Some(format!("{}/src/ab/..", cd_root.display()));
+            assert!(source_is_folder(root.to_str(), &cwd, "folder", false, false).unwrap());
+            let folders = destination_is_folder(root.to_str(), &cwd, "folder", false).unwrap();
+            assert_eq!(folders, vec![target("src/folder", &None)]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_restore_places_are_not_reported_as_link_commands() {
+        let mut input = serde_json::json!({"fixture": {
+            "dirs": ["repo/src"],
+            "symlinks": [{"path": "repo/src/loop", "target": "loop"}]
+        }});
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let ctx = crate::decide::StepContext {
+            harness: "opencode".into(),
+            root: root.to_str().unwrap().into(),
+            step: "build".into(),
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        for command in ["git restore src/loop/file", "git checkout -- src/loop/file"] {
+            let result =
+                crate::decide::decide(&ctx, "bash", &serde_json::json!({"command": command}));
+            match result {
+                crate::decide::Decision::Deny { reason, next } => {
+                    assert!(reason.contains("Cannot resolve"), "{reason}");
+                    assert!(!reason.contains("link command"), "{reason}");
+                    assert!(next.contains("fix the symlink"), "{next}");
+                }
+                _ => panic!("must deny {command}: {result:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn uncovered_root_restore_glob_names_the_whole_worktree() {
+        let ctx = crate::decide::StepContext {
+            harness: "opencode".into(),
+            root: "/work/repo".into(),
+            step: "build".into(),
+            may_write: vec!["*.rs".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        let result = crate::decide::decide(
+            &ctx,
+            "bash",
+            &serde_json::json!({"command": "git restore '*.rs'"}),
+        );
+        match result {
+            crate::decide::Decision::Deny { reason, .. } => {
+                assert!(reason.contains("the whole worktree"), "{reason}");
+                assert!(!reason.contains("``"), "{reason}");
+            }
+            _ => panic!("must deny root restore: {result:?}"),
         }
     }
 
