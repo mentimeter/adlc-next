@@ -127,6 +127,83 @@ fn inherited_git_environment_does_not_redirect_diff() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+fn system_autocrlf_checkout_is_clean() {
+    if let Some(top) = std::env::var_os("SIGNALS_CRLF_CHILD") {
+        let diff = read_diff(Path::new(&top), Some("HEAD")).unwrap();
+        assert!(diff.files.is_empty(), "{diff:?}");
+        return;
+    }
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "signals-crlf-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "--quiet"]);
+    std::fs::write(root.join("a.rs"), "a\n").unwrap();
+    git(&root, &["add", "."]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    );
+    std::fs::remove_file(root.join("a.rs")).unwrap();
+    git(
+        &root,
+        &["-c", "core.autocrlf=true", "checkout", "--", "a.rs"],
+    );
+    assert_eq!(std::fs::read(root.join("a.rs")).unwrap(), b"a\r\n");
+    let config = root.join("system-config");
+    std::fs::write(&config, "[core]\n autocrlf = true\n").unwrap();
+    // Keep the synthetic system config out of the untracked diff.
+    git(&root, &["add", "system-config"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Config fixture",
+        ],
+    );
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "system_autocrlf_checkout_is_clean",
+            "--nocapture",
+        ])
+        .env("SIGNALS_CRLF_CHILD", &root)
+        .env("GIT_CONFIG_SYSTEM", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "0")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn filter_configuration_is_scanned_once_per_diff() {
