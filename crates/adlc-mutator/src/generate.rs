@@ -1,0 +1,121 @@
+use crate::{Generated, Input, Mutant, Mutator, MutatorError};
+use std::collections::{BTreeMap, BTreeSet};
+use tree_sitter::{QueryCursor, StreamingIterator};
+impl Mutator {
+    pub fn generate(&mut self, mut inputs: Vec<Input>) -> Result<Generated, MutatorError> {
+        inputs.sort_by(|a, b| a.file.cmp(&b.file));
+        let mut out = Generated::default();
+        for input in inputs {
+            let Some(index) = self
+                .grammars
+                .iter()
+                .position(|g| adlc_paths::glob::any_match(&g.files, &input.file))
+            else {
+                out.unmatched.push(input.file);
+                continue;
+            };
+            let source = match std::str::from_utf8(&input.bytes) {
+                Ok(text) => text,
+                Err(_) => {
+                    out.skipped.push(
+                        serde_json::json!({"file":input.file,"reason":"Source is not UTF-8."}),
+                    );
+                    continue;
+                }
+            };
+            let grammar = &mut self.grammars[index];
+            let tree = grammar.parse(&input.bytes)?;
+            if tree.root_node().has_error() {
+                out.skipped.push(
+                    serde_json::json!({"file":input.file,"reason":"Source has parse errors."}),
+                );
+                continue;
+            }
+            let mut edits = Vec::new();
+            let mut seen = BTreeSet::new();
+            for (rule_index, rule) in self.rules.iter().enumerate() {
+                let Some(query) = &rule.queries[index] else {
+                    continue;
+                };
+                let target = query
+                    .capture_index_for_name("target")
+                    .expect("validated capture");
+                let mut cursor = QueryCursor::new();
+                let mut matches = cursor.matches(query, tree.root_node(), input.bytes.as_slice());
+                while let Some(found) = matches.next() {
+                    for capture in found.captures.iter().filter(|c| c.index == target) {
+                        let node = capture.node;
+                        let text = &source[node.byte_range()];
+                        let candidates = if let Some(substitute) = &rule.substitute {
+                            substitute.edits(text)
+                        } else {
+                            vec![(
+                                0,
+                                text.len(),
+                                rule.replacement
+                                    .as_ref()
+                                    .expect("validated replacement")
+                                    .replace("$target", text),
+                            )]
+                        };
+                        for (start, end, replacement) in candidates {
+                            let start = node.start_byte() + start;
+                            let end = node.start_byte() + end;
+                            if replacement == source[start..end]
+                                || !seen.insert((start, end, replacement.clone()))
+                            {
+                                continue;
+                            }
+                            let line = source[..start].bytes().filter(|b| *b == b'\n').count() + 1;
+                            if input
+                                .lines
+                                .as_ref()
+                                .is_some_and(|lines| !lines.contains(&line))
+                            {
+                                continue;
+                            }
+                            edits.push((start, end, rule_index, replacement, line));
+                        }
+                    }
+                }
+            }
+            edits.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
+            let mut ids = BTreeMap::<String, usize>::new();
+            for (start, end, rule_index, replacement, line) in edits {
+                let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+                let column = source[line_start..start].chars().count() + 1;
+                let rule = self.rules[rule_index].name.clone();
+                let base = format!("{}:{line}:{column}:{rule}", input.file);
+                let count = ids.entry(base.clone()).or_default();
+                *count += 1;
+                let id = if *count == 1 {
+                    base
+                } else {
+                    format!("{base}#{count}")
+                };
+                let mut mutant = Mutant {
+                    id,
+                    file: input.file.clone(),
+                    line,
+                    column,
+                    rule,
+                    original: source[start..end].into(),
+                    replacement,
+                    outcome: "pending".into(),
+                    ms: 0,
+                    start,
+                    end,
+                };
+                if grammar
+                    .parse(&mutant.apply(&input.bytes))?
+                    .root_node()
+                    .has_error()
+                {
+                    mutant.outcome = "invalid".into();
+                }
+                out.mutants.push(mutant);
+            }
+        }
+        Ok(out)
+    }
+}

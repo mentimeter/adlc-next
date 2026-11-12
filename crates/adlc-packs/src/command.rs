@@ -104,6 +104,18 @@ fn reader(
     })
 }
 fn kill(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let status = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        if status.success() {
+            return Ok(());
+        }
+    }
     #[cfg(unix)]
     {
         // CommandExt starts a fresh group; kill cargo and its children together.

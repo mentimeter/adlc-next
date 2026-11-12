@@ -54,17 +54,27 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
     std::fs::write(&notes, explanations("  ").to_string()).unwrap();
     assert_refusal(&s.done(), "not-ready");
     let before = std::fs::read(&result).unwrap();
-    std::fs::write(
-        &notes,
-        explanations("Any fee below 100 is acceptable for this synthetic case.").to_string(),
-    )
-    .unwrap();
+    let mut accepted = explanations("Any fee below 100 is acceptable for this synthetic case.");
+    accepted["explanations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"mutant":"retired-mutant","reason":"No longer generated."}));
+    std::fs::write(&notes, accepted.to_string()).unwrap();
     let done = s.done();
     assert!(done["step"].is_null(), "{done}");
     assert_eq!(
         std::fs::read(result).unwrap(),
         before,
         "notes alone reuse outcomes"
+    );
+    let summary: Value =
+        serde_json::from_slice(&std::fs::read(s.state().join("mutation/summary.json")).unwrap())
+            .unwrap();
+    assert!(
+        summary["message"]
+            .as_str()
+            .unwrap()
+            .contains("retired-mutant")
     );
 }
 #[test]
@@ -97,6 +107,24 @@ fn implementation_edit_is_refused() {
     let file = s.top.join("src/lib.rs");
     let mut source = std::fs::read_to_string(&file).unwrap();
     source.push_str("// changed\n");
+    std::fs::write(file, source).unwrap();
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Restore the implementation"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn existing_unfrozen_test_cannot_be_edited_during_mutation() {
+    let mut s = prepared("mutation-existing-test");
+    let file = s.top.join("tests/passing.rs");
+    let mut source = std::fs::read_to_string(&file).unwrap();
+    source.push_str("// An edit is not a new test file.\n");
     std::fs::write(file, source).unwrap();
     let reply = s.done();
     assert_refusal(&reply, "not-ready");

@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeSet,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeSet, time::Duration};
+mod generate;
+mod grammar;
+mod rules;
+mod run;
 pub mod substitute;
 pub mod wasm;
+pub use run::{recover, run, save};
 
 #[derive(Debug, Clone)]
 pub struct MutatorError {
@@ -68,13 +69,18 @@ pub struct Generated {
     pub skipped: Vec<serde_json::Value>,
     pub unmatched: Vec<String>,
 }
-pub struct Mutator;
+pub struct Mutator {
+    grammars: Vec<grammar::Loaded>,
+    rules: Vec<rules::LoadedRule>,
+}
 impl Mutator {
-    pub fn load(_: Vec<Grammar>, _: &str) -> Result<Self, MutatorError> {
-        Err(MutatorError::new("not implemented"))
-    }
-    pub fn generate(&mut self, _: Vec<Input>) -> Result<Generated, MutatorError> {
-        Err(MutatorError::new("not implemented"))
+    pub fn load(grammars: Vec<Grammar>, text: &str) -> Result<Self, MutatorError> {
+        let grammars = grammars
+            .into_iter()
+            .map(grammar::Loaded::load)
+            .collect::<Result<Vec<_>, _>>()?;
+        let rules = rules::load(text, &grammars)?;
+        Ok(Self { grammars, rules })
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,17 +91,4 @@ pub enum RunResult {
 }
 pub trait Runner {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError>;
-}
-pub fn recover(_: &Path, _: &Path) -> Result<(), MutatorError> {
-    Err(MutatorError::new("not implemented"))
-}
-pub fn run(
-    _: &Path,
-    _: &Path,
-    _: &mut [Mutant],
-    _: Instant,
-    _: Duration,
-    _: &mut impl Runner,
-) -> Result<(), MutatorError> {
-    Err(MutatorError::new("not implemented"))
 }

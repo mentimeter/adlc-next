@@ -1,0 +1,13 @@
+#!/bin/sh
+# cc may detect Clang and add an LLVM triple. Zig uses a different triple.
+remaining=$#
+while [ "$remaining" -gt 0 ]; do
+  argument=$1
+  shift
+  case "$argument" in
+    --target=aarch64-unknown-linux-musl) ;;
+    *) set -- "$@" "$argument" ;;
+  esac
+  remaining=$((remaining - 1))
+done
+exec zig cc -target aarch64-linux-musl "$@"

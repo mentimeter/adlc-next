@@ -40,9 +40,20 @@ impl Pack {
 }
 
 pub const PACK_SCHEMA: &str = include_str!("../schema/adlc.pack-1.schema.json");
+struct EmbeddedPack {
+    id: &'static str,
+    manifest: &'static str,
+    files: &'static [(&'static str, &'static [u8])],
+}
 include!(concat!(env!("OUT_DIR"), "/built_in.rs"));
-pub fn builtin_file(_: &str, _: &str) -> Option<&'static [u8]> {
-    None
+pub fn builtin_file(id: &str, name: &str) -> Option<&'static [u8]> {
+    BUILT_IN
+        .iter()
+        .find(|p| p.id == id)?
+        .files
+        .iter()
+        .find(|(file, _)| *file == name)
+        .map(|(_, bytes)| *bytes)
 }
 
 /// `source` is the built-in entry's folder name, not a language-specific switch.
@@ -141,7 +152,7 @@ fn safe_id(id: &str) -> bool {
 pub fn builtin() -> Result<&'static [Pack], PackError> {
     static PACKS: OnceLock<Result<Vec<Pack>, PackError>> = OnceLock::new();
     PACKS
-        .get_or_init(|| BUILT_IN.iter().map(|(id, text)| parse(id, text)).collect())
+        .get_or_init(|| BUILT_IN.iter().map(|p| parse(p.id, p.manifest)).collect())
         .as_deref()
         .map_err(Clone::clone)
 }

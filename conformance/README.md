@@ -38,6 +38,7 @@ The binary-missing adapter check always runs against the [OpenCode shim](../adap
 plugin context and a binary path that does not exist. It does not use `ADLC_NEXT_BIN`. Node is required for shim tests:
 without it, local tests print `skipped: node not found (<test>)`; when `CI` is set, missing Node fails the test.
 The core's adapter integration tests use Cargo's built binary and run with `ADLC_NEXT_BIN` unset.
+The core's mutator integration tests also run all mutator vectors against Cargo's built binary, including the hollow and strong fixture tests.
 
 Reviewer-choice vectors run through `cargo test -p adlc-review --test choice reviewer_choice_vectors_pass`.
 They use the library runner, not a binary conformance area. A binary area can follow.

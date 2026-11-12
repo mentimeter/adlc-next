@@ -301,10 +301,20 @@ fn code_changed(what: &str, paths: &[String]) -> PackError {
 pub fn static_checks(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx))
 }
-
 /// Let the workflow refresh a minimal run without invoking build's plan checks.
 pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
     Ok(changes::snapshot(ctx.top, ctx.run_dir)? != changes::load_built(ctx.run_dir)?)
+}
+pub fn mutation(ctx: &Ctx) -> Verdict {
+    crate::mutation::check(ctx)
+}
+pub fn may_write_mutation() -> &'static [&'static str] {
+    static GLOBS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    GLOBS.get_or_init(|| {
+        let mut globs = may_write_test_first().to_vec();
+        globs.push(".adlc/changes/{run}/mutation.json");
+        globs
+    })
 }
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;

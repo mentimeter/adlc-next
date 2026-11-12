@@ -7,6 +7,7 @@ fn load_errors_name_the_rule_and_next_action() {
         json!({"name":"missing-target","query":"(integer_literal) @other","replacement":"0"}),
         json!({"name":"general","query":"((integer_literal) @target (#set! mode \"x\"))","replacement":"0"}),
         json!({"name":"general-is","query":"((integer_literal) @target (#is? local))","replacement":"0"}),
+        json!({"name":"unlisted-text","query":"((integer_literal) @target (#any-eq? @target \"1\"))","replacement":"0"}),
         json!({"name":"regex","query":"(integer_literal) @target","substitute":{"pattern":"[","replacement":"0"}}),
         json!({"name":"group","query":"(integer_literal) @target","substitute":{"pattern":"[0-9]+","replacement":"$1"}}),
         json!({"name":"query","query":"(no_such_node) @target","replacement":"0"}),
