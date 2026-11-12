@@ -29,10 +29,54 @@ pub enum ShellTargets {
     Unknown { why: String },
 }
 
+/// A command line with its writes and the links it makes.
+#[derive(Debug, Default)]
+pub struct Line {
+    pub commands: Vec<CommandWrites>,
+}
+
+/// Writes from one simple command, including its redirects.
+#[derive(Debug, Default)]
+pub struct CommandWrites {
+    pub targets: Vec<Target>,
+    pub links: Vec<Link>,
+}
+
+/// A link and every place where its destination argument may put it.
+#[derive(Debug)]
+pub struct Link {
+    /// Hard links do not change how later paths are followed.
+    pub symbolic: bool,
+    pub places: Vec<LinkPlace>,
+    targets: Vec<Target>,
+}
+
+/// The source is read from the link's parent for a relative symlink.
+#[derive(Debug)]
+pub struct LinkPlace {
+    pub path: Target,
+    pub target: Target,
+}
+
+impl Line {
+    /// The primary write targets, in command order.
+    pub fn targets(&self) -> Vec<Target> {
+        self.commands
+            .iter()
+            .flat_map(|cmd| {
+                cmd.targets
+                    .iter()
+                    .chain(cmd.links.iter().flat_map(|link| &link.targets))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 /// The write targets of `command`, run in `workdir` (the root when `None`).
 pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
-    match analyse(command, workdir) {
-        Ok(list) => ShellTargets::Known(list),
+    match read(command, workdir) {
+        Ok(line) => ShellTargets::Known(line.targets()),
         Err(why) => ShellTargets::Unknown { why },
     }
 }
@@ -340,13 +384,14 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
     }
 }
 
-fn analyse(command: &str, workdir: Option<&str>) -> Result<Vec<Target>, String> {
+/// Read a line without running it. Unknown shell forms return a reason.
+pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
     let commands = split_commands(tokenise(command)?)?;
     let start = workdir.filter(|dir| !dir.is_empty()).map(str::to_string);
     let mut now: Directories = vec![start];
     // Where a command may still run when the `cd` before an `&&` fails.
     let mut fallback: Directories = Vec::new();
-    let mut found = Vec::new();
+    let mut line = Line::default();
 
     for cmd in &commands {
         if cmd.before != Some(Sep::And) {
@@ -354,6 +399,7 @@ fn analyse(command: &str, workdir: Option<&str>) -> Result<Vec<Target>, String> 
             fallback.clear();
         }
 
+        let mut found = CommandWrites::default();
         let mut raws = Vec::new();
         for (kind, file) in &cmd.redirects {
             let text = file.literal()?;
@@ -387,21 +433,268 @@ fn analyse(command: &str, workdir: Option<&str>) -> Result<Vec<Target>, String> 
                 if now.len() + fallback.len() > MAX_DIRECTORIES {
                     return Err("many `cd` commands".into());
                 }
-            } else {
+            } else if !is_link_command(words)? {
                 raws.extend(program_targets(words)?);
             }
         }
 
         for cwd in &now {
             for raw in &raws {
-                found.push(Target {
+                found.targets.push(Target {
                     raw: raw.clone(),
                     cwd: cwd.clone(),
                 });
             }
+            if !words.is_empty() && is_link_command(words)? {
+                found.links.extend(links(words, cwd.clone())?);
+            }
+        }
+        line.commands.push(found);
+    }
+    Ok(line)
+}
+
+fn is_link_command(words: &[Word]) -> Result<bool, String> {
+    match program_name(&words[0])? {
+        "ln" | "link" | "mklink" => Ok(true),
+        "cp" => {
+            let mut args = words[1..].iter();
+            while let Some(word) = args.next() {
+                let text = word.literal()?;
+                if text == "--" {
+                    break;
+                }
+                if matches!(text, "--symbolic-link" | "--link")
+                    || (text.starts_with('-')
+                        && !text.starts_with("--")
+                        && text[1..]
+                            .chars()
+                            .take_while(|c| *c != 't')
+                            .any(|c| matches!(c, 's' | 'l')))
+                {
+                    return Ok(true);
+                }
+                if matches!(text, "-t" | "--target-directory") {
+                    args.next();
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn target(raw: &str, cwd: &Option<String>) -> Target {
+    Target {
+        raw: raw.into(),
+        cwd: cwd.clone(),
+    }
+}
+
+fn join_folder(cwd: &Option<String>, folder: &str) -> Option<String> {
+    if folder.is_empty() {
+        cwd.clone()
+    } else if folder.starts_with('/') || has_drive(folder) {
+        Some(folder.into())
+    } else {
+        Some(match cwd {
+            Some(cwd) => format!("{cwd}/{folder}"),
+            None => folder.into(),
+        })
+    }
+}
+
+fn parent(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some(("", _)) => "/",
+        Some((folder, _)) => folder,
+        None => "",
+    }
+}
+
+fn basename(source: &str) -> Result<&str, String> {
+    match source.trim_end_matches('/').rsplit('/').next() {
+        Some(name) if !matches!(name, "" | "." | "..") => Ok(name),
+        _ => Err(
+            "a link source with no file name; name the source and destination explicitly".into(),
+        ),
+    }
+}
+
+fn make_link(
+    source: &str,
+    places: Vec<String>,
+    cwd: &Option<String>,
+    symbolic: bool,
+    relative: bool,
+) -> Link {
+    let places: Vec<_> = places
+        .into_iter()
+        .map(|path| {
+            let source_cwd = if symbolic && !relative {
+                join_folder(cwd, parent(&path))
+            } else {
+                cwd.clone()
+            };
+            LinkPlace {
+                path: target(&path, cwd),
+                target: target(source, &source_cwd),
+            }
+        })
+        .collect();
+    Link {
+        symbolic,
+        targets: vec![places[0].target.clone(), places[0].path.clone()],
+        places,
+    }
+}
+
+/// Read link forms rather than treating relative symlink text as a source file.
+fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
+    let program = program_name(&words[0])?;
+    let mut args = words[1..].iter();
+    let mut sources = Vec::new();
+    let mut symbolic = program == "mklink";
+    let mut relative = false;
+    let mut directory = None;
+    let mut no_directory = false;
+    let mut options_end = false;
+    while let Some(word) = args.next() {
+        let text = word.literal()?;
+        if program == "mklink" && text.starts_with('/') {
+            match text.to_ascii_uppercase().as_str() {
+                "/D" => {}
+                "/H" => symbolic = false,
+                "/J" => relative = true,
+                _ => return Err("an unknown mklink flag; use /D, /H or /J".into()),
+            }
+        } else if !options_end && text == "--" {
+            options_end = true;
+        } else if !options_end && text.starts_with('-') && text != "-" {
+            if program == "link" || program == "mklink" {
+                return Err(
+                    "a link option the core cannot read; name the two paths without options".into(),
+                );
+            }
+            match text {
+                "--symbolic" if program == "ln" => symbolic = true,
+                "--symbolic-link" if program == "cp" => symbolic = true,
+                "--link" if program == "cp" => symbolic = false,
+                "--relative" if program == "ln" => relative = true,
+                "--no-target-directory" => no_directory = true,
+                "--force" | "--no-dereference" | "--verbose" | "--interactive" | "--logical" | "--physical" => {},
+                "--recursive" if program == "cp" => {},
+                "--target-directory" => {
+                    directory = Some(args.next().ok_or("a link target directory is missing; give -t a folder")?.literal()?.to_string());
+                }
+                _ if text.starts_with("--target-directory=") => {
+                    directory = Some(text[19..].to_string());
+                }
+                _ if !text.starts_with("--") => {
+                    for (at, flag) in text[1..].char_indices() {
+                        match flag {
+                            's' => symbolic = true,
+                            'l' if program == "cp" => symbolic = false,
+                            'r' if program == "ln" => relative = true,
+                            'r' | 'R' if program == "cp" => {},
+                            'T' => no_directory = true,
+                            'f' | 'n' | 'v' | 'i' | 'L' | 'P' => {},
+                            't' => {
+                                let rest = &text[at + 2..];
+                                directory = Some(if rest.is_empty() {
+                                    args.next().ok_or("a link target directory is missing; give -t a folder")?.literal()?.to_string()
+                                } else { rest.to_string() });
+                                break;
+                            }
+                            _ => return Err("a link option with unknown writes; run a plain link command without backup options".into()),
+                        }
+                    }
+                }
+                _ => return Err("a link option with unknown writes; run a plain link command without backup options".into()),
+            }
+        } else {
+            sources.push(text.to_string());
         }
     }
-    Ok(found)
+    if matches!(program, "link" | "mklink") {
+        if sources.len() != 2 {
+            return Err("a link command needs two paths; name the source and destination".into());
+        }
+        if program == "mklink" {
+            sources.swap(0, 1);
+        }
+        return Ok(vec![make_link(
+            &sources[0],
+            vec![sources[1].clone()],
+            &cwd,
+            symbolic,
+            relative,
+        )]);
+    }
+    if sources.is_empty()
+        || directory.as_deref() == Some("")
+        || (directory.is_some() && no_directory)
+    {
+        return Err("a link destination is not clear; name the source and destination".into());
+    }
+    let mut result = Vec::new();
+    if let Some(dir) = directory {
+        for source in sources {
+            let path = format!(
+                "{}/{name}",
+                dir.trim_end_matches('/'),
+                name = basename(&source)?
+            );
+            result.push(make_link(&source, vec![path], &cwd, symbolic, relative));
+        }
+        result.last_mut().unwrap().targets[1] = target(&dir, &cwd);
+    } else if sources.len() == 1 {
+        let source = &sources[0];
+        result.push(make_link(
+            source,
+            vec![basename(source)?.into()],
+            &cwd,
+            symbolic,
+            relative,
+        ));
+    } else {
+        let dest = sources.pop().expect("at least two operands");
+        let many = sources.len() > 1;
+        if no_directory && many {
+            return Err(
+                "multiple link sources with -T; use a target folder or separate commands".into(),
+            );
+        }
+        for source in sources {
+            let mut places = Vec::new();
+            if !many && !dest.ends_with('/') {
+                places.push(dest.clone());
+            }
+            if !no_directory {
+                places.push(format!(
+                    "{}/{}",
+                    dest.trim_end_matches('/'),
+                    basename(&source)?
+                ));
+            }
+            if places.is_empty() {
+                return Err(
+                    "a link destination ends in / with -T; name a file or remove -T".into(),
+                );
+            }
+            result.push(make_link(&source, places, &cwd, symbolic, relative));
+        }
+        result.last_mut().unwrap().targets[1] = target(&dest, &cwd);
+    }
+    // Keep targets() in source-then-destination order for existing callers.
+    if result.len() > 1 {
+        let destination = result.last().unwrap().targets[1].clone();
+        for link in &mut result {
+            link.targets.truncate(1);
+        }
+        result.last_mut().unwrap().targets.push(destination);
+    }
+    Ok(result)
 }
 
 /// Files that discard what is written to them, or write to the terminal.
@@ -492,7 +785,7 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
         "rm" | "rmdir" => operands(args, &[]),
         "truncate" => operands(args, &["-s", "--size", "-r", "--reference"]),
         "chmod" | "chown" | "chgrp" => change_mode(args),
-        "cp" | "mv" | "ln" => with_target_directory(args, &[]),
+        "cp" | "mv" => with_target_directory(args, &[]),
         "install" => {
             with_target_directory(args, &["-m", "--mode", "-o", "--owner", "-g", "--group"])
         }
@@ -611,7 +904,7 @@ fn change_mode(args: &[Word]) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
-/// `cp`, `mv`, `ln` and `install`: every operand is a path, and so is the value
+/// `cp`, `mv` and `install`: every operand is a path, and so is the value
 /// of `-t` and `--target-directory`, which `operands` would take for an option.
 fn with_target_directory(args: &[Word], valued: &[&str]) -> Result<Vec<String>, String> {
     let mut found = Vec::new();

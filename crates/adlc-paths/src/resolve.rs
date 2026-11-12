@@ -6,6 +6,7 @@ use crate::normalise::{PathError, normalise};
 pub(crate) struct Paths {
     pub text: Option<String>,
     pub written: Vec<String>,
+    pub visited: Vec<String>,
 }
 
 pub(crate) enum ResolveError {
@@ -33,10 +34,40 @@ pub(crate) fn resolve(root: &str, cwd: Option<&str>, raw: &str) -> Result<Paths,
     Ok(Paths {
         text: Some(path.clone()),
         written: vec![path],
+        visited: text_visits(root, cwd, raw),
     })
 }
 
-#[cfg(unix)]
+/// Keep prefixes seen before a later `..` removes them.
+fn text_visits(root: &str, cwd: Option<&str>, raw: &str) -> Vec<String> {
+    let windows = root.starts_with("\\\\") || has_drive(root);
+    let raw = if windows {
+        raw.replace('\\', "/")
+    } else {
+        raw.into()
+    };
+    let joined = if raw.starts_with('/') || has_drive(&raw) {
+        raw
+    } else {
+        format!("{}/{raw}", cwd.unwrap_or("."))
+    };
+    let joined = if windows {
+        joined.replace('\\', "/")
+    } else {
+        joined
+    };
+    let mut visited = Vec::new();
+    for (at, _) in joined
+        .match_indices('/')
+        .chain(std::iter::once((joined.len(), "")))
+    {
+        if let Ok(path) = normalise(root, None, &joined[..at]) {
+            visited.push(path);
+        }
+    }
+    visited
+}
+
 fn has_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
@@ -92,14 +123,19 @@ fn physical(
         }
     }
     let mut written = Vec::with_capacity(4);
+    let mut disk_visits = Vec::new();
     for path in [&absolute, &folded] {
         // A tool may replace the link itself or write through it.
         let link = match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) => walk(parent).map_err(disk_error)?.join(name),
-            _ => walk(path).map_err(disk_error)?,
+            (Some(parent), Some(name)) => walk(parent, &mut disk_visits)
+                .map_err(disk_error)?
+                .join(name),
+            _ => walk(path, &mut disk_visits).map_err(disk_error)?,
         };
         written.push(relative(&link)?);
-        written.push(relative(&walk(path).map_err(disk_error)?)?);
+        written.push(relative(
+            &walk(path, &mut disk_visits).map_err(disk_error)?,
+        )?);
     }
     let canonical_text = canonical_root.to_str().ok_or_else(|| {
         ResolveError::Disk(format!(
@@ -109,12 +145,21 @@ fn physical(
     let text = normalise(root, cwd, raw)
         .or_else(|_| normalise(canonical_text, cwd, raw))
         .ok();
-    Ok(Paths { text, written })
+    let mut visited = text_visits(root, cwd, raw);
+    visited.extend(disk_visits.iter().filter_map(|path| relative(path).ok()));
+    Ok(Paths {
+        text,
+        written,
+        visited,
+    })
 }
 
 /// Walk before folding `..`: a symlink changes the physical parent.
 #[cfg(unix)]
-fn walk(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+fn walk(
+    path: &std::path::Path,
+    visited: &mut Vec<std::path::PathBuf>,
+) -> std::io::Result<std::path::PathBuf> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::fs;
@@ -142,6 +187,7 @@ fn walk(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
             }
         } else if part != "." {
             let candidate = resolved.join(&part);
+            visited.push(candidate.clone());
             if missing {
                 resolved = candidate;
                 continue;
@@ -167,6 +213,7 @@ fn walk(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
                 Err(error) => return Err(error),
             }
         }
+        visited.push(resolved.clone());
     }
     Ok(resolved)
 }

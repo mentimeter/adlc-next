@@ -604,3 +604,33 @@ fn link_forms_that_cannot_be_read_are_unknown() {
         unknown(command);
     }
 }
+#[test]
+fn link_option_values_are_not_flags_or_operands() {
+    assert_eq!(raws("cp -ttests a"), ["tests", "a"]);
+    assert_eq!(raws("cp -- a -s"), ["a", "-s"]);
+    for flag in [
+        "-stsrc/a",
+        "-sfntsrc/a",
+        "--symbolic --target-directory=src/a",
+    ] {
+        let found = known_in(&format!("ln {flag} ../lib.rs"), None);
+        assert!(
+            found.contains(&Target {
+                raw: "../lib.rs".into(),
+                cwd: Some("src/a".into())
+            }),
+            "{flag}: {found:?}"
+        );
+    }
+    for command in [
+        "ln -s -t",
+        "ln -s --target-directory",
+        "ln -s --target-directory= a",
+        "ln -s -t \"$DIR\" a",
+        "ln -s --suffix .bak a b",
+        "ln -sT a b/",
+        "ln -s -T a b d",
+    ] {
+        unknown(command);
+    }
+}

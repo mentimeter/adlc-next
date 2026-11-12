@@ -183,3 +183,68 @@ fn existing_link_into_new_link_is_denied() {
         "ln -s ../tests/unit src/t && echo x > src/d/../fee_test.rs",
     ));
 }
+#[test]
+fn unrelated_links_and_writes_are_allowed() {
+    assert_eq!(
+        command("/work/repo", "ln -s a b src && echo x > src/other"),
+        Decision::Allow
+    );
+    assert_eq!(
+        command("/work/repo", "ln -s a src/l && ln -s b src/m"),
+        Decision::Allow
+    );
+    assert_eq!(
+        command("/work/repo", "cp -l src/a src/b && echo x > src/b"),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn writing_before_the_link_is_denied_too() {
+    through_link_denied(command("/work/repo", "echo x > src/l/f; ln -s a src/l"));
+}
+
+#[test]
+fn two_operand_links_check_the_possible_directory_destination() {
+    let mut ctx = context("/work/repo");
+    ctx.frozen = vec!["src/d/a".into()];
+    assert!(
+        matches!(decide(&ctx, "bash", &json!({"command":"ln -s a src/d"})), Decision::Deny { reason, .. } if reason.contains("frozen"))
+    );
+    assert_eq!(
+        decide(&ctx, "bash", &json!({"command":"ln -sT a src/d"})),
+        Decision::Allow
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_alias_of_a_new_links_parent_is_checked() {
+    use adlc_conformance::fixture::Scratch;
+    use std::{fs, os::unix::fs::symlink, path::Path};
+    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "link-parent").unwrap();
+    let root = scratch.path.join("repo");
+    fs::create_dir_all(root.join("src/real")).unwrap();
+    symlink("real", root.join("src/alias")).unwrap();
+    let root = root.to_str().unwrap();
+    through_link_denied(command(
+        root,
+        "ln -s a src/alias/l && echo x > src/real/l/f",
+    ));
+    through_link_denied(command(
+        root,
+        "ln -s a src/real/l && echo x > src/alias/l/../f",
+    ));
+    assert_eq!(command(root, "ln -s a src/alias/l"), Decision::Allow);
+}
+#[test]
+fn escape_from_workdir_without_a_following_write_is_denied() {
+    let decision = decide(
+        &context("/work/repo"),
+        "bash",
+        &json!({"command":"ln -s ../../outside ../../../x", "workdir":"src/a/b/c"}),
+    );
+    assert!(
+        matches!(decision, Decision::Deny { reason, .. } if reason.contains("outside the repository"))
+    );
+}

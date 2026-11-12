@@ -11,10 +11,10 @@
 //! One denied path denies the whole call. A denial always says why and what
 //! to do next (contract 7.2).
 
-use crate::glob;
 use crate::normalise::PathError;
 use crate::resolve::{ResolveError, resolve};
 use crate::tools::{Access, Target, classify};
+use crate::{glob, shell};
 use serde_json::{Value, json};
 
 /// The deepest chain of parent sessions that [`decide_for_session`] follows.
@@ -76,14 +76,117 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
         ),
         Access::Unknown { why } => decide_unknown(ctx, tool, &why),
         Access::Write(targets) => {
+            let line = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+                match shell::read(
+                    args["command"].as_str().unwrap_or(""),
+                    args["workdir"].as_str(),
+                ) {
+                    Ok(line) => Some(line),
+                    Err(why) => return decide_unknown(ctx, tool, &why),
+                }
+            } else {
+                None
+            };
+            // Link operands may name a directory rather than the file made in it.
+            // Check their actual places and sources below, not that directory.
+            let targets = match &line {
+                Some(line) => line
+                    .commands
+                    .iter()
+                    .flat_map(|cmd| &cmd.targets)
+                    .cloned()
+                    .collect(),
+                None => targets,
+            };
             for target in &targets {
                 if let Some(denial) = check_target(ctx, target) {
                     return denial;
                 }
             }
+            if let Some(line) = line
+                && let Some(denial) = check_links(ctx, &line)
+            {
+                return denial;
+            }
             Decision::Allow
         }
     }
+}
+
+const SEPARATE_LINK_COMMANDS: &str = "Run the commands separately: make the link in one command, then write through it in the next, so the core can follow the link.";
+
+/// Check all orders: pipes and background commands may run at the same time.
+fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
+    let links: Vec<_> = line.commands.iter().flat_map(|cmd| &cmd.links).collect();
+    if links.is_empty() {
+        return None;
+    }
+    let mut paths = Vec::new();
+    let mut new_links = Vec::new();
+    for (owner, link) in links.iter().enumerate() {
+        for place in &link.places {
+            for target in [&place.path, &place.target] {
+                if let Some(denial) = check_target(ctx, target) {
+                    return Some(denial);
+                }
+                paths.push((Some(owner), target));
+            }
+            if link.symbolic {
+                let resolved = match resolve(&ctx.root, place.path.cwd.as_deref(), &place.path.raw)
+                {
+                    Ok(paths) => paths,
+                    Err(_) => return Some(unresolved_link_path(&place.path.raw)),
+                };
+                for path in resolved.text.into_iter().chain(resolved.written) {
+                    new_links.push((owner, path));
+                }
+            }
+        }
+    }
+    paths.extend(
+        line.commands
+            .iter()
+            .flat_map(|cmd| cmd.targets.iter().map(|path| (None, path))),
+    );
+    for (owner, target) in paths {
+        let resolved = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
+            Ok(paths) => paths,
+            Err(_) => return Some(unresolved_link_path(&target.raw)),
+        };
+        for path in resolved
+            .visited
+            .iter()
+            .chain(&resolved.written)
+            .chain(resolved.text.iter())
+        {
+            for (maker, link) in &new_links {
+                if owner == Some(*maker) {
+                    continue;
+                }
+                if path == link
+                    || path
+                        .strip_prefix(link)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                {
+                    return Some(deny(
+                        format!(
+                            "`{}` goes through the link `{link}`, which this command makes. The core checks paths before the command runs, so it can't see where the link leads.",
+                            target.raw
+                        ),
+                        SEPARATE_LINK_COMMANDS.into(),
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn unresolved_link_path(path: &str) -> Decision {
+    deny(
+        format!("Cannot resolve `{path}` while checking links made by this command."),
+        SEPARATE_LINK_COMMANDS.into(),
+    )
 }
 
 /// A call that may write, with no way to tell where: allowed only when the
