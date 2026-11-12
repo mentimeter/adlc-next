@@ -145,7 +145,6 @@ pub(crate) fn check(
         }
     }
     let expected = adlc_evidence::subject(top, head, Some(base))?;
-    let merge_base = git::text(top, &["merge-base", base, head])?;
     for statement in &statements {
         let changes: Vec<_> = statement
             .subject
@@ -159,29 +158,6 @@ pub(crate) fn check(
             continue;
         };
         let digest = &change.digest;
-        // Resolve before invoking merge-base so a subject can never become an option.
-        let subject = git::resolve(top, &digest.git_commit).map_err(|_| {
-            error("Statement subject commit is missing; fetch its objects or regenerate the certificate.")
-        })?;
-        let ancestor = git::is_ancestor(top, &subject, head)?;
-        let in_change = statement.predicate.step == "plan-approval"
-            || git::is_ancestor(top, &merge_base, &subject)?;
-        if digest.git_commit != subject || !ancestor || !in_change {
-            findings.push(format!(
-                "Wrong subject for {}; certify a commit in this pull request's history.",
-                report_name(&statement.predicate.step)
-            ));
-            continue;
-        }
-        let actual = adlc_evidence::subject(top, &subject, Some(base))?;
-        if actual.git_tree != digest.git_tree
-            || digest.patch_id.is_some() && actual.patch_id != digest.patch_id
-        {
-            findings.push(format!(
-                "Wrong subject for {}; certify the pull request's code.",
-                report_name(&statement.predicate.step)
-            ));
-        }
         if matches!(
             statement.predicate.step.as_str(),
             "build"
@@ -196,6 +172,31 @@ pub(crate) fn check(
             findings.push(format!(
                 "Missing or different patch id for {}; review and certify the current pull request change.",
                 report_name(&statement.predicate.step),
+            ));
+        }
+        // Resolve before invoking merge-base so a subject can never become an option.
+        let subject = git::resolve(top, &digest.git_commit).map_err(|_| {
+            error("Statement subject commit is missing; fetch its objects or regenerate the certificate.")
+        })?;
+        let ancestor = git::is_ancestor(top, &subject, head)?;
+        // A clean merge advances the merge base past earlier PR subjects. Reject
+        // base history instead of requiring subjects to descend from that tip.
+        let in_change = statement.predicate.step == "plan-approval"
+            || !git::is_ancestor(top, &subject, base)?;
+        if digest.git_commit != subject || !ancestor || !in_change {
+            findings.push(format!(
+                "Wrong subject for {}; certify a commit in this pull request's history.",
+                report_name(&statement.predicate.step)
+            ));
+            continue;
+        }
+        let actual = adlc_evidence::subject(top, &subject, Some(base))?;
+        if actual.git_tree != digest.git_tree
+            || digest.patch_id.is_some() && actual.patch_id != digest.patch_id
+        {
+            findings.push(format!(
+                "Wrong subject for {}; certify the pull request's code.",
+                report_name(&statement.predicate.step)
             ));
         }
         if statement.predicate.step == "test-first"
