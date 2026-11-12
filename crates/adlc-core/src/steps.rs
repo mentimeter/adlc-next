@@ -34,30 +34,122 @@ pub struct StepTable {
     steps: Vec<Step>,
 }
 
+impl Step {
+    /// The globs the agent may write, with `{run}` filled in.
+    pub fn may_write_for(&self, run: &str) -> Vec<String> {
+        self.may_write.iter().map(|g| fill(g, run)).collect()
+    }
+
+    /// The instruction, with `{run}` filled in.
+    pub fn instruction_for(&self, run: &str) -> String {
+        fill(self.instruction, run)
+    }
+}
+
+/// Replaces `{run}` in `template` with the run's id.
+pub fn fill(template: &str, run: &str) -> String {
+    template.replace("{run}", run)
+}
+
 impl StepTable {
     /// Refuses an empty table, a repeated id, or an instruction over
     /// [`MAX_INSTRUCTION_WORDS`] words.
-    pub fn new(_steps: Vec<Step>) -> Result<StepTable, String> {
-        unimplemented!("steps")
+    pub fn new(steps: Vec<Step>) -> Result<StepTable, String> {
+        if steps.is_empty() {
+            return Err("A step table needs at least one step. Add a step.".into());
+        }
+        for (i, step) in steps.iter().enumerate() {
+            let words = word_count(step.instruction);
+            if words > MAX_INSTRUCTION_WORDS {
+                return Err(format!(
+                    "Step {} has an instruction of {words} words; the limit is {MAX_INSTRUCTION_WORDS}. Shorten it.",
+                    step.id
+                ));
+            }
+            if steps[..i].iter().any(|earlier| earlier.id == step.id) {
+                return Err(format!(
+                    "Step id {} is used twice. Give each step its own id.",
+                    step.id
+                ));
+            }
+        }
+        Ok(StepTable { steps })
     }
 
     pub fn steps(&self) -> &[Step] {
         &self.steps
     }
 
-    pub fn index_of(&self, _id: &str) -> Option<usize> {
-        unimplemented!("steps")
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.steps.iter().position(|s| s.id == id)
+    }
+
+    /// The ids of all steps, for messages.
+    pub fn ids(&self) -> Vec<&'static str> {
+        self.steps.iter().map(|s| s.id).collect()
     }
 }
 
 /// The table the binary uses: three stubs. Later issues replace it.
 pub fn builtin() -> StepTable {
-    unimplemented!("steps")
+    let steps = vec![
+        Step {
+            id: "stub-one",
+            instruction: "Write a short note in `.adlc/changes/{run}/stub-one.md`, then call `done`.",
+            may_write: &[".adlc/changes/{run}/stub-one.md"],
+            why: "A placeholder step. It proves the loop: the core hands out a step, the agent works, the core checks the work before it moves on.",
+            check: stub_one,
+        },
+        Step {
+            id: "stub-two",
+            instruction: "Write a short note in `.adlc/changes/{run}/stub-two.md`, then call `done`.",
+            may_write: &[".adlc/changes/{run}/stub-two.md"],
+            why: "A placeholder step. It proves that steps come in order and that none can be skipped.",
+            check: stub_two,
+        },
+        Step {
+            id: "stub-three",
+            instruction: "Write a short note in `.adlc/changes/{run}/stub-three.md`, then call `done`.",
+            may_write: &[".adlc/changes/{run}/stub-three.md"],
+            why: "A placeholder step. The last one: when its check passes, the run is finished.",
+            check: stub_three,
+        },
+    ];
+    StepTable::new(steps).expect("the builtin steps are valid; a test checks them")
+}
+
+fn stub_one(ctx: &CheckCtx) -> Outcome {
+    stub_check(ctx, "stub-one")
+}
+
+fn stub_two(ctx: &CheckCtx) -> Outcome {
+    stub_check(ctx, "stub-two")
+}
+
+fn stub_three(ctx: &CheckCtx) -> Outcome {
+    stub_check(ctx, "stub-three")
+}
+
+/// Passes when `.adlc/changes/<run>/<step>.md` has more than white space.
+fn stub_check(ctx: &CheckCtx, step: &str) -> Outcome {
+    let relative = format!(".adlc/changes/{}/{step}.md", ctx.run);
+    let path = ctx.top.join(&relative);
+    match std::fs::read_to_string(&path) {
+        Ok(text) if !text.trim().is_empty() => Outcome::Pass,
+        Ok(_) => Outcome::NotReady {
+            message: format!("`{relative}` is empty."),
+            next: format!("Write a short note in `{relative}`, then call done."),
+        },
+        Err(_) => Outcome::NotReady {
+            message: format!("`{relative}` does not exist yet."),
+            next: format!("Write a short note in `{relative}`, then call done."),
+        },
+    }
 }
 
 /// Words, split on white space.
-pub fn word_count(_text: &str) -> usize {
-    unimplemented!("steps")
+pub fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
 #[cfg(test)]
