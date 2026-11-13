@@ -9,7 +9,7 @@ use fixture::{Repo, git};
 use serde_json::{Value, json};
 
 fn engine(repo: &Repo) -> Engine {
-    let steps = ["plan", "questions", "build", "finish"]
+    let steps = ["static-checks", "plan", "questions", "build", "finish"]
         .into_iter()
         .map(|id| Step {
             id,
@@ -33,9 +33,10 @@ fn call(engine: &Engine, op: &str) -> Value {
 
 fn setup() -> (Repo, Engine, String) {
     let repo = Repo::new();
+    repo.bare();
     let engine = engine(&repo);
     let started = call(&engine, "start");
-    assert_eq!(started["step"], "plan", "{started}");
+    assert_eq!(started["step"], "static-checks", "{started}");
     let run = started["run"].as_str().unwrap().to_owned();
     adlc_evidence::put_evidence(
         &repo.0,
@@ -44,6 +45,10 @@ fn setup() -> (Repo, Engine, String) {
         b"Synthetic lesson\n",
     )
     .unwrap();
+    // Establish a successful publication before testing offline planning.
+    // Unpublished evidence is pending work, not an unchanged offline-safe step.
+    let reply = call(&engine, "done");
+    assert_eq!(reply["step"], "plan", "{reply}");
     (repo, engine, run)
 }
 
@@ -52,10 +57,46 @@ fn missing_origin(repo: &Repo) {
         &repo.0,
         &[
             "remote",
-            "add",
+            "set-url",
             "origin",
             repo.0.join(".git/missing.git").to_str().unwrap(),
         ],
+    );
+}
+
+#[test]
+fn unchecked_done_retries_a_previously_failed_not_run_publication() {
+    let (repo, engine, run) = setup();
+    adlc_evidence::not_run(&adlc_evidence::NotRun {
+        repo: &repo.0,
+        ticket: &run,
+        step: "review",
+        reason: "No reviewer; configure one.",
+        signals: &[],
+        signer: &adlc_evidence::Signer::Unsigned,
+    })
+    .unwrap();
+    let local = adlc_evidence::local_refs(&repo.0, &run).unwrap();
+    missing_origin(&repo);
+    assert!(adlc_evidence::publish(&repo.0, &run).is_err());
+    let failed = call(&engine, "done");
+    assert_eq!(failed["refusal"]["code"], "evidence", "{failed}");
+    assert_eq!(call(&engine, "next")["step"], "plan");
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            repo.0.join(".git/remote.git").to_str().unwrap(),
+        ],
+    );
+    let reply = call(&engine, "done");
+    assert_eq!(reply["step"], "questions", "{reply}");
+    assert_eq!(adlc_evidence::local_refs(&repo.0, &run).unwrap(), local);
+    assert_eq!(
+        adlc_evidence::local_refs(&repo.0.join(".git/remote.git"), &run).unwrap(),
+        local
     );
 }
 
