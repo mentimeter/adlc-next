@@ -5277,10 +5277,7 @@ mod gh_tests {
 
     #[test]
     fn pull_request_commands_have_no_local_targets() {
-        for command in [
-            "create", "edit", "view", "list", "status", "diff", "checks", "ready", "reopen",
-            "comment",
-        ] {
+        for command in ["view", "list", "status", "diff", "checks"] {
             let shell = format!("gh pr {command}");
             assert_eq!(
                 targets(&shell, None),
@@ -5306,6 +5303,17 @@ mod gh_tests {
             "gh prs create",
             "gh pr $ACTION 7",
             "gh $RESOURCE create",
+            "gh pr ready 7",
+            "gh pr comment 7 --body Description",
+            "gh pr create --title Title --body Description",
+            "gh pr edit 7 --body Description",
+            "gh pr reopen 7",
+            "COLOR=none gh pr status",
+            "PAGER=custom gh pr view 7",
+            "gh pr view 7 -e",
+            "gh pr view 7 --editor",
+            "gh pr view 7 -w",
+            "gh pr view 7 --web",
         ] {
             assert!(
                 matches!(targets(shell, None), ShellTargets::Unknown { .. }),

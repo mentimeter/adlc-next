@@ -21,6 +21,9 @@ impl PullRequests for Never {
     }
 }
 fn scenario(edit: impl FnOnce(&Repo, &mut PullRequest)) -> (Repo, Outcome) {
+    scenario_many(|repo, pulls| edit(repo, &mut pulls[0]))
+}
+fn scenario_many(edit: impl FnOnce(&Repo, &mut Vec<PullRequest>)) -> (Repo, Outcome) {
     let repo = Repo::new();
     let run = "T-0000000000000000000000000A";
     let dir = repo.0.join(".git/run");
@@ -33,7 +36,7 @@ fn scenario(edit: impl FnOnce(&Repo, &mut PullRequest)) -> (Repo, Outcome) {
         signals: &[],
         signer: &adlc_evidence::Signer::Unsigned,
     });
-    let mut pr = PullRequest {
+    let mut pulls = vec![PullRequest {
         number: 7,
         url: "https://github.com/example/project/pull/7".into(),
         head_ref: "main".into(),
@@ -41,8 +44,8 @@ fn scenario(edit: impl FnOnce(&Repo, &mut PullRequest)) -> (Repo, Outcome) {
         state: "open".into(),
         merged: false,
         body: "Synthetic change".into(),
-    };
-    edit(&repo, &mut pr);
+    }];
+    edit(&repo, &mut pulls);
     let ctx = CheckCtx {
         top: &repo.0,
         run,
@@ -50,7 +53,7 @@ fn scenario(edit: impl FnOnce(&Repo, &mut PullRequest)) -> (Repo, Outcome) {
         answers: &[],
         on_done: true,
     };
-    let result = check_with(&ctx, &Host(vec![pr]), &Settings::default());
+    let result = check_with(&ctx, &Host(pulls), &Settings::default());
     (repo, result)
 }
 fn next(outcome: Outcome, text: &str) {
@@ -67,7 +70,7 @@ fn passes_open_pr_at_certified_head() {
 fn no_pr_names_gh_pr_create() {
     next(
         scenario(|_, p| p.head_ref = "other".into()).1,
-        "gh pr create --head main",
+        "gh pr create --head main --title \"…\" --body \"<description>\"",
     );
 }
 #[test]
@@ -88,14 +91,14 @@ fn head_moved_after_certificate() {
 fn empty_body_not_ready() {
     next(
         scenario(|_, p| p.body = " \n".into()).1,
-        "gh pr edit 7 --body-file",
+        "gh pr edit 7 --body",
     );
 }
 #[test]
-fn closed_pr_names_reopen() {
+fn closed_unmerged_pr_is_not_an_open_match() {
     next(
         scenario(|_, p| p.state = "closed".into()).1,
-        "gh pr reopen 7",
+        "gh pr create --head main",
     );
 }
 #[test]
@@ -217,4 +220,154 @@ fn merged_pull_request_stop_stops_the_run() {
     assert!(answer["step"].is_null(), "{answer}");
     let status = engine.handle(&json!({"session":"merged-test","op":"status"}));
     assert_eq!(status["status"], "stopped", "{status}");
+}
+
+#[test]
+fn merged_match_is_not_hidden_by_an_earlier_closed_match() {
+    let (_, outcome) = scenario_many(|_, pulls| {
+        pulls[0].state = "closed".into();
+        let mut merged = pulls[0].clone();
+        merged.number = 8;
+        merged.merged = true;
+        pulls.push(merged);
+    });
+    assert!(
+        matches!(outcome, Outcome::Ask { questions } if questions[0].id == "pull-request-merged")
+    );
+}
+
+#[test]
+fn open_match_takes_priority_over_merged_matches() {
+    assert_eq!(
+        scenario_many(|_, pulls| {
+            let mut merged = pulls[0].clone();
+            merged.merged = true;
+            merged.state = "closed".into();
+            pulls.insert(0, merged);
+        })
+        .1,
+        Outcome::Pass
+    );
+}
+
+#[test]
+fn repeated_check_logs_one_pull_request_event() {
+    let mut saved = Vec::new();
+    let (repo, outcome) = scenario_many(|_, pulls| saved = pulls.clone());
+    assert_eq!(outcome, Outcome::Pass);
+    let dir = repo.0.join(".git/run");
+    let ctx = CheckCtx {
+        top: &repo.0,
+        run: "T-0000000000000000000000000A",
+        state_dir: &dir,
+        answers: &[],
+        on_done: true,
+    };
+    assert_eq!(
+        check_with(&ctx, &Host(saved), &Settings::default()),
+        Outcome::Pass
+    );
+    let count = std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap()
+        .lines()
+        .filter(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["event"] == "pull-request"
+        })
+        .count();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn hold_set_while_the_step_is_open_passes_without_host() {
+    let (repo, outcome) = scenario_many(|_, pulls| pulls.clear());
+    next(outcome, "gh pr create");
+    let dir = repo.0.join(".git/run");
+    let ctx = CheckCtx {
+        top: &repo.0,
+        run: "T-0000000000000000000000000A",
+        state_dir: &dir,
+        answers: &[],
+        on_done: true,
+    };
+    assert_eq!(
+        check_with(
+            &ctx,
+            &Never,
+            &Settings {
+                pull_request_hold: true
+            }
+        ),
+        Outcome::Pass
+    );
+}
+
+fn corrupt_certificate(repo: &Repo, edit: impl FnOnce(&mut serde_json::Value)) {
+    let reference = "refs/adlc/cert/T-0000000000000000000000000A";
+    let mut statement: serde_json::Value = serde_json::from_str(&git(
+        &repo.0,
+        &["show", &format!("{reference}:statement.json")],
+    ))
+    .unwrap();
+    edit(&mut statement);
+    let blob = String::from_utf8(fixture::git_bytes(
+        &repo.0,
+        &["hash-object", "-w", "--stdin"],
+        statement.to_string().as_bytes(),
+    ))
+    .unwrap();
+    let tree = String::from_utf8(fixture::git_bytes(
+        &repo.0,
+        &["mktree"],
+        format!("100644 blob {}\tstatement.json\n", blob.trim()).as_bytes(),
+    ))
+    .unwrap();
+    let commit = git(
+        &repo.0,
+        &[
+            "commit-tree",
+            tree.trim(),
+            "-m",
+            "Synthetic malformed certificate",
+        ],
+    );
+    git(&repo.0, &["update-ref", reference, &commit]);
+}
+
+#[test]
+fn empty_certificate_subject_refuses_without_panicking() {
+    next(
+        scenario(|repo, _| corrupt_certificate(repo, |st| st["subject"] = serde_json::json!([]))).1,
+        "Restore the certificate",
+    );
+}
+
+#[test]
+fn invalid_certificate_commit_refuses_before_lookup() {
+    for sha in [
+        "a".repeat(39),
+        "A".repeat(40),
+        "g".repeat(64),
+        "../other".into(),
+    ] {
+        next(
+            scenario(|repo, _| {
+                corrupt_certificate(repo, |st| {
+                    st["subject"][0]["digest"]["gitCommit"] = serde_json::json!(sha)
+                })
+            })
+            .1,
+            "Restore the certificate",
+        );
+    }
+}
+
+#[test]
+fn instruction_uses_inline_title_and_description() {
+    let step = adlc_core::pull_request_step::step();
+    assert!(
+        step.instruction
+            .contains("--title \"…\" --body \"<description>\"")
+    );
+    assert!(step.instruction.contains("inline"));
+    assert!(adlc_core::steps::word_count(step.instruction) <= 300);
 }

@@ -19,6 +19,86 @@ pub struct PullRequest {
     pub merged: bool,
     pub body: String,
 }
+
+#[cfg(test)]
+#[path = "../tests/support/pull_server.rs"]
+mod host_fixture;
+#[cfg(test)]
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod repo_fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use repo_fixture::{Repo, git};
+    fn host(server: &host_fixture::Server) -> GitHubPullRequests {
+        GitHubPullRequests(
+            GitHub::new(
+                server.url.clone(),
+                "example/project".into(),
+                Secret::new(["synthetic", "read"].join("-")),
+            )
+            .unwrap(),
+        )
+    }
+    #[test]
+    fn fork_pr_with_the_same_branch_does_not_match() {
+        let server = host_fixture::Server::new();
+        let sha = "a".repeat(40);
+        server.open(&sha);
+        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"other/project"}},"state":"open","merged_at":null,"body":"Description"}]));
+        assert!(host(&server).for_commit(&sha).unwrap().is_empty());
+    }
+    #[test]
+    fn draft_open_pr_passes_and_repository_comparison_ignores_case() {
+        let repo = Repo::new();
+        let server = host_fixture::Server::new();
+        let sha = git(&repo.0, &["rev-parse", "HEAD"]);
+        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"main","sha":sha,"repo":{"full_name":"EXAMPLE/Project"}},"state":"open","draft":true,"merged_at":null,"body":"Description"}]));
+        let dir = repo.0.join(".git/run");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
+        let run = "T-0000000000000000000000000A";
+        adlc_evidence::close_run(&adlc_evidence::CloseRun {
+            repo: &repo.0,
+            ticket: run,
+            branch: Some("main"),
+            signals: &[],
+            signer: &adlc_evidence::Signer::Unsigned,
+        });
+        assert_eq!(
+            check_with(
+                &CheckCtx {
+                    top: &repo.0,
+                    run,
+                    state_dir: &dir,
+                    answers: &[],
+                    on_done: true
+                },
+                &host(&server),
+                &Settings::default()
+            ),
+            Outcome::Pass
+        );
+        assert!(server.requests.lock().unwrap()[0].contains("/pulls?per_page=100"));
+    }
+    #[test]
+    fn api_commit_requires_full_lowercase_hex_before_lookup() {
+        let server = host_fixture::Server::new();
+        for sha in [
+            "a".repeat(39),
+            "A".repeat(40),
+            "g".repeat(64),
+            "../other".into(),
+        ] {
+            assert!(host(&server).for_commit(&sha).is_err(), "{sha}");
+        }
+        assert!(server.requests.lock().unwrap().is_empty());
+        for sha in ["a".repeat(40), "b".repeat(64)] {
+            assert!(host(&server).for_commit(&sha).is_ok());
+        }
+    }
+}
 pub trait PullRequests {
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal>;
 }

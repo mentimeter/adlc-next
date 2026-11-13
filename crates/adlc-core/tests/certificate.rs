@@ -326,3 +326,24 @@ fn pull_request_pass_does_not_close_twice() {
     assert_eq!(ask(&engine, "status")["finished"], true);
     assert_eq!(events(&repo, run).len(), 1);
 }
+
+#[test]
+fn retry_after_pushed_certificate_with_unsaved_state_reuses_the_chain() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    let engine = tail_engine(&repo);
+    let started = ask(&engine, "start");
+    let run = started["run"].as_str().unwrap();
+    let common = repo.0.join(".git");
+    let before = adlc_core::state::load(&common, run).unwrap();
+    assert_eq!(ask(&engine, "done")["step"], "pull-request");
+    assert_eq!(events(&repo, run).last().unwrap()["pushed"], true);
+    let reference = format!("refs/adlc/cert/{run}");
+    let tip = git(&remote, &["rev-parse", &reference]);
+    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, run), &before).unwrap();
+    assert_eq!(ask(&engine, "done")["step"], "pull-request");
+    assert_eq!(git(&remote, &["rev-parse", &reference]), tip);
+    assert_eq!(git(&repo.0, &["rev-list", "--count", &reference]), "1");
+    ask(&engine, "done");
+    assert_eq!(ask(&engine, "status")["finished"], true);
+}

@@ -128,7 +128,7 @@ fn scenario(pack: &str, held: bool) {
     let settings = repo.0.join(".git/settings.json");
     std::fs::write(&settings, json!({"pullRequest":{"hold":held}}).to_string()).unwrap();
     let token = ["synthetic", "read", "token"].join("-");
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixture-lifecycle");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fixture-lifecycle");
     let mut serve = Serve::start_with_env(
         Path::new(support::BIN),
         &repo.0,
@@ -219,7 +219,7 @@ fn scenario(pack: &str, held: bool) {
         assert!(reviewed["step"].is_null(), "{reviewed}");
     } else {
         assert_eq!(reviewed["step"], "pull-request", "{reviewed}");
-        let allowed = serve.ask(&json!({"id":"pr-create-hook","session":"lifecycle","op":"tool-before","tool":"bash","args":{"command":format!("gh pr create --head change --body-file .adlc/changes/{run}/pr.md")}}).to_string(), Duration::from_secs(30)).unwrap();
+        let allowed = serve.ask(&json!({"id":"pr-create-hook","session":"lifecycle","op":"tool-before","tool":"bash","args":{"command":"gh pr create --head change --title \"Synthetic change\" --body \"Description\""}}).to_string(), Duration::from_secs(30)).unwrap();
         assert_eq!(allowed["decision"], "allow", "{allowed}");
         assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
         server.open(&git(&repo.0, &["rev-parse", "HEAD"]));
