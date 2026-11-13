@@ -156,12 +156,73 @@ impl Run {
 }
 
 #[test]
+fn signal_start_refuses_dirty_work_before_creating_a_run() {
+    if signing_fixture::isolated("signal_start_refuses_dirty_work_before_creating_a_run") {
+        return;
+    }
+    for table in ["builtin", "signals-fixture"] {
+        let mut r = Run::new("signals-dirty-start");
+        r.table = table;
+        std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
+        r.commit_all();
+        std::fs::write(r.repo.join("README.md"), "Pre-start docs\n").unwrap();
+        std::fs::write(r.repo.join("extra.md"), "Pre-start file\n").unwrap();
+        let started = r.call(&["start", "Edit README.md"]);
+        assert_eq!(started["refusal"]["code"], "uncommitted-changes", "{started}");
+        let message = started["refusal"]["message"].as_str().unwrap();
+        assert!(message.contains("README.md"), "{started}");
+        assert!(message.contains("extra.md"), "{started}");
+        assert_eq!(
+            started["refusal"]["next"],
+            "Commit or stash these changes, then call start again."
+        );
+        assert!(!r.repo.join(".git/adlc-next/runs").exists());
+        assert!(r.stub.requests().is_empty());
+    }
+}
+
+#[test]
+fn dirty_work_before_start_cannot_pass_minimal() {
+    if signing_fixture::isolated("dirty_work_before_start_cannot_pass_minimal") {
+        return;
+    }
+    let r = Run::new("signals-pre-start-dirty-minimal");
+    std::fs::write(r.repo.join("README.md"), "Pre-start docs\n").unwrap();
+    let refused = r.call(&["start", "Edit README.md"]);
+    assert_eq!(refused["refusal"]["code"], "uncommitted-changes", "{refused}");
+    r.commit_all();
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["step"], "minimal", "{started}");
+    let id = started["run"].as_str().unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "not-ready", "{done}");
+    assert_eq!(r.call(&["next"])["step"], "minimal");
+    assert!(r.chain(id).is_empty());
+}
+
+#[test]
+fn stub_start_still_accepts_a_dirty_tree() {
+    if signing_fixture::isolated("stub_start_still_accepts_a_dirty_tree") {
+        return;
+    }
+    let mut r = Run::new("stub-dirty-start");
+    r.table = "stubs";
+    std::fs::write(r.repo.join("README.md"), "Pre-start docs\n").unwrap();
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(started["run"].is_string(), "{started}");
+}
+
+#[test]
 fn docs_only_diff_is_minimal() {
     if signing_fixture::isolated("docs_only_diff_is_minimal") {
         return;
     }
     let r = Run::new("signals-docs");
     let p = r.call(&["start", "Edit README.md"]);
+    assert_eq!(p["ok"], true, "{p}");
+    assert_eq!(p["step"], "minimal", "{p}");
     let id = p["run"].as_str().unwrap();
     assert_eq!(r.saved(id)["steps"], json!(["minimal"]));
     std::fs::write(r.repo.join("README.md"), "New docs\n").unwrap();
