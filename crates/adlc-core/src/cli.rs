@@ -323,25 +323,39 @@ fn engine() -> Result<Engine, Usage> {
         ))
     })?;
     let name = std::env::var_os("ADLC_NEXT_STEP_TABLE");
-    let table = select_table(name.as_deref(), true)?;
+    let table = select_table(name.as_deref(), cfg!(feature = "fixture-tables"))?;
     Ok(Engine::new(cwd, table))
 }
 
-fn select_table(
-    name: Option<&std::ffi::OsStr>,
-    _fixtures: bool,
-) -> Result<steps::StepTable, Usage> {
+fn select_table(name: Option<&std::ffi::OsStr>, fixtures: bool) -> Result<steps::StepTable, Usage> {
     let table = match name {
         None => steps::builtin(),
         Some(value) if value == "builtin" => steps::builtin(),
+        Some(value)
+            if matches!(
+                value.to_str(),
+                Some("planning" | "stubs" | "signals-fixture" | "build-steps")
+            ) && (!fixtures || !cfg!(feature = "fixture-tables")) =>
+        {
+            return Err(Usage(format!(
+                "The `{}` step table is test-only. To continue, unset ADLC_NEXT_STEP_TABLE or use builtin.",
+                value.to_string_lossy()
+            )));
+        }
+        #[cfg(feature = "fixture-tables")]
         Some(value) if value == "planning" => steps::planning(),
+        #[cfg(feature = "fixture-tables")]
         Some(value) if value == "signals-fixture" => steps::signals_fixture(),
+        #[cfg(feature = "fixture-tables")]
         Some(value) if value == "stubs" => steps::stubs(),
+        #[cfg(feature = "fixture-tables")]
         Some(value) if value == "build-steps" => steps::build_steps(),
         Some(_) => {
-            return Err(usage(
-                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin, planning, signals-fixture, stubs or build-steps, or unset it.",
-            ));
+            return Err(usage(if fixtures && cfg!(feature = "fixture-tables") {
+                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin, planning, signals-fixture, stubs or build-steps, or unset it."
+            } else {
+                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin or unset it."
+            }));
         }
     };
     Ok(table)

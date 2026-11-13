@@ -191,15 +191,26 @@ impl StepTable {
             return Ok(());
         }
         let name = saved["name"].as_str().unwrap_or("unknown");
+        let next = if !cfg!(feature = "fixture-tables")
+            && matches!(
+                name,
+                "planning" | "stubs" | "signals-fixture" | "build-steps"
+            ) {
+            format!(
+                "Use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request."
+            )
+        } else {
+            format!(
+                "Set ADLC_NEXT_STEP_TABLE to `{name}` (or unset it for builtin) and use the binary with the run's original steps, then repeat the request."
+            )
+        };
         Err(Refusal::new(
             "table-mismatch",
             format!(
                 "This run uses the `{name}` step table, not `{}`.",
                 self.name
             ),
-            format!(
-                "Set ADLC_NEXT_STEP_TABLE to `{name}` (or unset it for builtin) and use the binary with the run's original steps, then repeat the request."
-            ),
+            next,
         ))
     }
 
@@ -232,11 +243,13 @@ pub fn builtin() -> StepTable {
 }
 
 /// Isolate build scenarios from planning, without bypassing the workflow engine.
+#[cfg(feature = "fixture-tables")]
 pub fn build_steps() -> StepTable {
     crate::build_steps::table().named("build-steps")
 }
 
 /// Fixed planning and build table for planning lifecycle fixtures.
+#[cfg(feature = "fixture-tables")]
 pub fn planning() -> StepTable {
     let mut table = crate::planning::table();
     table.steps.extend(crate::build_steps::table().steps);
@@ -244,6 +257,7 @@ pub fn planning() -> StepTable {
 }
 
 /// Exercise unavailable-step handling independently of the binary's current packs.
+#[cfg(feature = "fixture-tables")]
 pub fn signals_fixture() -> StepTable {
     let mut table = crate::planning::table();
     table.steps.push(minimal_step());
@@ -261,6 +275,7 @@ fn minimal_step() -> Step {
     }
 }
 
+#[cfg(feature = "fixture-tables")]
 pub fn stubs() -> StepTable {
     let steps = vec![
         Step {
@@ -293,19 +308,23 @@ pub fn stubs() -> StepTable {
         .named("stubs")
 }
 
+#[cfg(feature = "fixture-tables")]
 fn stub_one(ctx: &CheckCtx) -> Outcome {
     stub_check(ctx, "stub-one")
 }
 
+#[cfg(feature = "fixture-tables")]
 fn stub_two(ctx: &CheckCtx) -> Outcome {
     stub_check(ctx, "stub-two")
 }
 
+#[cfg(feature = "fixture-tables")]
 fn stub_three(ctx: &CheckCtx) -> Outcome {
     stub_check(ctx, "stub-three")
 }
 
 /// Passes when `.adlc/changes/<run>/<step>.md` has more than white space.
+#[cfg(feature = "fixture-tables")]
 fn stub_check(ctx: &CheckCtx, step: &str) -> Outcome {
     let relative = format!(".adlc/changes/{}/{step}.md", ctx.run);
     let path = ctx.top.join(&relative);
