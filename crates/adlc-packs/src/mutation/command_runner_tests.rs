@@ -1,6 +1,88 @@
 use super::*;
 
 #[test]
+fn reported_assertions_skip_classification_but_build_failures_do_not() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch =
+        adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), "reported-assertions")
+            .unwrap();
+    let top = &scratch.path;
+    fs::write(
+        top.join("helper.rs"),
+        r#"
+fn main() {
+    match std::env::args().nth(1).as_deref().unwrap() {
+        "rust" => println!("test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"),
+        "tap" => println!("not ok 1 - assertion\n  ---\n  failureType: 'testCodeFailure'\n  code: 'ERR_ASSERTION'\n  ..."),
+        "spec" => println!("test at test/example.test.ts:5:1\n✖ assertion (1ms)\n  AssertionError [ERR_ASSERTION]: unequal"),
+        "compile" => println!("error: could not compile example"),
+        "tap-load" => println!("not ok 1 - test/example.test.ts\n  ---\n  failureType: 'testCodeFailure'\n  code: 'ERR_TEST_FAILURE'\n  ..."),
+        "spec-load" => println!("test at test/example.test.ts:1:1\n✖ test/example.test.ts (1ms)\n  SyntaxError: unexpected token"),
+        "empty-rust" => println!("test result: FAILED. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"),
+        "tap-truncated" => println!("not ok 1 - assertion\n  ---\n  failureType: 'testCodeFailure'\n  code: 'ERR_ASSERTION'"),
+        "tap-outside" => println!("not ok 1 - load\n  ---\n  failureType: 'testCodeFailure'\n  ...\n  code: 'ERR_ASSERTION'"),
+        "assertion-only" => println!("AssertionError [ERR_ASSERTION]: unequal"),
+        "syntax" => std::fs::write("syntax-started", "yes").unwrap(),
+        _ => unreachable!(),
+    }
+    std::process::exit(1);
+}
+"#,
+    )
+    .unwrap();
+    let executable = format!("helper{}", std::env::consts::EXE_SUFFIX);
+    assert!(
+        std::process::Command::new("rustc")
+            .current_dir(top)
+            .args(["helper.rs", "-o", &executable])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut pack = manifest::builtin().unwrap()[0].clone();
+    pack.files = vec!["**/*.rs".into()];
+    pack.syntax_check = Some(format!("./{executable} syntax"));
+    let packs = [pack];
+    for (report, proves_assertion) in [
+        ("rust", true),
+        ("tap", true),
+        ("spec", true),
+        ("compile", false),
+        ("tap-load", false),
+        ("spec-load", false),
+        ("empty-rust", false),
+        ("tap-truncated", false),
+        ("tap-outside", false),
+        ("assertion-only", false),
+    ] {
+        let marker = top.join("syntax-started");
+        if marker.exists() {
+            fs::remove_file(&marker).unwrap();
+        }
+        let command = format!("./{executable} {report}");
+        // The same log is reused: a previous assertion must not classify this run.
+        let mut runner = CommandRunner {
+            top,
+            command: &command,
+            packs: &packs,
+            log: Some(top.join("test.log")),
+        };
+        assert_eq!(
+            runner
+                .run_mutant("source.rs", Duration::from_secs(10))
+                .unwrap(),
+            if proves_assertion {
+                RunResult::Failed
+            } else {
+                RunResult::Unviable
+            },
+            "{report}"
+        );
+        assert_eq!(marker.exists(), !proves_assertion, "{report}");
+    }
+}
+
+#[test]
 fn slow_classification_counts_as_timeout_without_a_viability_decision() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch =
