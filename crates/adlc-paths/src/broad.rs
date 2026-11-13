@@ -718,6 +718,112 @@ mod tests {
     use adlc_conformance::fixture::Scratch;
 
     #[test]
+    fn review_git_globs_protect_metadata_without_matching_plain_stars() {
+        for word in [
+            ".g*/config",
+            ".gi?/hooks/pre-commit",
+            ".gi[t]",
+            ".G*",
+            ".*",
+            "/work/repo/.g*/x",
+        ] {
+            let why = risk(&format!("python3 gen.py {word}"), None, "/work/repo").expect(word);
+            assert!(why.contains("frozen .git"), "{word}: {why}");
+            let words = vec!["pytest".into(), word.into()];
+            let why = super::runner_risk("pytest", &words, None, "/work/repo").expect(word);
+            assert!(why.contains("frozen .git"), "{word}: {why}");
+        }
+        for word in ["*", "s*", "src/.g*/config", ".gitignore"] {
+            assert_eq!(
+                risk(&format!("python3 gen.py {word}"), None, "/work/repo"),
+                None,
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_runner_parameter_expansions_allow_only_plain_positions() {
+        for word in [
+            "${1:-/tmp/o}",
+            "${1:-../o}",
+            "${@:-/tmp/o}",
+            "${!x}",
+            "${#}",
+            "${1:-.git/hooks/pre-commit}",
+            "CARGO_TARGET_DIR=${1:-/tmp/o}",
+        ] {
+            let words = vec!["cargo".into(), "build".into(), word.into()];
+            let why = super::runner_risk("cargo", &words, None, "/work/repo").expect(word);
+            assert!(why.contains("variable"), "{word}: {why}");
+        }
+        for word in ["$1", "$?", "${1}", "${123}", "${?}"] {
+            let words = vec!["cargo".into(), "test".into(), word.into()];
+            assert_eq!(
+                super::runner_risk("cargo", &words, None, "/work/repo"),
+                None,
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_cd_redirects_do_not_supply_a_folder() {
+        for command in [
+            "cd 2>/dev/null; echo hi > out.txt",
+            "cd > out.txt; echo hi > x",
+            "builtin cd; echo hi > out.txt",
+            "cd < in.txt >> log.txt; echo hi > x",
+        ] {
+            let why = risk(command, None, "/work/repo").expect(command);
+            assert!(why.contains("home folder"), "{command}: {why}");
+        }
+        for command in [
+            "cd -; echo hi > x",
+            "cd ''; echo hi > x",
+            "cd -P \"\"; echo hi > x",
+        ] {
+            assert_eq!(
+                risk(command, None, "/work/repo").as_deref(),
+                Some("contains a directory change to an unknown folder"),
+                "{command}"
+            );
+        }
+        for command in [
+            "cd src 2>/dev/null; echo hi > x",
+            "cd 2>/dev/null src; echo hi > x",
+            "cd > log.txt src; echo hi > x",
+        ] {
+            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn review_runner_folders_check_git_before_words() {
+        let words = vec!["pytest".into()];
+        for cwd in [".git", ".git/hooks", ".GIT", ".git.", "/work/repo/.git"] {
+            let why = super::runner_risk("pytest", &words, Some(cwd), "/work/repo").expect(cwd);
+            assert_eq!(why, format!("runs from the frozen .git directory `{cwd}`"));
+        }
+    }
+
+    #[test]
+    fn review_windows_rust_names_are_not_drive_paths() {
+        for word in ["a::b", "x::y"] {
+            let words = vec!["cargo".into(), "test".into(), word.into()];
+            assert_eq!(
+                super::runner_risk("cargo", &words, None, r"C:\work\repo"),
+                None,
+                "{word}"
+            );
+        }
+        let words = vec!["cargo".into(), "build".into(), "D:x".into()];
+        let why = super::runner_risk("cargo", &words, None, r"C:\work\repo").unwrap();
+        assert!(why.contains("drive-relative"), "{why}");
+        assert!(!why.contains("absolute path"), "{why}");
+    }
+
+    #[test]
     fn bare_cd_and_options_only_cd_go_home() {
         for command in [
             "cd",

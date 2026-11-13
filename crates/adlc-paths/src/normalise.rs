@@ -163,6 +163,13 @@ mod tests {
     use super::normalise;
 
     #[test]
+    fn review_double_colons_are_not_drive_prefixes() {
+        for raw in ["a::b", "x::y"] {
+            assert_eq!(normalise(r"C:\work\repo", None, raw).unwrap(), raw);
+        }
+    }
+
+    #[test]
     fn windows_drive_relative_paths_and_folders_are_unknown() {
         for root in [r"C:\work\repo", "C:/work/repo", r"\\server\share"] {
             for raw in ["C:tests", r"C:..\x", "C:../x", "D:x", "C:"] {

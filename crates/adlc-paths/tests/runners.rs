@@ -30,10 +30,12 @@ fn git_directory_and_named_variable_denials_use_runner_checks() {
             panic!("allowed {command}");
         };
         assert!(reason.contains(marker), "{command}: {reason}");
-        assert!(
-            next.starts_with("Keep the runner's paths"),
-            "{command}: {next}"
-        );
+        let expected = if marker == "variable" {
+            "Write the variable's value out in the command, such as `--target-dir target/other`."
+        } else {
+            "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
+        };
+        assert_eq!(next, expected, "{command}");
     }
     for command in [
         "cargo test $1",
