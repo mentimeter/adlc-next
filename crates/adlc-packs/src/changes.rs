@@ -144,8 +144,8 @@ pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
     Ok(ChangeSnapshot::read(top, base)?.paths)
 }
 
-fn signal_paths(top: &Path, base: &str) -> Result<BTreeSet<String>, PackError> {
-    let diff = adlc_signals::read_diff(top, Some(base)).map_err(|e| {
+fn signal_snapshot(top: &Path, base: &str) -> Result<adlc_signals::DiffSnapshot, PackError> {
+    adlc_signals::read_diff_snapshot(top, base).map_err(|e| {
         if let Some(file) = e
             .get_ref()
             .and_then(|e| e.downcast_ref::<adlc_signals::WorkingFileError>())
@@ -154,7 +154,10 @@ fn signal_paths(top: &Path, base: &str) -> Result<BTreeSet<String>, PackError> {
         } else {
             error(format!("Cannot read changed files: {e}"))
         }
-    })?;
+    })
+}
+
+fn signal_paths(diff: adlc_signals::Diff) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
     for file in diff.files {
         if let adlc_signals::Status::Renamed { from } = file.status {
@@ -162,7 +165,7 @@ fn signal_paths(top: &Path, base: &str) -> Result<BTreeSet<String>, PackError> {
         }
         paths.insert(file.path);
     }
-    Ok(paths)
+    paths
 }
 
 fn git_input(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, PackError> {
@@ -207,6 +210,9 @@ fn base_attributes(top: &Path, base: &str, input: &[u8]) -> Result<Vec<u8>, Pack
         "-z",
         "--stdin",
         "filter",
+        "text",
+        "eol",
+        "ident",
     ]);
     command_input(command, input)
 }
@@ -220,6 +226,9 @@ fn base_blobs(top: &Path, base: &str) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, Pack
             .position(|b| *b == b'\t')
             .ok_or_else(|| error("Invalid base tree entry.".into()))?;
         let (header, path) = (&entry[..tab], &entry[tab + 1..]);
+        if header.split(|b| *b == b' ').nth(1) != Some(b"blob") {
+            continue;
+        }
         let oid = header
             .split(|b| *b == b' ')
             .nth(2)
@@ -249,11 +258,27 @@ pub(crate) struct ChangeSnapshot<'a> {
     filtered: BTreeSet<Vec<u8>>,
     autocrlf: Option<bool>,
     untracked: Option<BTreeSet<Vec<u8>>>,
+    contents: BTreeMap<Vec<u8>, Vec<u8>>,
+    lines_loaded: bool,
 }
 
 impl<'a> ChangeSnapshot<'a> {
     pub(crate) fn read(top: &'a Path, base: &str) -> Result<Self, PackError> {
-        let mut changed = signal_paths(top, base)?;
+        let snapshot = signal_snapshot(top, base)?;
+        let mut changed = signal_paths(snapshot.diff);
+        if let Some(plain) = snapshot.plain {
+            return Ok(Self {
+                top,
+                paths: changed.into_iter().collect(),
+                blobs: plain.blobs,
+                contents: plain.contents,
+                lines_loaded: true,
+                attrs: BTreeMap::new(),
+                filtered: BTreeSet::new(),
+                autocrlf: None,
+                untracked: Some(plain.untracked),
+            });
+        }
         let blobs = base_blobs(top, base)?;
         let tracked = success(git(top, &["ls-files", "-z"])?)?;
         let paths = tracked
@@ -263,8 +288,15 @@ impl<'a> ChangeSnapshot<'a> {
             .chain(changed.iter().map(|path| path.as_bytes()))
             .map(<[u8]>::to_vec)
             .collect();
-        let context = Self::with_paths(top, base, blobs, paths)?;
-        filtered_changes(top, &context.blobs, &context.filtered, &mut changed)?;
+        let mut context = Self::with_paths(top, base, blobs, paths)?;
+        let inspect = context
+            .filtered
+            .iter()
+            .filter(|path| !std::str::from_utf8(path).is_ok_and(|path| changed.contains(path)))
+            .cloned()
+            .collect();
+        context.contents = blob_contents(top, &context.blobs, &inspect)?;
+        filtered_changes(top, &context.contents, &context.filtered, &mut changed)?;
         Ok(Self {
             paths: changed.into_iter().collect(),
             ..context
@@ -283,7 +315,15 @@ impl<'a> ChangeSnapshot<'a> {
             .collect();
         let current = git_input(
             top,
-            &["check-attr", "-z", "--stdin", "filter", "text", "eol"],
+            &[
+                "check-attr",
+                "-z",
+                "--stdin",
+                "filter",
+                "text",
+                "eol",
+                "ident",
+            ],
             &input,
         )?;
         let mut attrs: BTreeMap<Vec<u8>, Attributes> = BTreeMap::new();
@@ -311,7 +351,7 @@ impl<'a> ChangeSnapshot<'a> {
             let historical = base_attributes(top, base, &input)?;
             let fields: Vec<_> = historical.split(|b| *b == 0).collect();
             for attr in fields[..fields.len().saturating_sub(1)].chunks_exact(3) {
-                if active(attr[2]) {
+                if attr[1] == b"filter" && active(attr[2]) {
                     filtered.insert(attr[0].to_vec());
                 }
             }
@@ -324,6 +364,8 @@ impl<'a> ChangeSnapshot<'a> {
             filtered,
             autocrlf: None,
             untracked: None,
+            contents: BTreeMap::new(),
+            lines_loaded: false,
         })
     }
 
@@ -336,7 +378,7 @@ impl<'a> ChangeSnapshot<'a> {
 /// paths by raw bytes here until that reader can own the same conservative rule.
 fn filtered_changes(
     top: &Path,
-    blobs: &BTreeMap<Vec<u8>, Vec<u8>>,
+    contents: &BTreeMap<Vec<u8>, Vec<u8>>,
     filtered: &BTreeSet<Vec<u8>>,
     changed: &mut BTreeSet<String>,
 ) -> Result<(), PackError> {
@@ -348,22 +390,13 @@ fn filtered_changes(
             continue;
         }
         let full = top.join(path);
-        let hash = match std::fs::symlink_metadata(&full) {
-            Ok(meta) if meta.is_file() => {
-                // ./ prevents an option-shaped path; --no-filters ignores attributes.
-                success(git(
-                    top,
-                    &["hash-object", "--no-filters", "--", &format!("./{path}")],
-                )?)?
-            }
+        let bytes = match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.is_file() => std::fs::read(&full)
+                .map_err(|e| error(format!("Cannot read filtered path `{path}`: {e}.")))?,
             Ok(meta) if meta.is_symlink() => {
                 let target = std::fs::read_link(&full)
                     .map_err(|e| error(format!("Cannot read filtered link `{path}`: {e}.")))?;
-                git_input(
-                    top,
-                    &["hash-object", "--no-filters", "--stdin"],
-                    target.as_os_str().as_encoded_bytes(),
-                )?
+                target.as_os_str().as_encoded_bytes().to_vec()
             }
             Ok(_) => continue, // Gitlinks are handled by the signals reader.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -376,12 +409,50 @@ fn filtered_changes(
                 )));
             }
         };
-        if blobs.get(raw_path).map(Vec::as_slice) != Some(hash.strip_suffix(b"\n").unwrap_or(&hash))
-        {
+        if contents.get(raw_path) != Some(&bytes) {
             changed.insert(path.into());
         }
     }
     Ok(())
+}
+
+fn blob_contents(
+    top: &Path,
+    blobs: &BTreeMap<Vec<u8>, Vec<u8>>,
+    paths: &BTreeSet<Vec<u8>>,
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, PackError> {
+    let selected: Vec<_> = paths
+        .iter()
+        .filter_map(|p| blobs.get(p).map(|oid| (p, oid)))
+        .collect();
+    if selected.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let input: Vec<_> = selected
+        .iter()
+        .flat_map(|(_, oid)| oid.iter().copied().chain([b'\n']))
+        .collect();
+    let batch = git_input(top, &["cat-file", "--batch"], &input)?;
+    let mut rest = batch.as_slice();
+    let mut contents = BTreeMap::new();
+    let invalid =
+        || error("Cannot read base blobs; fetch missing objects and retry the diff.".into());
+    for (path, _) in selected {
+        let newline = rest.iter().position(|b| *b == b'\n').ok_or_else(invalid)?;
+        let header = std::str::from_utf8(&rest[..newline]).map_err(|_| invalid())?;
+        let fields: Vec<_> = header.split_whitespace().collect();
+        if fields.len() != 3 || fields[1] != "blob" {
+            return Err(invalid());
+        }
+        let size = fields[2].parse::<usize>().map_err(|_| invalid())?;
+        rest = &rest[newline + 1..];
+        contents.insert(path.clone(), rest.get(..size).ok_or_else(invalid)?.to_vec());
+        rest = rest
+            .get(size..)
+            .and_then(|r| r.strip_prefix(b"\n"))
+            .ok_or_else(invalid)?;
+    }
+    Ok(contents)
 }
 /// A tracked file unchanged at build time is absent from the changed snapshot.
 pub(crate) fn existed_at_base(top: &Path, base: &str, path: &str) -> Result<bool, PackError> {
@@ -548,11 +619,20 @@ impl ChangeSnapshot<'_> {
         {
             return Ok(None);
         }
-        let mut before = if let Some(oid) = self.blobs.get(path.as_bytes()) {
-            let oid = std::str::from_utf8(oid)
-                .ok()
-                .ok_or_else(|| error("Invalid base tree entry.".into()))?;
-            success(git(top, &["cat-file", "blob", oid])?)?
+        if !self.lines_loaded {
+            let paths = self
+                .paths
+                .iter()
+                .map(|p| p.as_bytes().to_vec())
+                .chain([path.as_bytes().to_vec()])
+                .filter(|p| !self.contents.contains_key(p))
+                .collect();
+            self.contents
+                .extend(blob_contents(top, &self.blobs, &paths)?);
+            self.lines_loaded = true;
+        }
+        let mut before = if let Some(bytes) = self.contents.get(path.as_bytes()) {
+            bytes.clone()
         } else {
             Vec::new()
         };

@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+mod snapshot;
+pub use snapshot::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 
 /// Reads two committed trees only. No index, worktree, filters or submodule programs.
 pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
@@ -135,8 +137,10 @@ impl Git {
     }
 
     fn new(top: &Path) -> io::Result<Self> {
+        let (reader, autocrlf) =
+            adlc_evidence::GitReader::open_with_checkout(top).map_err(io::Error::other)?;
         let mut git = Self {
-            reader: adlc_evidence::GitReader::open(top).map_err(io::Error::other)?,
+            reader,
             top: absolute_top(top)?,
             overrides: [
                 ("core.fileMode", "true"),
@@ -160,10 +164,9 @@ impl Git {
             .map(|(key, value)| (key.into(), value.into()))
             .collect(),
             objects: None,
-            autocrlf: false,
+            autocrlf,
             index: None,
         };
-        git.autocrlf = git.reader.checkout_autocrlf().map_err(io::Error::other)?;
         if git.autocrlf {
             git.overrides.push(("core.autocrlf".into(), "true".into()));
         }

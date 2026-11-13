@@ -2,16 +2,22 @@
 
 Issue #77. The rule is in [contract §11.1](../contract.md#111-language-pack).
 
-Reuse [`adlc_signals::read_diff`](../../crates/adlc-signals/src/diff.rs) for changed paths. It disables configured
-filter drivers and hashes base paths without filters. Keep renamed-away paths too: freeze and snapshots need both
+Reuse [`adlc_signals::read_diff_snapshot`](../../crates/adlc-signals/src/diff/snapshot.rs) for changed paths. It disables
+configured filter drivers and compares base paths without filters. Keep renamed-away paths too: freeze and snapshots need both
 ends of a rename. Use the trusted read command for the other Git reads; do not copy the filter-blanking scan.
 
 The signals reader skips raw-byte mismatches on cached paths with committed transformations. Packs adds a small
 raw-byte check for paths in the index or base tree with a `filter` attribute now or at the base. Read base attributes
 with `read-tree` into a disposable index and `check-attr --cached`; neither command runs filter programs. Compare each
-filtered path's unfiltered hash with the base blob, including missing files. This closes staged edits whose clean
-filter wrote the base blob back into the index, even after the attribute is removed from the worktree or index.
+filtered path's raw bytes with the base blob, including missing files. Read all filtered base blobs with one
+`cat-file --batch`. This closes staged edits whose clean filter wrote the base blob back into the index, even after
+the attribute is removed from the worktree or index.
 The check can move into signals later, without changing pack callers.
+
+For plain files without attributes, the signals snapshot batches the index, attributes and base blobs, then compares
+raw bytes using the existing CRLF checkout exception. It reuses those objects for changed-line reads. It takes the full
+reader for index flags, links, missing files, changed ignore rules or attributes. This avoids disposable-index setup
+before the mutation baseline without trusting the index's stat cache or running configured programs.
 
 For changed lines, read the base blob and working-tree bytes, then compare two plain files in a disposable folder
 with `git diff --no-index`. For paths without a current or base filter, normalize CRLF to LF on both sides when
@@ -31,11 +37,10 @@ base filters with staged and unstaged attributes, deterministic racy and stat-cl
 ## Known limits
 
 - A line-ending-only change can return no changed lines after normalization.
-- Each changed-line call reads base attributes through a disposable index with `read-tree`.
+- Base attributes use one disposable index per snapshot when the base has `.gitattributes`.
 - Smudge-only differences, including expanded large-file pointers, count as changed. This can run more checks, never
   fewer. Filtered paths keep raw bytes. Changed-line comparisons do not apply `ident` or `working-tree-encoding`.
-- The signals reader hashes base paths on each call. Packs also reads the base tree and checks current and base attributes;
-  each additional filtered path is hashed separately. Large trees and large expanded files cost more to inspect.
+- The signals reader compares base paths on each call. Large trees and large expanded files cost more to inspect.
 - Index flags, sparse checkouts and tracked newline paths retain the signals reader's refusals and exceptions.
   Local exclude behavior is unchanged.
 - This is not a filesystem sandbox or an atomic snapshot. Concurrent file or attribute changes still need operating-
