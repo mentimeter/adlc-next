@@ -32,7 +32,7 @@ pub enum Verdict {
     NotReady { message: String, next: String },
 }
 
-/// Read the `{check, command}` entries written only after every static check passed.
+/// Read the diagnostic record. Statements must use `statement_replaced_checks` instead.
 pub fn replaced_checks(run_dir: &Path) -> Result<Vec<serde_json::Value>, PackError> {
     let error = |message| {
         PackError::new(
@@ -55,6 +55,20 @@ pub fn replaced_checks(run_dir: &Path) -> Result<Vec<serde_json::Value>, PackErr
         return Err(error("Expected nonempty check and command strings".into()));
     }
     Ok(entries)
+}
+
+/// Rebuild statement evidence from the frozen config, never the diagnostic record.
+pub fn statement_replaced_checks(
+    top: &Path,
+    run_dir: &Path,
+) -> Result<Vec<serde_json::Value>, PackError> {
+    let frozen = Record::load(run_dir)?;
+    frozen.verify(top, run_dir)?;
+    verify_config_freeze(top, run_dir)?;
+    let files = changes::changed_files(top, &changes::base(run_dir)?)?;
+    let plan = static_check_plan(top, &files)?;
+    frozen.verify(top, run_dir)?;
+    Ok(plan.replaced)
 }
 impl From<PackError> for Verdict {
     fn from(e: PackError) -> Self {
@@ -94,10 +108,9 @@ fn config_freeze(ctx: &Ctx) -> Vec<String> {
         Vec::new()
     }
 }
-fn verify_config_freeze(ctx: &Ctx) -> Result<(), PackError> {
+fn verify_config_freeze(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     let path = ".adlc/config.json";
-    if ctx.top.join(path).exists() && !freeze::frozen_paths(ctx.run_dir)?.iter().any(|p| p == path)
-    {
+    if top.join(path).exists() && !freeze::frozen_paths(run_dir)?.iter().any(|p| p == path) {
         return Err(PackError::new(
             "Repository config `.adlc/config.json` exists but was not frozen at test-first.",
             "Ask the owner to restart the run with this config in place so test-first can validate and freeze it.",
@@ -278,7 +291,7 @@ fn build_check(ctx: &Ctx) -> Result<(), PackError> {
 fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
-    verify_config_freeze(ctx)?;
+    verify_config_freeze(ctx.top, ctx.run_dir)?;
     let command = required_command(ctx.top)?;
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
         PackError::new(
@@ -352,35 +365,20 @@ pub fn may_write_mutation() -> &'static [&'static str] {
         globs
     })
 }
-fn static_check(ctx: &Ctx) -> Result<(), PackError> {
-    let record_path = ctx.run_dir.join("static-checks.json");
-    match std::fs::remove_file(&record_path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(PackError::new(
-                format!("Cannot remove the old static-checks.json: {e}."),
-                "Make the run folder writable, then call done to rerun static checks.",
-            ));
-        }
-    }
-    let frozen = Record::load(ctx.run_dir)?;
-    frozen.verify(ctx.top, ctx.run_dir)?;
-    verify_config_freeze(ctx)?;
-    let mut built = changes::load_built(ctx.run_dir)?;
-    if changes::snapshot(ctx.top, ctx.run_dir)? != built {
-        built = build_checked(ctx)?;
-        changes::save_built(ctx.run_dir, &built)?;
-    }
-    let files = changed(ctx)?;
+struct StaticCheckPlan {
+    checks: Vec<(String, String, String, Option<Vec<String>>)>,
+    replaced: Vec<serde_json::Value>,
+}
+
+fn static_check_plan(top: &Path, files: &[String]) -> Result<StaticCheckPlan, PackError> {
     let mut checks = Vec::new();
     let mut replaced = Vec::new();
     let packs = manifest::builtin()?;
-    let overrides = config::static_checks(ctx.top, packs)?;
+    let overrides = config::static_checks(top, packs)?;
     for pack in packs {
         let owned: Vec<_> = files
             .iter()
-            .filter(|file| ctx.top.join(file).is_file() && pack.owns(file))
+            .filter(|file| top.join(file).is_file() && pack.owns(file))
             .cloned()
             .collect();
         if !owned.is_empty() {
@@ -398,14 +396,38 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
             }
         }
     }
-    let result = run_checks(ctx, "static-checks", checks);
+    Ok(StaticCheckPlan { checks, replaced })
+}
+
+fn static_check(ctx: &Ctx) -> Result<(), PackError> {
+    let record_path = ctx.run_dir.join("static-checks.json");
+    match std::fs::remove_file(&record_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(PackError::new(
+                format!("Cannot remove the old static-checks.json: {e}."),
+                "Make the run folder writable, then call done to rerun static checks.",
+            ));
+        }
+    }
+    let frozen = Record::load(ctx.run_dir)?;
+    frozen.verify(ctx.top, ctx.run_dir)?;
+    verify_config_freeze(ctx.top, ctx.run_dir)?;
+    let mut built = changes::load_built(ctx.run_dir)?;
+    if changes::snapshot(ctx.top, ctx.run_dir)? != built {
+        built = build_checked(ctx)?;
+        changes::save_built(ctx.run_dir, &built)?;
+    }
+    let plan = static_check_plan(ctx.top, &changed(ctx)?)?;
+    let result = run_checks(ctx, "static-checks", plan.checks);
     frozen.verify(ctx.top, ctx.run_dir)?;
     let paths = changes::differ(&built, &changes::snapshot(ctx.top, ctx.run_dir)?);
     if !paths.is_empty() {
         return Err(code_changed("A static check", &paths));
     }
     result?;
-    let bytes = serde_json::to_vec(&replaced).map_err(|e| {
+    let bytes = serde_json::to_vec(&plan.replaced).map_err(|e| {
         PackError::new(
             format!("Cannot encode static-checks.json: {e}."),
             "Call done to rerun static checks.",

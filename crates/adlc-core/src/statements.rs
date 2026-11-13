@@ -383,12 +383,15 @@ fn record_replaced_checks(
     evidence: &mut Vec<adlc_evidence::EvidenceRef>,
     notices: &mut Vec<String>,
 ) -> Result<(), Refusal> {
-    let replaced = adlc_packs::steps::replaced_checks(&state::run_dir(&repo.common_dir, &st.run))
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    let replaced = adlc_packs::steps::statement_replaced_checks(
+        &repo.top,
+        &state::run_dir(&repo.common_dir, &st.run),
+    )
+    .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
     for check in replaced {
         let name = check["check"]
             .as_str()
-            .expect("validated replacement record");
+            .expect("configured replacement check");
         let bytes = serde_json::to_vec(&check).map_err(|e| {
             Refusal::new(
                 "evidence",
