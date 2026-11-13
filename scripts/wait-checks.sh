@@ -3,9 +3,9 @@
 # Usage: wait-checks.sh <pr> [minutes]
 set -u
 pr=$1; mins=${2:-60}; repo=${ADLC_REPO:-mentimeter/adlc-next}
-req=$(gh api repos/$repo/rules/branches/main --jq '[.[]|select(.type=="required_status_checks").parameters.required_status_checks[].context]|.[]')
+req=$(gh api "repos/$repo/rules/branches/main" --jq '[.[]|select(.type=="required_status_checks").parameters.required_status_checks[].context]|.[]')
 for ((i=0; i<mins*2; i++)); do
-  sha=$(gh pr view "$pr" -R $repo --json headRefOid --jq .headRefOid)
+  sha=$(gh pr view "$pr" -R "$repo" --json headRefOid --jq .headRefOid)
   runs=$(gh api "repos/$repo/commits/$sha/check-runs?per_page=100" --jq '.check_runs[]|"\(.name)\t\(.status)\t\(.conclusion)"')
   ok=1
   while IFS= read -r c; do
