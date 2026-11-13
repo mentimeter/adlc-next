@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+mod snapshot;
+pub use snapshot::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 
 /// Reads two committed trees only. No index, worktree, filters or submodule programs.
 pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
@@ -135,8 +137,10 @@ impl Git {
     }
 
     fn new(top: &Path) -> io::Result<Self> {
+        let (reader, autocrlf) =
+            adlc_evidence::GitReader::open_with_checkout(top).map_err(io::Error::other)?;
         let mut git = Self {
-            reader: adlc_evidence::GitReader::open(top).map_err(io::Error::other)?,
+            reader,
             top: absolute_top(top)?,
             overrides: [
                 ("core.fileMode", "true"),
@@ -160,10 +164,9 @@ impl Git {
             .map(|(key, value)| (key.into(), value.into()))
             .collect(),
             objects: None,
-            autocrlf: false,
+            autocrlf,
             index: None,
         };
-        git.autocrlf = git.reader.checkout_autocrlf().map_err(io::Error::other)?;
         if git.autocrlf {
             git.overrides.push(("core.autocrlf".into(), "true".into()));
         }
@@ -1173,15 +1176,39 @@ fn working_mode(top: &Path, path: &str) -> io::Result<&'static str> {
         Ok(_) => Ok("100644"),
     }
 }
+/// A working-file read failure, kept distinct from repository or base failures.
+#[derive(Debug)]
+pub struct WorkingFileError {
+    pub path: String,
+    pub error: io::Error,
+    top: PathBuf,
+}
+impl std::fmt::Display for WorkingFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Cannot read {} while collecting git diff in {}: {}. Check this changed path and its permissions, then retry the diff.",
+            self.path,
+            self.top.display(),
+            self.error
+        )
+    }
+}
+impl std::error::Error for WorkingFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
 fn read_working(top: &Path, path: &str) -> io::Result<Vec<u8>> {
     read_path(top, path).map_err(|error| {
-        let message = format!(
-            "Cannot read {} while collecting git diff in {}: {error}. \
-             Check this changed path and its permissions, then retry the diff.",
-            path,
-            top.display()
-        );
-        io::Error::other(message)
+        io::Error::new(
+            error.kind(),
+            WorkingFileError {
+                path: path.into(),
+                error,
+                top: top.into(),
+            },
+        )
     })
 }
 #[cfg(unix)]

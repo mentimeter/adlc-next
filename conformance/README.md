@@ -18,6 +18,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/evidence/scrub.jsonl`](vectors/evidence/scrub.jsonl) | Repeatable redaction before storing raw evidence (contract 9.4, issue #38); string parts join at run time |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's test repository: a failing, a passing, a hollow and a strong test (contract 11.1) |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript fixture; pack scenarios in [`adlc-packs/tests`](../crates/adlc-packs/tests) check mutation outcomes, steps, command overrides and literal `{files}` arguments (contract 6 and 11.1) |
+| [`adlc-packs/tests/filters.rs`](../crates/adlc-packs/tests/filters.rs) | Scratch-repository filter scenarios: raw changed files and lines, required drivers never run, staged and committed-equals-base edits, and smudge-only differences (contract 11.1, issue #77) |
 
 ## Run it
 

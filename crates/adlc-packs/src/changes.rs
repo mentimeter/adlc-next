@@ -4,18 +4,20 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    io::Write,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
+fn trusted_git(top: &Path) -> Result<Command, PackError> {
+    adlc_evidence::git_read_command(top)
+        .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))
+}
+
 fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
-    Command::new("git")
+    trusted_git(top)?
         .args(args)
-        .current_dir(top)
         .stdin(Stdio::null())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .output()
         .map_err(|e| error(format!("Cannot run git: {e}.")))
 }
@@ -27,11 +29,22 @@ fn state_error(message: String) -> PackError {
     )
 }
 
+fn hash_error(path: &str, error: &std::io::Error) -> PackError {
+    PackError::new(
+        format!("Cannot hash changed file `{path}`: {error}."),
+        "Make the changed file readable or remove it from the change, then call done again.",
+    )
+}
+
 /// Include paths as well as content, including an explicit null for deletions.
 pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
+    ChangeSnapshot::read(top, &base(run_dir)?)?.snapshot()
+}
+
+fn snapshot_paths(top: &Path, paths: &[String]) -> Result<Value, PackError> {
     let mut files = Vec::new();
-    for path in changed_files(top, &base(run_dir)?)? {
-        let full = top.join(&path);
+    for path in paths {
+        let full = top.join(path);
         let content = match std::fs::symlink_metadata(&full) {
             Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(&full).map(|target| {
                 [
@@ -52,12 +65,7 @@ pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
         let sha256 = match content {
             Ok(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                return Err(PackError::new(
-                    format!("Cannot hash changed file `{path}`: {e}."),
-                    "Make the changed file readable or remove it from the change, then call done again.",
-                ));
-            }
+            Err(e) => return Err(hash_error(path, &e)),
         };
         files.push(json!({"path":path, "sha256":sha256}));
     }
@@ -133,30 +141,437 @@ pub fn base(run_dir: &Path) -> Result<String, PackError> {
     Ok(id.into())
 }
 pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
-    let diff = success(git(
-        top,
-        &["diff", "--name-only", "-z", "--no-renames", base, "--"],
-    )?)?;
-    let untracked = success(git(
-        top,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-    )?)?;
+    Ok(ChangeSnapshot::read(top, base)?.paths)
+}
+
+fn signal_snapshot(top: &Path, base: &str) -> Result<adlc_signals::DiffSnapshot, PackError> {
+    adlc_signals::read_diff_snapshot(top, base).map_err(|e| {
+        if let Some(file) = e
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<adlc_signals::WorkingFileError>())
+        {
+            hash_error(&file.path, &file.error)
+        } else {
+            error(format!("Cannot read changed files: {e}"))
+        }
+    })
+}
+
+fn signal_paths(diff: adlc_signals::Diff) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
-    for bytes in [diff, untracked] {
-        for file in bytes.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-            let path = std::str::from_utf8(file).map_err(|_| {
-                error("A changed path is not UTF-8. Rename it to a UTF-8 path.".into())
-            })?;
-            paths.insert(path.into());
+    for file in diff.files {
+        if let adlc_signals::Status::Renamed { from } = file.status {
+            paths.insert(from);
+        }
+        paths.insert(file.path);
+    }
+    paths
+}
+
+fn git_input(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, PackError> {
+    let mut command = trusted_git(top)?;
+    command.args(args);
+    command_input(command, input)
+}
+
+fn command_input(mut command: Command, input: &[u8]) -> Result<Vec<u8>, PackError> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| error(format!("Cannot run git: {e}.")))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(input));
+        let out = child.wait_with_output();
+        writer
+            .join()
+            .map_err(|_| error("Cannot feed paths to git; retry the diff.".into()))?
+            .map_err(|e| error(format!("Cannot feed paths to git: {e}.")))?;
+        success(out.map_err(|e| error(format!("Cannot read git output: {e}.")))?)
+    })
+}
+
+fn base_attributes(top: &Path, base: &str, input: &[u8]) -> Result<Vec<u8>, PackError> {
+    let temp = LineDiffDir::new()?;
+    let index = temp.0.join("index");
+    let out = trusted_git(top)?
+        .env("GIT_INDEX_FILE", &index)
+        .args(["read-tree", base])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| error(format!("Cannot read base attributes: {e}.")))?;
+    success(out)?;
+    let mut command = trusted_git(top)?;
+    command.env("GIT_INDEX_FILE", index).args([
+        "check-attr",
+        "--cached",
+        "-z",
+        "--stdin",
+        "filter",
+        "text",
+        "eol",
+        "ident",
+    ]);
+    command_input(command, input)
+}
+
+fn base_blobs(top: &Path, base: &str) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, PackError> {
+    let tree = success(git(top, &["ls-tree", "-r", "-z", base])?)?;
+    let mut blobs = BTreeMap::new();
+    for entry in tree.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+        let tab = entry
+            .iter()
+            .position(|b| *b == b'\t')
+            .ok_or_else(|| error("Invalid base tree entry.".into()))?;
+        let (header, path) = (&entry[..tab], &entry[tab + 1..]);
+        if header.split(|b| *b == b' ').nth(1) != Some(b"blob") {
+            continue;
+        }
+        let oid = header
+            .split(|b| *b == b' ')
+            .nth(2)
+            .ok_or_else(|| error("Invalid base blob id.".into()))?;
+        blobs.insert(path.to_vec(), oid.to_vec());
+    }
+    Ok(blobs)
+}
+
+#[derive(Default)]
+struct Attributes {
+    filter: Vec<u8>,
+    text: Vec<u8>,
+    eol: Vec<u8>,
+}
+
+fn active(value: &[u8]) -> bool {
+    !matches!(value, b"unspecified" | b"unset")
+}
+
+/// One attribute/config context for all paths and packs in a change snapshot.
+pub(crate) struct ChangeSnapshot<'a> {
+    top: &'a Path,
+    pub(crate) paths: Vec<String>,
+    blobs: BTreeMap<Vec<u8>, Vec<u8>>,
+    attrs: BTreeMap<Vec<u8>, Attributes>,
+    filtered: BTreeSet<Vec<u8>>,
+    autocrlf: Option<bool>,
+    untracked: Option<BTreeSet<Vec<u8>>>,
+    contents: BTreeMap<Vec<u8>, Vec<u8>>,
+    lines_loaded: bool,
+}
+
+impl<'a> ChangeSnapshot<'a> {
+    pub(crate) fn read(top: &'a Path, base: &str) -> Result<Self, PackError> {
+        let snapshot = signal_snapshot(top, base)?;
+        let mut changed = signal_paths(snapshot.diff);
+        if let Some(plain) = snapshot.plain {
+            return Ok(Self {
+                top,
+                paths: changed.into_iter().collect(),
+                blobs: plain.blobs,
+                contents: plain.contents,
+                lines_loaded: true,
+                attrs: BTreeMap::new(),
+                filtered: BTreeSet::new(),
+                autocrlf: None,
+                untracked: Some(plain.untracked),
+            });
+        }
+        let blobs = base_blobs(top, base)?;
+        let tracked = success(git(top, &["ls-files", "-z"])?)?;
+        let paths = tracked
+            .split(|b| *b == 0)
+            .filter(|path| !path.is_empty())
+            .chain(blobs.keys().map(Vec::as_slice))
+            .chain(changed.iter().map(|path| path.as_bytes()))
+            .map(<[u8]>::to_vec)
+            .collect();
+        let mut context = Self::with_paths(top, base, blobs, paths)?;
+        let inspect = context
+            .filtered
+            .iter()
+            .filter(|path| !std::str::from_utf8(path).is_ok_and(|path| changed.contains(path)))
+            .cloned()
+            .collect();
+        context.contents = blob_contents(top, &context.blobs, &inspect)?;
+        filtered_changes(top, &context.contents, &context.filtered, &mut changed)?;
+        Ok(Self {
+            paths: changed.into_iter().collect(),
+            ..context
+        })
+    }
+
+    fn with_paths(
+        top: &'a Path,
+        base: &str,
+        blobs: BTreeMap<Vec<u8>, Vec<u8>>,
+        paths: BTreeSet<Vec<u8>>,
+    ) -> Result<Self, PackError> {
+        let input: Vec<_> = paths
+            .into_iter()
+            .flat_map(|p| p.into_iter().chain([0]))
+            .collect();
+        let current = git_input(
+            top,
+            &[
+                "check-attr",
+                "-z",
+                "--stdin",
+                "filter",
+                "text",
+                "eol",
+                "ident",
+            ],
+            &input,
+        )?;
+        let mut attrs: BTreeMap<Vec<u8>, Attributes> = BTreeMap::new();
+        let fields: Vec<_> = current.split(|b| *b == 0).collect();
+        for attr in fields[..fields.len().saturating_sub(1)].chunks_exact(3) {
+            let entry = attrs.entry(attr[0].to_vec()).or_default();
+            match attr[1] {
+                b"filter" => entry.filter = attr[2].to_vec(),
+                b"text" => entry.text = attr[2].to_vec(),
+                b"eol" => entry.eol = attr[2].to_vec(),
+                _ => {}
+            }
+        }
+        let mut filtered: BTreeSet<_> = attrs
+            .iter()
+            .filter(|(_, attr)| active(&attr.filter))
+            .map(|(path, _)| path.clone())
+            .collect();
+        // Without base .gitattributes, only info/attributes can set a base
+        // filter. It overrides working-tree attributes too, so current covers it.
+        if blobs
+            .keys()
+            .any(|path| path.rsplit(|b| *b == b'/').next() == Some(b".gitattributes".as_slice()))
+        {
+            let historical = base_attributes(top, base, &input)?;
+            let fields: Vec<_> = historical.split(|b| *b == 0).collect();
+            for attr in fields[..fields.len().saturating_sub(1)].chunks_exact(3) {
+                if attr[1] == b"filter" && active(attr[2]) {
+                    filtered.insert(attr[0].to_vec());
+                }
+            }
+        }
+        Ok(Self {
+            top,
+            paths: Vec::new(),
+            blobs,
+            attrs,
+            filtered,
+            autocrlf: None,
+            untracked: None,
+            contents: BTreeMap::new(),
+            lines_loaded: false,
+        })
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<Value, PackError> {
+        snapshot_paths(self.top, &self.paths)
+    }
+}
+
+/// Signals skips cached paths with committed transformations. Check filtered
+/// paths by raw bytes here until that reader can own the same conservative rule.
+fn filtered_changes(
+    top: &Path,
+    contents: &BTreeMap<Vec<u8>, Vec<u8>>,
+    filtered: &BTreeSet<Vec<u8>>,
+    changed: &mut BTreeSet<String>,
+) -> Result<(), PackError> {
+    for raw_path in filtered {
+        let path = std::str::from_utf8(raw_path).map_err(|_| {
+            error("A filtered path is not UTF-8. Rename it to a UTF-8 path.".into())
+        })?;
+        if changed.contains(path) {
+            continue;
+        }
+        let full = top.join(path);
+        let bytes = match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.is_file() => std::fs::read(&full)
+                .map_err(|e| error(format!("Cannot read filtered path `{path}`: {e}.")))?,
+            Ok(meta) if meta.is_symlink() => {
+                let target = std::fs::read_link(&full)
+                    .map_err(|e| error(format!("Cannot read filtered link `{path}`: {e}.")))?;
+                target.as_os_str().as_encoded_bytes().to_vec()
+            }
+            Ok(_) => continue, // Gitlinks are handled by the signals reader.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                changed.insert(path.into());
+                continue;
+            }
+            Err(e) => {
+                return Err(error(format!(
+                    "Cannot inspect filtered path `{path}`: {e}."
+                )));
+            }
+        };
+        if contents.get(raw_path) != Some(&bytes) {
+            changed.insert(path.into());
         }
     }
-    Ok(paths.into_iter().collect())
+    Ok(())
+}
+
+fn blob_contents(
+    top: &Path,
+    blobs: &BTreeMap<Vec<u8>, Vec<u8>>,
+    paths: &BTreeSet<Vec<u8>>,
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, PackError> {
+    let selected: Vec<_> = paths
+        .iter()
+        .filter_map(|p| blobs.get(p).map(|oid| (p, oid)))
+        .collect();
+    if selected.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let input: Vec<_> = selected
+        .iter()
+        .flat_map(|(_, oid)| oid.iter().copied().chain([b'\n']))
+        .collect();
+    let batch = git_input(top, &["cat-file", "--batch"], &input)?;
+    let mut rest = batch.as_slice();
+    let mut contents = BTreeMap::new();
+    let invalid =
+        || error("Cannot read base blobs; fetch missing objects and retry the diff.".into());
+    for (path, _) in selected {
+        let newline = rest.iter().position(|b| *b == b'\n').ok_or_else(invalid)?;
+        let header = std::str::from_utf8(&rest[..newline]).map_err(|_| invalid())?;
+        let fields: Vec<_> = header.split_whitespace().collect();
+        if fields.len() != 3 || fields[1] != "blob" {
+            return Err(invalid());
+        }
+        let size = fields[2].parse::<usize>().map_err(|_| invalid())?;
+        rest = &rest[newline + 1..];
+        contents.insert(path.clone(), rest.get(..size).ok_or_else(invalid)?.to_vec());
+        rest = rest
+            .get(size..)
+            .and_then(|r| r.strip_prefix(b"\n"))
+            .ok_or_else(invalid)?;
+    }
+    Ok(contents)
 }
 /// A tracked file unchanged at build time is absent from the changed snapshot.
 pub(crate) fn existed_at_base(top: &Path, base: &str, path: &str) -> Result<bool, PackError> {
     let out = git(top, &["ls-tree", "-z", "--name-only", base, "--", path])?;
     Ok(!success(out)?.is_empty())
 }
+
+/// Keep temporary indexes and comparisons outside the clone's working tree.
+struct LineDiffDir(PathBuf);
+
+impl LineDiffDir {
+    fn new() -> Result<Self, PackError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "adlc-pack-lines-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| error(e.to_string()))?
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(error(format!("Cannot create line-diff folder: {e}."))),
+            }
+        }
+    }
+}
+
+impl Drop for LineDiffDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn autocrlf(top: &Path) -> Result<bool, PackError> {
+    // Only this config-value lookup may read system/global settings. `git config`
+    // does not run filters, textconv, hooks or fsmonitor; all file reads stay isolated.
+    let mut config = trusted_git(top)?;
+    config
+        .env("GIT_CONFIG_NOSYSTEM", "0")
+        .env_remove("GIT_CONFIG_GLOBAL");
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_GLOBAL",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            config.env(key, value);
+        }
+    }
+    let autocrlf = config
+        .args(["config", "--type=bool-or-str", "--get", "core.autocrlf"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| error(format!("Cannot read core.autocrlf: {e}.")))?;
+    let autocrlf = if autocrlf.status.code() == Some(1) {
+        Vec::new()
+    } else {
+        success(autocrlf)?
+    };
+    Ok(matches!(autocrlf.as_slice(), b"true\n" | b"input\n"))
+}
+
+impl ChangeSnapshot<'_> {
+    fn normalize_line_endings(
+        &mut self,
+        path: &str,
+        before: &mut Vec<u8>,
+        after: &mut Vec<u8>,
+    ) -> Result<(), PackError> {
+        let attr = self.attrs.get(path.as_bytes());
+        let text = attr.map(|a| a.text.as_slice()).unwrap_or(b"unspecified");
+        let eol = attr.map(|a| a.eol.as_slice()).unwrap_or(b"unspecified");
+        if self.filtered.contains(path.as_bytes()) || text == b"unset" {
+            return Ok(());
+        }
+        let explicit = text == b"set" || (text != b"auto" && matches!(eol, b"lf" | b"crlf"));
+        let autocrlf = match self.autocrlf {
+            Some(value) => value,
+            None => {
+                let value = autocrlf(self.top)?;
+                self.autocrlf = Some(value);
+                value
+            }
+        };
+        if !explicit && text != b"auto" && !autocrlf {
+            return Ok(());
+        }
+        for bytes in [before, after] {
+            // Auto conversion leaves binary data and lone carriage returns alone.
+            if !explicit
+                && (bytes.contains(&0)
+                    || bytes
+                        .iter()
+                        .enumerate()
+                        .any(|(i, b)| *b == b'\r' && bytes.get(i + 1) != Some(&b'\n')))
+            {
+                continue;
+            }
+            let mut written = 0;
+            for i in 0..bytes.len() {
+                if bytes[i] != b'\r' || bytes.get(i + 1) != Some(&b'\n') {
+                    bytes[written] = bytes[i];
+                    written += 1;
+                }
+            }
+            bytes.truncate(written);
+        }
+        Ok(())
+    }
+}
+
 pub fn changed_lines(
     top: &Path,
     base: &str,
@@ -165,54 +580,122 @@ pub fn changed_lines(
     if !top.join(path).is_file() {
         return Ok(Some(BTreeSet::new()));
     }
-    let untracked = success(git(
+    ChangeSnapshot::with_paths(
         top,
-        &[
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            path,
-        ],
-    )?)?;
-    if !untracked.is_empty() {
-        return Ok(None);
+        base,
+        base_blobs(top, base)?,
+        BTreeSet::from([path.as_bytes().to_vec()]),
+    )?
+    .changed_lines(path)
+}
+
+impl ChangeSnapshot<'_> {
+    pub(crate) fn changed_lines(
+        &mut self,
+        path: &str,
+    ) -> Result<Option<BTreeSet<usize>>, PackError> {
+        let top = self.top;
+        if !top.join(path).is_file() {
+            return Ok(Some(BTreeSet::new()));
+        }
+        if self.untracked.is_none() {
+            let untracked = success(git(
+                top,
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+            )?)?;
+            self.untracked = Some(
+                untracked
+                    .split(|b| *b == 0)
+                    .filter(|p| !p.is_empty())
+                    .map(<[u8]>::to_vec)
+                    .collect(),
+            );
+        }
+        if self
+            .untracked
+            .as_ref()
+            .expect("loaded untracked paths")
+            .contains(path.as_bytes())
+        {
+            return Ok(None);
+        }
+        if !self.lines_loaded {
+            let paths = self
+                .paths
+                .iter()
+                .map(|p| p.as_bytes().to_vec())
+                .chain([path.as_bytes().to_vec()])
+                .filter(|p| !self.contents.contains_key(p))
+                .collect();
+            self.contents
+                .extend(blob_contents(top, &self.blobs, &paths)?);
+            self.lines_loaded = true;
+        }
+        let mut before = if let Some(bytes) = self.contents.get(path.as_bytes()) {
+            bytes.clone()
+        } else {
+            Vec::new()
+        };
+        let full = top.join(path);
+        let symlink = std::fs::symlink_metadata(&full)
+            .map_err(|e| error(format!("Cannot inspect changed file `{path}`: {e}.")))?
+            .is_symlink();
+        let mut after = if symlink {
+            std::fs::read_link(&full).map(|target| target.as_os_str().as_encoded_bytes().to_vec())
+        } else {
+            std::fs::read(&full)
+        }
+        .map_err(|e| error(format!("Cannot read changed file `{path}`: {e}.")))?;
+        if !symlink {
+            self.normalize_line_endings(path, &mut before, &mut after)?;
+        }
+        let temp = LineDiffDir::new()?;
+        std::fs::write(temp.0.join("before"), before)
+            .and_then(|()| std::fs::write(temp.0.join("after"), after))
+            .map_err(|e| error(format!("Cannot write line-diff files: {e}.")))?;
+        let out = trusted_git(top)?
+            .current_dir(&temp.0)
+            .stdin(Stdio::null())
+            .args([
+                "diff",
+                "--no-index",
+                "--unified=0",
+                "--inter-hunk-context=0",
+                "--text",
+                "--no-textconv",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-renames",
+                "--diff-algorithm=histogram",
+                "--",
+                "before",
+                "after",
+            ])
+            .output()
+            .map_err(|e| error(format!("Cannot compare changed lines: {e}.")))?;
+        // --no-index exits one when the raw bytes differ.
+        let diff = if out.status.code() == Some(1) {
+            out.stdout
+        } else {
+            success(out)?
+        };
+        let text =
+            std::str::from_utf8(&diff).map_err(|_| error("Git diff is not UTF-8.".into()))?;
+        let mut lines = BTreeSet::new();
+        for header in text.lines().filter(|line| line.starts_with("@@ ")) {
+            let range = header
+                .split_whitespace()
+                .nth(2)
+                .and_then(|s| s.strip_prefix('+'))
+                .ok_or_else(|| error("Invalid diff hunk header.".into()))?;
+            let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+            let start = start.parse::<usize>().map_err(|e| error(e.to_string()))?;
+            let count = count.parse::<usize>().map_err(|e| error(e.to_string()))?;
+            let end = start
+                .checked_add(count)
+                .ok_or_else(|| error("Diff line number overflow.".into()))?;
+            lines.extend(start..end);
+        }
+        Ok(Some(lines))
     }
-    let diff = success(git(
-        top,
-        &[
-            "-c",
-            "core.quotepath=off",
-            "diff",
-            "--unified=0",
-            "--inter-hunk-context=0",
-            "--text",
-            "--no-textconv",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-renames",
-            "--diff-algorithm=histogram",
-            base,
-            "--",
-            path,
-        ],
-    )?)?;
-    let text = std::str::from_utf8(&diff).map_err(|_| error("Git diff is not UTF-8.".into()))?;
-    let mut lines = BTreeSet::new();
-    for header in text.lines().filter(|line| line.starts_with("@@ ")) {
-        let range = header
-            .split_whitespace()
-            .nth(2)
-            .and_then(|s| s.strip_prefix('+'))
-            .ok_or_else(|| error("Invalid diff hunk header.".into()))?;
-        let (start, count) = range.split_once(',').unwrap_or((range, "1"));
-        let start = start.parse::<usize>().map_err(|e| error(e.to_string()))?;
-        let count = count.parse::<usize>().map_err(|e| error(e.to_string()))?;
-        let end = start
-            .checked_add(count)
-            .ok_or_else(|| error("Diff line number overflow.".into()))?;
-        lines.extend(start..end);
-    }
-    Ok(Some(lines))
 }

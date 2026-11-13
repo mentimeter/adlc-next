@@ -540,23 +540,102 @@ pub struct GitReader {
 
 impl GitReader {
     pub fn open(repo: &Path) -> Result<Self, Error> {
+        Self::open_config(repo, false).map(|(reader, _)| reader)
+    }
+
+    /// Batch the filter scan with the system/global checkout preference. Only
+    /// this config read sees global settings; file-reading commands stay isolated.
+    pub fn open_with_checkout(repo: &Path) -> Result<(Self, bool), Error> {
+        Self::open_config(repo, true)
+    }
+
+    fn open_config(repo: &Path, checkout: bool) -> Result<(Self, bool), Error> {
         let trusted = trusted_program("git", repo)?;
-        let output = base_read_command(repo, &trusted)
-            .args([
+        let mut command = base_read_command(repo, &trusted);
+        if checkout {
+            command.env("GIT_CONFIG_NOSYSTEM", "0");
+            for key in [
+                "HOME",
+                "USERPROFILE",
+                "XDG_CONFIG_HOME",
+                "GIT_CONFIG_SYSTEM",
+                "GIT_CONFIG_GLOBAL",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+        }
+        if checkout {
+            command.args([
+                "config",
+                "--includes",
+                "--null",
+                "--show-scope",
+                "--get-regexp",
+                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event)|core\\.autocrlf)$",
+            ]);
+        } else {
+            command.args([
                 "config",
                 "--includes",
                 "--null",
                 "--name-only",
                 "--get-regexp",
                 "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event))$",
-            ])
-            .output()
-            .map_err(|e| filter_error(&e.to_string()))?;
+            ]);
+        }
+        let output = command.output().map_err(|e| filter_error(&e.to_string()))?;
         if !output.status.success() && output.status.code() != Some(1) {
             return Err(filter_error(&String::from_utf8_lossy(&output.stderr)));
         }
         let mut drivers = std::collections::BTreeSet::new();
-        for name in output.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+        let mut autocrlf = false;
+        let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
+        let mut names = Vec::new();
+        if checkout {
+            for entry in fields[..fields.len().saturating_sub(1)].chunks_exact(2) {
+                // Keep multiline or suffix-shaped records on the original
+                // NUL-delimited name-only scan rather than infer driver names
+                // from ambiguous key/value output.
+                let newlines = entry[1].iter().filter(|b| **b == b'\n').count();
+                let possible_valueless_key = [
+                    b".clean".as_slice(),
+                    b".smudge",
+                    b".process",
+                    b".required",
+                    b".command",
+                    b".event",
+                ]
+                .iter()
+                .any(|suffix| entry[1].ends_with(suffix));
+                if newlines > 1 || (newlines == 1 && possible_valueless_key) {
+                    let reader = Self::open(repo)?;
+                    let autocrlf = reader.checkout_autocrlf()?;
+                    return Ok((reader, autocrlf));
+                }
+                let (name, value) = match entry[1].iter().position(|b| *b == b'\n') {
+                    Some(newline) => (&entry[1][..newline], &entry[1][newline + 1..]),
+                    None => (entry[1], b"".as_slice()),
+                };
+                if name == b"core.autocrlf" {
+                    if matches!(entry[0], b"system" | b"global") {
+                        autocrlf = matches!(
+                            value.to_ascii_lowercase().as_slice(),
+                            b"true" | b"yes" | b"on" | b"1" | b""
+                        );
+                    }
+                    continue;
+                }
+                if matches!(entry[0], b"system" | b"global") {
+                    continue;
+                }
+                names.push(name);
+            }
+        } else {
+            names.extend(fields.into_iter().filter(|name| !name.is_empty()));
+        }
+        for name in names {
             if let Some(dot) = name.iter().rposition(|b| *b == b'.') {
                 drivers.insert(name[..dot].to_vec());
             }
@@ -582,11 +661,14 @@ impl GitReader {
                 ));
             }
         }
-        Ok(Self {
-            repo: repo.to_path_buf(),
-            trusted,
-            filters,
-        })
+        Ok((
+            Self {
+                repo: repo.to_path_buf(),
+                trusted,
+                filters,
+            },
+            autocrlf,
+        ))
     }
 
     pub fn command(&self) -> Command {
