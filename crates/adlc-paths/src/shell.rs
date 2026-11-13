@@ -157,6 +157,7 @@ pub(crate) enum SigningDenial {
     Command,
     ParseError,
     GitEnvironment,
+    HiddenCode,
 }
 
 /// Program names use the same spelling on case-insensitive hosts and Windows.
@@ -572,11 +573,17 @@ struct SigningFacts {
     markers: bool,
 }
 
+#[derive(Default)]
+struct SigningRead {
+    parse_error: bool,
+    hidden_code: bool,
+}
+
 pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     fn reserved(
         command: &str,
         depth: usize,
-        parse_error: &mut bool,
+        state: &mut SigningRead,
         inherited: Option<&SigningFacts>,
     ) -> bool {
         if depth > 8 {
@@ -584,7 +591,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         }
         let Ok(commands) = tokenise(command).and_then(split_commands) else {
             let blocked = signing_markers(command) || unreadable_code(command);
-            *parse_error |= blocked;
+            state.parse_error |= blocked;
             return blocked;
         };
         let mut facts = SigningFacts {
@@ -599,7 +606,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             program(
                 &cmd.words,
                 depth,
-                parse_error,
+                state,
                 &facts,
                 cmd.before == Some(Sep::Pipe),
                 &cmd.redirects,
@@ -609,7 +616,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     fn program(
         mut words: &[Word],
         depth: usize,
-        parse_error: &mut bool,
+        state: &mut SigningRead,
         facts: &SigningFacts,
         piped: bool,
         redirects: &[(Redirect, Word)],
@@ -673,7 +680,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         .collect::<Vec<_>>()
                         .join(" "),
                     depth + 1,
-                    parse_error,
+                    state,
                     Some(facts),
                 )
             } else {
@@ -683,13 +690,14 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         if let Some(kind) = code_runner(&name) {
             let (code, encoded) = inline_code(kind, args);
             if encoded || piped && code.is_empty() && stdin_code(args) {
+                state.hidden_code = true;
                 return true;
             }
             if code.iter().any(|word| {
                 if word.literal().is_err() {
                     facts.markers || facts.names.used_by(word)
                 } else if matches!(kind, CodeRunner::Shell | CodeRunner::Cmd) {
-                    reserved(&word.text, depth + 1, parse_error, Some(facts))
+                    reserved(&word.text, depth + 1, state, Some(facts))
                 } else {
                     signing_markers(&word.text)
                 }
@@ -703,7 +711,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                     if word.literal().is_err() {
                         facts.markers || facts.names.used_by(word)
                     } else {
-                        reserved(&word.text, depth + 1, parse_error, Some(facts))
+                        reserved(&word.text, depth + 1, state, Some(facts))
                     }
                 })
             {
@@ -718,13 +726,15 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 .iter()
                 .any(|w| w.text == "approve" || w.literal().is_err()),
             "git" => facts.names.git_config() || signing_git(args),
-            "busybox" => program(args, depth + 1, parse_error, facts, piped, redirects),
+            "busybox" => program(args, depth + 1, state, facts, piped, redirects),
             "." | "source" => {
-                piped
+                let hidden = piped
                     && args.first().is_some_and(|word| {
                         ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "-"]
                             .contains(&word.text.as_str())
-                    })
+                    });
+                state.hidden_code |= hidden;
+                hidden
             }
             "script"
                 if args.windows(2).any(|a| {
@@ -732,7 +742,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         || a[0].text.starts_with('-')
                             && !a[0].text.starts_with("--")
                             && a[0].text.contains('c'))
-                        && reserved(&a[1].text, depth + 1, parse_error, Some(facts))
+                        && reserved(&a[1].text, depth + 1, state, Some(facts))
                 }) =>
             {
                 true
@@ -742,7 +752,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                     if word.literal().is_err() {
                         facts.markers || facts.names.used_by(word)
                     } else {
-                        reserved(&word.text, depth + 1, parse_error, Some(facts))
+                        reserved(&word.text, depth + 1, state, Some(facts))
                     }
                 }) =>
             {
@@ -751,16 +761,20 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             "env" | "command" | "exec" | "sudo" | "nice" | "timeout" | "nohup" | "xargs"
             | "script" | "stdbuf" | "arch" | "caffeinate" => {
                 let wrapped = wrapped_program(&name, args);
-                name == "xargs"
+                let supplied = name == "xargs"
                     && wrapped.first().and_then(program_key).is_some_and(|name| {
                         matches!(name.as_str(), "adlc-next" | "git") || code_runner(&name).is_some()
-                    })
-                    || program(wrapped, depth + 1, parse_error, facts, piped, redirects)
+                    });
+                if supplied {
+                    state.hidden_code = true;
+                    return true;
+                }
+                program(wrapped, depth + 1, state, facts, piped, redirects)
                     || name == "script"
                         && program(
                             wrapped_program_reading(&name, args, true),
                             depth + 1,
-                            parse_error,
+                            state,
                             facts,
                             piped,
                             redirects,
@@ -777,10 +791,12 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             _ => false,
         }
     }
-    let mut parse_error = false;
-    reserved(command, 0, &mut parse_error, None).then(|| {
-        if parse_error {
+    let mut state = SigningRead::default();
+    reserved(command, 0, &mut state, None).then(|| {
+        if state.parse_error {
             SigningDenial::ParseError
+        } else if state.hidden_code {
+            SigningDenial::HiddenCode
         } else if tokenise(command)
             .and_then(split_commands)
             .is_ok_and(|commands| git_environment_redirect(&commands))

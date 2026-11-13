@@ -683,3 +683,65 @@ fn planning_allows_known_tools_but_not_unknown_tools() {
         }
     }
 }
+
+#[test]
+fn command_text_walk_quotes_argv_and_checks_its_exact_limits() {
+    use adlc_paths::tools::{command_texts, known_tool};
+    let texts =
+        command_texts(&json!({"Executable": "sh", "ARG-UMENTS": ["-c", "printf '%s' x"]})).unwrap();
+    assert!(
+        texts.contains(&"'sh' '-c' 'printf '\\''%s'\\'' x'".to_string()),
+        "{texts:?}"
+    );
+    for key in [
+        "COMMAND_LINE",
+        "command-line",
+        "CoDe",
+        "stdin",
+        "data",
+        "lines",
+    ] {
+        assert!(
+            command_texts(&json!({key: "echo x"}))
+                .unwrap()
+                .contains(&"echo x".into())
+        );
+    }
+    let mut nested = json!("x");
+    for _ in 0..8 {
+        nested = json!({"options": nested});
+    }
+    assert!(command_texts(&nested).is_ok());
+    assert!(command_texts(&json!({"options": nested})).is_err());
+    assert!(command_texts(&json!({"ignored": vec!["x"; 1024]})).is_ok());
+    assert!(command_texts(&json!({"ignored": vec!["x"; 1025]})).is_err());
+    for name in [
+        "READ",
+        "Shell",
+        "adlc_next",
+        "lsp_hover",
+        "multiEdit",
+        "apply_patch",
+    ] {
+        assert!(known_tool(name), "{name}");
+    }
+    assert!(!known_tool("custom_run"));
+}
+
+#[test]
+fn hidden_code_denials_name_a_readable_command_or_script_file() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for command in [
+        "cat x | sh",
+        "cat x | source /dev/stdin",
+        "xargs sh -c",
+        "pwsh -EncodedCommand x",
+    ] {
+        let (reason, next) = deny(decide(&step, "bash", &json!({"command":command})));
+        assert!(reason.contains("read"), "{reason}");
+        assert_eq!(
+            next,
+            "Write the command out in the shell call, or run a script file, so the core can read it."
+        );
+    }
+}
