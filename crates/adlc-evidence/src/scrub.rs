@@ -133,6 +133,12 @@ fn field(text: &str, i: usize, key: &str, header: bool) -> Option<(usize, usize)
         at += 1;
     }
     at = horizontal(bytes, at);
+    if !header
+        && matches!(bytes.get(at), Some(b':' | b'?' | b'+'))
+        && bytes.get(at + 1) == Some(&b'=')
+    {
+        return value(text, horizontal(bytes, at + 2), false);
+    }
     match bytes.get(at) {
         Some(b':') => {}
         Some(b'=') if !header => {}
@@ -246,7 +252,8 @@ fn value(text: &str, mut start: usize, header: bool) -> Option<(usize, usize)> {
                 continue;
             }
         } else if !header
-            && (b.is_ascii_whitespace() || matches!(b, b',' | b';' | b'}' | b']' | b'"' | b'\''))
+            && (b.is_ascii_whitespace()
+                || matches!(b, b',' | b';' | b'}' | b']' | b')' | b'"' | b'\''))
         {
             break;
         }
@@ -283,7 +290,7 @@ fn url_credentials(text: &str, i: usize) -> Option<(usize, usize)> {
     let start = i + scheme + 3;
     match authority[..at].find(':') {
         Some(colon) if colon + 1 != at => Some((start + colon + 1, start + at)),
-        None if secret_shaped(&authority[..at]) => Some((start, start + at)),
+        None if authority[..at].chars().count() >= 16 => Some((start, start + at)),
         _ => None,
     }
 }

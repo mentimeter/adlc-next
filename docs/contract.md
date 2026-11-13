@@ -972,14 +972,16 @@ writing a statement, even when the check itself reports failure. Planning checks
   `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-` or `xoxs-` with a value. It redacts quoted or unquoted values after `token`,
   `secret`, `password`, `api_key` or `apikey` in `key=value` or `key: value` forms. An underscore before a key name
   also starts a match, so names such as `OPENAI_API_KEY`, `client_secret`, `GITHUB_TOKEN` and `DB_PASSWORD` count.
-  `=>` also separates a key and value. `==` and `===` count as comparisons only when whitespace follows them;
+  `=>`, `:=`, `?=` and `+=` also separate a key and value. `==` and `===` count as comparisons only when whitespace follows them;
   unspaced values redact under the usual value rules. `::` and type annotations without assignment do not match.
   Typed assignments (`key: Type = value`) match a type run without whitespace, quotes, `=`, `,`, `;`, `)`, `{` or `}`,
   with balanced angle brackets, followed by a single `=` with whitespace before and whitespace or a quote after it,
   or a quote directly after `=`. If the typed value does not match, apply the ordinary field rule. An unquoted key or
   `Bearer` value must have at least six characters, a digit, or one of `-_./+=~`; quoted values always count.
+  Unquoted values end at whitespace, a comma, semicolon, `}`, `]`, `)`, or either quote; the terminator stays.
   URL credentials in `scheme://[user]:value@host`, where the user may be empty, replace `value` with `[redacted]`.
-  In `scheme://user@host`, redact the entire user under the same unquoted secret-shaped rule; `git@` and `user@` stay.
+  In `scheme://user@host`, redact the entire user only when it has at least 16 characters; shorter service users stay.
+  Prefixed tokens still redact under their own rules.
   JWTs (three non-empty base64url segments, with the header starting `eyJ`) are redacted too.
   Header names, `Bearer` and these key names are case-insensitive. Bare token prefixes and longer, unrelated key
   names without a matching underscore-separated suffix are not secrets.
