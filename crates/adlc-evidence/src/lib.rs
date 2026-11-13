@@ -22,7 +22,7 @@ pub use chain::{
 };
 pub use close::close_run;
 pub use evidence::{local_refs, publish, push, put_evidence, set_reviewed};
-pub use flagged::{checkout_autocrlf, crlf_checkout, flagged_matches_index};
+pub use flagged::crlf_checkout;
 pub use git::{subject, untracked};
 pub use github::{GitHub, Secret};
 pub use identity::*;

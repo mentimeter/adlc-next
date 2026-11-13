@@ -9,12 +9,8 @@ fn failure(error: impl std::fmt::Display) -> Error {
     )
 }
 
-/// Read only the person's system/global line-ending preference, not clone config.
-pub fn checkout_autocrlf(top: &Path) -> Result<bool, Error> {
-    read_autocrlf(|| crate::git_read_command(top))
-}
-
 impl GitReader {
+    /// Read only the person's system/global line-ending preference, not clone config.
     pub fn checkout_autocrlf(&self) -> Result<bool, Error> {
         read_autocrlf(|| Ok(self.command()))
     }
@@ -50,25 +46,8 @@ fn read_autocrlf(command: impl Fn() -> Result<Command, Error>) -> Result<bool, E
     Ok(value)
 }
 
-/// A byte comparison only; never ask git to convert a checkout file.
-pub fn flagged_matches_index(
-    top: &Path,
-    path: &[u8],
-    mode: &str,
-    oid: &str,
-    autocrlf: bool,
-) -> Result<bool, Error> {
-    compare_index(
-        top,
-        path,
-        mode,
-        oid,
-        autocrlf,
-        crate::git_read_command(top)?,
-    )
-}
-
 impl GitReader {
+    /// A byte comparison only; never ask git to convert a checkout file.
     pub fn flagged_matches_index(
         &self,
         top: &Path,
@@ -97,9 +76,10 @@ fn compare_index(
     #[cfg(not(unix))]
     let name = std::ffi::OsStr::new(std::str::from_utf8(path).map_err(failure)?);
     let relative = Path::new(name);
-    if !relative.components().all(|part| matches!(part, std::path::Component::Normal(name) if !name.eq_ignore_ascii_case(".git"))) {
-            return Err(failure("invalid index path; repair the clone"));
-        }
+    let normal = |part| matches!(part, std::path::Component::Normal(name) if !name.eq_ignore_ascii_case(".git"));
+    if !relative.components().all(normal) {
+        return Err(failure("invalid index path; repair the clone"));
+    }
     let disk = top.join(relative);
     let metadata = match std::fs::symlink_metadata(&disk) {
         Ok(metadata) => metadata,

@@ -304,6 +304,7 @@ fn publish_refuses_clone_program_keys() {
         }
         let result = publish(&repo.0, TICKET);
         assert!(!marker.exists(), "{key} ran");
+        // Refusal is the real check for keys that a file push never runs.
         let error = result.unwrap_err();
         assert!(
             error.message.to_lowercase().contains(&key.to_lowercase()),
@@ -370,14 +371,22 @@ fn publish_blocks_ext_and_fd_through_insteadof() {
 }
 
 #[test]
-fn publish_uses_global_program_keys() {
-    let name = "publish_uses_global_program_keys";
+fn publish_allows_global_program_keys() {
+    let name = "publish_allows_global_program_keys";
     if let Some(top) = std::env::var_os("ADLC_PUBLICATION_GLOBAL") {
         publish(std::path::Path::new(&top), TICKET).unwrap();
         return;
     }
     let (repo, _) = prepared();
     let config = repo.0.join(".git/person-config");
+    let marker = repo.0.join("planted-program-ran");
+    let program = repo.0.join("planted-program");
+    write_executable(
+        &program,
+        &format!("#!/bin/sh\n: > '{}'\nexit 1\n", marker.display()),
+        0o755,
+    );
+    // A file push never runs these keys; success checks that preflight allows them.
     for key in ["credential.helper", "core.sshCommand"] {
         git(
             &repo.0,
@@ -386,7 +395,7 @@ fn publish_uses_global_program_keys() {
                 "--file",
                 config.to_str().unwrap(),
                 key,
-                "synthetic-unused-program",
+                program.to_str().unwrap(),
             ],
         );
     }
@@ -402,4 +411,5 @@ fn publish_uses_global_program_keys() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(!marker.exists());
 }
