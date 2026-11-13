@@ -308,6 +308,34 @@ fn checked_join(top: &Path, path: &[u8]) -> io::Result<PathBuf> {
     Ok(top.join(relative))
 }
 
+fn beyond_symlink(top: &Path, path: &[u8]) -> io::Result<bool> {
+    let disk = checked_join(top, path)?;
+    let mut parents = disk
+        .strip_prefix(top)
+        .map_err(io::Error::other)?
+        .components();
+    parents.next_back();
+    let mut prefix = top.to_path_buf();
+    for part in parents {
+        prefix.push(part);
+        match std::fs::symlink_metadata(&prefix) {
+            Ok(meta) if meta.file_type().is_symlink() => return Ok(true),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "Cannot inspect Git path {}: {error}. Repair the clone and retry the diff.",
+                        prefix.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// A disposable index and ignore worktree, with no clone-local attributes,
 /// configured excludes, filters or hooks. The object store is shared and
 /// info/exclude is copied for compatibility.
@@ -550,10 +578,14 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         }
         let path = &entry[2..];
         let absent = if entry[0] == b'S' && sparse {
-            match std::fs::symlink_metadata(checked_join(top, path)?) {
-                Ok(_) => false,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-                Err(e) => return Err(e),
+            if beyond_symlink(top, path)? {
+                true
+            } else {
+                match std::fs::symlink_metadata(checked_join(top, path)?) {
+                    Ok(_) => false,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                    Err(e) => return Err(e),
+                }
             }
         } else {
             false
@@ -713,7 +745,14 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         };
         if old_mode == "160000" || new_mode == "160000" {
             let directory = checked_join(top, path.as_bytes())?;
-            if plain_directory(&directory)? {
+            let absent = beyond_symlink(top, path.as_bytes())?;
+            if absent {
+                if old_mode == "000000" {
+                    continue;
+                }
+                status = Status::Deleted;
+            }
+            if !absent && plain_directory(&directory)? {
                 // Its actual files are collected below, not an invented
                 // submodule HEAD inherited from the enclosing repository.
                 continue;
@@ -811,7 +850,10 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             };
             let path = &entry[tab + 1..];
             let disk = checked_join(top, path)?;
-            if plain_directory(&disk)? && plain_links.insert(path.to_vec()) {
+            if !beyond_symlink(top, path)?
+                && plain_directory(&disk)?
+                && plain_links.insert(path.to_vec())
+            {
                 list_plain_files(top, &disk, &mut untracked)?;
             }
         }
@@ -933,13 +975,17 @@ fn complete_raw_diff(
             ));
         }
         let disk_path = checked_join(&reader.top, path)?;
-        let meta = match std::fs::symlink_metadata(&disk_path) {
-            Ok(meta) => Some(meta),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
+        let meta = if beyond_symlink(&reader.top, path)? {
+            None
+        } else {
+            match std::fs::symlink_metadata(&disk_path) {
+                Ok(meta) => Some(meta),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            }
         };
         if parts[0] == "160000" {
-            if disk_path.join(".git").exists() {
+            if meta.is_some() && disk_path.join(".git").exists() {
                 let module = Git::new(&disk_path)?;
                 let head = String::from_utf8(module.run(&["rev-parse", "--verify", "HEAD"])?)
                     .map_err(io::Error::other)?;
@@ -1114,6 +1160,9 @@ fn append_raw(raw: &mut Vec<u8>, mode: &str, old: &str, new: &str, path: &[u8]) 
 }
 
 fn working_mode(top: &Path, path: &str) -> io::Result<&'static str> {
+    if beyond_symlink(top, path.as_bytes())? {
+        return Ok("000000");
+    }
     let path = checked_join(top, path.as_bytes())?;
     match std::fs::symlink_metadata(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok("000000"),
@@ -1145,6 +1194,12 @@ fn executable(_: &Path) -> io::Result<bool> {
     Ok(false)
 }
 fn read_path(top: &Path, path: &str) -> io::Result<Vec<u8>> {
+    if beyond_symlink(top, path.as_bytes())? {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Git path is beyond a symlinked folder; repair the clone and retry the diff.",
+        ));
+    }
     let path = checked_join(top, path.as_bytes())?;
     if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
         Ok(std::fs::read_link(path)?
