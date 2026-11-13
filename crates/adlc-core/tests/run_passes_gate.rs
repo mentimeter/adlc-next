@@ -211,6 +211,11 @@ impl Run {
                 "review must record its evidence"
             );
         } else {
+            assert_eq!(
+                self.models.requests().len(),
+                1,
+                "a documentation run must use exactly its initial judge call"
+            );
             assert!(packet["step"].is_null(), "{packet}");
             assert!(
                 self.chain()
@@ -224,6 +229,16 @@ impl Run {
     }
     fn verify(&self) -> Output {
         let model_calls = self.models.requests().len();
+        let reviewed = self
+            .chain()
+            .iter()
+            .any(|(_, statement)| statement.predicate.step == "review");
+        if !reviewed {
+            assert_eq!(
+                model_calls, 1,
+                "the whole non-review run must use exactly one model call"
+            );
+        }
         let server = gate_server::Server::new();
         let token = ["gh", "p_", &"z".repeat(36)].concat();
         let output = support::command()
@@ -335,12 +350,11 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
             .iter()
             .any(|s| s["id"] == "behavior-change" && s["from"] == "diff")
     );
-    for question in late["questions"].as_array().into_iter().flatten() {
-        assert_eq!(
-            run.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
-            true
-        );
-    }
+    assert_eq!(
+        late["questions"],
+        Value::Null,
+        "builtin mutation and review must be available: {late}"
+    );
     assert_eq!(std::fs::read(&ticket).unwrap(), original);
     // The late test must really fail; the ticket's skip policy cannot bypass it.
     let passing = run.call(&["done"]);

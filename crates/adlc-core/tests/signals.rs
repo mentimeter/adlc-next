@@ -3,6 +3,7 @@ mod signing_fixture;
 mod support;
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -294,14 +295,14 @@ fn request_signal_survives_quiet_diff() {
     ));
 }
 #[test]
-fn dropped_signal_stays_in_certificate() {
-    if signing_fixture::isolated("dropped_signal_stays_in_certificate") {
+fn dropped_signal_refuses_until_restored() {
+    if signing_fixture::isolated("dropped_signal_refuses_until_restored") {
         return;
     }
     let r = Run::new("signals-dropped");
     let mut p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = p["run"].as_str().unwrap().to_owned();
-    for question in p["questions"].as_array().into_iter().flatten() {
+    for question in p["questions"].as_array().unwrap() {
         assert_eq!(
             r.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
             true
@@ -323,8 +324,13 @@ fn dropped_signal_stays_in_certificate() {
         saved.to_string(),
     )
     .unwrap();
+    let chain_before = r.chain(&id);
+    let state_path = path.with_file_name("state.json");
+    let state_before = std::fs::read(&state_path).unwrap();
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "signals-state", "{refused}");
+    assert_eq!(r.chain(&id), chain_before);
+    assert_eq!(std::fs::read(state_path).unwrap(), state_before);
     // A changed signal record now refuses instead of being adopted. Restore
     // exactly the accepted bytes before checking certificate/provenance retention.
     std::fs::write(path, original).unwrap();
@@ -345,6 +351,46 @@ fn dropped_signal_stays_in_certificate() {
             .unwrap()
             .iter()
             .any(|s| s["id"] == "trust-root-change" && s["from"] == "request")
+    );
+}
+
+#[test]
+fn chain_only_signal_stays_in_certificate_without_request_or_diff_support() {
+    if signing_fixture::isolated(
+        "chain_only_signal_stays_in_certificate_without_request_or_diff_support",
+    ) {
+        return;
+    }
+    let r = Run::new("signals-chain-only-certificate");
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap().to_owned();
+    assert_eq!(r.saved(&id)["signals"], json!([]));
+    adlc_evidence::not_run(&adlc_evidence::NotRun {
+        repo: &r.repo,
+        ticket: &id,
+        step: "second-opinion",
+        reason: "Synthetic prior risk requirement",
+        signals: &["trust-root-change".into()],
+        signer: &adlc_evidence::Signer::Unsigned,
+    })
+    .unwrap();
+    std::fs::write(r.repo.join("README.md"), "Synthetic docs change\n").unwrap();
+    r.finish(started);
+    let chain = r.chain(&id);
+    let last = &chain.last().unwrap()["predicate"];
+    assert_eq!(last["step"], "certificate");
+    assert!(
+        last["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("trust-root-change"))
+    );
+    assert!(
+        r.saved(&id)["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|signal| signal["id"] == "trust-root-change" && signal["from"] == "chain")
     );
 }
 
@@ -416,6 +462,18 @@ fn run_without_signal_digest_cannot_adopt_mutable_signals() {
     r.commit_all();
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "signals-state", "{refused}");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.starts_with("Ask the owner to move the run folder"),
+        "{refused}"
+    );
+    assert!(next.contains(id), "{refused}");
+    assert!(
+        next.ends_with(
+            "outside the runs folder to archive it, then call start <request> for a new run."
+        ),
+        "{refused}"
+    );
     assert!(
         refused["refusal"]["message"]
             .as_str()
@@ -1132,8 +1190,6 @@ fn chain_signal_keeps_provenance_after_plan_round_trip() {
         false,
     )
     .unwrap();
-    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&repo.common_dir, id), &state)
-        .unwrap();
     assert_eq!(r.saved(id)["signals"], original);
     let approval = r.call(&["done"]);
     assert_eq!(approval["step"], "plan-approval", "{approval}");
@@ -1330,10 +1386,11 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
     ]);
     let test_first = r.call(&["done"]);
     assert_eq!(test_first["step"], "test-first", "{test_first}");
-    for question in test_first["questions"].as_array().into_iter().flatten() {
-        assert!(question["id"].as_str().unwrap().starts_with("not-run-"));
-        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
-    }
+    assert_eq!(
+        test_first["questions"],
+        Value::Null,
+        "builtin mutation and review must not create unavailable-step questions: {test_first}"
+    );
     r.commit_all();
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
@@ -1505,9 +1562,7 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     ]);
     let opened = r.call(&["done"]);
     assert_eq!(opened["step"], "test-first");
-    for question in opened["questions"].as_array().into_iter().flatten() {
-        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
-    }
+    assert_eq!(opened["questions"], Value::Null, "{opened}");
     let ticket_path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
     ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
@@ -1691,9 +1746,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
         std::fs::read_to_string(&marker).unwrap(),
         "export const value = 1;\n"
     );
-    for question in escalated["questions"].as_array().into_iter().flatten() {
-        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
-    }
+    assert_eq!(escalated["questions"], Value::Null, "{escalated}");
     support::planning::write_plan(&r.repo, id);
     let spec_path = r.repo.join(format!(".adlc/changes/{id}/spec.md"));
     std::fs::write(
@@ -1848,9 +1901,7 @@ fn late_sensitive_build_fixture() -> (Run, String) {
     .unwrap();
     let opened = r.call(&["done"]);
     assert_eq!(opened["step"], "test-first", "{opened}");
-    for question in opened["questions"].as_array().into_iter().flatten() {
-        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
-    }
+    assert_eq!(opened["questions"], Value::Null, "{opened}");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
     std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/sensitive/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
     r.commit_all();
@@ -2026,9 +2077,7 @@ fn scope_edit_after_approval_is_refused_before_test_first_can_freeze_it() {
     ]);
     let opened = r.call(&["done"]);
     assert_eq!(opened["step"], "test-first", "{opened}");
-    for q in opened["questions"].as_array().into_iter().flatten() {
-        r.call(&["answer", q["id"].as_str().unwrap(), "continue"]);
-    }
+    assert_eq!(opened["questions"], Value::Null, "{opened}");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
     std::fs::write(
         r.repo.join("tests/new.rs"),
@@ -2138,4 +2187,129 @@ fn agent_cannot_remove_signal_from_frozen_planning_ticket() {
     std::fs::write(path, ticket.to_string()).unwrap();
     r.commit_all();
     assert_ticket_edit_refused(&r, &id);
+}
+
+#[test]
+fn paired_signal_and_digest_edit_cannot_remove_chain_required_checks() {
+    if signing_fixture::isolated(
+        "paired_signal_and_digest_edit_cannot_remove_chain_required_checks",
+    ) {
+        return;
+    }
+    let (r, id) = late_sensitive_build_fixture();
+    let dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
+    let original_signals = r.saved(&id);
+    let original_state: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    let chain_before = r.chain(&id);
+    assert!(
+        chain_before
+            .iter()
+            .any(|statement| statement["predicate"]["step"] == "test-first")
+    );
+    for missing in ["mutation", "review"] {
+        let mut signals = original_signals.clone();
+        signals["signals"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|signal| signal["id"] != "behavior-change");
+        signals["steps"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|step| step != missing);
+        let bytes = signals.to_string();
+        std::fs::write(dir.join("signals.json"), &bytes).unwrap();
+        let mut state = original_state.clone();
+        state["signals_sha256"] = json!(format!("{:x}", Sha256::digest(bytes.as_bytes())));
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        let refused = r.call(&["done"]);
+        assert_eq!(
+            refused["refusal"]["code"], "signals-state",
+            "{missing}: {refused}"
+        );
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(missing),
+            "{refused}"
+        );
+        assert!(!refused["refusal"]["next"].as_str().unwrap().is_empty());
+        assert_eq!(
+            r.chain(&id),
+            chain_before,
+            "refusal must precede any new statement"
+        );
+    }
+}
+
+#[test]
+fn config_refusal_after_signal_update_leaves_done_resumable() {
+    if signing_fixture::isolated("config_refusal_after_signal_update_leaves_done_resumable") {
+        return;
+    }
+    let r = Run::with_judge(
+        "signals-config-rollback",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"docs"},
+            {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
+        ]}),
+    );
+    let started = r.call(&["start", "Clarify the documentation"]);
+    let id = started["run"].as_str().unwrap();
+    assert_eq!(started["step"], "plan", "{started}");
+    support::planning::write_plan(&r.repo, id);
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, id);
+    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    state.capabilities.insert("modelPerDispatch".into(), true);
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    let before = std::fs::read(dir.join("signals.json")).unwrap();
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        json!({"models":{"roles":{"planner":{"model":17}}}}).to_string(),
+    )
+    .unwrap();
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "config", "{refused}");
+    assert_ne!(
+        std::fs::read(dir.join("signals.json")).unwrap(),
+        before,
+        "after() must have saved a new signal record before the packet refusal"
+    );
+    let rolled_back = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    assert_eq!(rolled_back.open, state.open);
+    assert_eq!(rolled_back.session, state.session);
+    std::fs::write(r.repo.join(".adlc/config.json"), "{}").unwrap();
+    let retry = r.call(&["done"]);
+    assert_eq!(retry["ok"], true, "{retry}");
+    assert_eq!(retry["step"], "questions", "{retry}");
+}
+
+#[test]
+fn signal_write_interrupted_before_rename_accepts_previous_digest() {
+    if signing_fixture::isolated("signal_write_interrupted_before_rename_accepts_previous_digest") {
+        return;
+    }
+    let r = Run::new("signals-interrupted-rename");
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    let dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
+    let old_bytes = std::fs::read(dir.join("signals.json")).unwrap();
+    let mut pending = r.saved(id);
+    pending["size"] = json!("standard");
+    let mut state: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    state["previous_signals_sha256"] = json!(format!("{:x}", Sha256::digest(&old_bytes)));
+    state["signals_sha256"] = json!(format!(
+        "{:x}",
+        Sha256::digest(pending.to_string().as_bytes())
+    ));
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    std::fs::write(r.repo.join("README.md"), "Synthetic docs change\n").unwrap();
+    r.commit_all();
+    let resumed = r.call(&["done"]);
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert!(resumed["step"].is_null(), "{resumed}");
 }
