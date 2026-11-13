@@ -653,14 +653,14 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
     Ok(base_read_command(repo, &trusted_program("git", repo)?))
 }
 
-fn publish_base(repo: &Path) -> Result<Command, Error> {
+fn publish_base(repo: &Path) -> Result<(Command, PathBuf), Error> {
     let trusted = trusted_program_on_path(
         "git",
         repo,
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         true,
     )?;
-    let mut command = Command::new(trusted.executable);
+    let mut command = Command::new(&trusted.executable);
     command
         .current_dir(repo)
         .env("PATH", trusted.path)
@@ -681,11 +681,44 @@ fn publish_base(repo: &Path) -> Result<Command, Error> {
             "-c",
             "push.gpgSign=false",
         ]);
-    Ok(command)
+    Ok((command, trusted.executable))
+}
+
+// Match git's url_is_local_not_ssh, including drive paths understood by its sh.
+pub(crate) fn local_url(url: &str) -> bool {
+    if url.starts_with("file://") {
+        return true;
+    }
+    if url.contains("://") {
+        return false;
+    }
+    let Some(colon) = url.find(':') else {
+        return true;
+    };
+    url[..colon].contains('/')
+        || colon == 1
+            && url.as_bytes()[0].is_ascii_alphabetic()
+            && matches!(url.as_bytes().get(2), Some(b'/' | b'\\'))
+}
+
+pub(crate) fn local_pack(repo: &Path, pack: &str) -> Result<String, Error> {
+    let (_, executable) = publish_base(repo)?;
+    let path = executable.to_string_lossy();
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    };
+    let path = path.replace('\'', "'\\''");
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    Ok(format!(
+        "'{path}' -c core.hooksPath={null} -c core.alternateRefsCommand= -c receive.denyCurrentBranch=refuse -c receive.autogc=false {pack}"
+    ))
 }
 
 fn publication_keys(repo: &Path) -> Result<Vec<String>, Error> {
     let output = publish_base(repo)?
+        .0
         .args([
             "config",
             "--includes",
@@ -751,7 +784,7 @@ pub fn publication_programs(repo: &Path) -> Result<(), Error> {
 /// Publication keeps the person's config and environment, not clone programs.
 pub fn git_publish_command(repo: &Path) -> Result<Command, Error> {
     let keys = publication_keys(repo)?;
-    let mut command = publish_base(repo)?;
+    let mut command = publish_base(repo)?.0;
     if std::env::var_os("GIT_SSH_COMMAND").is_none()
         && std::env::var_os("GIT_SSH").is_none()
         && !keys

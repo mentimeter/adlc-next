@@ -917,6 +917,9 @@ writing a statement, even when the check itself reports failure. Planning checks
   `protocol.ext.allow=never`, `protocol.fd.allow=never`, `core.hooksPath` to the null device and `push.gpgSign=false`.
   Push uses `--no-recurse-submodules`, `--no-verify` and the existing atomic ref list. Keep `GIT_TERMINAL_PROMPT=0`
   and `GCM_INTERACTIVE=never`.
+- Local push and ref-query destinations use the trusted git's `receive-pack` and `upload-pack`, with hooks disabled,
+  `core.alternateRefsCommand` empty, `receive.denyCurrentBranch=refuse` and `receive.autogc=false`. Resolve all push
+  URLs first; a remote mixing local and network URLs refuses and names using one kind of push URL before retrying.
 - Before publication, refuse clone-local or worktree program keys, including included config files:
   `credential.helper`, `credential.<url>.helper`, `core.sshCommand`, `core.gitProxy`, `core.askPass`,
   `remote.<name>.uploadpack`, `remote.<name>.receivepack` and `remote.<name>.vcs`. Compare section and key without case,
