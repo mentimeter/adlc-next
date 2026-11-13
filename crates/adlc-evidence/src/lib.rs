@@ -15,10 +15,10 @@ mod statement;
 mod time;
 pub use not_run::{NotRun, not_run};
 
-pub use chain::{append, append_person, check_chain, check_statements, read_chain};
+pub use chain::{append, append_local, append_person, check_chain, check_statements, read_chain};
 pub use close::close_run;
 pub use evidence::{publish, push, put_evidence, set_reviewed};
-pub use git::subject;
+pub use git::{subject, untracked};
 pub use github::{GitHub, Secret};
 pub use identity::*;
 pub use program::git_read_command;

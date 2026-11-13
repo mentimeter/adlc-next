@@ -831,6 +831,9 @@ fn unchanged_non_utf8_index_paths_do_not_block_other_changes() {
         .output()
         .unwrap();
     assert!(out.status.success());
+    assert_eq!(read_diff(&top, Some("HEAD")).unwrap().files.len(), 1);
+    // Matching flagged content passes; an actual hidden edit still names recovery.
+    std::fs::write(top.join(path), "b\n").unwrap();
     let error = read_diff(&top, Some("HEAD")).unwrap_err().to_string();
     assert!(
         error.contains("git update-index --no-assume-unchanged --no-skip-worktree"),

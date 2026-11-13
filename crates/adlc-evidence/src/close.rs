@@ -30,7 +30,7 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
     let retry = evidence::refs(req.ticket)
         .map(|refs| {
             format!(
-                "git push origin {}",
+                "git push origin --atomic {}",
                 refs.iter()
                     .filter(|r| git::resolve(req.repo, r).ok().flatten().is_some())
                     .map(|r| format!("{r}:{r}"))
@@ -52,7 +52,7 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
             &format!("Configure origin, then run `{retry}`."),
         );
     }
-    match evidence::push(req.repo, "origin", req.ticket) {
+    match evidence::publish(req.repo, req.ticket) {
         Ok(()) => report(
             "certificate",
             Some(commit),

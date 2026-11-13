@@ -585,6 +585,17 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
     let mut sparse_absent = HashSet::new();
     let mut flagged = vec![];
     let entries = git(&["ls-files", "-v", "-z"])?;
+    let staged = git(&["ls-files", "--stage", "-z"])?;
+    let blobs: HashMap<_, _> = staged
+        .split(|b| *b == 0)
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|b| *b == b'\t')?;
+            let mut fields = entry[..tab].split(|b| *b == b' ');
+            let mode = fields.next()?;
+            let oid = fields.next()?;
+            Some((&entry[tab + 1..], (mode, oid)))
+        })
+        .collect();
     for entry in entries.split(|b| *b == 0).filter(|b| !b.is_empty()) {
         if entry.len() < 3 {
             return Err(io::Error::other(
@@ -608,7 +619,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         };
         if entry[0] == b'S' && sparse && absent {
             sparse_absent.insert(path.to_vec());
-        } else if entry[0].is_ascii_lowercase() || entry[0] == b'S' {
+        } else if !flagged_matches_index(reader, path, blobs.get(path).copied())? {
             flagged.push(String::from_utf8_lossy(path).into_owned());
         }
     }
@@ -905,6 +916,38 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         });
     }
     Ok(Diff { files })
+}
+
+fn flagged_matches_index(
+    reader: &Git,
+    path: &[u8],
+    blob: Option<(&[u8], &[u8])>,
+) -> io::Result<bool> {
+    let Some((mode, oid)) = blob else {
+        return Ok(false);
+    };
+    let disk = checked_join(&reader.top, path)?;
+    let metadata = match std::fs::symlink_metadata(&disk) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    // Gitlinks are not blobs; the normal submodule pass checks their contents.
+    if mode == b"160000" && metadata.is_dir() {
+        return Ok(true);
+    }
+    let content = if metadata.is_symlink() {
+        std::fs::read_link(disk)?
+            .as_os_str()
+            .as_encoded_bytes()
+            .to_vec()
+    } else if metadata.is_file() {
+        std::fs::read(disk)?
+    } else {
+        return Ok(false);
+    };
+    let oid = std::str::from_utf8(oid).map_err(io::Error::other)?;
+    Ok(content == reader.run(&["cat-file", "blob", oid])?)
 }
 
 /// Git's stat cache and built-in attributes can declare raw bytes unchanged.

@@ -59,6 +59,8 @@ fn patterns(text: &str) -> String {
         }
         let range = private_key(tail)
             .map(|end| (i, i + end))
+            .or_else(|| url_credentials(text, i))
+            .or_else(|| jwt(text, i).map(|end| (i, end)))
             .or_else(|| field(text, i, "authorization", true))
             .or_else(|| bearer(text, i))
             .or_else(|| {
@@ -136,7 +138,30 @@ fn field(text: &str, i: usize, key: &str, header: bool) -> Option<(usize, usize)
         Some(b'=') if !header => {}
         _ => return None,
     }
-    value(text, horizontal(bytes, at + 1), header)
+    if !header
+        && matches!(
+            (bytes[at], bytes.get(at + 1)),
+            (b'=', Some(b'=' | b'>')) | (b':', Some(b':'))
+        )
+    {
+        return None;
+    }
+    let start = horizontal(bytes, at + 1);
+    if !header && type_annotation(&text[start..]) {
+        return None;
+    }
+    value(text, start, header)
+}
+
+fn type_annotation(text: &str) -> bool {
+    ["&str", "String"].iter().any(|ty| {
+        text.strip_prefix(ty).is_some_and(|tail| {
+            tail.is_empty()
+                || tail.starts_with(|ch: char| {
+                    ch.is_whitespace() || matches!(ch, ',' | ')' | '}' | ';' | '=')
+                })
+        })
+    }) || text.starts_with("Option<")
 }
 
 fn bearer(text: &str, i: usize) -> Option<(usize, usize)> {
@@ -183,7 +208,58 @@ fn value(text: &str, mut start: usize, header: bool) -> Option<(usize, usize)> {
         }
         end += 1;
     }
-    (end > start).then_some((start, end))
+    let candidate = &text[start..end];
+    let secret_shaped = candidate.chars().count() >= 6
+        || candidate
+            .bytes()
+            .any(|b| b.is_ascii_digit() || b"-_./+=~".contains(&b));
+    (end > start && (header || quote.is_some() || secret_shaped)).then_some((start, end))
+}
+
+fn url_credentials(text: &str, i: usize) -> Option<(usize, usize)> {
+    if !boundary(text, i) || !text.as_bytes()[i].is_ascii_alphabetic() {
+        return None;
+    }
+    let tail = &text[i..];
+    let scheme = tail
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || b"+-.".contains(b))
+        .count();
+    let authority = tail.get(scheme..)?.strip_prefix("://")?;
+    let end = authority
+        .find(|ch: char| {
+            ch.is_whitespace() || matches!(ch, '/' | '?' | '#' | '"' | '\'' | '<' | '>')
+        })
+        .unwrap_or(authority.len());
+    let authority = &authority[..end];
+    let at = authority.rfind('@')?;
+    let colon = authority[..at].find(':')?;
+    if colon == 0 || colon + 1 == at {
+        return None;
+    }
+    let start = i + scheme + 3;
+    Some((start + colon + 1, start + at))
+}
+
+fn jwt(text: &str, i: usize) -> Option<usize> {
+    if !boundary(text, i) || !text[i..].starts_with("eyJ") {
+        return None;
+    }
+    let segment_len = |tail: &str| {
+        tail.bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || b"_-".contains(b))
+            .count()
+    };
+    let mut end = i;
+    for _ in 0..2 {
+        let len = segment_len(&text[end..]);
+        if len == 0 || text.as_bytes().get(end + len) != Some(&b'.') {
+            return None;
+        }
+        end += len + 1;
+    }
+    let len = segment_len(&text[end..]);
+    (len > 0).then_some(end + len)
 }
 
 fn token(text: &str) -> Option<usize> {

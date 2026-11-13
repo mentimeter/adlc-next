@@ -1184,7 +1184,7 @@ fn not_run_and_closing_statements_use_the_default_git_signer() {
     let report = adlc_evidence::check_chain(
         &r.repo,
         &id,
-        &adlc_evidence::Verify::AllowedSigners(r.repo.join("synthetic-allowed-signers")),
+        &adlc_evidence::Verify::AllowedSigners(r.repo.join(".git/synthetic-allowed-signers")),
     )
     .unwrap();
     assert!(report.signed);

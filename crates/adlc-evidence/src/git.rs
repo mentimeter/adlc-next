@@ -21,10 +21,10 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if args.first() == Some(&"push") {
+    if matches!(args.first(), Some(&"push" | &"ls-remote")) {
         command.env("GCM_INTERACTIVE", "never");
     }
-    if args.first() == Some(&"push")
+    if matches!(args.first(), Some(&"push" | &"ls-remote"))
         && std::env::var_os("GIT_SSH_COMMAND").is_none()
         && std::env::var_os("GIT_SSH").is_none()
     {
@@ -145,6 +145,50 @@ pub(crate) fn blob(repo: &Path, bytes: &[u8]) -> Result<String, Error> {
 
 pub(crate) fn tree(repo: &Path, entries: &[u8]) -> Result<String, Error> {
     text(repo, &["mktree", "-z"], entries)
+}
+
+/// Lists untracked changes without clone-local excludes. An untracked ignore
+/// file is itself a change, including when its own rules hide it.
+pub fn untracked(repo: &Path) -> Result<Vec<String>, Error> {
+    let list = |excludes: bool| -> Result<Vec<String>, Error> {
+        let mut command = crate::git_read_command(repo)?;
+        command.args([
+            "-c",
+            if cfg!(windows) {
+                "core.excludesFile=NUL"
+            } else {
+                "core.excludesFile=/dev/null"
+            },
+            "ls-files",
+            "--others",
+            "-z",
+        ]);
+        if excludes {
+            command.arg("--exclude-per-directory=.gitignore");
+        }
+        let out = command.output().map_err(io_error)?;
+        if !out.status.success() {
+            return Err(Error::new(
+                "Cannot list untracked files.",
+                "Repair the index and ignore files, then retry done.",
+            ));
+        }
+        Ok(out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect())
+    };
+    let mut paths = list(true)?;
+    paths.extend(
+        list(false)?
+            .into_iter()
+            .filter(|p| p.rsplit('/').next() == Some(".gitignore")),
+    );
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
 }
 
 /// Binds the statement to a commit, its tree and the stable merge-base diff.

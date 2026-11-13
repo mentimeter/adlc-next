@@ -6,7 +6,7 @@ pub fn ssh(repo: &Path) -> bool {
         std::env::var_os("ADLC_SIGNING_TEST").is_some(),
         "Run signing tests through the isolated-child helper."
     );
-    let key = repo.join("synthetic-signing-key");
+    let key = repo.join(".git/synthetic-signing-key");
     let output = match Command::new("ssh-keygen")
         .args(["-t", "ed25519", "-N", "", "-C", "a@example.org", "-q", "-f"])
         .arg(&key)
@@ -24,7 +24,7 @@ pub fn ssh(repo: &Path) -> bool {
         String::from_utf8_lossy(&output.stderr)
     );
     let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
-    let allowed = repo.join("synthetic-allowed-signers");
+    let allowed = repo.join(".git/synthetic-allowed-signers");
     std::fs::write(&allowed, format!("a@example.org {public}")).unwrap();
     for (name, value) in [
         ("user.email", "a@example.org".into()),
@@ -50,21 +50,10 @@ pub fn ssh(repo: &Path) -> bool {
 }
 /// Keep generated signing material out of signal and pack diffs.
 pub fn signal_repo(repo: &Path) {
-    use std::io::Write;
     assert!(
         ssh(repo),
         "Install ssh-keygen to run signal signing scenarios."
     );
-    let mut exclude = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(repo.join(".git/info/exclude"))
-        .unwrap();
-    writeln!(
-        exclude,
-        "\n/synthetic-signing-key\n/synthetic-signing-key.pub\n/synthetic-allowed-signers"
-    )
-    .unwrap();
 }
 
 /// Exercise the person's approval entry point, never the agent answer verb.

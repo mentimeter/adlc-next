@@ -297,6 +297,8 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
     };
     save(&dir, &run)?;
     missing(repo, st, &run, true)?;
+    adlc_evidence::publish(&repo.top, &st.run)
+        .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
     Ok(())
 }
 fn missing(

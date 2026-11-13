@@ -611,12 +611,16 @@ The shape follows the in-toto statement format, so standard tools can read it (*
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit (**decided**).
 
 The core writes a checked-step or closing statement only from a clean working tree, including tracked changes and
-untracked files. Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Ignored
-files and run state under `.git/adlc-next` do not count as changes. Files under `.adlc/changes/<run>/` are not exempt.
+untracked files. Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Only
+committed `.gitignore` files exempt ignored files from changes. Clone-local `.git/info/exclude`, `core.excludesFile`
+and untracked `.gitignore` files cannot exempt changes. An untracked `.gitignore` is itself a change, even when it
+ignores itself. Run state under `.git/adlc-next` does not count. Files under `.adlc/changes/<run>/` are not exempt.
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
 For skip-worktree or assume-unchanged paths present in the working tree, the core compares the file's content hash
 with the indexed blob and refuses a mismatch, even when git status hides it. Matching content and absent sparse
 entries pass this clean-tree check.
+The signal diff also compares present flagged paths with their indexed blob and refuses only mismatched content;
+matching flags alone do not prevent reading the diff. Absent sparse-checkout entries retain their indexed content.
 Submodule changes count regardless of configured ignore settings. Before running a checked-step or minimal check,
 the core requires a clean tree and records HEAD. After the check, it refuses a changed HEAD or dirty tree before
 writing a statement, even when the check itself reports failure. Planning checks retain their exemptions.
@@ -669,6 +673,10 @@ writing a statement, even when the check itself reports failure. Planning checks
   `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-` or `xoxs-` with a value. It redacts quoted or unquoted values after `token`,
   `secret`, `password`, `api_key` or `apikey` in `key=value` or `key: value` forms. An underscore before a key name
   also starts a match, so names such as `OPENAI_API_KEY`, `client_secret`, `GITHUB_TOKEN` and `DB_PASSWORD` count.
+  Key forms do not match `==`, `=>`, `::` or type annotations (`&str`, `String`, `Option<…>`). An unquoted key or
+  `Bearer` value must have at least six characters, a digit, or one of `-_./+=~`; quoted values always count.
+  URL credentials in `scheme://user:value@host` become `scheme://user:[redacted]@host`. JWTs (three non-empty
+  base64url segments, with the header starting `eyJ`) are redacted too.
   Header names, `Bearer` and these key names are case-insensitive. Bare token prefixes and longer, unrelated key
   names without a matching underscore-separated suffix are not secrets.
 - Text evidence must be UTF-8. Screenshots keep their bytes, but a screenshot containing a known secret value is

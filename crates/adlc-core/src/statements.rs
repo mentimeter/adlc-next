@@ -145,11 +145,16 @@ pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
         &[
             "status",
             "--porcelain",
-            "--untracked-files=all",
+            "--untracked-files=no",
             "--ignore-submodules=none",
         ],
     )?;
-    let paths: Vec<_> = status.lines().map(|line| &line[3..]).collect();
+    let untracked = adlc_evidence::untracked(&repo.top).map_err(failure)?;
+    let paths: Vec<_> = status
+        .lines()
+        .map(|line| &line[3..])
+        .chain(untracked.iter().map(String::as_str))
+        .collect();
     if paths.is_empty() {
         return Ok(());
     }
@@ -242,9 +247,6 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
         {
             adlc_evidence::check_chain(&repo.top, &st.run, &adlc_evidence::Verify::Unsigned)
                 .map_err(failure)?;
-            if origin {
-                adlc_evidence::push(&repo.top, "origin", &st.run).map_err(failure)?;
-            }
             return Ok(());
         }
     }
@@ -271,7 +273,7 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
             time: adlc_evidence::timestamp(),
         },
     };
-    adlc_evidence::append(
+    adlc_evidence::append_local(
         &repo.top,
         &st.run,
         statement,
