@@ -31,6 +31,31 @@ pub enum Verdict {
     Pass,
     NotReady { message: String, next: String },
 }
+
+/// Read the `{check, command}` entries written only after every static check passed.
+pub fn replaced_checks(run_dir: &Path) -> Result<Vec<serde_json::Value>, PackError> {
+    let error = |message| {
+        PackError::new(
+            format!("Cannot read static-checks.json: {message}."),
+            "Call done to rerun static checks.",
+        )
+    };
+    let bytes =
+        std::fs::read(run_dir.join("static-checks.json")).map_err(|e| error(e.to_string()))?;
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_slice(&bytes).map_err(|e| error(e.to_string()))?;
+    if entries.iter().any(|entry| {
+        entry.as_object().is_none_or(|object| object.len() != 2)
+            || ["check", "command"].iter().any(|key| {
+                entry[key]
+                    .as_str()
+                    .is_none_or(|value| value.trim().is_empty())
+            })
+    }) {
+        return Err(error("Expected nonempty check and command strings".into()));
+    }
+    Ok(entries)
+}
 impl From<PackError> for Verdict {
     fn from(e: PackError) -> Self {
         Self::NotReady {
@@ -328,6 +353,17 @@ pub fn may_write_mutation() -> &'static [&'static str] {
     })
 }
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
+    let record_path = ctx.run_dir.join("static-checks.json");
+    match std::fs::remove_file(&record_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(PackError::new(
+                format!("Cannot remove the old static-checks.json: {e}."),
+                "Make the run folder writable, then call done to rerun static checks.",
+            ));
+        }
+    }
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
     verify_config_freeze(ctx)?;
@@ -338,6 +374,7 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     }
     let files = changed(ctx)?;
     let mut checks = Vec::new();
+    let mut replaced = Vec::new();
     let packs = manifest::builtin()?;
     let overrides = config::static_checks(ctx.top, packs)?;
     for pack in packs {
@@ -349,6 +386,9 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
         if !owned.is_empty() {
             for check in &pack.static_checks {
                 let key = format!("{}/{}", pack.id, check.id);
+                if let Some(command) = overrides.get(&key) {
+                    replaced.push(serde_json::json!({"check":key,"command":command}));
+                }
                 checks.push((
                     format!("{}-{}", pack.id, check.id),
                     format!("Static check `{key}`"),
@@ -364,7 +404,19 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     if !paths.is_empty() {
         return Err(code_changed("A static check", &paths));
     }
-    result
+    result?;
+    let bytes = serde_json::to_vec(&replaced).map_err(|e| {
+        PackError::new(
+            format!("Cannot encode static-checks.json: {e}."),
+            "Call done to rerun static checks.",
+        )
+    })?;
+    std::fs::write(record_path, bytes).map_err(|e| {
+        PackError::new(
+            format!("Cannot write static-checks.json: {e}."),
+            "Make the run folder writable, then call done to rerun static checks.",
+        )
+    })
 }
 
 /// Runtime manifests become static step globs once, not once per request.

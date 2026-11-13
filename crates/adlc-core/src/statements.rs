@@ -377,6 +377,39 @@ pub struct Recorded {
     pub review_pending: bool,
 }
 
+fn record_replaced_checks(
+    repo: &Repo,
+    st: &RunState,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let replaced = adlc_packs::steps::replaced_checks(&state::run_dir(&repo.common_dir, &st.run))
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    for check in replaced {
+        let name = check["check"]
+            .as_str()
+            .expect("validated replacement record");
+        let bytes = serde_json::to_vec(&check).map_err(|e| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot encode the replaced static check: {e}."),
+                "Call done to rerun static checks.",
+            )
+        })?;
+        let mut entry = adlc_evidence::put_evidence(
+            &repo.top,
+            &st.run,
+            adlc_evidence::EvidenceKind::TestOutput,
+            &bytes,
+        )
+        .map_err(failure)?;
+        entry.name = format!("replaced:{name}");
+        evidence.push(entry);
+        notices.push(format!("Static check `{name}` ran a replacement command."));
+    }
+    Ok(())
+}
+
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
 pub fn record(
@@ -482,8 +515,7 @@ pub fn record(
         }
     }
     let review_pending = reviewed_pass && result != StepResult::Pass;
-    let notice = (!notices.is_empty()).then(|| notices.join(" "));
-    let (reviewers, evidence, missing_capabilities) = review.map_or_else(
+    let (reviewers, mut evidence, missing_capabilities) = review.map_or_else(
         || (vec![], vec![], vec![]),
         |review| {
             (
@@ -493,6 +525,10 @@ pub fn record(
             )
         },
     );
+    if step == "static-checks" {
+        record_replaced_checks(repo, st, &mut evidence, &mut notices)?;
+    }
+    let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;
     if let Some((_, bytes)) = entries.last() {
         let last: Statement = serde_json::from_slice(bytes).map_err(|error| {
