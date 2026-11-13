@@ -70,6 +70,10 @@ the pull request.
 Signal-rule files accept an optional boolean `mode`: `true` means a tracked mode changed,
 or a newly added file is executable. Omitting it means no mode-based signal.
 The optional `chainSignals` list supplies ids kept from a checked statement chain, with `from: "chain"`.
+The optional boolean `baseConfigUnreadable` models a base object that cannot be read. When true, rule evaluation
+refuses `base-config-unreadable` before defaults or judgments (§12).
+`signals.config.base-unreadable` pins the refusal's code and empty output. The core's read and type checks are tested
+in `crates/adlc-core/src/signals.rs`.
 
 Tool-before vectors may have a `fixture` object with `dirs` and `files` (lists of names), and `symlinks` (a list of
 `{ "path", "target" }` objects). Directory, file and link names are relative to a fresh scratch folder. Names must have

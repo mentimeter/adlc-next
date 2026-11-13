@@ -284,6 +284,39 @@ names the next action. It never turns a failed verification request into a certi
 The trusted-program lookup checks write access and ownership only on Unix. Off Unix, it checks program location,
 and `verify` prints a note on stderr that the write-access check is Unix-only. Both warn and enforce remain available.
 
+Inspection programs must come from an absolute PATH folder outside every checkout enclosing the canonical repository
+path or working folder. Every ancestor with a `.git` entry of any kind, or with a bare layout (`HEAD` file and
+`objects/` folder), counts. A `.git` file or link that cannot be followed refuses (below).
+The PATH folder counts as inside a checkout when any of its ancestors, after resolving links, is inside one.
+The resolved executable is checked again after resolving links. Path comparisons ignore case on macOS and Windows.
+
+For each enclosing `.git` file, the lookup reads its `gitdir:` target. For a `.git` folder or link, the folder itself
+is the git folder. In both cases it reads the git folder's optional `commondir` file, without running git.
+For a real `.git` folder, not a link, a missing or permission-denied `commondir` read or folder canonicalisation
+means no `commondir`; the folder remains excluded. Files and links still fail closed.
+The linked worktree's git folder, shared git folder and enclosing checkouts of the shared folder also count, including
+the main worktree and a submodule's superproject. An unreadable or malformed git link or missing target refuses and
+names repair (`git worktree repair` from the main checkout for a worktree, `git submodule update --init` for a submodule),
+or removal of the stale `.git` entry; a broken shared-folder link names `git worktree repair` or `git worktree prune`.
+When `start` or `done` reads the run base or its config, lookup failures refuse `trusted-git`, preserving the lookup's
+message and next action. Lookup failures inside the diff reader refuse `signals-diff`. An excluded PATH folder is skipped, not a reason
+to refuse if another trusted program is available. When no trusted program is found, an excluded folder holding the
+program is named with its checkout root.
+
+Known limits:
+
+- With `--separate-git-dir`, nothing on disk points back to the main checkout; git itself lists the git folder as the
+  main worktree. With `core.worktree`, the link back is in repository config, which the lookup does not parse because
+  of `include` and `includeIf`. Telling bare clones apart (`core.bare`) would need the same config parsing.
+- Other linked worktrees of the same repository (`<shared>/worktrees/*/gitdir`) are not excluded; like unrelated clones,
+  they do not enclose the repository or the working folder. Unrelated clones elsewhere on disk remain possible PATH folders.
+- A git-new-workdir checkout has a `.git` folder whose objects, refs and config are symlinks, without `commondir`.
+  The lookup does not find its main checkout. A follow-up issue tracks sibling worktrees and git-new-workdir.
+- A checkout enclosing the repository also excludes every tool under it. Examples are a dotfiles clone at the home
+  folder (`~/.local/bin`, `~/.cargo/bin`, `~/.nix-profile/bin`) or a Homebrew tap under `/opt/homebrew`.
+  This fails closed; the refusal names the folder and checkout.
+- Windows checks location only, not who can write to the executable.
+
 Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
 For an unknown or missing `op`, the refusal's `next` lists every op, including `command` and `turn-ended`.
 
@@ -931,6 +964,15 @@ A named set of checks and prose that a directory can turn on, such as accessibil
 **Proposed (#5).** `.adlc/config.json` may hold `"signals": {"sensitive-code": {"paths": []},
 "trust-root-change": {"paths": []}}`. Patterns use the path globs. Listed paths only add; built-in
 trust roots cannot be removed. The core uses both the config at the run's base and the working tree.
+
+The run base must be a commit. Another object type, which only a changed saved base can produce, refuses
+`signals-diff` and names starting a new run.
+When the base commit or its config objects cannot be read, `start` and `done` refuse `base-config-unreadable`, name a fetch
+(`git fetch --refetch --no-filter origin`) and never fall back to default rules. Read failures include the git command
+and its first non-empty stderr line, without control characters, trimmed and limited to 300 characters.
+Missing config uses defaults only after a successful
+tree read confirms its absence. Lookup failures while reading the run base or its config refuse `trusted-git` with
+the lookup's recovery action. Lookup failures inside the diff reader refuse `signals-diff`.
 
 Three levels (**decided**). A lower level cannot change what a higher level locks.
 

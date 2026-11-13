@@ -137,8 +137,7 @@ fn config_error(error: impl std::fmt::Display) -> Refusal {
     )
 }
 fn reader(top: &Path) -> Result<Command, Refusal> {
-    adlc_evidence::git_read_command(top)
-        .map_err(|e| Refusal::new("signals-diff", e.message, e.next))
+    adlc_evidence::git_read_command(top).map_err(|e| Refusal::new("trusted-git", e.message, e.next))
 }
 fn start_read_failure(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
@@ -146,6 +145,18 @@ fn start_read_failure(error: impl std::fmt::Display) -> Refusal {
         format!("Cannot read the run's starting commit or base: {error}."),
         "Check git, the repository path and the run base, then call start again.",
     )
+}
+fn git_stderr(command: &str, stderr: &[u8]) -> String {
+    let line: String = String::from_utf8_lossy(stderr)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(300)
+        .collect();
+    format!("git {command} said: {line}")
 }
 fn head(top: &Path) -> Result<Option<String>, Refusal> {
     let out = reader(top)?
@@ -184,8 +195,9 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
             return Err(Refusal::new(
                 "signals-diff",
                 format!(
-                    "Cannot find the run's merge base with {reference}: git merge-base exited with {}.",
-                    base.status
+                    "Cannot find the run's merge base with {reference}: git merge-base exited with {}. {}",
+                    base.status,
+                    git_stderr("merge-base", &base.stderr)
                 ),
                 "Fetch the base history (for example `git fetch --unshallow` in a shallow clone), then call start again.",
             ));
@@ -208,7 +220,7 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
             "base-config-unreadable",
             message,
             format!(
-                "Fetch the base commit's objects: run `git fetch --refetch --no-filter origin` or `git cat-file -p {base}:.adlc/config.json` with network access, then call start again."
+                "Fetch the base commit's objects: run `git fetch --refetch --no-filter origin` or `git cat-file -p {base}:.adlc/config.json` with network access, then retry."
             ),
         )
     };
@@ -220,12 +232,23 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
         })?;
         if !output.status.success() {
             return Err(unreadable(format!(
-                "Cannot read the base commit's .adlc/config.json with git {}.",
-                args[0]
+                "Cannot read the base commit's .adlc/config.json with git {}. {}",
+                args[0],
+                git_stderr(args[0], &output.stderr)
             )));
         }
         Ok(output.stdout)
     };
+    let kind = read(&["cat-file", "-t", base])?;
+    let kind = String::from_utf8_lossy(&kind);
+    let kind = kind.trim();
+    if kind != "commit" {
+        return Err(Refusal::new(
+            "signals-diff",
+            format!("The run base {base} is a {kind}, not a commit."),
+            "Start a new run with start, then retry.",
+        ));
+    }
     let directory = read(&["ls-tree", "-z", base, "--", ".adlc"])?;
     if directory.is_empty() {
         return Ok(RepoRules::default());
@@ -824,6 +847,7 @@ mod planted_tests {
             "{error:?}"
         );
         assert!(error.next.contains("with network access"), "{error:?}");
+        assert!(error.next.ends_with("then retry."), "{error:?}");
     }
 
     fn assert_invalid_base_config(repo: &fixture::Repo) {
@@ -968,16 +992,22 @@ mod planted_tests {
             let top = std::path::PathBuf::from(top);
             let lookup = adlc_evidence::git_read_command(&top).unwrap_err();
             let error = base_rules(&top, Some("HEAD")).unwrap_err();
+            assert_eq!(error.code, "trusted-git");
             assert_eq!(error.next, lookup.next);
             assert_eq!(error.message, lookup.message);
             assert!(error.next.contains("Install git"), "{error:?}");
             assert!(error.next.contains("write permission"), "{error:?}");
             assert!(!error.next.contains(".adlc/config.json"), "{error:?}");
             for error in [head(&top).unwrap_err(), run_base(&top, "HEAD").unwrap_err()] {
-                assert_eq!(error.code, "signals-diff");
+                assert_eq!(error.code, "trusted-git");
                 assert_eq!(error.message, lookup.message);
                 assert_eq!(error.next, lookup.next);
             }
+            let error = adlc_signals::read_diff(&top, None)
+                .map_err(diff_failure)
+                .unwrap_err();
+            assert_eq!(error.code, "signals-diff");
+            assert!(error.message.contains(&lookup.message), "{error:?}");
             return;
         }
         let repo = fixture::Repo::new();
@@ -1002,6 +1032,84 @@ mod planted_tests {
         let rules = base_rules(&repo.0, Some("HEAD")).unwrap();
         assert!(rules.sensitive.is_empty());
         assert!(rules.trust_root.is_empty());
+    }
+
+    fn refuses_non_commit(expression: &str, kind: &str) {
+        let repo = fixture::Repo::new();
+        let base = fixture::git(&repo.0, &["rev-parse", expression]);
+        let error = base_rules(&repo.0, Some(&base)).unwrap_err();
+        assert_eq!(error.code, "signals-diff");
+        assert_eq!(
+            error.message,
+            format!("The run base {base} is a {kind}, not a commit.")
+        );
+        assert_eq!(error.next, "Start a new run with start, then retry.");
+    }
+
+    #[test]
+    fn base_rules_refuses_tree_base() {
+        refuses_non_commit("HEAD^{tree}", "tree");
+    }
+
+    #[test]
+    fn base_rules_refuses_blob_base() {
+        refuses_non_commit("HEAD:base.txt", "blob");
+    }
+
+    #[test]
+    fn base_rules_reports_git_stderr() {
+        let repo = fixture::Repo::new();
+        let error = base_rules(&repo.0, Some("refs/heads/missing")).unwrap_err();
+        let output = fixture::output(&repo.0, &["cat-file", "-t", "refs/heads/missing"], &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let first: String = stderr
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(300)
+            .collect();
+        assert!(
+            error
+                .message
+                .contains(&format!("git cat-file said: {first}")),
+            "{error:?}"
+        );
+        assert_eq!(error.code, "base-config-unreadable");
+    }
+
+    #[test]
+    fn git_stderr_skips_blank_lines_and_control_characters() {
+        assert_eq!(
+            git_stderr("x", b"\n  \x1b[1mfatal: bad\n"),
+            "git x said: [1mfatal: bad"
+        );
+    }
+
+    #[test]
+    fn base_rules_refuses_missing_adlc_tree() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        repo.commit(".adlc/config.json", "{}");
+        let tree = fixture::git(&repo.0, &["rev-parse", "HEAD:.adlc"]);
+        std::fs::remove_file(
+            repo.0
+                .join(".git/objects")
+                .join(&tree[..2])
+                .join(&tree[2..]),
+        )
+        .unwrap();
+        let error = base_rules(&repo.0, Some("HEAD")).unwrap_err();
+        assert_eq!(error.code, "base-config-unreadable");
+        assert!(
+            error
+                .next
+                .contains("git fetch --refetch --no-filter origin"),
+            "{error:?}"
+        );
+        assert!(error.message.contains("git ls-tree said:"), "{error:?}");
     }
 
     #[test]

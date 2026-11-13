@@ -1,6 +1,7 @@
 //! Resolve inspection tools without using executables from the change.
 use crate::Error;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -32,9 +33,6 @@ mod tests {
 }
 
 fn repository_top(path: &Path, directory: &str, next: &str) -> Result<PathBuf, Error> {
-    let path = path
-        .canonicalize()
-        .map_err(|_| Error::new(format!("Cannot locate the {directory}."), next))?;
     path.ancestors()
         .find(|p| p.join(".git").exists())
         .or_else(|| {
@@ -43,6 +41,153 @@ fn repository_top(path: &Path, directory: &str, next: &str) -> Result<PathBuf, E
         })
         .map(Path::to_path_buf)
         .ok_or_else(|| Error::new(format!("The {directory} is not inside a git clone."), next))
+}
+
+/// Find enclosing checkouts and linked git folders without running an untrusted git.
+fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
+    let mut pending = anchors.to_vec();
+    let mut visited = std::collections::HashSet::new();
+    let mut roots = Vec::new();
+    while let Some(anchor) = pending.pop() {
+        for top in anchor.ancestors() {
+            if !visited.insert(top.to_path_buf()) {
+                break;
+            }
+            let link = top.join(".git");
+            let link_error = |why| {
+                Error::new(
+                    format!("Cannot follow the git link at {}: {why}.", link.display()),
+                    "Repair the link (git worktree repair from the main checkout for a worktree, git submodule update --init for a submodule), or remove the stale .git entry, then retry.",
+                )
+            };
+            let metadata = match link.symlink_metadata() {
+                Ok(metadata) => Some(metadata),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(link_error(e.to_string())),
+            };
+            let has_link = metadata.is_some();
+            if has_link || top.join("HEAD").is_file() && top.join("objects").is_dir() {
+                roots.push(top.to_path_buf());
+            }
+            if !has_link {
+                continue;
+            }
+            let real_folder = metadata.is_some_and(|m| m.is_dir());
+            let optional_folder_error = |e: &std::io::Error| {
+                real_folder
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    )
+            };
+            let gitdir = if link.is_dir() {
+                match link.canonicalize() {
+                    Ok(folder) => folder,
+                    Err(e) if optional_folder_error(&e) => {
+                        roots.push(link);
+                        continue;
+                    }
+                    Err(e) => return Err(link_error(e.to_string())),
+                }
+            } else {
+                let text = std::fs::read_to_string(&link).map_err(|e| link_error(e.to_string()))?;
+                let target = text
+                    .trim_end_matches(['\r', '\n'])
+                    .strip_prefix("gitdir: ")
+                    .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
+                    .ok_or_else(|| link_error("expected gitdir: <path>".into()))?;
+                top.join(target)
+                    .canonicalize()
+                    .map_err(|e| link_error(e.to_string()))?
+            };
+            if !gitdir.is_dir() {
+                return Err(link_error("the git folder is not a directory".into()));
+            }
+            roots.push(gitdir.clone());
+            let common_link = gitdir.join("commondir");
+            let common_error = |why| {
+                Error::new(
+                    format!(
+                        "Cannot read the shared git folder named in {}: {why}.",
+                        common_link.display()
+                    ),
+                    "Run git worktree repair from the main checkout, or git worktree prune there, then retry.",
+                )
+            };
+            let common = match common_link.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+                Ok(_) => std::fs::read_to_string(&common_link).map(Some),
+            };
+            let shared = match common {
+                Ok(None) => gitdir.clone(),
+                // A real folder is already excluded; unreadable links still refuse.
+                Err(e) if optional_folder_error(&e) => continue,
+                Err(e) => return Err(common_error(e.to_string())),
+                Ok(Some(text)) => {
+                    let target = text.trim_end_matches(['\r', '\n']);
+                    if target.is_empty() || target.contains(['\r', '\n']) {
+                        return Err(common_error("expected a folder path".into()));
+                    }
+                    let shared = gitdir
+                        .join(target)
+                        .canonicalize()
+                        .map_err(|e| common_error(e.to_string()))?;
+                    if !shared.is_dir() {
+                        return Err(common_error(
+                            "the shared git folder is not a directory".into(),
+                        ));
+                    }
+                    shared
+                }
+            };
+            if shared != gitdir {
+                roots.push(shared.clone());
+            }
+            pending.push(shared);
+        }
+    }
+    Ok(roots)
+}
+
+fn inside(path: &Path, root: &Path) -> bool {
+    if cfg!(any(target_os = "macos", windows)) {
+        let mut parts = path.components();
+        root.components().all(|part| {
+            parts.next().is_some_and(|p| {
+                p.as_os_str().to_string_lossy().to_lowercase()
+                    == part.as_os_str().to_string_lossy().to_lowercase()
+            })
+        })
+    } else {
+        path.starts_with(root)
+    }
+}
+
+#[cfg(test)]
+mod inside_tests {
+    use super::*;
+
+    #[test]
+    fn inside_checks_whole_path_components() {
+        let root = Path::new(if cfg!(windows) { "C:/a/b" } else { "/a/b" });
+        let child = Path::new(if cfg!(windows) { "C:/a/b/c" } else { "/a/b/c" });
+        let sibling = Path::new(if cfg!(windows) { "C:/a/bc" } else { "/a/bc" });
+        let parent = Path::new(if cfg!(windows) { "C:/a" } else { "/a" });
+        assert!(inside(child, root));
+        assert!(!inside(sibling, root));
+        assert!(!inside(parent, root));
+    }
+
+    #[test]
+    fn inside_uses_platform_case_rules() {
+        let root = Path::new(if cfg!(windows) { "C:/a/b" } else { "/a/b" });
+        let other_case = Path::new(if cfg!(windows) { "C:/A/B/c" } else { "/A/B/c" });
+        assert_eq!(
+            inside(other_case, root),
+            cfg!(any(target_os = "macos", windows))
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -149,7 +294,7 @@ pub(crate) struct TrustedProgram {
     top: PathBuf,
 }
 
-/// Resolve an inspection tool outside both checkouts. On Unix, require trusted
+/// Resolve an inspection tool outside enclosing checkouts and linked git folders. On Unix, require trusted
 /// ownership and write permissions on the file, PATH folder and their ancestors.
 pub(crate) fn trusted_program(name: &str, repo: &Path) -> Result<TrustedProgram, Error> {
     trusted_program_on_path(
@@ -164,16 +309,51 @@ fn trusted_program_on_path(
     repo: &Path,
     paths: impl IntoIterator<Item = PathBuf>,
 ) -> Result<TrustedProgram, Error> {
-    let top = repository_top(
-        repo,
-        "repository directory",
-        "Use the clone, or a directory inside it, as the repository, then retry.",
-    )?;
+    let repo_next = "Use the clone, or a directory inside it, as the repository, then retry.";
+    let repo = repo
+        .canonicalize()
+        .map_err(|_| Error::new("Cannot locate the repository directory.", repo_next))?;
     let cwd_next = "Run from the clone, or from a directory inside it, then retry.";
     let cwd = std::env::current_dir()
         .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?;
-    let cwd_top = repository_top(&cwd, "working directory", cwd_next)?;
-    let outside = |p: &Path| !p.starts_with(&top) && !p.starts_with(&cwd_top);
+    let cwd = cwd
+        .canonicalize()
+        .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?;
+    let roots = checkout_roots(&[repo.clone(), cwd.clone()])?;
+    let top = repository_top(&repo, "repository directory", repo_next)?;
+    repository_top(&cwd, "working directory", cwd_next)?;
+    let excluded = |p: &Path| roots.iter().find(|root| inside(p, root));
+    // Resolve each ancestor, so a link inside a checkout is caught however PATH spells it.
+    let mut resolved_ancestors = HashMap::new();
+    let resolved_inside = |p: &Path, resolved_ancestors: &mut HashMap<PathBuf, Option<PathBuf>>| {
+        p.ancestors().find_map(|a| {
+            let resolved = resolved_ancestors
+                .entry(a.to_path_buf())
+                .or_insert_with(|| a.canonicalize().ok())
+                .as_ref()?;
+            let root = roots.iter().find(|root| inside(resolved, root))?;
+            let rest = p.strip_prefix(a).ok()?;
+            let shown = if rest.as_os_str().is_empty() {
+                resolved.clone()
+            } else {
+                resolved.join(rest)
+            };
+            Some((shown, root))
+        })
+    };
+    let checkout_message = |folder: &Path, root: &Path| {
+        format!(
+            "Skipped {name} in {}: it is inside the checkout at {}.",
+            folder.display(),
+            root.display()
+        )
+    };
+    let permission_message = |folder: &Path| {
+        format!(
+            "Skipped untrusted {name} directory or file: {}.",
+            folder.display()
+        )
+    };
     let program_name = if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -186,21 +366,29 @@ fn trusted_program_on_path(
     let mut skipped = None;
     let paths: Vec<_> = paths
         .into_iter()
-        .filter(|p| p.is_absolute() && outside(p))
+        .filter(|p| p.is_absolute())
         .filter_map(|p| {
+            p.join(&program_name).symlink_metadata().ok()?;
+            if let Some((shown, root)) = resolved_inside(&p, &mut resolved_ancestors) {
+                skipped = Some(checkout_message(&shown, root));
+                return None;
+            }
             if let Err(folder) = trusted_permissions(&p, user) {
                 if p.join(&program_name).symlink_metadata().is_ok() {
-                    skipped = Some(folder);
+                    skipped = Some(permission_message(&folder));
                 }
                 return None;
             }
-            let p = p.canonicalize().ok()?;
-            if !outside(&p) {
+            let p = resolved_ancestors.get(&p)?.clone()?;
+            if let Some(root) = excluded(&p) {
+                if p.join(&program_name).symlink_metadata().is_ok() {
+                    skipped = Some(checkout_message(&p, root));
+                }
                 return None;
             }
             if let Err(folder) = trusted_permissions(&p, user) {
                 if p.join(&program_name).symlink_metadata().is_ok() {
-                    skipped = Some(folder);
+                    skipped = Some(permission_message(&folder));
                 }
                 None
             } else {
@@ -211,25 +399,33 @@ fn trusted_program_on_path(
     let program = paths
         .iter()
         .filter_map(|folder| {
-            let program = folder.join(&program_name).canonicalize().ok()?;
+            let program = folder.join(&program_name);
+            if let Some(root) = excluded(&program) {
+                if program.symlink_metadata().is_ok() {
+                    skipped = Some(checkout_message(folder, root));
+                }
+                return None;
+            }
+            let program = program.canonicalize().ok()?;
+            if let Some(root) = excluded(&program) {
+                skipped = Some(checkout_message(program.parent().unwrap_or(&program), root));
+                return None;
+            }
             if let Err(folder) = trusted_permissions(&program, user) {
-                skipped = Some(folder);
+                skipped = Some(permission_message(&folder));
                 None
             } else {
                 Some(program)
             }
         })
-        .find(|p| outside(p) && executable(p))
+        .find(|p| executable(p))
         .ok_or_else(|| {
             Error::new(
                 match skipped {
-                    Some(folder) => format!(
-                        "Cannot find a trusted {name} executable. Skipped untrusted {name} directory or file: {}.",
-                        folder.display()
-                    ),
+                    Some(reason) => format!("Cannot find a trusted {name} executable. {reason}"),
                     None => format!("Cannot find a trusted {name} executable."),
                 },
-                format!("Install {name} or put it on an absolute PATH outside the repository. Make the named file and folders owned by you or root, remove group and other write permission, and retry. Writable parent folders must be sticky and owned by you or root."),
+                format!("Install {name} or put it on an absolute PATH outside the repository. Make the named file and folders owned by you or root, remove group and other write permission, and retry. Writable parent folders must be sticky and owned by you or root. A PATH folder inside the clone, an enclosing clone or the main worktree never counts."),
             )
         })?;
     let path = std::env::join_paths(paths).map_err(|_| {

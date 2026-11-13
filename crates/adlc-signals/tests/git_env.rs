@@ -1,6 +1,68 @@
 use adlc_signals::read_diff;
 use std::{path::Path, process::Command};
 
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod fixture;
+
+#[test]
+fn diff_from_linked_worktree_skips_git_in_main_worktree() {
+    let name = "diff_from_linked_worktree_skips_git_in_main_worktree";
+    if let Some(top) = std::env::var_os("SIGNALS_LINKED_CHILD") {
+        let top = Path::new(&top);
+        let bin = std::path::PathBuf::from(std::env::var_os("SIGNALS_LINKED_BIN").unwrap());
+        let command = adlc_evidence::git_read_command(top).unwrap();
+        assert!(
+            !Path::new(command.get_program())
+                .canonicalize()
+                .unwrap()
+                .starts_with(bin.canonicalize().unwrap())
+        );
+        let diff = read_diff(top, Some("HEAD")).unwrap();
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].path, "base.txt");
+        assert!(!bin.join("planted-used").exists());
+        return;
+    }
+    let main = fixture::Repo::new();
+    let scratch = fixture::Repo::empty();
+    let top = scratch.0.join("linked");
+    fixture::git(
+        &main.0,
+        &["worktree", "add", "--detach", top.to_str().unwrap(), "HEAD"],
+    );
+    std::fs::write(top.join("base.txt"), "changed\n").unwrap();
+    let bin = main.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    fixture::write_executable(
+        &bin.join(if cfg!(windows) { "git.exe" } else { "git" }),
+        &format!(
+            "#!/bin/sh\n: > '{}'\nexit 1\n",
+            bin.join("planted-used").display()
+        ),
+        0o755,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .current_dir(&top)
+        .env("SIGNALS_LINKED_CHILD", &top)
+        .env("SIGNALS_LINKED_BIN", &bin)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!bin.join("planted-used").exists());
+}
+
 fn git(top: &Path, args: &[&str]) {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars_os() {

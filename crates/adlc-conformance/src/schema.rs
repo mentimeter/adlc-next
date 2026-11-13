@@ -208,6 +208,7 @@ pub const SPECS: &[Spec] = &[
             opt("request", Ty::Str),
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
+            opt("baseConfigUnreadable", Ty::Bool),
             opt("questions", Ty::StrList),
             opt("plannerSignals", Ty::StrList),
             opt("chainSignals", Ty::StrList),
@@ -397,7 +398,10 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
             req("signals", Ty::List),
             req("judgeAsked", Ty::StrList),
             opt("reasonHas", Ty::Obj),
-            opt("error", Ty::OneOf(&["config-invalid"])),
+            opt(
+                "error",
+                Ty::OneOf(&["config-invalid", "base-config-unreadable"]),
+            ),
         ],
         "expect",
     )?;
