@@ -1152,6 +1152,154 @@ fn sparse_checkout_preserves_committed_changes_in_omitted_paths() {
     assert_eq!(diff.files[0].new.as_deref(), Some("b\n"));
 }
 
+#[cfg(unix)]
+#[test]
+fn gitlink_under_a_symlinked_folder_is_not_read() {
+    for committed in [false, true] {
+        let scratch = repo("signals-gitlink-symlink-parent");
+        let top = scratch.join("clone");
+        std::fs::create_dir(&top).unwrap();
+        git(&top, &["init", "--quiet"]);
+        commit(&top);
+        let sha = oid(&top);
+        git(
+            &top,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{sha},sub/mod"),
+            ],
+        );
+        if committed {
+            git(
+                &top,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-qm",
+                    "Gitlink",
+                ],
+            );
+        }
+        let outside = scratch.join("outside");
+        std::fs::create_dir_all(outside.join("mod")).unwrap();
+        std::fs::write(outside.join("mod/secret"), "outside fixture content\n").unwrap();
+        std::os::unix::fs::symlink(&outside, top.join("sub")).unwrap();
+
+        let status = git_command(&top)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        let status = String::from_utf8(status.stdout).unwrap();
+        if committed {
+            assert!(status.lines().any(|line| line == " D sub/mod"), "{status}");
+            assert!(status.lines().any(|line| line == "?? sub"), "{status}");
+        }
+        let diff = read_diff(&top, Some("HEAD")).unwrap();
+        assert!(
+            diff.files.iter().all(|file| {
+                !file.path.starts_with("sub/mod/")
+                    && !file
+                        .old
+                        .iter()
+                        .chain(file.new.iter())
+                        .any(|content| content.contains("outside fixture content"))
+            }),
+            "committed={committed}: {diff:?}"
+        );
+        if committed {
+            assert!(
+                diff.files.iter().any(|file| {
+                    file.path == "sub/mod" && file.status == Status::Deleted && file.new.is_none()
+                }),
+                "{diff:?}"
+            );
+            assert!(
+                diff.files.iter().any(|file| {
+                    file.path == "sub"
+                        && file.status == Status::Added
+                        && file.new.as_deref() == outside.to_str()
+                }),
+                "{diff:?}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gitlink_under_a_symlinked_folder_inside_clone_is_deleted() {
+    let top = repo("signals-gitlink-inside-symlink");
+    commit(&top);
+    let sha = oid(&top);
+    git(
+        &top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{sha},vendor/lib"),
+        ],
+    );
+    git(
+        &top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Gitlink",
+        ],
+    );
+    std::fs::create_dir(top.join("other")).unwrap();
+    std::os::unix::fs::symlink("other", top.join("vendor")).unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 2, "{diff:?}");
+    assert!(
+        diff.files.iter().any(|file| {
+            file.path == "vendor/lib" && file.status == Status::Deleted && file.new.is_none()
+        }),
+        "{diff:?}"
+    );
+    assert!(
+        diff.files.iter().any(|file| {
+            file.path == "vendor"
+                && file.status == Status::Added
+                && file.new.as_deref() == Some("other")
+        }),
+        "{diff:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sparse_paths_under_a_symlinked_folder_stay_absent() {
+    let top = repo("signals-sparse-symlink-parent");
+    std::fs::create_dir(top.join("keep")).unwrap();
+    std::fs::create_dir(top.join("skip")).unwrap();
+    std::fs::write(top.join("keep/kept.rs"), "fixture\n").unwrap();
+    std::fs::write(top.join("skip/omitted.rs"), "fixture\n").unwrap();
+    commit(&top);
+    git(&top, &["sparse-checkout", "set", "keep"]);
+    std::os::unix::fs::symlink("keep", top.join("skip")).unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1, "{diff:?}");
+    assert_eq!(diff.files[0].path, "skip");
+    assert_eq!(diff.files[0].status, Status::Added);
+    assert_eq!(diff.files[0].new.as_deref(), Some("keep"));
+}
+
 #[cfg(unix)] // Windows filenames cannot contain newlines.
 #[test]
 fn tracked_newline_paths_have_an_actionable_error() {
