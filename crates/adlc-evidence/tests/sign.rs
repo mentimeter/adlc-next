@@ -87,6 +87,39 @@ fn git_ssh_signs_verifies_and_marks_actor() {
     assert!(git(&repo.0, &["show", "-s", "--format=%B", &commit]).contains("Adlc-Actor: run"));
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_signature_verification_ignores_clone_program_and_revocations() {
+    if isolated("windows_signature_verification_ignores_clone_program_and_revocations") {
+        return;
+    }
+    let repo = Repo::new();
+    let Some((signer, verify)) = key(&repo.0) else {
+        return;
+    };
+    append(&repo.0, TICKET, statement(&repo.0, "build"), &signer).unwrap();
+    let program = repo.0.join("clone-verifier-must-not-run.exe");
+    git(
+        &repo.0,
+        &["config", "gpg.ssh.program", program.to_str().unwrap()],
+    );
+    let revoked = repo.0.join("revoked signers");
+    std::fs::write(
+        &revoked,
+        std::fs::read(repo.0.join("test signing key.pub")).unwrap(),
+    )
+    .unwrap();
+    git(
+        &repo.0,
+        &[
+            "config",
+            "gpg.ssh.revocationFile",
+            revoked.to_str().unwrap(),
+        ],
+    );
+    assert!(check_chain(&repo.0, TICKET, &verify).unwrap().signed);
+}
+
 #[test]
 #[cfg_attr(windows, ignore = "GPG signing on Windows is tracked in #67")]
 fn git_gpg_signs_verifies_without_overriding_user_config() {

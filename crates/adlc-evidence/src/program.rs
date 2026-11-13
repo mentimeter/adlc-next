@@ -152,6 +152,18 @@ pub(crate) struct TrustedProgram {
 /// Resolve an inspection tool outside both checkouts. On Unix, require trusted
 /// ownership and write permissions on the file, PATH folder and their ancestors.
 pub(crate) fn trusted_program(name: &str, repo: &Path) -> Result<TrustedProgram, Error> {
+    trusted_program_on_path(
+        name,
+        repo,
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    )
+}
+
+fn trusted_program_on_path(
+    name: &str,
+    repo: &Path,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> Result<TrustedProgram, Error> {
     let top = repository_top(
         repo,
         "repository directory",
@@ -172,7 +184,8 @@ pub(crate) fn trusted_program(name: &str, repo: &Path) -> Result<TrustedProgram,
     #[cfg(not(unix))]
     let user = 0;
     let mut skipped = None;
-    let paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+    let paths: Vec<_> = paths
+        .into_iter()
         .filter(|p| p.is_absolute() && outside(p))
         .filter_map(|p| {
             if let Err(folder) = trusted_permissions(&p, user) {
@@ -232,6 +245,26 @@ pub(crate) fn trusted_program(name: &str, repo: &Path) -> Result<TrustedProgram,
     })
 }
 
+/// Prefer Git for Windows' matching MSYS verifier, never a clone-configured program.
+#[cfg(any(not(unix), test))]
+pub(crate) fn bundled_ssh_keygen(repo: &Path, git: &Path) -> Option<TrustedProgram> {
+    let bin = git.parent()?;
+    let name = bin.file_name()?.to_str()?;
+    let mut root = bin.parent()?;
+    if name.eq_ignore_ascii_case("bin") {
+        if ["mingw64", "mingw32", "usr"].iter().any(|name| {
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|folder| folder.eq_ignore_ascii_case(name))
+        }) {
+            root = root.parent()?;
+        }
+    } else if !name.eq_ignore_ascii_case("cmd") {
+        return None;
+    }
+    trusted_program_on_path("ssh-keygen", repo, [root.join("usr/bin")]).ok()
+}
+
 /// Git command for object inspection. User/system config and environment overrides
 /// are disabled. Clone config is still read, but readers do not run hooks,
 /// fsmonitor, filters, external diff or signature programs. The safe.directory
@@ -286,4 +319,71 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
         command.env("SystemRoot", root);
     }
     Ok(command)
+}
+
+#[cfg(test)]
+mod bundled_tests {
+    use super::*;
+    use crate::git::fixtures as fixture;
+
+    fn verifier(root: &Path) -> PathBuf {
+        let bin = root.join("usr/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join(if cfg!(windows) {
+            "ssh-keygen.exe"
+        } else {
+            "ssh-keygen"
+        });
+        std::fs::write(&program, "synthetic executable\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        program
+    }
+
+    #[test]
+    fn bundled_ssh_keygen_supports_git_for_windows_layouts() {
+        let repo = fixture::Repo::new();
+        let tools = fixture::Repo::empty();
+        let root = tools.0.join("Git installation");
+        let expected = verifier(&root).canonicalize().unwrap();
+        for layout in ["cmd", "bin", "mingw64/bin", "mingw32/bin", "usr/bin"] {
+            let git = root.join(layout).join("git.exe");
+            assert_eq!(
+                bundled_ssh_keygen(&repo.0, &git).unwrap().executable,
+                expected,
+                "{layout}"
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_ssh_keygen_rejects_programs_in_the_clone() {
+        let repo = fixture::Repo::new();
+        let root = repo.0.join("Git installation");
+        verifier(&root);
+        assert!(bundled_ssh_keygen(&repo.0, &root.join("cmd/git.exe")).is_none());
+    }
+
+    #[test]
+    fn missing_bundled_ssh_keygen_allows_the_trusted_fallback() {
+        let repo = fixture::Repo::new();
+        let tools = fixture::Repo::empty();
+        assert!(bundled_ssh_keygen(&repo.0, &tools.0.join("cmd/git.exe")).is_none());
+        assert!(bundled_ssh_keygen(&repo.0, &tools.0.join("unknown/git.exe")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundled_ssh_keygen_rejects_a_link_into_the_clone() {
+        let repo = fixture::Repo::new();
+        let tools = fixture::Repo::empty();
+        let target = verifier(&repo.0);
+        let bin = tools.0.join("usr/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(target, bin.join("ssh-keygen")).unwrap();
+        assert!(bundled_ssh_keygen(&repo.0, &tools.0.join("cmd/git.exe")).is_none());
+    }
 }

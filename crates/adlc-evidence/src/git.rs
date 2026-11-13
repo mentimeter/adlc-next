@@ -213,7 +213,7 @@ pub fn subject(repo: &Path, head: &str, base: Option<&str>) -> Result<Digest, Er
 
 #[cfg(test)]
 #[path = "../tests/support/repo.rs"]
-mod fixtures;
+pub(crate) mod fixtures;
 
 #[cfg(test)]
 mod tests {
