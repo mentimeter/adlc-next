@@ -59,22 +59,38 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
             let link_error = |why| {
                 Error::new(
                     format!("Cannot follow the git link at {}: {why}.", link.display()),
-                    "Repair the link (git worktree repair from the main checkout for a worktree, git submodule update --init for a submodule), or remove the stale .git file, then retry.",
+                    "Repair the link (git worktree repair from the main checkout for a worktree, git submodule update --init for a submodule), or remove the stale .git entry, then retry.",
                 )
             };
-            let has_link = match link.symlink_metadata() {
-                Ok(_) => true,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            let metadata = match link.symlink_metadata() {
+                Ok(metadata) => Some(metadata),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(link_error(e.to_string())),
             };
+            let has_link = metadata.is_some();
             if has_link || top.join("HEAD").is_file() && top.join("objects").is_dir() {
                 roots.push(top.to_path_buf());
             }
             if !has_link {
                 continue;
             }
+            let real_folder = metadata.is_some_and(|m| m.is_dir());
+            let optional_folder_error = |e: &std::io::Error| {
+                real_folder
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    )
+            };
             let gitdir = if link.is_dir() {
-                link.canonicalize().map_err(|e| link_error(e.to_string()))?
+                match link.canonicalize() {
+                    Ok(folder) => folder,
+                    Err(e) if optional_folder_error(&e) => {
+                        roots.push(link);
+                        continue;
+                    }
+                    Err(e) => return Err(link_error(e.to_string())),
+                }
             } else {
                 let text = std::fs::read_to_string(&link).map_err(|e| link_error(e.to_string()))?;
                 let target = text
@@ -100,12 +116,17 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
                     "Run git worktree repair from the main checkout, or git worktree prune there, then retry.",
                 )
             };
-            let shared = match common_link.symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => gitdir,
-                metadata => {
-                    metadata.map_err(|e| common_error(e.to_string()))?;
-                    let text = std::fs::read_to_string(&common_link)
-                        .map_err(|e| common_error(e.to_string()))?;
+            let common = match common_link.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+                Ok(_) => std::fs::read_to_string(&common_link).map(Some),
+            };
+            let shared = match common {
+                Ok(None) => gitdir,
+                // A real folder is already excluded; unreadable links still refuse.
+                Err(e) if optional_folder_error(&e) => continue,
+                Err(e) => return Err(common_error(e.to_string())),
+                Ok(Some(text)) => {
                     let target = text.trim_end_matches(['\r', '\n']);
                     if target.is_empty() || target.contains(['\r', '\n']) {
                         return Err(common_error("expected a folder path".into()));

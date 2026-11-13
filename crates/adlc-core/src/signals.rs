@@ -220,7 +220,7 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
             "base-config-unreadable",
             message,
             format!(
-                "Fetch the base commit's objects: run `git fetch --refetch --no-filter origin` or `git cat-file -p {base}:.adlc/config.json` with network access, then call start again."
+                "Fetch the base commit's objects: run `git fetch --refetch --no-filter origin` or `git cat-file -p {base}:.adlc/config.json` with network access, then retry."
             ),
         )
     };

@@ -15,17 +15,20 @@ When no trusted executable remains, name the excluded folder and checkout so the
 Read files rather than asking git for its folders: a trusted git is needed before git can be asked.
 For each enclosing `.git` file, the lookup reads its `gitdir:` target. For a `.git` folder or link, the folder itself
 is the git folder. In both cases it reads the git folder's optional `commondir` file, without running git.
+For a real `.git` folder, not a link, a missing or permission-denied `commondir` read or folder canonicalisation
+means no `commondir`; the folder remains excluded. This avoids refusing an enclosing checkout that the user cannot
+search. Files and links still fail closed.
 Follow these links to the shared folder, then inspect the shared folder's ancestors.
 Fail closed on unreadable or malformed links and missing targets. Silently ignoring a broken link would trust programs
-in a main checkout that the lookup failed to locate. Name worktree repair, submodule update or stale-file removal for
+in a main checkout that the lookup failed to locate. Name worktree repair, submodule update or stale-entry removal for
 a broken git link, and worktree repair or pruning for a broken shared-folder link.
 
 Check the base object's type before reading config trees. A tree is not a commit even if `ls-tree` accepts it. Missing
 base objects at start and done refuse `base-config-unreadable` with a fetch action; they never mean empty settings.
 Another object type can only come from a changed saved base; refuse `signals-diff` and name starting a new run.
 Preserve git's first non-empty stderr line, without control characters, bounded to 300 characters.
-Lookup errors at start and done have their own `trusted-git` code and recovery action.
-Other diff-reader failures at done remain `signals-diff`.
+When `start` or `done` reads the run base or its config, lookup failures refuse `trusted-git`, preserving the lookup's
+message and next action. Lookup failures inside the diff reader refuse `signals-diff`.
 
 ## Known limits
 

@@ -292,12 +292,14 @@ The resolved executable is checked again after resolving links. Path comparisons
 
 For each enclosing `.git` file, the lookup reads its `gitdir:` target. For a `.git` folder or link, the folder itself
 is the git folder. In both cases it reads the git folder's optional `commondir` file, without running git.
+For a real `.git` folder, not a link, a missing or permission-denied `commondir` read or folder canonicalisation
+means no `commondir`; the folder remains excluded. Files and links still fail closed.
 The linked worktree's git folder, shared git folder and enclosing checkouts of the shared folder also count, including
 the main worktree and a submodule's superproject. An unreadable or malformed git link or missing target refuses and
 names repair (`git worktree repair` from the main checkout for a worktree, `git submodule update --init` for a submodule),
-or removal of the stale `.git` file; a broken shared-folder link names `git worktree repair` or `git worktree prune`.
-At `start` and `done`, lookup failures refuse `trusted-git`, preserving the lookup's message and next action.
-Other diff-reader failures at `done` remain `signals-diff`. An excluded PATH folder is skipped, not a reason
+or removal of the stale `.git` entry; a broken shared-folder link names `git worktree repair` or `git worktree prune`.
+When `start` or `done` reads the run base or its config, lookup failures refuse `trusted-git`, preserving the lookup's
+message and next action. Lookup failures inside the diff reader refuse `signals-diff`. An excluded PATH folder is skipped, not a reason
 to refuse if another trusted program is available. When no trusted program is found, an excluded folder holding the
 program is named with its checkout root.
 
@@ -969,7 +971,8 @@ When the base commit or its config objects cannot be read, `start` and `done` re
 (`git fetch --refetch --no-filter origin`) and never fall back to default rules. Read failures include the git command
 and its first non-empty stderr line, without control characters, trimmed and limited to 300 characters.
 Missing config uses defaults only after a successful
-tree read confirms its absence. Trusted-program lookup failures refuse `trusted-git` with the lookup's recovery action.
+tree read confirms its absence. Lookup failures while reading the run base or its config refuse `trusted-git` with
+the lookup's recovery action. Lookup failures inside the diff reader refuse `signals-diff`.
 
 Three levels (**decided**). A lower level cannot change what a higher level locks.
 
