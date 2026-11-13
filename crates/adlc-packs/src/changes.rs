@@ -4,18 +4,20 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    io::Write,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
+fn trusted_git(top: &Path) -> Result<Command, PackError> {
+    adlc_evidence::git_read_command(top)
+        .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))
+}
+
 fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
-    Command::new("git")
+    trusted_git(top)?
         .args(args)
-        .current_dir(top)
         .stdin(Stdio::null())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .output()
         .map_err(|e| error(format!("Cannot run git: {e}.")))
 }
@@ -133,30 +135,155 @@ pub fn base(run_dir: &Path) -> Result<String, PackError> {
     Ok(id.into())
 }
 pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
-    let diff = success(git(
-        top,
-        &["diff", "--name-only", "-z", "--no-renames", base, "--"],
-    )?)?;
-    let untracked = success(git(
-        top,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-    )?)?;
+    let diff = adlc_signals::read_diff(top, Some(base))
+        .map_err(|e| error(format!("Cannot read changed files: {e}.")))?;
     let mut paths = BTreeSet::new();
-    for bytes in [diff, untracked] {
-        for file in bytes.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-            let path = std::str::from_utf8(file).map_err(|_| {
-                error("A changed path is not UTF-8. Rename it to a UTF-8 path.".into())
-            })?;
-            paths.insert(path.into());
+    for file in diff.files {
+        if let adlc_signals::Status::Renamed { from } = file.status {
+            paths.insert(from);
+        }
+        paths.insert(file.path);
+    }
+    filtered_changes(top, base, &mut paths)?;
+    Ok(paths.into_iter().collect())
+}
+
+fn git_input(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, PackError> {
+    let mut child = trusted_git(top)?
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| error(format!("Cannot run git: {e}.")))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(input));
+        let out = child.wait_with_output();
+        writer
+            .join()
+            .map_err(|_| error("Cannot feed paths to git; retry the diff.".into()))?
+            .map_err(|e| error(format!("Cannot feed paths to git: {e}.")))?;
+        success(out.map_err(|e| error(format!("Cannot read git output: {e}.")))?)
+    })
+}
+
+/// Signals skips cached paths with committed transformations. Check filtered
+/// paths by raw bytes here until that reader can own the same conservative rule.
+fn filtered_changes(
+    top: &Path,
+    base: &str,
+    changed: &mut BTreeSet<String>,
+) -> Result<(), PackError> {
+    let tree = success(git(top, &["ls-tree", "-r", "-z", base])?)?;
+    let mut blobs = BTreeMap::new();
+    for entry in tree.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+        let tab = entry
+            .iter()
+            .position(|b| *b == b'\t')
+            .ok_or_else(|| error("Invalid base tree entry.".into()))?;
+        let (header, path) = (&entry[..tab], &entry[tab + 1..]);
+        let oid = header
+            .split(|b| *b == b' ')
+            .nth(2)
+            .ok_or_else(|| error("Invalid base blob id.".into()))?;
+        blobs.insert(path, oid);
+    }
+    let tracked = success(git(top, &["ls-files", "-z"])?)?;
+    let paths: BTreeSet<_> = tracked
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .chain(blobs.keys().copied())
+        .collect();
+    let input: Vec<_> = paths
+        .into_iter()
+        .flat_map(|p| p.iter().copied().chain([0]))
+        .collect();
+    let attrs = git_input(top, &["check-attr", "-z", "--stdin", "filter"], &input)?;
+    let fields: Vec<_> = attrs.split(|b| *b == 0).collect();
+    for attr in fields[..fields.len().saturating_sub(1)].chunks_exact(3) {
+        if matches!(attr[2], b"unspecified" | b"unset") {
+            continue;
+        }
+        let path = std::str::from_utf8(attr[0]).map_err(|_| {
+            error("A filtered path is not UTF-8. Rename it to a UTF-8 path.".into())
+        })?;
+        if changed.contains(path) {
+            continue;
+        }
+        let full = top.join(path);
+        let hash = match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.is_file() => {
+                // ./ prevents an option-shaped path; --no-filters ignores attributes.
+                success(git(
+                    top,
+                    &["hash-object", "--no-filters", "--", &format!("./{path}")],
+                )?)?
+            }
+            Ok(meta) if meta.is_symlink() => {
+                let target = std::fs::read_link(&full)
+                    .map_err(|e| error(format!("Cannot read filtered link `{path}`: {e}.")))?;
+                git_input(
+                    top,
+                    &["hash-object", "--no-filters", "--stdin"],
+                    target.as_os_str().as_encoded_bytes(),
+                )?
+            }
+            Ok(_) => continue, // Gitlinks are handled by the signals reader.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                changed.insert(path.into());
+                continue;
+            }
+            Err(e) => {
+                return Err(error(format!(
+                    "Cannot inspect filtered path `{path}`: {e}."
+                )));
+            }
+        };
+        if blobs.get(attr[0]).copied() != Some(hash.strip_suffix(b"\n").unwrap_or(&hash)) {
+            changed.insert(path.into());
         }
     }
-    Ok(paths.into_iter().collect())
+    Ok(())
 }
 /// A tracked file unchanged at build time is absent from the changed snapshot.
 pub(crate) fn existed_at_base(top: &Path, base: &str, path: &str) -> Result<bool, PackError> {
     let out = git(top, &["ls-tree", "-z", "--name-only", base, "--", path])?;
     Ok(!success(out)?.is_empty())
 }
+
+/// Keep raw-byte comparisons outside the clone's attributes and config.
+struct LineDiffDir(PathBuf);
+
+impl LineDiffDir {
+    fn new() -> Result<Self, PackError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "adlc-pack-lines-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| error(e.to_string()))?
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(error(format!("Cannot create line-diff folder: {e}."))),
+            }
+        }
+    }
+}
+
+impl Drop for LineDiffDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 pub fn changed_lines(
     top: &Path,
     base: &str,
@@ -179,12 +306,38 @@ pub fn changed_lines(
     if !untracked.is_empty() {
         return Ok(None);
     }
-    let diff = success(git(
-        top,
-        &[
-            "-c",
-            "core.quotepath=off",
+    let tree = success(git(top, &["ls-tree", "-z", base, "--", path])?)?;
+    let before = if tree.is_empty() {
+        Vec::new()
+    } else {
+        let oid = tree
+            .split(|b| *b == b'\t')
+            .next()
+            .and_then(|header| header.split(|b| *b == b' ').nth(2))
+            .and_then(|oid| std::str::from_utf8(oid).ok())
+            .ok_or_else(|| error("Invalid base tree entry.".into()))?;
+        success(git(top, &["cat-file", "blob", oid])?)?
+    };
+    let full = top.join(path);
+    let after = if std::fs::symlink_metadata(&full)
+        .map_err(|e| error(format!("Cannot inspect changed file `{path}`: {e}.")))?
+        .is_symlink()
+    {
+        std::fs::read_link(&full).map(|target| target.as_os_str().as_encoded_bytes().to_vec())
+    } else {
+        std::fs::read(&full)
+    }
+    .map_err(|e| error(format!("Cannot read changed file `{path}`: {e}.")))?;
+    let temp = LineDiffDir::new()?;
+    std::fs::write(temp.0.join("before"), before)
+        .and_then(|()| std::fs::write(temp.0.join("after"), after))
+        .map_err(|e| error(format!("Cannot write line-diff files: {e}.")))?;
+    let out = trusted_git(top)?
+        .current_dir(&temp.0)
+        .stdin(Stdio::null())
+        .args([
             "diff",
+            "--no-index",
             "--unified=0",
             "--inter-hunk-context=0",
             "--text",
@@ -193,11 +346,18 @@ pub fn changed_lines(
             "--no-ext-diff",
             "--no-renames",
             "--diff-algorithm=histogram",
-            base,
             "--",
-            path,
-        ],
-    )?)?;
+            "before",
+            "after",
+        ])
+        .output()
+        .map_err(|e| error(format!("Cannot compare changed lines: {e}.")))?;
+    // --no-index exits one when the raw bytes differ.
+    let diff = if out.status.code() == Some(1) {
+        out.stdout
+    } else {
+        success(out)?
+    };
     let text = std::str::from_utf8(&diff).map_err(|_| error("Git diff is not UTF-8.".into()))?;
     let mut lines = BTreeSet::new();
     for header in text.lines().filter(|line| line.starts_with("@@ ")) {

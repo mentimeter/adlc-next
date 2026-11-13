@@ -9,9 +9,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+adlc-evidence = { path = "../adlc-evidence" }
 adlc-mutator = { path = "../adlc-mutator" }
 # Reuse the path matcher and ticket/schema/check-command readers.
 adlc-paths = { path = "../adlc-paths" }
+adlc-signals = { path = "../adlc-signals" }
 adlc-ticket = { path = "../adlc-ticket" }
 serde_json = "1"
 # Frozen test integrity uses the same SHA-256 implementation as approvals.
