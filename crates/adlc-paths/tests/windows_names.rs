@@ -90,7 +90,7 @@ fn unquoted_backslash_is_seen_but_quoted_and_continuations_are_not() {
             );
             assert_eq!(
                 next,
-                "Write paths with `/`, or put paths with `\\` in quotes."
+                "Quote the word that holds `\\`, such as `';'`, or write paths with `/`."
             );
         }
         for command in [
@@ -111,6 +111,43 @@ fn unquoted_backslash_is_seen_but_quoted_and_continuations_are_not() {
         decide(&ctx, "bash", &json!({"command":r"echo hi > a\ b"})),
         Decision::Allow
     );
+}
+
+#[test]
+fn review_windows_shell_syntax_escapes_are_not_path_separators() {
+    let mut ctx = case_context(r"C:\work\repo");
+    ctx.frozen.clear();
+    for tool in ["bash", "shell"] {
+        for command in [
+            r"find . -name '*.rs' -exec grep -l x {} \;",
+            r"grep -E a\|b src",
+            r"cargo test a\ b",
+            "echo hi > \\\r\nsrc/a.rs",
+        ] {
+            assert_eq!(
+                decide(&ctx, tool, &json!({"command":command})),
+                Decision::Allow,
+                "{command}"
+            );
+        }
+        for escaped in [';', '|', '&', '<', '>', '(', ')', '"', '\'', '$', ' ', '\t'] {
+            let command = format!("grep a\\{escaped}b src");
+            assert_eq!(
+                decide(&ctx, tool, &json!({"command":command})),
+                Decision::Allow,
+                "{command}"
+            );
+        }
+        for command in [r"find . -name \*.rs", r"grep a\nb src"] {
+            assert!(
+                matches!(
+                    decide(&ctx, tool, &json!({"command":command})),
+                    Decision::Deny { .. }
+                ),
+                "{command}"
+            );
+        }
+    }
 }
 
 #[test]

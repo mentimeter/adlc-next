@@ -5,6 +5,39 @@ use adlc_paths::shell::{ShellTargets, targets};
 use serde_json::json;
 
 #[test]
+fn review_wrapped_copies_and_moves_name_the_unwrapped_next_action() {
+    for command in [
+        "env cp -a src/a/b top",
+        r"find src -exec cp -a src/a/b top \;",
+        "nice -n 5 mv src/a/b top",
+        "command cp src/a top",
+        "sudo -u root cp src/a top",
+        "xcrun -sdk macosx cp src/a top",
+        "timeout -s TERM 5 cp src/a top",
+        "nohup cp src/a top",
+        "exec cp src/a top",
+        "time cp src/a top",
+        "xargs -n 1 cp src/a top",
+    ] {
+        let Decision::Deny { next, .. } = decide(&context(), "bash", &json!({"command":command}))
+        else {
+            panic!("allowed {command}");
+        };
+        assert_eq!(
+            next, "Run cp or mv without the wrapper so the core can check it.",
+            "{command}"
+        );
+    }
+    for command in ["make cp", "make mv", "cp a b; python3 gen.py out.txt"] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn parameter_defaults_and_nested_commands_get_broad_checks() {
     for command in [
         "echo hi > ${1:-/tmp/x}",

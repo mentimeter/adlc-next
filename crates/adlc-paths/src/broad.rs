@@ -916,6 +916,69 @@ mod tests {
     use adlc_conformance::fixture::Scratch;
 
     #[test]
+    fn review_parameter_replacements_indirection_and_arrays_are_path_pieces() {
+        for word in [
+            "${X/a//tmp/x}",
+            "${X//a//tmp/x}",
+            "${X/#a//tmp/x}",
+            "${X/%a//tmp/x}",
+            "${!X:-/tmp/x}",
+            "${X[0]:-/tmp/x}",
+            "${!X[0]:+/tmp/x}",
+        ] {
+            assert!(super::path_pieces(word).contains(&"/tmp/x"), "{word}");
+            let command = format!("python3 gen.py {word}");
+            assert!(risk(&command, None, "/work/repo").is_some(), "{word}");
+        }
+        for word in ["${X/a/out.txt}", "${X[0]:-out.txt}", "${!X}"] {
+            assert_eq!(
+                risk(&format!("python3 gen.py {word}"), None, "/work/repo"),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn review_wrapper_option_values_keep_the_following_command_position() {
+        for (wrapper, options) in [
+            ("xcrun", "-sdk --sdk -toolchain --toolchain"),
+            ("nice", "-n"),
+            ("timeout", "-s -k"),
+            ("env", "-u -C -S"),
+            ("sudo", "-u -g -C -D -h -p -U -r -t"),
+            ("xargs", "-n -L -P -I -d -E -s -a"),
+        ] {
+            for option in options.split_whitespace() {
+                let duration = if wrapper == "timeout" { " 5" } else { "" };
+                let command = format!("{wrapper} {option} value{duration} ditto src/a/b top");
+                let why = risk(&command, None, "/work/repo").expect(&command);
+                assert!(why.contains("link command"), "{command}: {why}");
+                let command = format!("{wrapper} {option} value{duration} grep link src/a.rs");
+                assert_eq!(risk(&command, None, "/work/repo"), None, "{command}");
+            }
+        }
+        assert_eq!(risk("make -ok link", None, "/work/repo"), None);
+        assert!(risk("xcrun --find ditto", None, "/work/repo").is_some());
+    }
+
+    #[test]
+    fn review_broad_ansi_c_escapes_are_not_decoded() {
+        for command in [
+            r"python3 gen.py $'\057tmp\057x'",
+            r"echo hi > $'\057tmp\057x'",
+        ] {
+            let why = risk(command, None, "/work/repo").expect(command);
+            assert!(why.contains("ANSI-C"), "{command}: {why}");
+        }
+        for command in [
+            "python3 gen.py $'out.txt'",
+            r"python3 gen.py '\057tmp\057x'",
+        ] {
+            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
     fn find_exec_and_xcrun_keep_command_position() {
         for command in [
             r"find src -exec ditto {} top \;",
