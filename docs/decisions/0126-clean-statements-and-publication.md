@@ -6,8 +6,10 @@ Issue #126. The rules are in [contract §7.3](../contract.md#73-modes-of-the-bin
 
 Blank every configured filter driver before reading checkout files. Attributes can name drivers in
 `.git/info/attributes`, so ignoring committed attributes alone is not enough. Config names find drivers without
-running their programs. Separate environment keys preserve dots and equals signs in driver names. A reader reuses
-one trusted lookup and one filter scan rather than repeating both for every blob.
+running their programs. Separate environment keys preserve dots and equals signs in driver names. A working-tree
+reader reuses one trusted lookup and one filter scan for every command it makes. The scan itself uses trusted git
+and runs no clone program. Object and ref reads run no filter programs and do not scan. Building their command
+must not execute git: lookup-only checks must not run a program, and spawn errors belong at the caller's spawn.
 
 Publication keeps credentials and transport settings from the person, but not programs configured by the clone.
 A build runs project code which can write local config. Git records the scope, not who wrote it; refuse local and

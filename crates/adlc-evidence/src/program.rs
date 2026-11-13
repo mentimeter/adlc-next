@@ -471,10 +471,7 @@ pub(crate) fn bundled_ssh_keygen(repo: &Path, git: &Path) -> Option<TrustedProgr
     trusted_program_on_path("ssh-keygen", repo, [root.join("usr/bin")], false).ok()
 }
 
-/// Git command for object inspection. User/system config and environment overrides
-/// are disabled. Clone config is still read, but readers do not run hooks,
-/// fsmonitor, filters, external diff or signature programs. The safe.directory
-/// setting names only the canonical clone. Permission checks are Unix-only.
+// Common restrictions for object reads and filter-safe working-tree readers.
 fn base_read_command(repo: &Path, trusted: &TrustedProgram) -> Command {
     let TrustedProgram {
         executable: git,
@@ -533,7 +530,7 @@ fn base_read_command(repo: &Path, trusted: &TrustedProgram) -> Command {
     command
 }
 
-/// One trusted lookup and filter scan, reused for all reads of a repository.
+/// One trusted lookup and filter scan, reused for working-tree reads of a repository.
 #[derive(Clone)]
 pub struct GitReader {
     repo: PathBuf,
@@ -642,9 +639,18 @@ fn append_config(command: &mut Command, entries: &[(std::ffi::OsString, std::ffi
     command.env("GIT_CONFIG_COUNT", (count + entries.len()).to_string());
 }
 
-/// Read git without clone-supplied programs. Reuse `GitReader` for several reads.
+/// Build a trusted command for object and ref reads, without executing git.
+///
+/// Use for rev-parse, merge-base, cat-file without --filters/--textconv, ls-tree,
+/// ls-files, config and for-each-ref: these never run filter programs and need no
+/// filter scan. User/system config and environment overrides are disabled, as are
+/// hooks, fsmonitor, external diff and signature display. The safe.directory
+/// setting names only the canonical clone. Permission checks are Unix-only.
+///
+/// Commands that read working-tree content (status, working-tree diff and
+/// hash-object on paths) must instead reuse a `GitReader` and its filter blanks.
 pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
-    Ok(GitReader::open(repo)?.command())
+    Ok(base_read_command(repo, &trusted_program("git", repo)?))
 }
 
 fn publish_base(repo: &Path) -> Result<Command, Error> {

@@ -12,10 +12,9 @@ use std::{
 pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
     let top = absolute_top(top)?;
     let top = top.as_path();
-    let reader = adlc_evidence::GitReader::open(top).map_err(io::Error::other)?;
     let read = |args: &[&str]| -> io::Result<Vec<u8>> {
-        let out = reader
-            .command()
+        let out = adlc_evidence::git_read_command(top)
+            .map_err(io::Error::other)?
             // Keep this pure reader's tracing behavior: callers trace the gate
             // and evidence commands, not every blob read used by signal rules.
             .env_remove("GIT_TRACE2_EVENT")

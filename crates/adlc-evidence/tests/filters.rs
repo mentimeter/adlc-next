@@ -1,5 +1,5 @@
 mod support;
-use adlc_evidence::git_read_command;
+use adlc_evidence::GitReader;
 use support::*;
 
 #[test]
@@ -48,15 +48,12 @@ fn read_command_blanks_every_clone_filter() {
             .unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
             .unwrap();
+        let reader = GitReader::open(&repo.0).unwrap();
         for args in [
             vec!["status", "--porcelain"],
             vec!["hash-object", "--", "base.txt"],
         ] {
-            let output = git_read_command(&repo.0)
-                .unwrap()
-                .args(&args)
-                .output()
-                .unwrap();
+            let output = reader.command().args(&args).output().unwrap();
             assert!(
                 !repo.0.join("planted-filter-ran").exists(),
                 "{source}: {args:?} ran filter"

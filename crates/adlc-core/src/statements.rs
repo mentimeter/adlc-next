@@ -468,6 +468,9 @@ mod tests {
     fn require_clean_does_not_run_clone_filters() {
         for flagged in [false, true] {
             let repo = flagged_repo("clean-filters");
+            if flagged {
+                super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+            }
             std::fs::write(
                 repo.top.join(".git/info/attributes"),
                 "base.txt filter=planted\n",
@@ -478,9 +481,6 @@ mod tests {
                 &["config", "filter.planted.clean", ": > planted-filter-ran"],
             )
             .unwrap();
-            if flagged {
-                super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
-            }
             std::fs::File::open(repo.top.join("base.txt"))
                 .unwrap()
                 .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))

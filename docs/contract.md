@@ -354,9 +354,11 @@ path or working folder. Every ancestor with a `.git` entry of any kind, or with 
 The PATH folder counts as inside a checkout when any of its ancestors, after resolving links, is inside one.
 The resolved executable is checked again after resolving links. Path comparisons ignore case on macOS and Windows.
 
-Every git reader blanks every filter driver named by clone config, including included files and worktree config:
-`clean`, `smudge` and `process` become empty, and `required` becomes false. Read the names once per reader, through
-the trusted git, before any read that could convert a file. A failed config scan refuses with a config repair action.
+Commands that read working-tree content blank every filter driver named by clone config, including included files
+and worktree config: `clean`, `smudge` and `process` become empty, and `required` becomes false. Scan the names once
+per working-tree reader and reuse its commands. The scan itself uses trusted git and runs no clone program.
+A failed config scan refuses with a config repair action. Object and ref reads run no filter programs, so they do
+not scan. Constructing their command never executes git; spawn errors surface when the caller runs the command.
 Publication also uses the trusted git and its filtered PATH; its separate rules keep the person's credentials (§9.3).
 
 For each enclosing `.git` file, the lookup reads its `gitdir:` target. For a `.git` folder or link, the folder itself
