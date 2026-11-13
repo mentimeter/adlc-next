@@ -23,7 +23,7 @@ pub use config::{ConfigError, ModelsConfig};
 pub use gateway::GatewayProvider;
 pub use key::ApiKey;
 pub use provider::{ModelReply, ModelRequest, Provider, ProviderError, ScriptedProvider, Usage};
-pub use resolve::{Resolution, resolve, resolve_reviewer};
+pub use resolve::{Resolution, resolve, resolve_reviewer, resolve_second_opinion};
 pub use role::{ModelId, Role, Strength};
 pub use route::{Dispatch, Route, route};
 pub use spend::{SpendSummary, Totals, record, summary};

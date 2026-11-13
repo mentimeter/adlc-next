@@ -112,3 +112,11 @@ impl Resolution {
         serde_json::json!({"role":self.role.as_str(), "model":self.model.as_str(), "effort":self.effort, "brief":brief})
     }
 }
+
+pub fn resolve_second_opinion(
+    cfg: &ModelsConfig,
+    _builder: &Resolution,
+    _reviewer_families: &[String],
+) -> Result<Resolution, String> {
+    Ok(resolve(cfg, &Role::SecondOpinion))
+}

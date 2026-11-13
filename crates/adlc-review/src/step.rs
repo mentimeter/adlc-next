@@ -14,6 +14,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Review,
+    SecondOpinion,
+}
+pub fn advance_kind(ctx: &Context, _kind: Kind) -> Result<Action> {
+    advance(ctx)
+}
+pub fn dispatch_kind(dir: &Path, _kind: Kind) -> Result<Option<Handoff>> {
+    dispatch(dir)
+}
+pub fn terminal_kind(dir: &Path, _kind: Kind) -> Result<Option<Terminal>> {
+    terminal(dir)
+}
+
 pub struct Context<'a> {
     pub top: &'a Path,
     pub run_dir: &'a Path,

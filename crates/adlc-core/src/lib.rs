@@ -15,6 +15,7 @@ pub mod planning;
 mod publication;
 pub mod refusal;
 pub mod review_step;
+pub mod second_opinion_step;
 pub mod serve;
 pub mod signing;
 pub mod state;
