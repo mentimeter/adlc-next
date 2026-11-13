@@ -25,6 +25,19 @@ impl Run {
         Self::open_with_command(true, None)
     }
     fn open_with_command(behavior_change: bool, command: Option<&str>) -> Self {
+        Self::open_with_static_checks(
+            behavior_change,
+            command,
+            json!({
+                "rust/format":"git --version","rust/clippy":"git --version"
+            }),
+        )
+    }
+    fn open_with_static_checks(
+        behavior_change: bool,
+        command: Option<&str>,
+        static_checks: Value,
+    ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         if behavior_change {
@@ -51,7 +64,7 @@ impl Run {
                 } else {
                     "git --version"
                 })},
-                "staticChecks":{"rust/format":"git --version","rust/clippy":"git --version"}
+                "staticChecks":static_checks
             })
             .to_string(),
         );
@@ -286,6 +299,80 @@ impl Run {
         );
         output
     }
+}
+
+#[test]
+fn replaced_security_lint_is_named_and_its_command_is_stored() {
+    if fixture::isolated("replaced_security_lint_is_named_and_its_command_is_stored") {
+        return;
+    }
+    let run = Run::open_with_static_checks(
+        true,
+        None,
+        json!({
+            "rust/format":"git --version",
+            "rust/clippy":"git --version",
+            "typescript/typecheck":"git --version",
+            "typescript/security-lint":"git --version"
+        }),
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    run.commit_all();
+    let failing = run.call(&["done"]);
+    assert_eq!(failing["step"], "build", "{failing}");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    run.repo
+        .commit("example.ts", "// Synthetic documentation example\n");
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap()
+            .contains("typescript/security-lint")
+    );
+    let chain = run.chain();
+    let statement = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "static-checks")
+        .unwrap()
+        .1;
+    assert_eq!(statement.predicate.result, StepResult::Pass);
+    assert_eq!(statement.predicate.evidence.len(), 4);
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|e| e.name == "replaced:typescript/security-lint")
+        .unwrap();
+    let digest = entry.digest.strip_prefix("sha256:").unwrap();
+    let raw = git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                adlc_evidence::shard(&run.id),
+                run.id
+            ),
+        ],
+    );
+    let stored: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        stored,
+        json!({"check":"typescript/security-lint","command":"git --version"})
+    );
+    use sha2::Digest;
+    assert_eq!(
+        format!("sha256:{:x}", sha2::Sha256::digest(raw.as_bytes())),
+        entry.digest
+    );
 }
 
 #[test]
