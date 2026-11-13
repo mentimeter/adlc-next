@@ -5,6 +5,39 @@ use adlc_paths::shell::{ShellTargets, targets};
 use serde_json::json;
 
 #[test]
+fn parameter_defaults_and_nested_commands_get_broad_checks() {
+    for command in [
+        "echo hi > ${1:-/tmp/x}",
+        "python3 gen.py ${X:-/tmp/x}",
+        "python3 gen.py ${X:=/tmp/x}",
+        "python3 gen.py ${X:-${Y:-/tmp/x}}",
+        r"find src -exec ditto {} top \;",
+        r"find src -execdir ditto {} top \;",
+        r"find src -ok link a top \;",
+        r"find src -okdir link a top \;",
+        "xcrun ditto src/a/b top",
+    ] {
+        for tool in ["bash", "shell"] {
+            denied(
+                decide(&context(), tool, &json!({"command":command})),
+                command,
+            );
+        }
+    }
+    for command in [
+        "python3 gen.py ${1:-out.txt}",
+        r"find src -exec grep link {} \;",
+        "find src -name ditto",
+    ] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn braces_quotes_and_shell_prefixes_cannot_hide_risks() {
     let mut failures = Vec::new();
     for command in [

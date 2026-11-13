@@ -8,6 +8,111 @@ use adlc_paths::decide::{Decision, StepContext, decide};
 use normalise::{PathError, fold_windows_names};
 use serde_json::json;
 
+fn case_context(root: &str) -> StepContext {
+    StepContext {
+        harness: "opencode".into(),
+        root: root.into(),
+        step: "build".into(),
+        may_write: vec!["**".into()],
+        frozen: vec!["tests/unit/fee_test.rs".into()],
+        harness_owned: vec![],
+    }
+}
+
+#[test]
+fn windows_frozen_match_ignores_ascii_case() {
+    for root in [r"C:\work\repo", r"\\host\share\repo"] {
+        let mut ctx = case_context(root);
+        for pattern in ["tests/unit/fee_test.rs", "TESTS/UNIT/FEE_TEST.RS"] {
+            ctx.frozen = vec![pattern.into()];
+            for command in ["echo hi > TESTS/unit/fee_test.rs", "rm -r TESTS"] {
+                assert!(
+                    matches!(decide(&ctx, "bash", &json!({"command":command})), Decision::Deny { reason, .. } if reason.contains("frozen")),
+                    "{root}: {pattern}: {command}"
+                );
+            }
+            assert!(matches!(
+                decide(&ctx, "write", &json!({"filePath":"TESTS/unit/fee_test.rs"})),
+                Decision::Deny { .. }
+            ));
+        }
+        assert_eq!(
+            decide(&ctx, "write", &json!({"filePath":"Tests/other.rs"})),
+            Decision::Allow
+        );
+    }
+}
+
+#[test]
+fn may_write_keeps_case_on_windows() {
+    let mut ctx = case_context(r"C:\work\repo");
+    ctx.may_write = vec!["src/**".into()];
+    assert!(matches!(
+        decide(&ctx, "write", &json!({"filePath":"SRC/a.rs"})),
+        Decision::Deny { .. }
+    ));
+    assert_eq!(
+        decide(&ctx, "write", &json!({"filePath":"src/a.rs"})),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn unix_root_keeps_case() {
+    assert_eq!(
+        decide(
+            &case_context("/work/repo"),
+            "write",
+            &json!({"filePath":"TESTS/unit/fee_test.rs"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn unquoted_backslash_is_seen_but_quoted_and_continuations_are_not() {
+    let mut ctx = case_context(r"C:\work\repo");
+    ctx.frozen.clear();
+    for tool in ["bash", "shell"] {
+        for command in [
+            r"echo hi > tests\unit\fee_test.rs",
+            r"echo hi > ..\x",
+            r"mklink /D tests\l unit",
+            r"cat src\a.rs",
+        ] {
+            let Decision::Deny { reason, next } = decide(&ctx, tool, &json!({"command":command}))
+            else {
+                panic!("allowed {command}");
+            };
+            assert_eq!(
+                reason,
+                "This command has an unquoted `\\`, which bash reads as an escape and cmd reads as a folder separator."
+            );
+            assert_eq!(
+                next,
+                "Write paths with `/`, or put paths with `\\` in quotes."
+            );
+        }
+        for command in [
+            r#"echo hi > "src\a.rs""#,
+            r"echo hi > 'src\a.rs'",
+            "echo hi > \\\nsrc/a.rs",
+            r#"cat "src\a.rs""#,
+        ] {
+            assert_eq!(
+                decide(&ctx, tool, &json!({"command":command})),
+                Decision::Allow,
+                "{command}"
+            );
+        }
+    }
+    ctx.root = "/work/repo".into();
+    assert_eq!(
+        decide(&ctx, "bash", &json!({"command":r"echo hi > a\ b"})),
+        Decision::Allow
+    );
+}
+
 #[test]
 fn every_spelling_needs_may_write_and_frozen_patterns_also_fold() {
     let mut ctx = StepContext {

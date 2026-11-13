@@ -877,6 +877,47 @@ mod tests {
     use adlc_conformance::fixture::Scratch;
 
     #[test]
+    fn find_exec_and_xcrun_keep_command_position() {
+        for command in [
+            r"find src -exec ditto {} top \;",
+            r"find src -execdir ditto {} top \;",
+            r"find src -ok link a top \;",
+            r"find src -okdir link a top \;",
+            "xcrun ditto src/a/b top",
+        ] {
+            let why = risk(command, None, "/work/repo").expect(command);
+            assert!(why.contains("link command"), "{command}: {why}");
+        }
+        for command in [
+            r"find src -exec grep link {} \;",
+            "find src -name ditto",
+            "xcrun grep ditto src/a.rs",
+        ] {
+            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn parameter_defaults_are_path_pieces() {
+        for (word, values) in [
+            ("${1:-/tmp/x}", vec!["/tmp/x"]),
+            ("${X=/tmp/x}", vec!["/tmp/x"]),
+            ("${X:=/tmp/x}", vec!["/tmp/x"]),
+            ("${X:+/tmp/x}", vec!["/tmp/x"]),
+            ("${X?/tmp/x}", vec!["/tmp/x"]),
+            ("${X:-${Y:-/tmp/x}}", vec!["${Y:-/tmp/x}", "/tmp/x"]),
+        ] {
+            let pieces = super::path_pieces(word);
+            for value in values {
+                assert!(pieces.contains(&value), "{word}: {pieces:?}");
+            }
+        }
+        for word in ["${#x}", "${1}"] {
+            assert_eq!(super::path_pieces(word), vec![word]);
+        }
+    }
+
+    #[test]
     fn review_git_globs_protect_metadata_without_matching_plain_stars() {
         for word in [
             ".g*/config",
