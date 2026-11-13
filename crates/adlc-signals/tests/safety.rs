@@ -164,14 +164,15 @@ fn ticket_round_trip_keeps_chain_provenance() {
     let original = json!(signals);
     let mut entries = original.clone();
     entries[0].as_object_mut().unwrap().remove("from");
-    signals.merge(planner_signals(&entries));
+    let hints = planner_signals(&entries, &signals);
+    signals.merge(hints);
     assert_eq!(json!(signals), original);
 }
 
 #[test]
 fn fresh_planner_chain_label_is_a_request_hint() {
     let entries = json!([{"id":"behavior-change","from":"chain","reason":"Fresh planner hint"}]);
-    let signals = planner_signals(&entries);
+    let signals = planner_signals(&entries, &SignalSet::default());
     assert_eq!(signals.len(), 1);
     assert_eq!(signals[0].id, SignalId::BehaviorChange);
     assert_eq!(signals[0].from, Source::Request);

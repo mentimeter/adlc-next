@@ -163,12 +163,32 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
         ("refs/remotes/origin/main", "origin/main"),
         ("refs/remotes/origin/master", "origin/master"),
     ] {
+        let candidate = reader(top)?
+            .args([
+                "rev-parse",
+                "--verify",
+                "-q",
+                &format!("{reference}^{{commit}}"),
+            ])
+            .output()
+            .map_err(start_read_failure)?;
+        if !candidate.status.success() {
+            continue;
+        }
+        let candidate = String::from_utf8(candidate.stdout).map_err(start_read_failure)?;
         let base = reader(top)?
-            .args(["merge-base", reference, head])
+            .args(["merge-base", candidate.trim(), head])
             .output()
             .map_err(start_read_failure)?;
         if !base.status.success() {
-            continue;
+            return Err(Refusal::new(
+                "signals-diff",
+                format!(
+                    "Cannot find the run's merge base with {reference}: git merge-base exited with {}.",
+                    base.status
+                ),
+                "Fetch the base history (for example `git fetch --unshallow` in a shallow clone), then call start again.",
+            ));
         }
         let base = String::from_utf8(base.stdout).map_err(start_read_failure)?;
         let base = base.trim();
@@ -371,7 +391,10 @@ pub fn after(
         .ok()
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or(Value::Null);
-    added.extend(adlc_signals::planner_signals(&ticket["signals"]));
+    added.extend(adlc_signals::planner_signals(
+        &ticket["signals"],
+        &run.signals,
+    ));
     added.extend(adlc_signals::plan_rules(&question_ids, &[]));
     if ["build", "minimal"].contains(&step) || last {
         let text = config(&repo.top);

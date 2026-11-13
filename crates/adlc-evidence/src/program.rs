@@ -309,6 +309,8 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
             "-c",
             "log.showSignature=false",
             "-c",
+            "advice.graftFileDeprecated=false",
+            "-c",
             "maintenance.auto=false",
             "-c",
             "gc.auto=0",
