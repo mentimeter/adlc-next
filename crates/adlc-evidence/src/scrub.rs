@@ -144,8 +144,10 @@ fn field(text: &str, i: usize, key: &str, header: bool) -> Option<(usize, usize)
             if bytes.get(at + 1) == Some(&b':') {
                 return None;
             }
-            if let Some(end) = typed_assignment(bytes, start) {
-                return value(text, end, false);
+            if let Some(end) = typed_assignment(bytes, start)
+                && let Some(found) = value(text, end, false)
+            {
+                return Some(found);
             }
         } else if bytes.get(at + 1) == Some(&b'>') {
             start = horizontal(bytes, at + 2);
@@ -183,8 +185,13 @@ fn typed_assignment(bytes: &[u8], start: usize) -> Option<usize> {
     if at == start || depth != 0 {
         return None;
     }
+    let before_space = at;
     at = horizontal(bytes, at);
     if bytes.get(at) != Some(&b'=') || matches!(bytes.get(at + 1), Some(b'=' | b'>')) {
+        return None;
+    }
+    let quote = matches!(bytes.get(at + 1), Some(b'\'' | b'"'));
+    if !quote && !(at > before_space && bytes.get(at + 1).is_some_and(u8::is_ascii_whitespace)) {
         return None;
     }
     Some(horizontal(bytes, at + 1))

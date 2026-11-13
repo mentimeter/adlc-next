@@ -965,7 +965,8 @@ writing a statement, even when the check itself reports failure. Planning checks
   `=>` also separates a key and value. `==` and `===` count as comparisons only when whitespace follows them;
   unspaced values redact under the usual value rules. `::` and type annotations without assignment do not match.
   Typed assignments (`key: Type = value`) match a type run without whitespace, quotes, `=`, `,`, `;`, `)`, `{` or `}`,
-  with balanced angle brackets, followed by a single `=`. An unquoted key or
+  with balanced angle brackets, followed by a single `=` with whitespace before and whitespace or a quote after it,
+  or a quote directly after `=`. If the typed value does not match, apply the ordinary field rule. An unquoted key or
   `Bearer` value must have at least six characters, a digit, or one of `-_./+=~`; quoted values always count.
   URL credentials in `scheme://[user]:value@host`, where the user may be empty, replace `value` with `[redacted]`.
   In `scheme://user@host`, redact the entire user under the same unquoted secret-shaped rule; `git@` and `user@` stay.
