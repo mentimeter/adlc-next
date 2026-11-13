@@ -185,8 +185,32 @@ fn restore_is_one_action_with_absolute_shell_quoted_paths() {
     std::fs::write(&path, b"unsealed edit").unwrap();
     assert_eq!(
         freeze::verify_ticket(&top, RUN, &state).unwrap_err().next,
-        expected
+        format!(
+            "{}; the whole ticket is frozen after test-first, including core and planner writes.",
+            expected.trim_end_matches('.')
+        )
     );
+}
+
+#[test]
+fn frozen_ticket_with_invalid_copy_keeps_freeze_guidance() {
+    for missing in [false, true] {
+        let (top, state, path) = setup("frozen-invalid-copy");
+        freeze::freeze(&top, &[format!(".adlc/changes/{RUN}/ticket.json")])
+            .unwrap()
+            .save(&top, &state)
+            .unwrap();
+        if missing {
+            std::fs::remove_file(state.join("ticket-sealed.json")).unwrap();
+        } else {
+            std::fs::write(state.join("ticket-sealed.json"), b"torn copy").unwrap();
+        }
+        std::fs::write(&path, b"unsealed edit").unwrap();
+        assert_eq!(
+            freeze::verify_ticket(&top, RUN, &state).unwrap_err().next,
+            "Ask the owner to restore run state or start a new run; the whole ticket is frozen after test-first, including core and planner writes."
+        );
+    }
 }
 
 fn user_path(p: &std::path::Path) -> String {

@@ -168,7 +168,10 @@ fn is_ticket(path: &str) -> bool {
 fn ticket_changed(top: &Path, run_dir: &Path, path: &str) -> PackError {
     PackError::new(
         format!("Frozen ticket `{path}` changed after test-first."),
-        ticket_restore_next(top, run_dir, path),
+        format!(
+            "{}; the whole ticket is frozen after test-first, including core and planner writes.",
+            ticket_restore_next(top, run_dir, path).trim_end_matches('.')
+        ),
     )
 }
 /// Every non-planner check requires the latest seal, including before test-first.
