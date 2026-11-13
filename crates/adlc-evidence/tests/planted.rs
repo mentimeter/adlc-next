@@ -87,9 +87,19 @@ fn verify_ignores_clone_gpg_ssh_program() {
         &["config", "gpg.ssh.program", program.to_str().unwrap()],
     );
     // A clone-controlled revocation file must not affect allowed-signers verification.
+    let revoked = repo.0.join("revoked signers");
+    std::fs::write(
+        &revoked,
+        std::fs::read(repo.0.join("test signing key.pub")).unwrap(),
+    )
+    .unwrap();
     git(
         &repo.0,
-        &["config", "gpg.ssh.revocationFile", "missing-revocations"],
+        &[
+            "config",
+            "gpg.ssh.revocationFile",
+            revoked.to_str().unwrap(),
+        ],
     );
     let result = check_chain(&repo.0, TICKET, &verify);
     assert!(!marker.exists(), "clone SSH verifier ran");

@@ -512,6 +512,82 @@ mod planted_tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn base_rules_refuses_unreadable_base_config() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        repo.commit(
+            ".adlc/config.json",
+            r#"{"signals":{"sensitive-code":{"paths":["protected/**"]}}}"#,
+        );
+        assert_eq!(
+            base_rules(&repo.0, Some("HEAD")).unwrap().sensitive,
+            ["protected/**"]
+        );
+        let blob = fixture::git(&repo.0, &["rev-parse", "HEAD:.adlc/config.json"]);
+        let object = repo
+            .0
+            .join(".git/objects")
+            .join(&blob[..2])
+            .join(&blob[2..]);
+        std::fs::remove_file(object).unwrap();
+        let error = base_rules(&repo.0, Some("HEAD")).unwrap_err();
+        assert_eq!(error.code, "base-config-unreadable");
+        assert!(
+            error.next.contains("Fetch the base commit's objects"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn base_rules_preserves_trusted_git_recovery_action() {
+        let name = "signals::planted_tests::base_rules_preserves_trusted_git_recovery_action";
+        if let Some(top) = std::env::var_os("ADLC_BASE_RULES_NO_GIT_REPO") {
+            let top = std::path::PathBuf::from(top);
+            let lookup = adlc_evidence::git_read_command(&top).unwrap_err();
+            let error = base_rules(&top, Some("HEAD")).unwrap_err();
+            assert_eq!(error.next, lookup.next);
+            assert_eq!(error.message, lookup.message);
+            assert!(error.next.contains("Install git"), "{error:?}");
+            assert!(error.next.contains("write permission"), "{error:?}");
+            assert!(!error.next.contains(".adlc/config.json"), "{error:?}");
+            return;
+        }
+        let repo = fixture::Repo::new();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(&repo.0)
+            .env("ADLC_BASE_RULES_NO_GIT_REPO", &repo.0)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn base_rules_accepts_absent_base_config() {
+        let repo = fixture::Repo::new();
+        let rules = base_rules(&repo.0, Some("HEAD")).unwrap();
+        assert!(rules.sensitive.is_empty());
+        assert!(rules.trust_root.is_empty());
+    }
+
+    #[test]
+    fn base_rules_refuses_unreadable_base_tree() {
+        let repo = fixture::Repo::new();
+        let error = base_rules(&repo.0, Some("refs/heads/missing")).unwrap_err();
+        assert_eq!(error.code, "base-config-unreadable");
+        assert!(
+            error.next.contains("Fetch the base commit's objects"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn base_rules_skips_planted_git() {
         let name = "signals::planted_tests::base_rules_skips_planted_git";
         if let Some(top) = std::env::var_os("ADLC_BASE_RULES_REPO") {
