@@ -344,26 +344,40 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
 - **Prefixes and wrappers:** shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p` and zsh's `-`;
   `env`, `command`, `exec`, `sudo`, `nice`, `timeout`, `nohup`, `xargs`, `script`, `stdbuf`, `arch`, `caffeinate` and
   `busybox`. The signing check reads env's attached and grouped `-S` and `-P`, sudo's role, type, timeout and chroot
-  options, xargs' BSD `-J`/`-R`/`-S`, and both readings of script's `-t`.
+  options, xargs' BSD `-J`/`-R`/`-S`, and both readings of script's `-t`. In short-option groups, a valued letter consumes
+  the rest of the word, or the next word when it is last. Script's attached `-c` and `--command=…` supply code. Env's
+  split text is read again as env options and operands. Eval skips a leading `--`. Quoted or escaped `builtin` and
+  `time` still wrap commands; quoted shell keywords such as `if` do not.
 - **Code text:** text run by `eval`, a shell's `-c`, here-strings and inline interpreters. Shells and cmd are parsed;
   other interpreters use reserved text markers, including case and simple string joins. PowerShell encoded code is
   denied. The runners include POSIX shells, fish, csh/tcsh, PowerShell, cmd, Python/PyPy, node/nodejs/bun, deno eval,
   perl, ruby, lua/luajit, osascript, php and awk/gawk/mawk/nawk.
 - **Variables and pipes:** variables or globs as the program, dynamic approval arguments, git subcommands and ref
   targets. A pipe into a shell or interpreter that reads code from stdin is always denied. A script operand, such as
-  `git diff | python3 fmt.py`, stays allowed. Run `sh file` instead of piping code. Xargs into a code runner is denied.
+  `git diff | python3 fmt.py`, stays allowed. Pipe stdin follows shell `-c`, env split text, subshells and compound
+  bodies, and a non-literal program after a pipe is denied as hidden code. Process substitutions around a code runner
+  get the same check. PowerShell `-Command -` reads stdin. Run `sh file` instead of piping code. Xargs into a code
+  runner is denied. A non-literal program is also denied when the line has reserved markers or sets a variable or
+  positional parameter used by that program word; inherited `$CC $CFLAGS x.c` stays allowed.
 - **Git config:** aliases and includes supplied by `-c`, `--config-env`, `GIT_CONFIG_*` or `git config`; config values
   with reserved text or glob refspec destinations. Notes and unknown git subcommands that name `refs/adlc` are denied;
   read-only git commands and ordinary commit messages may name the refs.
 - **Other tools:** command-like arguments of tools outside the known mappings, with key names compared without case,
   `_` or `-`. The walk is capped at depth 8 and 1,024 string values; exceeding either cap is denied. String arrays are
-  checked individually and as quoted words, except `args`, `argv` and `arguments`, which represent one argv. A program
-  and its argv in the same object are checked together. File-tool content is not command text.
+  checked individually and as quoted words, except `args`, `argv`, `arguments`, `params` and `parameters`, which
+  represent one argv. A program and its argv in the same object are checked together. Command keys include `cmdline`
+  and `run`; program keys also include `bin`, `binary` and `exe`. File-tool content is not command text. The adapter does
+  not enumerate LSP tool names, so `lsp*` retains its read classification but still gets command-argument checks in
+  every step, including planning.
 
 Code the core cannot read is denied when the same line names a reserved command or sets a variable that the code uses.
-Parse errors with reserved markers, or visible substitution or here-doc syntax used by eval or inline runners, are
-denied. A bare inherited `eval "$SCRIPT"` stays allowed in a broad step. This is not a shell sandbox. A harness without
-`toolHook`, or a parser bypass, can still use the person's signing key.
+Parse errors with reserved markers are denied. Substitution and backtick results stay opaque: eval or an inline-code
+flag consuming one is denied as hidden code, without claiming reserved text was found. Inline flags are read only in
+the runner's own options, before its first operand; flags in script arguments or inside a substitution do not count.
+A heredoc is denied when the code runner itself receives it, not when a different command supplies data to a script.
+Commands beyond the nesting cap of 8 are denied with a next action to flatten them. A bare inherited `eval "$SCRIPT"`
+stays allowed in a broad step. This is not a shell sandbox. A harness without `toolHook`, or a parser bypass, can still
+use the person's signing key.
 
 In the planning steps `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
 list, with no git and no leading `NAME=value` assignments. Their working directory must resolve to the repository
@@ -386,22 +400,34 @@ that happened. `adlc-next doctor` says so too. Tool-call checks cannot close the
   steps deny unknown terminal tools, but do not stop an existing process.
 - **L3 — earlier files:** script files (`sh run.sh`, `source x`, `python3 x.py`), git aliases that run scripts, hooks,
   `BASH_ENV`, `ENV` and code in config files written earlier are not read. Vector `tool-before.limit-sign-script-file`
-  pins this. A write-then-run line with reserved markers is denied.
+  pins this. A line with reserved markers is denied when a redirect or tee writes the same literal script filename
+  that a runner or source command executes (ignoring a leading `./`). Merely passing a ref or marker to a script, or
+  writing an unrelated file on the line, stays allowed.
 - **L4 — earlier state:** aliases, functions, exported variables and rc files may persist if the harness reuses a shell.
   The [OpenCode adapter](../adapters/opencode/index.ts) forwards tool calls; it does not launch their shells or prove
   whether OpenCode reuses them. No shell-persistence guarantee is assumed. Git config written earlier by code the core
   could not read can also persist. The existing `tool-before.broad-unknown-bare-variable` vector pins inherited eval.
+  `git remote add --mirror=fetch self .` may configure a glob destination for a later fetch; vector
+  `tool-before.limit-sign-remote-mirror` pins this limit.
 - **L5 — hidden interpreter names:** code can build names with `chr()`, base64 or reflection, or load code from files or
-  the network. Vector `tool-before.limit-sign-inline-built-name` pins a name built without the literal marker.
+  the network. Inline code can also read further code from stdin, such as `python3 -c 'exec(input())'` after a pipe.
+  A program name built by substitution, such as `$(printf adlc-nex)t approve`, may show no reserved marker. Vectors
+  `tool-before.limit-sign-inline-built-name`, `tool-before.limit-sign-inline-stdin` and
+  `tool-before.limit-sign-substitution-name` pin these limits.
 - **L6 — unlisted wrappers:** `find -exec`, `watch`, `setsid`, `flock`, `npx`/`bunx`, `ssh localhost`, `su -c`,
-  `git rebase -x` and `cargo run -- approve` can run other programs. They remain follow-up work. Vector
-  `tool-before.limit-sign-unlisted-wrapper` pins setsid.
+  `git rebase -x` and `cargo run -- approve` can run other programs. Unlisted interpreters include `tclsh`, `expect`,
+  `julia`, `irb`, `py` and version-suffixed names such as `bash5`. They remain follow-up work. Vector
+  `tool-before.limit-sign-unlisted-wrapper` pins setsid; the `tool-before.limit-sign-unlisted-<name>` vectors pin
+  those six interpreters.
 - **L7 — direct key use:** `ssh-keygen -Y sign` or `gpg --detach-sign` can use the key and supply a signature for a
   commit object. Ref-writer checks do not stop the key use itself.
 - **L8 — short Windows names:** 8.3 program names such as `ADLC-N~1.EXE` remain outside name matching (issues #56/#89).
-- **L9 — non-argv arrays:** `args`, `argv` and `arguments` arrays are read as one argv to preserve literal printed
+- **L9 — non-argv arrays:** `args`, `argv`, `arguments`, `params` and `parameters` arrays are read as one argv to preserve literal printed
   arguments. A tool that instead executes each element as a whole command string is outside that mapping. Vector
   `tool-before.limit-sign-argv-command-string` pins this limit.
+- **L10 — argument names outside the map:** unknown tools can carry command text or arguments under other names, such
+  as `payload`, `body`, `message`, `chars` or `flags`. Those values are not interpreted as commands. Vector
+  `tool-before.limit-sign-unmapped-key` pins command text under `payload`.
 
 The limit vectors live in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl). A signing key that
 needs a person's touch or a passphrase for each signature is the only close for these runtime limits.

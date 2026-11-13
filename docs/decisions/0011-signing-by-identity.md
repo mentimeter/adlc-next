@@ -19,10 +19,19 @@ Issue #48 closes the forms that one tool call shows: eval, inline code, pipes in
 name variants, git ref writers, config indirection and missed wrapper options. Planning steps allow only known tools.
 Unknown tools have their command-like arguments checked in every step. Argv arrays stay one command so a printed
 literal is not treated as code; a tool that executes each argv element separately remains a recorded limit.
+The validated review of PR #128 narrows the checks to avoid treating build-script options as inline-code flags, or
+script arguments as code. The write-then-run check requires a redirect or tee to the same literal script filename.
+Pipe stdin follows nested shell text and compound bodies. Wrapper options are read as option groups, not isolated
+words. Quoting does not disable builtin or time wrappers. Hidden code and excessive nesting name a next action rather
+than claiming that reserved signing text was found. LSP-prefixed tools keep their read mapping, but not an exemption
+from command-argument checks, because the adapter does not enumerate their names.
 
 `hash-object -w` is denied for commit or tag objects (and `--literally`), not ordinary blobs: a loose blob cannot publish
 a certificate, and ref writers are checked separately. Inline interpreter code is checked for reserved text, not parsed.
 A deny list of process calls is still bypassed by reflection or built names, while it denies ordinary one-liners.
+The recorded limits also cover inline code that reads stdin, names built by substitution, mirror refspecs configured
+for later fetches, unlisted interpreters and tool argument names outside the command-key map. Their pinning vectors
+and the full list are in [contract section 8](../contract.md#8-the-adapter).
 
 If `.adlc/config.json` cannot be parsed as JSON, `approve`, the run's closing statement and the approval check treat
 signing as `git` mode and warn on stderr, naming the file and error. A parsed but invalid `signing` section is refused.
