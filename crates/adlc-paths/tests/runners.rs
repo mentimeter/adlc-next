@@ -70,7 +70,7 @@ fn runner_final_glob_denials_name_the_runner() {
         .into();
     for command in [
         "cargo build --target-dir o*",
-        "cargo build --target-dir 'o?t'",
+        "cargo build --target-dir o?t",
     ] {
         let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command": command}))
         else {
