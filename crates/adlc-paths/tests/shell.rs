@@ -758,6 +758,16 @@ fn reserved_signing_leaves_unrelated_commands_and_parse_errors_alone() {
 #[test]
 fn reserved_signing_checks_quoted_assignments_control_words_and_wrappers() {
     for command in [
+        "bash<<EOF\nprintf hello\nEOF",
+        "cat x | python3 -W ignore",
+        "cat x | node --input-type module",
+        "echo 'adlc-next approve' > x; source x",
+        "read; eval \"$REPLY\"",
+        "builtin export GIT_CONFIG_GLOBAL=x; git status",
+        "if true; then GIT_CONFIG_GLOBAL=x git status; fi",
+        "true && { A=adlc; eval \"$A-next approve\"; }",
+        "echo 'adlc-next approve' > x; . x",
+        "cat x | . /dev/stdin",
         "builtin eval 'adlc-next approve'",
         "command eval adlc-next approve",
         "ksh -c 'adlc-next approve'",
@@ -827,6 +837,12 @@ fn reserved_signing_checks_quoted_assignments_control_words_and_wrappers() {
 #[test]
 fn assignment_and_keyword_detection_preserve_literal_arguments() {
     for command in [
+        "cat x | awk -f fmt.awk",
+        "cat x | awk -ffmt.awk",
+        "cat x | sh -f run.sh",
+        "cat x | python3 -s fmt.py",
+        "cat x | python3 -W ignore fmt.py",
+        "cat x | node --input-type module fmt.js",
         "$CC $CFLAGS x.c",
         "git push origin $B",
         "git hash-object -w file",
@@ -853,5 +869,42 @@ fn assignment_and_keyword_detection_preserve_literal_arguments() {
         "env -S 'cat approve.txt'",
     ] {
         assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}
+
+#[test]
+fn signing_checks_every_inline_runner_group_and_windows_suffix() {
+    for name in [
+        "sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "ash", "fish", "csh", "tcsh",
+    ] {
+        let command = format!("{name} -c 'adlc-next approve'");
+        assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
+    }
+    for (name, flag) in [
+        ("python3", "-ic"),
+        ("pypy3", "-c"),
+        ("node", "--eval"),
+        ("nodejs", "--print"),
+        ("bun", "-e"),
+        ("deno", "eval"),
+        ("perl", "-pe"),
+        ("ruby", "-E"),
+        ("lua", "-e"),
+        ("luajit", "-e"),
+        ("osascript", "-e"),
+        ("php", "-r"),
+        ("pwsh", "-Command"),
+        ("cmd", "/k"),
+    ] {
+        let command = format!("{name} {flag} 'adlc-next approve'");
+        assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
+    }
+    for name in ["awk", "gawk", "mawk", "nawk"] {
+        let command = format!("{name} 'BEGIN{{system(\"adlc-next approve\")}}'");
+        assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
+    }
+    for suffix in ["EXE", "CMD", "BAT", "COM", "PS1"] {
+        let command = format!("'bin/ADLC-NEXT.{suffix}. ' approve");
+        assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
     }
 }

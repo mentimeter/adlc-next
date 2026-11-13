@@ -163,6 +163,9 @@ pub(crate) enum SigningDenial {
 /// Program names use the same spelling on case-insensitive hosts and Windows.
 fn program_key(word: &Word) -> Option<String> {
     word.literal().ok()?;
+    if word.text == "." {
+        return Some(".".into());
+    }
     let mut name = word
         .text
         .rsplit(['/', '\\'])
@@ -293,9 +296,18 @@ fn assigned_names_at(commands: &[Command], depth: usize) -> Names {
     }
     let mut names = Names::default();
     for cmd in commands {
-        let words = skip_assignments(&cmd.words);
-        for word in &cmd.words[..cmd.words.len() - words.len()] {
-            names.operand(word);
+        let mut words = cmd.words.as_slice();
+        loop {
+            let rest = skip_assignments(words);
+            for word in &words[..words.len() - rest.len()] {
+                names.operand(word);
+            }
+            words = rest;
+            let prefix = signing_prefix_len(words);
+            if prefix == 0 {
+                break;
+            }
+            words = &words[prefix..];
         }
         let Some(first) = words.first() else { continue };
         let Some(name) = program_key(first) else {
@@ -321,6 +333,9 @@ fn assigned_names_at(commands: &[Command], depth: usize) -> Names {
                 names.inherit(&assigned_names_at(&[nested], depth + 1));
             }
             "export" | "declare" | "typeset" | "local" | "readonly" | "read" => {
+                if name == "read" && args.is_empty() {
+                    names.add("REPLY");
+                }
                 for word in args.iter().filter(|w| !w.text.starts_with('-')) {
                     names.operand(word);
                 }
@@ -490,7 +505,13 @@ fn inline_code(kind: CodeRunner, args: &[Word]) -> (Vec<Word>, bool) {
             });
         }
         if kind == CodeRunner::Awk {
-            if ["-F", "-v", "-f", "--file"].contains(&text) {
+            if ["-f", "--file"].contains(&text)
+                || text.starts_with("-f")
+                || text.starts_with("--file=")
+            {
+                break;
+            }
+            if ["-F", "-v"].contains(&text) {
                 i += 2;
                 continue;
             }
@@ -504,7 +525,7 @@ fn inline_code(kind: CodeRunner, args: &[Word]) -> (Vec<Word>, bool) {
     (code, false)
 }
 
-fn stdin_code(args: &[Word]) -> bool {
+fn stdin_code(kind: CodeRunner, args: &[Word]) -> bool {
     let mut i = 0;
     while let Some(word) = args.get(i) {
         let text = word.text.as_str();
@@ -515,25 +536,73 @@ fn stdin_code(args: &[Word]) -> bool {
             i += 1;
             break;
         }
-        if [
-            "-o",
-            "+o",
-            "-O",
-            "+O",
-            "--rcfile",
-            "--init-file",
-            "-f",
-            "--file",
-        ]
-        .contains(&text)
+        let lower = text.to_ascii_lowercase();
+        if matches!(kind, CodeRunner::Awk | CodeRunner::Php)
+            && (text.starts_with("-f") && text.len() > 2 || text.starts_with("--file="))
         {
+            return text
+                .strip_prefix("-f")
+                .or_else(|| text.strip_prefix("--file="))
+                .is_some_and(|file| {
+                    ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"].contains(&file)
+                });
+        }
+        let file = match kind {
+            CodeRunner::Awk => ["-f", "--file"].contains(&text),
+            CodeRunner::Php => ["-f", "--file"].contains(&text),
+            CodeRunner::PowerShell => ["-f", "-file"].contains(&lower.as_str()),
+            _ => false,
+        };
+        if file {
+            return args.get(i + 1).is_some_and(|word| {
+                ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"].contains(&word.text.as_str())
+            });
+        }
+        let valued: &[&str] = match kind {
+            CodeRunner::Shell => &["-o", "+o", "-O", "+O", "--rcfile", "--init-file"],
+            CodeRunner::Python => &["-W", "-X", "--check-hash-based-pycs"],
+            CodeRunner::JavaScript => &[
+                "-r",
+                "--require",
+                "--import",
+                "--loader",
+                "--experimental-loader",
+                "--input-type",
+                "--conditions",
+                "-C",
+            ],
+            CodeRunner::Expression => &["-I", "-l"],
+            CodeRunner::Php => &[
+                "-c",
+                "--php-ini",
+                "-d",
+                "--define",
+                "-z",
+                "--zend-extension",
+            ],
+            CodeRunner::Awk => &["-F", "-v"],
+            CodeRunner::PowerShell => &[
+                "-executionpolicy",
+                "-inputformat",
+                "-outputformat",
+                "-workingdirectory",
+                "-configurationname",
+            ],
+            _ => &[],
+        };
+        let option = if kind == CodeRunner::PowerShell {
+            lower.as_str()
+        } else {
+            text
+        };
+        if valued.contains(&option) {
             i += 2;
             continue;
         }
-        if !text.starts_with(['-', '+']) {
+        if !(text.starts_with(['-', '+']) || kind == CodeRunner::Cmd && text.starts_with('/')) {
             return false;
         }
-        if !text.starts_with("--") && text.contains('s') {
+        if kind == CodeRunner::Shell && short_flag(text, 's') {
             return true;
         }
         i += 1;
@@ -547,7 +616,8 @@ fn unreadable_code(text: &str) -> bool {
     if !["$(", "`", "<<"].iter().any(|syntax| text.contains(syntax)) {
         return false;
     }
-    let words: Vec<_> = text
+    let separated = text.replace("<<", " << ");
+    let words: Vec<_> = separated
         .split_whitespace()
         .map(|word| word.trim_matches(['\'', '"', ';']))
         .collect();
@@ -571,6 +641,43 @@ fn unreadable_code(text: &str) -> bool {
 struct SigningFacts {
     names: Names,
     markers: bool,
+}
+
+fn signing_prefix_len(words: &[Word]) -> usize {
+    if words
+        .first()
+        .is_some_and(|word| word.plain && matches!(word.text.as_str(), "{" | "}"))
+    {
+        return 1;
+    }
+    match words
+        .first()
+        .filter(|word| word.plain)
+        .and_then(program_key)
+        .as_deref()
+    {
+        Some("time") => {
+            1 + words[1..]
+                .iter()
+                .take_while(|word| ["-p", "--"].contains(&word.text.as_str()))
+                .count()
+        }
+        Some("coproc") => {
+            if words
+                .get(2)
+                .is_some_and(|word| word.plain && word.text == "{")
+            {
+                3
+            } else {
+                1
+            }
+        }
+        Some(
+            "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!" | "{" | "}"
+            | "builtin" | "noglob" | "nocorrect" | "-",
+        ) => 1,
+        _ => 0,
+    }
 }
 
 #[derive(Default)]
@@ -629,33 +736,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         loop {
             let before = words.len();
             words = skip_assignments(words);
-            let prefix = match words
-                .first()
-                .filter(|word| word.plain)
-                .map(|word| word.text.as_str())
-            {
-                Some("time") => {
-                    1 + words[1..]
-                        .iter()
-                        .take_while(|word| ["-p", "--"].contains(&word.text.as_str()))
-                        .count()
-                }
-                Some("coproc") => {
-                    if words
-                        .get(2)
-                        .is_some_and(|word| word.plain && word.text == "{")
-                    {
-                        3
-                    } else {
-                        1
-                    }
-                }
-                Some(
-                    "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!" | "{" | "}"
-                    | "builtin" | "noglob" | "nocorrect" | "-",
-                ) => 1,
-                _ => 0,
-            };
+            let prefix = signing_prefix_len(words);
             words = &words[prefix..];
             if words.len() == before {
                 break;
@@ -689,7 +770,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         }
         if let Some(kind) = code_runner(&name) {
             let (code, encoded) = inline_code(kind, args);
-            if encoded || piped && code.is_empty() && stdin_code(args) {
+            if encoded || piped && code.is_empty() && stdin_code(kind, args) {
                 state.hidden_code = true;
                 return true;
             }
@@ -734,7 +815,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                             .contains(&word.text.as_str())
                     });
                 state.hidden_code |= hidden;
-                hidden
+                hidden || facts.markers
             }
             "script"
                 if args.windows(2).any(|a| {
