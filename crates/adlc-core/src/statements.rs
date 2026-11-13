@@ -486,6 +486,61 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn clean_refuses_worktree_redirects() {
+        for nested in [false, true] {
+            let repo = if nested { submodule_repo() } else { flagged_repo("worktree-redirect") };
+            let top = if nested { repo.top.join("sub") } else { repo.top.clone() };
+            let decoy = flagged_repo("worktree-decoy");
+            let gitdir = super::git(&top, &["rev-parse", "--absolute-git-dir"]).unwrap();
+            std::fs::remove_dir_all(decoy.top.join(".git")).unwrap();
+            std::fs::write(decoy.top.join(".git"), format!("gitdir: {gitdir}\n")).unwrap();
+            super::git(&top, &["config", "core.worktree", decoy.top.to_str().unwrap()]).unwrap();
+            let error = super::require_clean(&repo, "build").unwrap_err();
+            assert_eq!(error.code, "evidence", "nested={nested}: {error:?}");
+            assert_eq!(error.message, "This clone's git config sets core.worktree.");
+            assert!(error.next.contains("git config --unset core.worktree"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_pins_stat_mode_and_link_checks() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut missed = vec![];
+        for case in ["stat", "mode", "link"] {
+            let repo = flagged_repo("clean-stat-pins");
+            let path = repo.top.join("base.txt");
+            match case {
+                "stat" => {
+                    super::git(&repo.top, &["config", "core.checkStat", "minimal"]).unwrap();
+                    super::git(&repo.top, &["config", "core.trustctime", "false"]).unwrap();
+                    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+                    super::git(&repo.top, &["status", "--porcelain"]).unwrap();
+                    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    std::fs::write(&path, "edit\n").unwrap();
+                    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
+                }
+                "mode" => {
+                    super::git(&repo.top, &["config", "core.fileMode", "false"]).unwrap();
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                }
+                _ => {
+                    std::fs::remove_file(&path).unwrap();
+                    std::os::unix::fs::symlink("base\n", &path).unwrap();
+                    super::git(&repo.top, &["add", "base.txt"]).unwrap();
+                    super::git(&repo.top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic link"]).unwrap();
+                    super::git(&repo.top, &["config", "core.symlinks", "false"]).unwrap();
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::write(&path, "base\n").unwrap();
+                }
+            }
+            if super::require_clean(&repo, "build").is_ok() { missed.push(case); }
+        }
+        assert!(missed.is_empty(), "missed {missed:?}");
+    }
+
+    #[test]
     fn status_crlf_checkout_matches_person_autocrlf() {
         let name = "statements::tests::status_crlf_checkout_matches_person_autocrlf";
         if let Some(top) = std::env::var_os("ADLC_STATUS_REPO") {
