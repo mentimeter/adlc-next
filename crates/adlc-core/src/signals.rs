@@ -968,13 +968,14 @@ mod planted_tests {
             let top = std::path::PathBuf::from(top);
             let lookup = adlc_evidence::git_read_command(&top).unwrap_err();
             let error = base_rules(&top, Some("HEAD")).unwrap_err();
+            assert_eq!(error.code, "trusted-git");
             assert_eq!(error.next, lookup.next);
             assert_eq!(error.message, lookup.message);
             assert!(error.next.contains("Install git"), "{error:?}");
             assert!(error.next.contains("write permission"), "{error:?}");
             assert!(!error.next.contains(".adlc/config.json"), "{error:?}");
             for error in [head(&top).unwrap_err(), run_base(&top, "HEAD").unwrap_err()] {
-                assert_eq!(error.code, "signals-diff");
+                assert_eq!(error.code, "trusted-git");
                 assert_eq!(error.message, lookup.message);
                 assert_eq!(error.next, lookup.next);
             }
@@ -1002,6 +1003,78 @@ mod planted_tests {
         let rules = base_rules(&repo.0, Some("HEAD")).unwrap();
         assert!(rules.sensitive.is_empty());
         assert!(rules.trust_root.is_empty());
+    }
+
+    fn refuses_non_commit(expression: &str, kind: &str) {
+        let repo = fixture::Repo::new();
+        let base = fixture::git(&repo.0, &["rev-parse", expression]);
+        let error = base_rules(&repo.0, Some(&base)).unwrap_err();
+        assert_eq!(error.code, "signals-diff");
+        assert_eq!(
+            error.message,
+            format!("The run base {base} is a {kind}, not a commit.")
+        );
+        assert_eq!(
+            error.next,
+            "Point refs/remotes/origin/HEAD at a branch (git remote set-head origin --auto), then call start again."
+        );
+    }
+
+    #[test]
+    fn base_rules_refuses_tree_base() {
+        refuses_non_commit("HEAD^{tree}", "tree");
+    }
+
+    #[test]
+    fn base_rules_refuses_blob_base() {
+        refuses_non_commit("HEAD:base.txt", "blob");
+    }
+
+    #[test]
+    fn base_rules_reports_git_stderr() {
+        let repo = fixture::Repo::new();
+        let error = base_rules(&repo.0, Some("refs/heads/missing")).unwrap_err();
+        let output = fixture::output(&repo.0, &["cat-file", "-t", "refs/heads/missing"], &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let first: String = stderr
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .chars()
+            .take(300)
+            .collect();
+        assert!(
+            error
+                .message
+                .contains(&format!("git cat-file said: {first}")),
+            "{error:?}"
+        );
+        assert_eq!(error.code, "base-config-unreadable");
+    }
+
+    #[test]
+    fn base_rules_refuses_missing_adlc_tree() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        repo.commit(".adlc/config.json", "{}");
+        let tree = fixture::git(&repo.0, &["rev-parse", "HEAD:.adlc"]);
+        std::fs::remove_file(
+            repo.0
+                .join(".git/objects")
+                .join(&tree[..2])
+                .join(&tree[2..]),
+        )
+        .unwrap();
+        let error = base_rules(&repo.0, Some("HEAD")).unwrap_err();
+        assert_eq!(error.code, "base-config-unreadable");
+        assert!(
+            error
+                .next
+                .contains("git fetch --refetch --no-filter origin"),
+            "{error:?}"
+        );
+        assert!(error.message.contains("git ls-tree said:"), "{error:?}");
     }
 
     #[test]

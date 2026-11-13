@@ -1,0 +1,327 @@
+#[path = "support/repo.rs"]
+mod repo;
+use repo::{Repo, git};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn child(name: &str) -> bool {
+    if std::env::var("ADLC_ENCLOSING_TEST").as_deref() != Ok(name) {
+        return false;
+    }
+    let top = PathBuf::from(std::env::var_os("ADLC_ENCLOSING_REPO").unwrap());
+    let planted = PathBuf::from(std::env::var_os("ADLC_ENCLOSING_BIN").unwrap());
+    let result = adlc_evidence::git_read_command(&top);
+    match name {
+        "broken_git_link_refuses_with_next_action" => {
+            let error = result.unwrap_err();
+            assert!(
+                error.message.starts_with("Cannot follow the git link at "),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.next,
+                "Run git worktree repair from the main checkout, or remove the stale .git file, then retry."
+            );
+        }
+        "missing_commondir_target_refuses" => {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .message
+                    .starts_with("Cannot read the shared git folder named in "),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.next,
+                "Run git worktree repair from the main checkout, or git worktree prune there, then retry."
+            );
+        }
+        "skipped_checkout_entry_is_named" => {
+            let error = result.unwrap_err();
+            let root = PathBuf::from(std::env::var_os("ADLC_ENCLOSING_ROOT").unwrap());
+            assert_eq!(
+                error.message,
+                format!(
+                    "Cannot find a trusted git executable. Skipped git in {}: it is inside the checkout at {}.",
+                    planted.canonicalize().unwrap().display(),
+                    root.canonicalize().unwrap().display()
+                )
+            );
+            assert!(error.next.contains("Install git"));
+            assert!(error.next.contains("write permission"));
+            assert!(error.next.contains("A PATH folder inside the clone, an enclosing clone or the main worktree never counts."));
+        }
+        "separate_git_dir_main_checkout_is_a_known_limit" => {
+            // Pin location only. Never execute the planted program, even on Unix.
+            assert!(
+                Path::new(result.unwrap().get_program())
+                    .canonicalize()
+                    .unwrap()
+                    .starts_with(planted.canonicalize().unwrap())
+            );
+        }
+        _ => {
+            let mut command = result.unwrap();
+            assert!(
+                !Path::new(command.get_program())
+                    .canonicalize()
+                    .unwrap()
+                    .starts_with(planted.canonicalize().unwrap()),
+                "resolved a program inside the planted folder"
+            );
+            #[cfg(unix)]
+            assert!(
+                command
+                    .args(["rev-parse", "HEAD"])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            #[cfg(not(unix))]
+            let _ = &mut command;
+        }
+    }
+    assert!(!planted.join("planted-used").exists());
+    true
+}
+
+fn check(name: &str, top: &Path, cwd: &Path, bin: &Path, root: &Path, only: bool) {
+    std::fs::create_dir_all(bin).unwrap();
+    let program = bin.join(if cfg!(windows) { "git.exe" } else { "git" });
+    repo::write_executable(
+        &program,
+        &format!(
+            "#!/bin/sh\n: > '{}'\nexit 1\n",
+            bin.join("planted-used").display()
+        ),
+        0o755,
+    );
+    let host = adlc_evidence::git_read_command(&std::env::current_dir().unwrap()).unwrap();
+    let host = Path::new(host.get_program());
+    let paths = if only {
+        vec![bin]
+    } else {
+        vec![bin, host.parent().unwrap()]
+    };
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .current_dir(cwd)
+        .env("ADLC_ENCLOSING_TEST", name)
+        .env("ADLC_ENCLOSING_REPO", top)
+        .env("ADLC_ENCLOSING_BIN", bin)
+        .env("ADLC_ENCLOSING_ROOT", root)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!bin.join("planted-used").exists());
+}
+
+fn nested(name: &str, working: bool, submodule: bool) {
+    if child(name) {
+        return;
+    }
+    let outer = Repo::new();
+    let source = Repo::new();
+    let inner = outer.0.join("inner");
+    if submodule {
+        git(
+            &outer.0,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                source.0.to_str().unwrap(),
+                "inner",
+            ],
+        );
+    } else {
+        git(
+            &outer.0,
+            &["clone", source.0.to_str().unwrap(), inner.to_str().unwrap()],
+        );
+    }
+    let top = if working { &source.0 } else { &inner };
+    check(name, top, &inner, &outer.0.join("bin"), &outer.0, false);
+}
+
+#[test]
+fn submodule_skips_git_in_outer_clone() {
+    nested("submodule_skips_git_in_outer_clone", false, true);
+}
+#[test]
+fn nested_clone_skips_git_in_outer_clone() {
+    nested("nested_clone_skips_git_in_outer_clone", false, false);
+}
+#[test]
+fn nested_working_folder_skips_git_in_outer_clone() {
+    nested(
+        "nested_working_folder_skips_git_in_outer_clone",
+        true,
+        false,
+    );
+}
+
+fn linked(name: &str, bare: bool, relative: bool, missing: bool, separate: bool) {
+    if child(name) {
+        return;
+    }
+    let main = Repo::new();
+    let scratch = Repo::empty();
+    let common = scratch.0.join("common.git");
+    let source = if bare {
+        git(
+            &scratch.0,
+            &[
+                "clone",
+                "--bare",
+                main.0.to_str().unwrap(),
+                common.to_str().unwrap(),
+            ],
+        );
+        common.clone()
+    } else if separate {
+        git(
+            &main.0,
+            &["init", "--separate-git-dir", common.to_str().unwrap()],
+        );
+        main.0.clone()
+    } else {
+        main.0.clone()
+    };
+    let work = scratch.0.join("linked");
+    git(
+        &source,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            work.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let gitdir = PathBuf::from(git(&work, &["rev-parse", "--absolute-git-dir"]))
+        .canonicalize()
+        .unwrap();
+    if relative {
+        // Move the link target below the worktree, so the relative spelling is portable.
+        let local = work.join("metadata");
+        std::fs::rename(&gitdir, &local).unwrap();
+        let shared = PathBuf::from(git(&source, &["rev-parse", "--git-common-dir"]));
+        let shared = if shared.is_absolute() {
+            shared
+        } else {
+            source.join(shared)
+        }
+        .canonicalize()
+        .unwrap();
+        std::fs::write(local.join("commondir"), shared.to_str().unwrap()).unwrap();
+        std::fs::write(work.join(".git"), "gitdir: metadata\r\n").unwrap();
+    }
+    if missing {
+        std::fs::write(gitdir.join("commondir"), "missing-shared-folder\n").unwrap();
+    }
+    let bin = if bare {
+        common.join("bin")
+    } else {
+        main.0.join("bin")
+    };
+    check(name, &work, &work, &bin, &source, false);
+}
+
+#[test]
+fn linked_worktree_skips_git_in_main_worktree() {
+    linked(
+        "linked_worktree_skips_git_in_main_worktree",
+        false,
+        false,
+        false,
+        false,
+    );
+}
+#[test]
+fn bare_worktree_skips_git_in_common_dir() {
+    linked(
+        "bare_worktree_skips_git_in_common_dir",
+        true,
+        false,
+        false,
+        false,
+    );
+}
+#[test]
+fn relative_git_link_is_followed() {
+    linked("relative_git_link_is_followed", false, true, false, false);
+}
+#[test]
+fn missing_commondir_target_refuses() {
+    linked(
+        "missing_commondir_target_refuses",
+        false,
+        false,
+        true,
+        false,
+    );
+}
+#[test]
+fn separate_git_dir_main_checkout_is_a_known_limit() {
+    linked(
+        "separate_git_dir_main_checkout_is_a_known_limit",
+        false,
+        false,
+        false,
+        true,
+    );
+}
+
+#[test]
+fn broken_git_link_refuses_with_next_action() {
+    let name = "broken_git_link_refuses_with_next_action";
+    if child(name) {
+        return;
+    }
+    let outer = Repo::new();
+    let top = outer.0.join("inner");
+    std::fs::create_dir(&top).unwrap();
+    for contents in ["gitdir: missing\n", "not a git link\n"] {
+        std::fs::write(top.join(".git"), contents).unwrap();
+        check(name, &top, &top, &outer.0.join("bin"), &outer.0, false);
+    }
+}
+
+#[test]
+fn skipped_checkout_entry_is_named() {
+    let name = "skipped_checkout_entry_is_named";
+    if child(name) {
+        return;
+    }
+    let repo = Repo::new();
+    check(name, &repo.0, &repo.0, &repo.0.join("bin"), &repo.0, true);
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn other_case_path_entry_counts_as_inside() {
+    let name = "other_case_path_entry_counts_as_inside";
+    if child(name) {
+        return;
+    }
+    let repo = Repo::new();
+    let bin = repo.0.join("MixedCaseBin");
+    std::fs::create_dir(&bin).unwrap();
+    let changed = repo.0.join("mixedcasebin");
+    if !changed.exists() {
+        eprintln!("skipped: case-changed PATH folder does not exist");
+        return;
+    }
+    check(name, &repo.0, &repo.0, &changed, &repo.0, false);
+}
