@@ -6,6 +6,7 @@ written before the core, so a core change can be checked against it from the fir
 
 | Folder | What it holds |
 |---|---|
+| [`vectors/review/reviewers.jsonl`](vectors/review/reviewers.jsonl) | Path and size reviewer choice, base settings and validation (contract 5 and 12, issue #23); `conformance reviewers` |
 | [`vectors/signals/`](vectors/signals) | Four add-only signals and their steps (contract 5 and 6, issue #5) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |

@@ -75,6 +75,26 @@ const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "review/reviewers.jsonl",
+        id_prefix: "reviewers.",
+        fields: &[
+            req("signals", Ty::StrList),
+            req("paths", Ty::StrList),
+            opt("config", Ty::Obj),
+            opt("baseConfig", Ty::Obj),
+            opt("baseConfigUnreadable", Ty::Bool),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_signal_ids(&v["signals"])?;
+            check_fields(
+                &v["expect"],
+                &[opt("reviewers", Ty::StrList), opt("error", Ty::NonEmptyStr)],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "evidence/scrub.jsonl",
         id_prefix: "scrub.",
         fields: &[

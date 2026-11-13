@@ -397,3 +397,71 @@ fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
     );
     assert!(provider.requests.lock().unwrap().is_empty());
 }
+
+#[test]
+fn why_reviewer_contract_names_the_path_rule() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    start(&repo, &engine);
+    repo.write(
+        "db/migrations/001.sql",
+        "create table sample (id integer);\n",
+    );
+    let why = || {
+        engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.contract"}))
+    };
+    let before = why();
+    assert_eq!(before["state"], "would-run", "{before}");
+    assert_eq!(before["reasons"][0]["rule"], "**/migrations/**");
+    assert_eq!(before["reasons"][0]["path"], "db/migrations/001.sql");
+    commit(&repo);
+    ask(&engine, "done");
+    let after = why();
+    assert_eq!(after["state"], "chosen", "{after}");
+    assert_eq!(after["reasons"], before["reasons"]);
+    repo.write("db/migrations/002.sql", "another change\n");
+    assert_eq!(
+        why()["reasons"],
+        before["reasons"],
+        "saved reasons must not move"
+    );
+    let unknown =
+        engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.unknown"}));
+    assert_eq!(unknown["refusal"]["code"], "unknown-reviewer");
+}
+
+#[test]
+fn review_reviewer_choice() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let vectors = include_str!("../../../conformance/vectors/review/reviewers.jsonl");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        .args(["conformance", "reviewers"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(vectors.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let replies = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(replies.lines().count(), vectors.lines().count());
+    for (line, reply) in vectors.lines().zip(replies.lines()) {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let reply: Value = serde_json::from_str(reply).unwrap();
+        assert_eq!(reply["id"], v["id"]);
+        for (key, expected) in v["expect"].as_object().unwrap() {
+            assert_eq!(&reply[key], expected, "{}: {key}", v["id"]);
+        }
+    }
+}
