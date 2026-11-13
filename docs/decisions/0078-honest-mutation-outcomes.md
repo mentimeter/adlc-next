@@ -16,9 +16,9 @@ only when they received the full limit. Tests and viability checks share one dea
 
 Recovery verifies the saved original hash and compares the current source to the saved mutant hash before writing. The
 original bytes and journal are synced before mutation. Source writes replace a same-folder temporary file atomically.
-A later edit is not an interrupted
-mutant. An already restored file needs only journal cleanup. Restore timestamps to the current time so mutation
-does not leave source files dated in the future.
+The journal records its name so recovery removes an interrupted write's leftover file.
+A later edit is not an interrupted mutant. An already restored file needs journal cleanup and normalization of any
+future timestamp. Restore timestamps to the current time so mutation does not leave source files dated in the future.
 
 ## Known limits
 
@@ -28,5 +28,9 @@ does not leave source files dated in the future.
 - A rebuild can consume the full mutant limit before tests run. It counts as timeout, not proof of an assertion.
 - When tests fail but classification exhausts the shared limit, the timeout counts as caught without a viability
   decision. It is not a compile failure or proof that a test assertion caught a viable mutant.
+- Old-format recovery journals without hashes need manual recovery; they cannot prove which source bytes are safe to replace.
+- Windows source replacement does not retry rename failures caused by another process holding the file open.
+- A resumed run's baseline `syntaxCheck` can overrun the remaining batch budget before the first mutant starts.
+- Command failure messages use Rust's Debug exit-status formatting rather than a plain exit code.
 
 The Rust conformance vector and pack pinning tests are linked in [contract §6](../contract.md#6-steps).

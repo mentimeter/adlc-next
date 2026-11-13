@@ -26,23 +26,25 @@ fn path(top: &Path, file: &str) -> Result<PathBuf, MutatorError> {
     }
     Ok(target)
 }
-fn write(path: &Path, bytes: &[u8], advance: bool) -> Result<(), MutatorError> {
+fn temporary(path: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    path.parent().expect("source has a parent").join(format!(
+        ".adlc-mutation-{}-{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+fn write(path: &Path, temporary: &Path, bytes: &[u8], advance: bool) -> Result<(), MutatorError> {
     // Replace the referent, not a source symlink pointing at it.
     let path = path.canonicalize().map_err(error)?;
     let last = fs::metadata(&path)
         .and_then(|m| m.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let parent = path.parent().expect("canonical source has a parent");
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let temporary = parent.join(format!(
-        ".adlc-mutation-{}-{}.tmp",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&temporary)
+        .open(temporary)
         .map_err(error)?;
     let replaced = (|| {
         file.write_all(bytes).map_err(error)?;
@@ -50,10 +52,10 @@ fn write(path: &Path, bytes: &[u8], advance: bool) -> Result<(), MutatorError> {
             .map_err(error)?;
         file.sync_all().map_err(error)?;
         drop(file);
-        fs::rename(&temporary, &path).map_err(error)
+        fs::rename(temporary, &path).map_err(error)
     })();
     if replaced.is_err() {
-        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(temporary);
     }
     replaced?;
     let now = SystemTime::now();
@@ -106,6 +108,36 @@ pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
             next: "Restore a verified copy of the original bytes to restore.bin, then call done again. Keep the source and restore.json unchanged until recovery succeeds.".into(),
         });
     }
+    let target = target.canonicalize().map_err(error)?;
+    let temporary = match journal.get("temporary") {
+        Some(value) => {
+            let name = value
+                .as_str()
+                .ok_or_else(|| error("invalid temporary name"))?;
+            let valid = name
+                .strip_prefix(".adlc-mutation-")
+                .and_then(|s| s.strip_suffix(".tmp"))
+                .and_then(|s| s.split_once('-'))
+                .is_some_and(|(pid, count)| {
+                    !pid.is_empty()
+                        && !count.is_empty()
+                        && pid.bytes().chain(count.bytes()).all(|b| b.is_ascii_digit())
+                });
+            if !valid {
+                return Err(error("invalid temporary name"));
+            }
+            target
+                .parent()
+                .expect("canonical source has a parent")
+                .join(name)
+        }
+        None => temporary(&target),
+    };
+    match fs::remove_file(&temporary) {
+        Ok(()) => sync_dir(temporary.parent().expect("temporary has a parent"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(error(e)),
+    }
     let current = fs::read(&target).map_err(error)?;
     if current != original {
         let digest = format!("{:x}", Sha256::digest(&current));
@@ -115,20 +147,33 @@ pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
                 next: "Save any later edits, restore the original from restore.bin or the recorded mutant, then call done again. Keep restore.json until recovery succeeds.".into(),
             });
         }
-        write(&target, &original, false)?;
+        write(&target, &temporary, &original, false)?;
+    } else {
+        // A crash after Restore::restore's write can leave its cache-busting time.
+        // Preserve real timestamps on files that were already restored normally.
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .map_err(error)?;
+        let now = SystemTime::now();
+        if file.metadata().and_then(|m| m.modified()).map_err(error)? > now {
+            file.set_modified(now).map_err(error)?;
+            file.sync_all().map_err(error)?;
+        }
     }
     fs::remove_file(state.join("restore.json")).map_err(error)?;
     fs::remove_file(state.join("restore.bin")).map_err(error)
 }
 struct Restore {
     file: PathBuf,
+    temporary: PathBuf,
     original: Vec<u8>,
     state: PathBuf,
     armed: bool,
 }
 impl Restore {
     fn restore(&mut self) -> Result<(), MutatorError> {
-        write(&self.file, &self.original, true)?;
+        write(&self.file, &self.temporary, &self.original, true)?;
         fs::remove_file(self.state.join("restore.json")).map_err(error)?;
         fs::remove_file(self.state.join("restore.bin")).map_err(error)?;
         self.armed = false;
@@ -183,6 +228,39 @@ pub fn run(
     let result = run_inner(top, state, mutants, deadline, timeout, runner, &mut times);
     result.and(times.finish())
 }
+fn align_line_endings(mutant: &mut Mutant, source: &[u8]) -> Result<(), MutatorError> {
+    let differs = || error("source differs from generated mutant; regenerate mutations");
+    let text = std::str::from_utf8(source).map_err(|_| differs())?;
+    let line_start = if mutant.line == 1 {
+        0
+    } else {
+        text.match_indices('\n')
+            .nth(mutant.line.saturating_sub(2))
+            .map(|(at, _)| at + 1)
+            .ok_or_else(differs)?
+    };
+    let column = mutant.column.checked_sub(1).ok_or_else(differs)?;
+    let line = text[line_start..].split('\n').next().ok_or_else(differs)?;
+    let start = line
+        .char_indices()
+        .nth(column)
+        .map(|(at, _)| line_start + at)
+        .ok_or_else(differs)?;
+    let prefix = &text[..start];
+    let crlf = prefix.matches("\r\n").count();
+    let lf = prefix.bytes().filter(|b| *b == b'\n').count();
+    // Generation and execution can straddle Git's CRLF conversion. Only accept
+    // offsets explained by line endings, and still verify the exact target bytes.
+    if ![start, start - crlf, start + lf - crlf].contains(&mutant.start)
+        || mutant.end.checked_sub(mutant.start) != Some(mutant.original.len())
+        || source.get(start..start + mutant.original.len()) != Some(mutant.original.as_bytes())
+    {
+        return Err(differs());
+    }
+    mutant.start = start;
+    mutant.end = start + mutant.original.len();
+    Ok(())
+}
 fn run_inner(
     top: &Path,
     state: &Path,
@@ -206,17 +284,14 @@ fn run_inner(
         let mutant = &mut mutants[index];
         let file = path(top, &mutant.file)?;
         let original = fs::read(&file).map_err(error)?;
-        if original.get(mutant.start..mutant.end) != Some(mutant.original.as_bytes()) {
-            return Err(error(
-                "source differs from generated mutant; regenerate mutations",
-            ));
-        }
+        align_line_endings(mutant, &original)?;
         save_synced(&state.join("restore.bin"), &original)?;
         sync_dir(state)?;
         let mutated = mutant.apply(&original);
+        let temporary = temporary(&file.canonicalize().map_err(error)?);
         save_synced(
             &state.join("restore.json.tmp"),
-            json!({"file":mutant.file,"originalSha256":format!("{:x}", Sha256::digest(&original)),"mutantSha256":format!("{:x}", Sha256::digest(&mutated))})
+            json!({"file":mutant.file,"temporary":temporary.file_name().and_then(|s| s.to_str()),"originalSha256":format!("{:x}", Sha256::digest(&original)),"mutantSha256":format!("{:x}", Sha256::digest(&mutated))})
                 .to_string().as_bytes(),
         )?;
         fs::rename(state.join("restore.json.tmp"), state.join("restore.json")).map_err(error)?;
@@ -224,11 +299,12 @@ fn run_inner(
         times.0.insert(file.clone());
         let mut restore = Restore {
             file,
+            temporary,
             original,
             state: state.to_path_buf(),
             armed: true,
         };
-        write(&restore.file, &mutated, true)?;
+        write(&restore.file, &restore.temporary, &mutated, true)?;
         let left = deadline.saturating_duration_since(Instant::now());
         if made_progress && left.is_zero() {
             restore.restore()?;
