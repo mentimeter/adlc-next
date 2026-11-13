@@ -80,6 +80,28 @@ fn mixed_local_and_network_push_urls_refuse() {
     assert!(git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
 }
 
+#[test]
+fn publication_refuses_clone_tls_and_proxy_keys() {
+    for (i, key) in ["http.sslVerify", "http.sslCAInfo", "http.sslCAPath", "http.proxy", "http.curloptResolve", "http.https://example.org.sslVerify", "http.https://example.org.proxy", "remote.origin.proxy"].iter().enumerate() {
+        let (repo, remote) = prepared();
+        if i == 0 {
+            let config = repo.0.join(".git/transport");
+            git(&repo.0, &["config", "--file", config.to_str().unwrap(), key, "false"]);
+            git(&repo.0, &["config", "include.path", "transport"]);
+        } else {
+            git(&repo.0, &["config", key, "false"]);
+        }
+        let error = publish(&repo.0, TICKET).unwrap_err();
+        assert!(error.message.to_lowercase().contains(&key.to_lowercase()), "{error:?}");
+        assert!(error.message.contains("changes TLS or proxy handling for your credentials"));
+        assert!(error.next.contains("--global"));
+        assert!(git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
+    }
+    let (repo, _) = prepared();
+    git(&repo.0, &["config", "http.https://example.org.extraHeader", "X-Fixture: synthetic"]);
+    publish(&repo.0, TICKET).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn publication_ignores_planted_git_and_ssh_on_path() {
