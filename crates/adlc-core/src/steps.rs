@@ -244,6 +244,7 @@ pub fn builtin() -> StepTable {
     table.steps.push(crate::review_step::step());
     table.steps.push(crate::second_opinion_step::step());
     table.steps.push(minimal_step());
+    table.steps.push(crate::pull_request_step::step());
     table.named("builtin")
 }
 

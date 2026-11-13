@@ -5,6 +5,7 @@ here says why. A newer record replaces an older one where they disagree.
 
 - [Foundations](foundations.md): the decisions the design started from.
 - [Four add-only signals](005-signals.md)
+- [Pull request after certification](015-pull-request-step.md)
 - [Path reviewers](023-path-reviewers.md)
 - [Signing by identity](0011-signing-by-identity.md)
 - [Trusted programs outside enclosing checkouts](0123-trusted-program-checkouts.md)

@@ -200,6 +200,13 @@ and the run asks a person.
 
 ## 6. Steps
 
+**Proposed (#15).** `certificate` is the core's closing action, not an agent step. After it, `pull-request`
+runs last when available, unless personal `pullRequest.hold` is true. Its read-only check requires an open pull
+request whose head branch is the run's branch, whose head commit is the certified commit, and whose description
+is not blank. HEAD and the run branch must still name that commit. A missing, stale, closed or empty pull request
+names the command to fix it; a merged pull request asks the owner to stop. Passing writes no statement and finishes
+the run, waiting for the owner. There is no merge path or merge setting. An unavailable tail is silently omitted.
+
 **Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
 reviewers and each choice's reasons in `review.json`. Later rounds run only reviewers that raised confirmed findings,
 on the fix's diff. The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
@@ -225,7 +232,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `review` | Nothing; the fixer fixes confirmed findings | Reviewers run in parallel; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs | Always (a minimal one with no signals) |
-| `pull-request` | Writes the description and opens the pull request | The pull request exists; the tool never merges unless a setting allows it | Unless the owner holds it |
+| `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 `test-first` freezes the whole ticket, tests and repository config. Build preparation without `test-first` freezes the
 ticket and config too. Mutation reads the core's verified `tests_required` context, not the ticket's planning-time
@@ -1052,6 +1059,9 @@ a design; **to verify**: spike 3 could not test it on a private repository of a 
 
 ## 10. The pull request gate
 
+**Proposed (#15).** The gate requires no `pull-request` statement. The ticket's planned steps omit this personal
+workflow tail; the certificate remains the last statement.
+
 `adlc-next verify` runs in CI from the trusted base branch. It never runs code from the pull request (**decided**).
 
 1. Computes the signals from the diff.
@@ -1162,7 +1172,10 @@ Three levels (**decided**). A lower level cannot change what a higher level lock
 |---|---|---|
 | Organisation | A policy file, named by `policy` in the repository's `.adlc/config.json` (**decided**) | Release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate mode |
 | Repository | `.adlc/config.json` | Language packs and test commands, signals added or relaxed per directory, review rounds, rule packs, gate mode, `signing: { mode: "git" \| "unsigned", emailDomain }` |
-| Personal | `~/.config/adlc/settings.json` | Session title, how many decisions to ask, team review of a plan, visual check, keep the pull request a draft, notifications, worktree per run |
+| Personal | `~/.config/adlc/settings.json` (`USERPROFILE` replaces `~` off Unix); `ADLC_NEXT_SETTINGS` overrides the path, with an empty value selecting defaults | `pullRequest.hold` (boolean, default false) finishes after certification without a pull request; session title, how many decisions to ask, team review of a plan, visual check, keep the pull request a draft, notifications, worktree per run |
+
+**Proposed (#15).** A missing personal settings file uses defaults. An unreadable file, invalid JSON or non-boolean
+`pullRequest.hold` refuses `settings-invalid`, naming the file and key to fix.
 
 Finding the policy (**decided**): the repository's `.adlc/config.json` names the policy file with `policy`. The gate
 reads that setting from the protected base branch, never from the change under review, so a change cannot point its own
@@ -1184,6 +1197,10 @@ strength to a model per provider and may set an effort level. Each step that onl
 provider (in parallel, with its cost counted) or through the harness, so that plan credits can be used.
 
 ## 13. A run's state
+
+- **Proposed (#15).** `pull-request.json` (`adlc.pull-request/1`) records `number`, `url`, `headRef` and `headSha`
+  after the pull-request check passes. The log adds a `pull-request` event with its number and URL. This is run
+  state, not a statement or merge authorization.
 
 - Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
   (**decided**). The log holds every request and its answer.

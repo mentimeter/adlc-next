@@ -1,3 +1,5 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod fixture;
 use adlc_core::settings::Settings;
 #[test]
 fn missing_file_uses_defaults() {
@@ -38,4 +40,31 @@ fn invalid_json() {
 #[test]
 fn non_boolean_hold() {
     invalid(r#"{"pullRequest":{"hold":"yes"}}"#);
+}
+
+#[test]
+fn bad_settings_refuse_start_with_the_path_and_key() {
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/settings.json");
+    std::fs::write(&path, r#"{"pullRequest":{"hold":1}}"#).unwrap();
+    let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
+        .current_dir(&repo.0)
+        .env("ADLC_NEXT_SETTINGS", &path)
+        .args(["start", "Synthetic documentation"])
+        .output()
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["refusal"]["code"], "settings-invalid", "{reply}");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("pullRequest.hold")
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(path.to_str().unwrap())
+    );
 }

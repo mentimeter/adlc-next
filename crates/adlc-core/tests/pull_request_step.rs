@@ -155,3 +155,66 @@ fn repository_from_origin_url() {
         None
     );
 }
+
+#[test]
+fn missing_token_names_gh_token() {
+    const CHILD: &str = "ADLC_PULL_REQUEST_MISSING_TOKEN_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "missing_token_names_gh_token", "--nocapture"])
+            .env(CHILD, "1")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let repo = Repo::new();
+    let error = adlc_core::pull_request_step::GitHubPullRequests::from_env(&repo.0)
+        .err()
+        .expect("missing token refuses");
+    assert!(error.next.contains("GH_TOKEN"));
+    assert!(error.next.contains("gh auth token"));
+}
+
+#[test]
+fn merged_pull_request_stop_stops_the_run() {
+    use adlc_core::{
+        engine::Engine,
+        state::Question,
+        steps::{Step, StepTable},
+    };
+    use serde_json::json;
+    let repo = Repo::new();
+    let engine = Engine::new(
+        repo.0.clone(),
+        StepTable::new(vec![Step {
+            id: "pull-request",
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Synthetic merged pull request.",
+            check: |_| Outcome::Ask {
+                questions: vec![Question {
+                    id: "pull-request-merged".into(),
+                    text: "The pull request was merged. Stop?".into(),
+                    options: vec!["stop".into()],
+                }],
+            },
+            dispatch: None,
+        }])
+        .unwrap(),
+    );
+    let start =
+        engine.handle(&json!({"session":"merged-test","op":"start","request":"Synthetic change"}));
+    assert_eq!(start["ok"], true, "{start}");
+    let answer = engine.handle(&json!({"session":"merged-test","op":"answer","question":"pull-request-merged","text":"stop"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(answer["step"].is_null(), "{answer}");
+    let status = engine.handle(&json!({"session":"merged-test","op":"status"}));
+    assert_eq!(status["status"], "stopped", "{status}");
+}

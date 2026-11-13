@@ -1,0 +1,277 @@
+//! The read-only check after certification. Only the owner can merge.
+use crate::{
+    refusal::Refusal,
+    settings::Settings,
+    state::{self, Question},
+    steps::{CheckCtx, Outcome, Step},
+};
+use adlc_evidence::{GitHub, Secret};
+use serde_json::{Value, json};
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub head_ref: String,
+    pub head_sha: String,
+    pub state: String,
+    pub merged: bool,
+    pub body: String,
+}
+pub trait PullRequests {
+    fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal>;
+}
+pub struct GitHubPullRequests(GitHub);
+fn host_error(message: impl Into<String>) -> Refusal {
+    Refusal::new(
+        "pull-request-host",
+        message,
+        "Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), check GITHUB_API_URL and origin, then call done.",
+    )
+}
+impl GitHubPullRequests {
+    pub fn from_env(top: &Path) -> Result<Self, Refusal> {
+        let token = std::env::var("GH_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty())
+            .or_else(|| std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty()))
+            .ok_or_else(|| host_error("A GitHub read token is missing."))?;
+        let repository = read_git(top, &["remote", "get-url", "origin"])
+            .ok()
+            .and_then(|url| repository_from_origin(&url))
+            .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
+            .ok_or_else(|| {
+                host_error("Cannot find the GitHub repository; set origin or GITHUB_REPOSITORY.")
+            })?;
+        GitHub::new(
+            std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into()),
+            repository,
+            Secret::new(token),
+        )
+        .map(Self)
+        .map_err(|_| host_error("Cannot configure the GitHub pull-request check."))
+    }
+}
+impl PullRequests for GitHubPullRequests {
+    fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal> {
+        let value = self
+            .0
+            .api_call(
+                "GET",
+                &format!("/repos/{}/commits/{sha}/pulls", self.0.repository()),
+                None,
+            )
+            .map_err(|_| host_error("GitHub pull-request lookup failed."))?;
+        let parse = |v: &Value| -> Option<PullRequest> {
+            let state = v["state"].as_str()?;
+            if !["open", "closed"].contains(&state) {
+                return None;
+            }
+            let merged = if let Some(merged) = v.get("merged") {
+                merged.as_bool()?
+            } else {
+                match v.get("merged_at")? {
+                    Value::Null => false,
+                    Value::String(time) if !time.is_empty() => true,
+                    _ => return None,
+                }
+            };
+            Some(PullRequest {
+                number: v["number"].as_u64()?,
+                url: v["html_url"].as_str()?.into(),
+                head_ref: v["head"]["ref"].as_str()?.into(),
+                head_sha: v["head"]["sha"].as_str()?.into(),
+                state: state.into(),
+                merged,
+                body: match &v["body"] {
+                    Value::Null => String::new(),
+                    Value::String(body) => body.clone(),
+                    _ => return None,
+                },
+            })
+        };
+        value
+            .as_array()
+            .ok_or_else(|| host_error("GitHub returned an invalid pull-request list."))?
+            .iter()
+            .map(|v| {
+                parse(v).ok_or_else(|| host_error("GitHub returned invalid pull-request fields."))
+            })
+            .collect()
+    }
+}
+pub fn repository_from_origin(url: &str) -> Option<String> {
+    let path = [
+        "git@github.com:",
+        "https://github.com/",
+        "ssh://git@github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| url.strip_prefix(prefix))?;
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let parts: Vec<_> = path.split('/').collect();
+    (parts.len() == 2
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && ![".", ".."].contains(part)
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        }))
+    .then(|| path.into())
+}
+fn read_git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
+    let mut command = adlc_evidence::git_read_command(top).map_err(|e| host_error(e.next))?;
+    let output = command
+        .args(args)
+        .output()
+        .map_err(|_| host_error("Cannot run git; install git and retry."))?;
+    if !output.status.success() {
+        return Err(host_error("Cannot read the run branch from git."));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+}
+pub fn step() -> Step {
+    Step {
+        id: "pull-request",
+        instruction: "Write a pull request description that explains the change and its checks. Create the pull request with `gh pr create --head <branch> --body-file <file>`, using the run's branch and your description file. Keep its head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
+        may_write: &[],
+        why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
+        check,
+        dispatch: None,
+    }
+}
+fn not_ready(message: impl Into<String>, next: impl Into<String>) -> Outcome {
+    Outcome::NotReady {
+        message: message.into(),
+        next: next.into(),
+    }
+}
+pub fn check(ctx: &CheckCtx) -> Outcome {
+    if !ctx.on_done {
+        return not_ready(
+            "The pull request has not been checked.",
+            "Call done to check the pull request.",
+        );
+    }
+    let settings = match Settings::load() {
+        Ok(settings) => settings,
+        Err(error) => return not_ready(error.message, error.next),
+    };
+    if settings.pull_request_hold {
+        return Outcome::Pass;
+    }
+    match GitHubPullRequests::from_env(ctx.top) {
+        Ok(host) => check_with(ctx, &host, &settings),
+        Err(error) => not_ready(error.message, error.next),
+    }
+}
+pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) -> Outcome {
+    if !ctx.on_done {
+        return not_ready(
+            "The pull request has not been checked.",
+            "Call done to check the pull request.",
+        );
+    }
+    if settings.pull_request_hold {
+        return Outcome::Pass;
+    }
+    let result = || -> Result<Outcome, Refusal> {
+        let state: Value = serde_json::from_slice(
+            &std::fs::read(ctx.state_dir.join("state.json"))
+                .map_err(|_| host_error("Restore the run's state.json, then call done."))?,
+        )
+        .map_err(|_| host_error("Restore the run's state.json, then call done."))?;
+        let branch = state["branch"]
+            .as_str()
+            .ok_or_else(|| host_error("Check out a named branch and start a new run."))?;
+        let chain = adlc_evidence::read_chain(ctx.top, ctx.run)
+            .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+        let statement: adlc_evidence::Statement = chain
+            .last()
+            .and_then(|(_, bytes)| serde_json::from_slice(bytes).ok())
+            .ok_or_else(|| host_error("Finish certification before checking the pull request."))?;
+        if !["certificate", "minimal"].contains(&statement.predicate.step.as_str()) {
+            return Ok(not_ready(
+                "The run is not certified yet.",
+                "Finish the checked steps and certificate, then call done.",
+            ));
+        }
+        let certified = &statement.subject[0].digest.git_commit;
+        let head = read_git(ctx.top, &["rev-parse", "HEAD"])?;
+        let branch_head = read_git(ctx.top, &["rev-parse", &format!("refs/heads/{branch}")])?;
+        if head != *certified || branch_head != *certified {
+            return Ok(not_ready(
+                "HEAD moved after the certificate.",
+                format!(
+                    "Restore the certified commit {certified} on {branch} (review changes before git reset), or start a new run; then call done."
+                ),
+            ));
+        }
+        let pulls = host.for_commit(certified)?;
+        let matching: Vec<_> = pulls.iter().filter(|p| p.head_ref == branch).collect();
+        let Some(pr) = matching
+            .iter()
+            .find(|p| p.state == "open" && !p.merged)
+            .copied()
+            .or_else(|| matching.first().copied())
+        else {
+            return Ok(not_ready(
+                "No pull request has this run's branch as its head.",
+                format!("Run `gh pr create --head {branch} --body-file <file>`, then call done."),
+            ));
+        };
+        if pr.merged {
+            return Ok(Outcome::Ask {
+                questions: vec![Question {
+                    id: "pull-request-merged".into(),
+                    text: format!(
+                        "Pull request {} was merged. Stop this run and inspect the merged change.",
+                        pr.number
+                    ),
+                    options: vec!["stop".into()],
+                }],
+            });
+        }
+        if pr.head_sha != *certified {
+            return Ok(not_ready(
+                "The pull request head differs from the certified commit.",
+                format!(
+                    "Run `git push origin {branch}` to publish the certified commit {certified}, then call done."
+                ),
+            ));
+        }
+        if pr.state != "open" {
+            return Ok(not_ready(
+                "The pull request is closed.",
+                format!("Run `gh pr reopen {}`, then call done.", pr.number),
+            ));
+        }
+        if pr.body.trim().is_empty() {
+            return Ok(not_ready(
+                "The pull request description is empty.",
+                format!(
+                    "Run `gh pr edit {} --body-file <file>`, then call done.",
+                    pr.number
+                ),
+            ));
+        }
+        let record = json!({"schema":"adlc.pull-request/1","number":pr.number,"url":pr.url,"headRef":pr.head_ref,"headSha":pr.head_sha});
+        std::fs::write(
+            ctx.state_dir.join("pull-request.json"),
+            format!("{record}\n"),
+        )
+        .map_err(|_| host_error("Make the run folder writable, then call done."))?;
+        state::append_log(
+            ctx.state_dir,
+            &json!({"event":"pull-request","number":pr.number,"url":pr.url}),
+        )
+        .map_err(|_| host_error("Make log.jsonl writable, then call done."))?;
+        Ok(Outcome::Pass)
+    }();
+    match result {
+        Ok(outcome) => outcome,
+        Err(error) => not_ready(error.message, error.next),
+    }
+}

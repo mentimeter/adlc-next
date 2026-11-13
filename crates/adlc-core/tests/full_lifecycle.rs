@@ -82,7 +82,7 @@ fn scenario(pack: &str, held: bool) {
         std::fs::copy(fixture.join(file), target).unwrap();
     }
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
-    std::fs::write(repo.0.join(".gitignore"), "/target/\n/node_modules/\n").unwrap();
+    std::fs::write(repo.0.join(".gitignore"), "/target/\n/node_modules\n").unwrap();
     std::fs::write(
         repo.0.join(".adlc/config.json"),
         json!({"signing":{"mode":"unsigned"},"test":{"command":command}}).to_string(),
@@ -121,7 +121,7 @@ fn scenario(pack: &str, held: bool) {
             json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},{"signal":"unclear-request","verdict":"none","reason":"Clear boundary"}]}),
         ),
         reply(
-            json!({"findings":if pack == "rust" { json!([{"severity":"medium","path":source,"line":1,"text":"Check synthetic boundary"}]) } else { json!([]) }}),
+            json!({"findings":if pack == "rust" { json!([{"severity":"medium","path":source,"line":13,"text":"Check synthetic boundary"}]) } else { json!([]) }}),
         ),
         reply(json!({"findings":[]})),
     ]);
@@ -134,7 +134,7 @@ fn scenario(pack: &str, held: bool) {
         &repo.0,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, models.url()),
+            (adlc_models::GatewayProvider::BASE_ENV, &models.url()),
             (adlc_models::ApiKey::ENV, &token),
             ("GITHUB_API_URL", &server.url),
             ("GITHUB_REPOSITORY", "example/project"),
@@ -156,6 +156,15 @@ fn scenario(pack: &str, held: bool) {
     .unwrap();
     let planned = ask(&mut serve, "done");
     assert_eq!(planned["step"], "test-first", "{planned}");
+    let ticket: Value =
+        serde_json::from_slice(&std::fs::read(changes.join("ticket.json")).unwrap()).unwrap();
+    assert!(
+        !ticket["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("pull-request"))
+    );
+    commit(&repo.0);
     assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
     let strong = if pack == "rust" {
         "tests/strong.rs"
@@ -168,7 +177,11 @@ fn scenario(pack: &str, held: bool) {
             "shipping_fee(30, false), 800",
             "shipping_fee(30, false), 9900",
         )
-        .replace("[30, 800, 1600]", "[30, 9900, 9900]");
+        .replace(
+            "shipping_fee(3, false), 800);",
+            "shipping_fee(3, false), 800);\n    assert_eq!(shipping_fee(29, false), 800);",
+        )
+        .replace("[30, 800, 1600]", "[29, 800, 1600], [30, 9900, 9900]");
     std::fs::create_dir_all(repo.0.join(test).parent().unwrap()).unwrap();
     std::fs::write(repo.0.join(test), test_text).unwrap();
     commit(&repo.0);
@@ -211,7 +224,12 @@ fn scenario(pack: &str, held: bool) {
         let passed = ask(&mut serve, "done");
         assert_eq!(passed["ok"], true, "{passed}");
         assert!(passed["step"].is_null(), "{passed}");
-        assert!(dir.join("pull-request.json").is_file());
+        let record: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("pull-request.json")).unwrap()).unwrap();
+        assert_eq!(record["schema"], "adlc.pull-request/1");
+        assert_eq!(record["number"], 7);
+        assert_eq!(record["headRef"], "change");
+        assert_eq!(record["headSha"], git(&repo.0, &["rev-parse", "HEAD"]));
     }
     assert_eq!(ask(&mut serve, "status")["finished"], true);
     let chain: Vec<adlc_evidence::Statement> = adlc_evidence::read_chain(&repo.0, run)
@@ -242,6 +260,57 @@ fn scenario(pack: &str, held: bool) {
     let certificates: Vec<_> = log.iter().filter(|e| e["event"] == "certificate").collect();
     assert_eq!(certificates.len(), 1);
     assert_eq!(certificates[0]["pushed"], true);
+    assert_eq!(
+        log.iter()
+            .filter(|e| e["event"] == "pull-request" && e["number"] == 7)
+            .count(),
+        usize::from(!held)
+    );
+    let mut order: Vec<&str> = log
+        .iter()
+        .filter_map(|e| e["reply"]["step"].as_str())
+        .collect();
+    order.dedup();
+    let mut expected = vec![
+        "plan",
+        "test-first",
+        "build",
+        "static-checks",
+        "mutation",
+        "review",
+    ];
+    if !held {
+        expected.push("pull-request");
+    }
+    assert_eq!(order, expected);
+    let cert_index = log
+        .iter()
+        .position(|e| e["event"] == "certificate")
+        .unwrap();
+    let review_index = log
+        .iter()
+        .rposition(|e| e["reply"]["step"] == "review")
+        .unwrap();
+    assert!(review_index < cert_index);
+    if !held {
+        let tail_index = log
+            .iter()
+            .position(|e| e["reply"]["step"] == "pull-request")
+            .unwrap();
+        assert!(cert_index < tail_index);
+    }
+    if pack == "rust" {
+        let review = chain.iter().find(|s| s.predicate.step == "review").unwrap();
+        assert_eq!(
+            review
+                .predicate
+                .reviewers
+                .iter()
+                .map(|r| r.dismissed)
+                .sum::<u32>(),
+            1
+        );
+    }
     let requests = server.requests.lock().unwrap();
     assert!(
         requests

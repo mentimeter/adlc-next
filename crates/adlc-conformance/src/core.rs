@@ -23,6 +23,7 @@ pub const BIN_ENV: &str = "ADLC_NEXT_BIN";
 /// Set loopback provider fixtures explicitly on the returned command.
 pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
+    command.env("ADLC_NEXT_SETTINGS", "");
     for name in [
         "AI_GATEWAY_API_KEY",
         "ADLC_AI_GATEWAY_URL",

@@ -12,6 +12,7 @@ pub const ORDER: &[&str] = &[
     "review",
     "second-opinion",
 ];
+pub const TAIL: &[&str] = &["pull-request"];
 
 /// Only build and checks of the final code may occur more than once.
 pub fn repeatable(step: &str) -> bool {
@@ -126,6 +127,11 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
         if available.contains(&"static-checks") {
             out.steps.push("static-checks".into());
         }
+        out.steps.extend(
+            TAIL.iter()
+                .filter(|step| available.contains(step))
+                .map(|step| (*step).into()),
+        );
         return out;
     }
     wanted.extend(["plan", "build"]);
@@ -144,5 +150,10 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
             }
         }
     }
+    out.steps.extend(
+        TAIL.iter()
+            .filter(|step| available.contains(step))
+            .map(|step| (*step).into()),
+    );
     out
 }
