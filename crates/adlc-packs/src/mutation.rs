@@ -608,7 +608,3 @@ fn check_inner(
     changes::save_built(ctx.run_dir, &before)?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/support/mutation_step_packs.rs"]
-mod pack_step_tests;

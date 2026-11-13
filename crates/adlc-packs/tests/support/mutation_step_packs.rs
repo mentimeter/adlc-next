@@ -1,5 +1,15 @@
-use super::*;
+use crate::{
+    changes, freeze, manifest,
+    mutation::check_with_packs,
+    steps::{Ctx, Verdict},
+};
 use adlc_conformance::fixture::{self, Scratch};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 const RUN: &str = "T-00000000000000000000000000";
 const PLAIN: &str = r#"{"schema":"adlc.pack/1","id":"plain","files":["**/*.unit"],"testFiles":["tests/**"],"test":{"command":null,"results":null},"staticChecks":[],"grammars":[{"files":["**/*.other"],"wasm":"syntax.wasm"}],"rules":"rules.json"}"#;
@@ -98,7 +108,9 @@ impl Scenario {
         }
         check_with_packs(&self.ctx(), &packs, |pack, name| {
             if pack.id != "plain" {
-                return builtin_asset(pack, name);
+                return Ok(manifest::builtin_file(&pack.id, name)
+                    .expect("embedded fixture asset")
+                    .to_vec());
             }
             Ok(match name {
                 "pack.json" => PLAIN.as_bytes().to_vec(),
