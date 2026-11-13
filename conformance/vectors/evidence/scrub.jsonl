@@ -34,3 +34,4 @@
 {"id":"scrub.fat-arrow","section":"9.4","issue":126,"input":["'password' => '","two words","'; token", "=>", "synthetic-value", "; token => value"],"output":["'password' => '[redacted]'; token=>[redacted]; token => value"]}
 {"id":"scrub.unspaced-double-equals","section":"9.4","issue":126,"input":["password","==","synthetic-value", "; token", "===", "a1", "; password == expected"],"output":["password==[redacted]; token===[redacted]; password == expected"]}
 {"id":"scrub.typed-assignment","section":"9.4","issue":126,"input":["let password: String = \"", "two words", "\"; secret: Option<String> = '", "two words", "'; fn check(token: &str) {}"],"output":["let password: String = \"[redacted]\"; secret: Option<String> = '[redacted]'; fn check(token: &str) {}"]}
+{"id":"scrub.typed-assignment-padding","section":"9.4","issue":126,"input":["token: ","YWJjZGU","=","; api_key: ","abc","=","def"],"output":["token: [redacted]; api_key: [redacted]"]}
