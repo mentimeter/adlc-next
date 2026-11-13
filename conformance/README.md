@@ -71,6 +71,10 @@ The expected reply fields are in the checks in [`tests/core.rs`](../crates/adlc-
 A vector states the contract, so never change an expected answer to make a build pass. If a vector is wrong, say so in
 the pull request.
 
+Test-repo packs are listed in [`test-repo-packs.txt`](../crates/adlc-conformance/test-repo-packs.txt).
+The schema and both binary runners use its shared constant. Every listed pack must have its vector file;
+unlisted pack files are rejected.
+
 ### Path fixtures
 
 Signal-rule files accept an optional boolean `mode`: `true` means a tracked mode changed,

@@ -518,11 +518,7 @@ impl Spec {
 fn test_repo_stem(file: &str) -> Option<&str> {
     let stem = file.strip_prefix("mutator/")?.strip_suffix(".jsonl")?;
     let pack = stem.strip_suffix("-test-repo")?;
-    (!pack.is_empty()
-        && pack
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
-    .then_some(stem)
+    crate::TEST_REPO_PACKS.contains(&pack).then_some(stem)
 }
 
 /// Checks one vector against its file's spec.
@@ -1076,24 +1072,22 @@ mod tests {
 
     #[test]
     fn test_repo_specs_share_validation_and_derive_each_file_prefix() {
-        let first = "mutator/rust-test-repo.jsonl";
-        let second = "mutator/sample-pack-test-repo.jsonl";
-        assert!(std::ptr::eq(
-            spec_for(first).unwrap(),
-            spec_for(second).unwrap()
-        ));
-        for file in [first, second] {
-            let prefix = format!("{}.", test_repo_stem(file).unwrap());
+        let first = format!("mutator/{}-test-repo.jsonl", crate::TEST_REPO_PACKS[0]);
+        let shared = spec_for(&first).unwrap();
+        for pack in crate::TEST_REPO_PACKS {
+            let file = format!("mutator/{pack}-test-repo.jsonl");
+            assert!(std::ptr::eq(shared, spec_for(&file).unwrap()));
+            let prefix = format!("{}.", test_repo_stem(&file).unwrap());
             let mut vector = json!({"id":format!("{prefix}passing"),"section":"11.1","repo":"fixture","op":"run-tests","testCommand":"runner test","expect":{"passed":true}});
-            check_vector(file, &vector).unwrap();
+            check_vector(&file, &vector).unwrap();
             vector["id"] = json!("other-test-repo.passing");
             assert!(
-                check_vector(file, &vector)
+                check_vector(&file, &vector)
                     .unwrap_err()
                     .contains("must start with")
             );
             vector["id"] = json!(prefix);
-            assert!(check_vector(file, &vector).is_err());
+            assert!(check_vector(&file, &vector).is_err());
         }
         for file in [
             "mutator/-test-repo.jsonl",
@@ -1103,6 +1097,17 @@ mod tests {
             assert!(spec_for(file).is_none());
             assert!(check_vector(file, &json!({})).is_err());
         }
+    }
+
+    #[test]
+    fn test_repo_matching_rejects_unlisted_packs() {
+        let listed = format!("mutator/{}-test-repo.jsonl", crate::TEST_REPO_PACKS[0]);
+        let spec = spec_for(&listed).unwrap();
+        let unknown = "mutator/unknown-pack-test-repo.jsonl";
+        assert!(!crate::TEST_REPO_PACKS.contains(&"unknown-pack"));
+        assert!(!spec.matches_file(unknown));
+        assert!(spec_for(unknown).is_none());
+        assert!(check_vector(unknown, &json!({})).is_err());
     }
 
     #[test]

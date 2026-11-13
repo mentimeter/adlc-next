@@ -2,7 +2,7 @@
 //! with or without the binary.
 
 use adlc_conformance::vectors::{self, Case};
-use adlc_conformance::{core, glob, schema};
+use adlc_conformance::{TEST_REPO_PACKS, core, glob, schema};
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -37,6 +37,15 @@ fn every_vector_file_has_a_schema() {
     assert!(
         missing.is_empty(),
         "schema.rs names vector files that do not exist: {missing:?}"
+    );
+    let missing_packs: Vec<_> = TEST_REPO_PACKS
+        .iter()
+        .map(|pack| format!("mutator/{pack}-test-repo.jsonl"))
+        .filter(|file| !files.contains(file))
+        .collect();
+    assert!(
+        missing_packs.is_empty(),
+        "listed packs have no test-repo vectors: {missing_packs:?}"
     );
 }
 
@@ -133,8 +142,8 @@ fn tool_before_vectors_cover_issue_3() {
 fn test_repo_vectors_name_real_files_and_lines() {
     let root = vectors::repo_root();
     let mut errors = Vec::new();
-    for case in ["rust", "typescript"]
-        .into_iter()
+    for case in TEST_REPO_PACKS
+        .iter()
         .flat_map(|pack| cases(&format!("mutator/{pack}-test-repo.jsonl")))
     {
         let repo = root.join(case.str("repo"));

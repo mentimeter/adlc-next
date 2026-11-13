@@ -14,3 +14,6 @@ pub mod mutator;
 pub mod schema;
 pub mod shim;
 pub mod vectors;
+
+// The registry is data; schema validation and every runner share its generated constant.
+include!(concat!(env!("OUT_DIR"), "/test_repo_packs.rs"));
