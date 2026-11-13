@@ -461,23 +461,22 @@ fn check_inner(
     } else {
         let baseline = baseline(ctx.top, &command, ctx.deadline)?;
         frozen.verify(ctx.top, ctx.run_dir)?;
-        if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+        let mut changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
+        if changed.snapshot()? != before {
             return Err(error(
                 "The baseline test command changed files. Restore them and stop the command from editing files.",
             ));
         }
-        let base = changes::base(ctx.run_dir)?;
-        let paths = changes::changed_files(ctx.top, &base)?;
+        let paths = changed.paths.clone();
+        let lines = paths
+            .iter()
+            .map(|file| Ok((file, changed.changed_lines(file)?)))
+            .collect::<Result<std::collections::BTreeMap<_, _>, PackError>>()?;
         let mut generated = Generated::default();
         for pack in packs {
             let mut inputs = Vec::new();
             for file in &paths {
-                if let Some(input) = owned_input(
-                    ctx.top,
-                    pack,
-                    file,
-                    changes::changed_lines(ctx.top, &base, file)?,
-                )? {
+                if let Some(input) = owned_input(ctx.top, pack, file, lines[file].clone())? {
                     inputs.push(input);
                 }
             }
