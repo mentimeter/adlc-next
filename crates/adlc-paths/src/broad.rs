@@ -892,13 +892,23 @@ mod tests {
             let why = super::runner_risk("pytest", &words, None, "/work/repo").expect(word);
             assert!(why.contains("frozen .git"), "{word}: {why}");
         }
-        for word in ["*", "s*", "src/.g*/config", ".gitignore"] {
+        for word in ["*", "s*", ".gitignore"] {
             assert_eq!(
                 risk(&format!("python3 gen.py {word}"), None, "/work/repo"),
                 None,
                 "{word}"
             );
         }
+        // Windows joins mix separators with this synthetic Unix root, so the disk scan fails closed.
+        let expected = if cfg!(windows) {
+            Some("contains a path `src/.g*/config` that is not known to be inside the worktree")
+        } else {
+            None
+        };
+        assert_eq!(
+            risk("python3 gen.py src/.g*/config", None, "/work/repo").as_deref(),
+            expected
+        );
     }
 
     #[test]
