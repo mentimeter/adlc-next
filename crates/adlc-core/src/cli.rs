@@ -19,7 +19,7 @@ Verbs:
   done [--step ID]        report the open step finished
   answer <qid> <text…>    submit the owner's answer, word for word
   status                  where the run is and who is waiting
-  why [signal or step]    why a signal or step applies
+  why [signal, step or reviewer.<id>]  why a signal, step or reviewer applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
   approve [--run ID]      approve the covered plan in a person's terminal
   verify --chain TICKET [--mode warn|enforce] [--repo owner/name]
@@ -27,7 +27,7 @@ Verbs:
   verify --base REF --head REF --pr N [--repo owner/name]
          [--mode off|warn|enforce] [--remote origin]
                           check the pull request with trusted-base policy
-  conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements or scrub checks
+  conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub or reviewers checks
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
   doctor                  install or update the user-level OpenCode plugin
 

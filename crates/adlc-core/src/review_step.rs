@@ -41,12 +41,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         let reviewers = signals
             .as_ref()
             .map(|s| adlc_review::reviewers::select(&s.signals))
-            .unwrap_or_else(|| {
-                adlc_review::reviewers::all()
-                    .iter()
-                    .map(|r| r.id.clone())
-                    .collect()
-            });
+            .unwrap_or_else(adlc_review::reviewers::by_signal);
         let config = crate::models::load(ctx.top).map_err(|r| r.message)?;
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
         let mut frozen =
@@ -102,6 +97,80 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
 }
 pub fn may_write(ctx: &CheckCtx) -> Vec<String> {
     step::may_write(ctx.state_dir, ctx.run).unwrap_or_default()
+}
+
+pub(crate) fn why(
+    top: &std::path::Path,
+    dir: &std::path::Path,
+    id: &str,
+) -> Result<serde_json::Value, crate::refusal::Refusal> {
+    use crate::refusal::Refusal;
+    use adlc_review::choose::{Choice, Reason};
+    if !adlc_review::reviewers::all()
+        .iter()
+        .any(|spec| spec.id == id)
+    {
+        return Err(Refusal::new(
+            "unknown-reviewer",
+            format!("`{id}` is not a reviewer."),
+            format!(
+                "Ask about one of: {}.",
+                adlc_review::reviewers::all()
+                    .iter()
+                    .map(|s| format!("reviewer.{}", s.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
+    let failure = |message| {
+        Refusal::new(
+            "review-state",
+            message,
+            "Restore the saved review state or fix the named config, then retry why.",
+        )
+    };
+    let (choices, selected) = match adlc_review::state::load(dir).map_err(failure)? {
+        Some(state) => {
+            let mut choices = state.chosen;
+            // Older run files have no reasons. Do not re-evaluate their rules.
+            if choices.is_empty() {
+                choices = state
+                    .reviewers
+                    .iter()
+                    .chain(state.history.iter().chain(&state.results).map(|r| &r.id))
+                    .map(|id| Choice {
+                        reviewer: id.clone(),
+                        reasons: vec![Reason::Listed],
+                    })
+                    .collect();
+            }
+            (choices, "chosen")
+        }
+        None => {
+            let signals = crate::signals::load(dir)?;
+            let base = signals
+                .as_ref()
+                .and_then(|s| s.base.clone())
+                .map(Ok)
+                .unwrap_or_else(|| adlc_packs::changes::base(dir).map_err(|e| e.to_string()))
+                .map_err(failure)?;
+            let listed = signals
+                .as_ref()
+                .map(|s| adlc_review::reviewers::select(&s.signals))
+                .unwrap_or_else(adlc_review::reviewers::by_signal);
+            let ids = signals.map_or_else(Vec::new, |s| s.signals.ids());
+            let tree = adlc_review::snapshot::tree(top).map_err(failure)?;
+            (
+                adlc_review::choose::choose(top, &base, &tree, &listed, &ids).map_err(failure)?,
+                "would-run",
+            )
+        }
+    };
+    let choice = choices.iter().find(|c| c.reviewer == id);
+    Ok(
+        serde_json::json!({"ok":true,"reviewer":id,"state":if choice.is_some() { selected } else { "not-chosen" },"reasons":choice.map_or(&[][..], |c| c.reasons.as_slice())}),
+    )
 }
 
 pub(crate) fn frozen_paths(run: &str) -> Vec<String> {

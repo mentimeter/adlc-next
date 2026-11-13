@@ -670,6 +670,13 @@ impl Engine {
 
     fn why(&self, st: &RunState, repo: &Repo, obj: &Map<String, Value>) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        if let Some(id) = obj
+            .get("step")
+            .and_then(Value::as_str)
+            .and_then(|s| s.strip_prefix("reviewer."))
+        {
+            return crate::review_step::why(&repo.top, &dir, id);
+        }
         if let Some(id) = obj.get("step").and_then(Value::as_str)
             && let Some(reply) = crate::signals::why(&dir, &self.table, id)?
         {
