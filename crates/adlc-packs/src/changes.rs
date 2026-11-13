@@ -159,8 +159,13 @@ pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
 }
 
 fn git_input(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, PackError> {
-    let mut child = trusted_git(top)?
-        .args(args)
+    let mut command = trusted_git(top)?;
+    command.args(args);
+    command_input(command, input)
+}
+
+fn command_input(mut command: Command, input: &[u8]) -> Result<Vec<u8>, PackError> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -176,6 +181,27 @@ fn git_input(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, PackErr
             .map_err(|e| error(format!("Cannot feed paths to git: {e}.")))?;
         success(out.map_err(|e| error(format!("Cannot read git output: {e}.")))?)
     })
+}
+
+fn base_attributes(top: &Path, base: &str, input: &[u8]) -> Result<Vec<u8>, PackError> {
+    let temp = LineDiffDir::new()?;
+    let index = temp.0.join("index");
+    let out = trusted_git(top)?
+        .env("GIT_INDEX_FILE", &index)
+        .args(["read-tree", base])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| error(format!("Cannot read base attributes: {e}.")))?;
+    success(out)?;
+    let mut command = trusted_git(top)?;
+    command.env("GIT_INDEX_FILE", index).args([
+        "check-attr",
+        "--cached",
+        "-z",
+        "--stdin",
+        "filter",
+    ]);
+    command_input(command, input)
 }
 
 /// Signals skips cached paths with committed transformations. Check filtered
@@ -209,7 +235,8 @@ fn filtered_changes(
         .into_iter()
         .flat_map(|p| p.iter().copied().chain([0]))
         .collect();
-    let attrs = git_input(top, &["check-attr", "-z", "--stdin", "filter"], &input)?;
+    let mut attrs = git_input(top, &["check-attr", "-z", "--stdin", "filter"], &input)?;
+    attrs.extend(base_attributes(top, base, &input)?);
     let fields: Vec<_> = attrs.split(|b| *b == 0).collect();
     for attr in fields[..fields.len().saturating_sub(1)].chunks_exact(3) {
         if matches!(attr[2], b"unspecified" | b"unset") {
@@ -262,7 +289,7 @@ pub(crate) fn existed_at_base(top: &Path, base: &str, path: &str) -> Result<bool
     Ok(!success(out)?.is_empty())
 }
 
-/// Keep raw-byte comparisons outside the clone's attributes and config.
+/// Keep temporary indexes and comparisons outside the clone's working tree.
 struct LineDiffDir(PathBuf);
 
 impl LineDiffDir {
@@ -294,6 +321,75 @@ impl Drop for LineDiffDir {
     }
 }
 
+fn normalize_line_endings(
+    top: &Path,
+    base: &str,
+    path: &str,
+    before: &mut Vec<u8>,
+    after: &mut Vec<u8>,
+) -> Result<(), PackError> {
+    let input = [path.as_bytes(), b"\0"].concat();
+    let attrs = git_input(
+        top,
+        &["check-attr", "-z", "--stdin", "filter", "text", "eol"],
+        &input,
+    )?;
+    let fields: Vec<_> = attrs.split(|b| *b == 0).collect();
+    let value = |name: &[u8]| {
+        fields[..fields.len().saturating_sub(1)]
+            .chunks_exact(3)
+            .find(|attr| attr[1] == name)
+            .map(|attr| attr[2])
+            .unwrap_or(b"unspecified")
+    };
+    let active = |value: &[u8]| !matches!(value, b"unspecified" | b"unset");
+    let historical = base_attributes(top, base, &input)?;
+    let historical: Vec<_> = historical.split(|b| *b == 0).collect();
+    if active(value(b"filter"))
+        || historical[..historical.len().saturating_sub(1)]
+            .chunks_exact(3)
+            .any(|attr| active(attr[2]))
+        || value(b"text") == b"unset"
+    {
+        return Ok(());
+    }
+    let explicit = value(b"text") == b"set"
+        || (value(b"text") != b"auto" && matches!(value(b"eol"), b"lf" | b"crlf"));
+    let autocrlf = git(top, &["config", "--get", "core.autocrlf"])?;
+    let autocrlf = if autocrlf.status.code() == Some(1) {
+        Vec::new()
+    } else {
+        success(autocrlf)?
+    };
+    if !explicit
+        && value(b"text") != b"auto"
+        && !matches!(autocrlf.as_slice(), b"true\n" | b"input\n")
+    {
+        return Ok(());
+    }
+    for bytes in [before, after] {
+        // Auto conversion leaves binary data and lone carriage returns alone.
+        if !explicit
+            && (bytes.contains(&0)
+                || bytes
+                    .iter()
+                    .enumerate()
+                    .any(|(i, b)| *b == b'\r' && bytes.get(i + 1) != Some(&b'\n')))
+        {
+            continue;
+        }
+        let mut written = 0;
+        for i in 0..bytes.len() {
+            if bytes[i] != b'\r' || bytes.get(i + 1) != Some(&b'\n') {
+                bytes[written] = bytes[i];
+                written += 1;
+            }
+        }
+        bytes.truncate(written);
+    }
+    Ok(())
+}
+
 pub fn changed_lines(
     top: &Path,
     base: &str,
@@ -317,7 +413,7 @@ pub fn changed_lines(
         return Ok(None);
     }
     let tree = success(git(top, &["ls-tree", "-z", base, "--", path])?)?;
-    let before = if tree.is_empty() {
+    let mut before = if tree.is_empty() {
         Vec::new()
     } else {
         let oid = tree
@@ -329,15 +425,18 @@ pub fn changed_lines(
         success(git(top, &["cat-file", "blob", oid])?)?
     };
     let full = top.join(path);
-    let after = if std::fs::symlink_metadata(&full)
+    let symlink = std::fs::symlink_metadata(&full)
         .map_err(|e| error(format!("Cannot inspect changed file `{path}`: {e}.")))?
-        .is_symlink()
-    {
+        .is_symlink();
+    let mut after = if symlink {
         std::fs::read_link(&full).map(|target| target.as_os_str().as_encoded_bytes().to_vec())
     } else {
         std::fs::read(&full)
     }
     .map_err(|e| error(format!("Cannot read changed file `{path}`: {e}.")))?;
+    if !symlink {
+        normalize_line_endings(top, base, path, &mut before, &mut after)?;
+    }
     let temp = LineDiffDir::new()?;
     std::fs::write(temp.0.join("before"), before)
         .and_then(|()| std::fs::write(temp.0.join("after"), after))
