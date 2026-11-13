@@ -127,6 +127,7 @@ fn ctx<'a>(top: &'a Path, state: &'a Path) -> Ctx<'a> {
         run: RUN,
         run_dir: state,
         deadline: Instant::now() + steps::STEP_BUDGET,
+        tests_required: true,
     }
 }
 fn result(state: &Path) -> Value {

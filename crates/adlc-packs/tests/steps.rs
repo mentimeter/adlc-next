@@ -13,6 +13,7 @@ const RUN: &str = "T-00000000000000000000000000";
 struct Scenario {
     top: PathBuf,
     state: PathBuf,
+    required: bool,
 }
 impl Scenario {
     fn new(label: &str, required: bool, command: &str) -> Self {
@@ -36,7 +37,11 @@ impl Scenario {
         ticket["id"] = json!(RUN);
         ticket["tests"] = json!({"required":required,"skipReason":"Synthetic scenario"});
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-        let scenario = Self { top, state };
+        let scenario = Self {
+            top,
+            state,
+            required,
+        };
         scenario.spec(
             &support::file_check("Cargo.toml"),
             &support::file_check("Cargo.lock"),
@@ -53,7 +58,7 @@ impl Scenario {
             run: RUN,
             run_dir: &self.state,
             deadline: Instant::now() + budget,
-            tests_required: false,
+            tests_required: self.required,
         }
     }
     fn spec(&self, one: &str, two: &str) {
@@ -165,6 +170,20 @@ fn prepare_without_test_first_seals_ticket_and_skip_rejects_drift() {
         next.contains(&format!("Restore {path}"))
             && next.contains("only the core may change it after test-first"),
         "{next}"
+    );
+}
+
+#[test]
+fn verified_requirement_runs_mutation_despite_frozen_planning_skip() {
+    let s = Scenario::new("trusted-mutation-requirement", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    assert_eq!(steps::mutation(&ctx), Verdict::Pass);
+    assert!(
+        s.state.join("mutation/result.json").is_file(),
+        "a verified requirement must execute mutation, not take the ticket's skip"
     );
 }
 

@@ -1443,7 +1443,7 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     ]);
     let opened = r.call(&["done"]);
     assert_eq!(opened["step"], "test-first");
-    for question in opened["questions"].as_array().unwrap() {
+    for question in opened["questions"].as_array().into_iter().flatten() {
         r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
     }
     let ticket_path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
@@ -1737,9 +1737,6 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
 }
 
 fn late_sensitive_build_fixture() -> (Run, String) {
-    late_sensitive_fixture(true)
-}
-fn late_sensitive_fixture(approve: bool) -> (Run, String) {
     let mut r = Run::with_judge(
         "signals-late-sensitive",
         json!({"verdicts":[
@@ -1789,7 +1786,7 @@ fn late_sensitive_fixture(approve: bool) -> (Run, String) {
     .unwrap();
     let opened = r.call(&["done"]);
     assert_eq!(opened["step"], "test-first", "{opened}");
-    for question in opened["questions"].as_array().unwrap() {
+    for question in opened["questions"].as_array().into_iter().flatten() {
         r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
     }
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
@@ -1846,9 +1843,6 @@ fn late_sensitive_fixture(approve: bool) -> (Run, String) {
         r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
     }
     let approval = r.call(&["next"]);
-    if !approve {
-        return (r, id.to_owned());
-    }
     r.call(&[
         "answer",
         approval["questions"][0]["id"].as_str().unwrap(),
@@ -1856,68 +1850,6 @@ fn late_sensitive_fixture(approve: bool) -> (Run, String) {
     ]);
     assert_eq!(r.call(&["done"])["step"], "build");
     (r, id.to_owned())
-}
-
-#[test]
-fn only_an_active_planner_change_can_write_a_previously_frozen_ticket() {
-    if signing_fixture::isolated(
-        "only_an_active_planner_change_can_write_a_previously_frozen_ticket",
-    ) {
-        return;
-    }
-    let (r, id) = late_sensitive_fixture(false);
-    let engine = adlc_core::engine::Engine::new(r.repo.clone(), adlc_core::steps::builtin());
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let session = adlc_core::state::load(&repo.common_dir, &id)
-        .unwrap()
-        .session;
-    let may_write = |path: &str| {
-        engine.handle(&json!({"session":session,"op":"tool-before","tool":"write","args":{"filePath":r.repo.join(path),"content":"proposed"}}))
-    };
-    let ticket = format!(".adlc/changes/{id}/ticket.json");
-    assert_eq!(may_write(&ticket)["decision"], "deny");
-    let approval = r.call(&["next"]);
-    let followup = r.call(&[
-        "answer",
-        approval["questions"][0]["id"].as_str().unwrap(),
-        "change",
-    ]);
-    let writing = r.call(&[
-        "answer",
-        followup["questions"][0]["id"].as_str().unwrap(),
-        "Clarify the outcome",
-    ]);
-    assert_eq!(writing["dispatch"]["role"], "planner", "{writing}");
-    assert_eq!(may_write(&ticket)["decision"], "allow");
-    for path in [".adlc/config.json", "tests/behavior.test.ts"] {
-        assert_eq!(
-            may_write(path)["decision"],
-            "deny",
-            "do not unfreeze {path}"
-        );
-    }
-    let spec = r.repo.join(format!(".adlc/changes/{id}/spec.md"));
-    let text = std::fs::read_to_string(&spec).unwrap();
-    std::fs::write(spec, text.replace("Rows are exported.", "Rows are saved.")).unwrap();
-    let mut value: Value =
-        serde_json::from_slice(&std::fs::read(r.repo.join(&ticket)).unwrap()).unwrap();
-    value["scope"] = json!(["revised/**"]);
-    std::fs::write(r.repo.join(&ticket), value.to_string()).unwrap();
-    let requested = r.call(&["done"]);
-    assert_eq!(requested["ok"], true, "{requested}");
-    assert!(
-        requested["questions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|q| q["id"].as_str().unwrap().starts_with("approval-")),
-        "{requested}"
-    );
-    assert_eq!(
-        may_write(&ticket)["decision"],
-        "deny",
-        "a fresh approval request closes the change waiver"
-    );
 }
 
 fn assert_current_ticket_seal(r: &Run, id: &str) {
@@ -1928,7 +1860,7 @@ fn assert_current_ticket_seal(r: &Run, id: &str) {
     let sealed = frozen.files.iter().find(|file| file.path == path).unwrap();
     assert_eq!(
         sealed.sha256, actual.files[0].sha256,
-        "trusted rewrites must re-seal the whole ticket"
+        "the frozen planning ticket keeps its accepted whole-file seal"
     );
     let record: Value =
         serde_json::from_slice(&std::fs::read(state.join("ticket-seal.json")).unwrap()).unwrap();
@@ -2060,22 +1992,71 @@ fn scope_edit_after_approval_is_refused_before_test_first_can_freeze_it() {
 }
 
 #[test]
-fn agent_edit_after_core_ticket_reseal_is_refused() {
-    if signing_fixture::isolated("agent_edit_after_core_ticket_reseal_is_refused") {
+fn agent_edit_after_test_first_cannot_disable_mutation() {
+    if signing_fixture::isolated("agent_edit_after_test_first_cannot_disable_mutation") {
         return;
     }
     let (r, id) = late_sensitive_build_fixture();
     assert_current_ticket_seal(&r, &id);
     let path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    ticket["title"] = json!("Edited after re-seal");
+    ticket["tests"] = json!({"required":false,"skipReason":"Attempted late skip"});
     std::fs::write(path, ticket.to_string()).unwrap();
+    r.commit_all();
     assert_ticket_edit_refused(&r, &id);
 }
 
 #[test]
-fn agent_cannot_remove_signal_after_core_ticket_reseal() {
-    if signing_fixture::isolated("agent_cannot_remove_signal_after_core_ticket_reseal") {
+fn agent_cannot_drop_behavior_or_mutation_from_run_signals_after_test_first() {
+    if signing_fixture::isolated(
+        "agent_cannot_drop_behavior_or_mutation_from_run_signals_after_test_first",
+    ) {
+        return;
+    }
+    let (r, id) = late_sensitive_build_fixture();
+    assert!(
+        r.chain(&id)
+            .iter()
+            .any(|statement| statement["predicate"]["step"] == "test-first")
+    );
+    let original = r.saved(&id);
+    let path = r
+        .repo
+        .join(format!(".git/adlc-next/runs/{id}/signals.json"));
+    for drop in ["behavior-change", "mutation", "both"] {
+        let mut edited = original.clone();
+        if drop != "mutation" {
+            edited["signals"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|signal| signal["id"] != "behavior-change");
+        }
+        if drop != "behavior-change" {
+            edited["steps"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|step| step != "mutation");
+        }
+        std::fs::write(&path, edited.to_string()).unwrap();
+        let refused = r.call(&["done"]);
+        assert_eq!(
+            refused["refusal"]["code"], "signals-state",
+            "{drop}: {refused}"
+        );
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("signals.json"),
+            "{refused}"
+        );
+        assert!(!refused["refusal"]["next"].as_str().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn agent_cannot_remove_signal_from_frozen_planning_ticket() {
+    if signing_fixture::isolated("agent_cannot_remove_signal_from_frozen_planning_ticket") {
         return;
     }
     let (r, id) = late_sensitive_build_fixture();
@@ -2086,9 +2067,10 @@ fn agent_cannot_remove_signal_after_core_ticket_reseal() {
     assert!(
         signals
             .iter()
-            .any(|signal| signal["id"] == "sensitive-code")
+            .any(|signal| signal["id"] == "behavior-change")
     );
-    signals.retain(|signal| signal["id"] != "sensitive-code");
+    signals.retain(|signal| signal["id"] != "behavior-change");
     std::fs::write(path, ticket.to_string()).unwrap();
+    r.commit_all();
     assert_ticket_edit_refused(&r, &id);
 }
