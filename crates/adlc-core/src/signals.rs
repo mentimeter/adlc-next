@@ -140,11 +140,18 @@ fn reader(top: &Path) -> Result<Command, Refusal> {
     adlc_evidence::git_read_command(top)
         .map_err(|e| Refusal::new("signals-diff", e.message, e.next))
 }
+fn start_read_failure(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(
+        "signals-diff",
+        format!("Cannot read the run's starting commit or base: {error}."),
+        "Check git, the repository path and the run base, then call start again.",
+    )
+}
 fn head(top: &Path) -> Result<Option<String>, Refusal> {
     let out = reader(top)?
         .args(["rev-parse", "--verify", "HEAD"])
         .output()
-        .map_err(diff_failure)?;
+        .map_err(start_read_failure)?;
     Ok(out
         .status
         .success()
@@ -159,15 +166,16 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
         let base = reader(top)?
             .args(["merge-base", reference, head])
             .output()
-            .ok();
-        let base = base
-            .filter(|out| out.status.success())
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty());
-        if let Some(base) = base {
-            return Ok((base, label.into()));
+            .map_err(start_read_failure)?;
+        if !base.status.success() {
+            continue;
         }
+        let base = String::from_utf8(base.stdout).map_err(start_read_failure)?;
+        let base = base.trim();
+        if base.is_empty() {
+            return Err(start_read_failure("git merge-base returned no commit"));
+        }
+        return Ok((base.into(), label.into()));
     }
     Ok((head.into(), "HEAD".into()))
 }

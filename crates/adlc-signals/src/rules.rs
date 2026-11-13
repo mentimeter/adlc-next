@@ -194,6 +194,10 @@ pub fn planner_signals(entries: &serde_json::Value) -> Vec<Signal> {
         .into_iter()
         .flatten()
         .filter_map(|entry| {
+            // Core-written ticket fields repeat chain evidence, not a new planner hint.
+            if entry["from"] == "chain" {
+                return None;
+            }
             let id = SignalId::parse(entry.get("id")?.as_str()?)?;
             let reason = entry["reason"]
                 .as_str()
