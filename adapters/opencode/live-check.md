@@ -293,3 +293,101 @@ No personal config or repository `.opencode` file was edited.
 After collecting the excerpts, the private server process group and remaining
 children were stopped and the exact disposable `$TMP` folder was removed.
 Raw session transcripts, logs and generated server credentials were not committed.
+
+# Re-run through the whole loop
+
+Checked for #99 on 2026-11-13 with **`opencode v2.2.7`**. The release binary was built from `main` at the commit that added the pull-request step (#167). `HOME` was unchanged. Existing provider credentials were used without copying them. The run used the isolation of the first check: a fresh `$TMP`, `XDG_CONFIG_HOME` inside it, an explicit `opencode serve` on a free port, and the shim installed by `adlc-next doctor`.
+
+**Result:** a real model-backed run went from `/adlc-next` to the `pull-request` step. The core named the step's command and **refused to pass it**, because no GitHub token was set. It never got as far as looking for a pull request. The step never passed, by design: the synthetic repository has no GitHub remote, and the check created no repository and pushed nowhere except to a bare `origin` inside `$TMP`.
+
+Not shown by this run:
+
+- **Reviewers, judge and second opinion.** They call the AI Gateway from the core and need `AI_GATEWAY_API_KEY`. The key was unset, so the signal judge fell back to adding `behavior-change` and `unclear-request`, and `review` asked the owner `not-run-review`. The owner answer was `continue`.
+- **A pull request.** `GH_TOKEN` was unset on purpose.
+- **The gate.** `adlc-next verify` ([contract 10](../../docs/contract.md#10-the-pull-request-gate)) never checked the certificate, because no pull request existed.
+- **A hands-off plan.** The owner stand-in answered the handover questions, ran `adlc-next approve` in a pseudo-terminal, committed the plan files by hand and answered `not-run-review` with `continue`.
+
+## Setup
+
+- A synthetic Rust crate with one function, a `tests/` file, a committed `Cargo.lock`, and a bare `origin` in `$TMP` with `origin/HEAD` set. The run happened on a branch named `change`.
+- `.adlc/config.json`: `signing.mode` `unsigned`, `test.command` `cargo test --offline`, and every model strength set to `openai/gpt-6-luna`, so planner and builder dispatches used that model.
+- `ADLC_NEXT_SETTINGS` empty (defaults). `GH_TOKEN`, `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `AI_GATEWAY_API_KEY` unset for every nested process.
+- The main agent, `title` and `small_model` all used `vercel/openai/gpt-6-luna`.
+- The request was `Add pub fn double(x: i32) -> i32 to src/lib.rs, returning x * 2. Put its test in tests/double.rs.`, sent with `POST /api/session/$SESSION/command` (see [non-interactive sends](#sending-adlc-next-without-a-terminal)).
+
+## What happened, step by step
+
+| Step | What the core and the agents did |
+|---|---|
+| `plan` | The core dispatched a `planner`. The brief did not show the ticket shape, so `done` was refused eleven times, one validator layer at a time. The core handed the plan to the owner three times (`handover-plan`, "retry" or "stop"). The fourth planner dispatch passed. |
+| `questions`, `plan-approval` | The missing judge key added `unclear-request`. The run waited for the owner. `adlc-next approve` ran in a pseudo-terminal and wrote the approval statement. |
+| `test-first` | A `builder` dispatch wrote the failing test. `done` refused three times with `uncommitted-changes`, naming the plan files. The owner committed them by hand. The test then failed as required, and the files were frozen. |
+| `build` | The builder changed `src/lib.rs`. `done` refused once for an uncommitted file, then passed. |
+| `static-checks` | `cargo fmt --check` failed on the original synthetic file. A builder dispatch formatted it. |
+| `mutation` | The core ran it. Result: 5 total, 5 killed, 0 survived. |
+| `review` | The core could not run reviewers without a key and asked `not-run-review`. Answer: `continue`. |
+| certificate | The core wrote and pushed `refs/adlc/cert/$RUN` and `refs/adlc/reviewed/$RUN` to the bare `origin` and logged `Certificate refs were pushed.` |
+| `pull-request` | See below. |
+
+## The `pull-request` step
+
+The packet asked for exactly this:
+
+```text
+Explain the change and its checks in an inline description. Run `gh pr create --head <branch> --title "…" --body "<description>"`, using the run's branch. For an empty description, run `gh pr edit N --body "<description>"`. Pass the description inline; this step may write no file and cannot use heredocs. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.
+```
+
+`mayWrite` was empty. The agent ran `gh pr create --head change --title … --body …` twice. The path guard allowed both. `gh` exited with code 4, because `XDG_CONFIG_HOME` hid its login. Nothing reached GitHub. The agent then called `done` three times. Each time the core refused:
+
+```text
+not-ready: A GitHub read token is missing.
+next: Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), check GITHUB_API_URL and origin, then call done. Pass the pull request description inline with --body "<description>".
+```
+
+After the third refusal the core handed the step to the owner (`handover-pull-request`) and `status` reported `waitingFor: owner`. The run did not finish and no `pull-request.json` was written. The real pull request is the job of #15.
+
+## Verbs and adapter paths
+
+- **`answer`:** accepted `retry`, `continue`. Refused text that was not an option (`not-an-answer`, "the reply must be one of: retry, stop") and an `answer` call with no `question` or `text` (`bad-request`).
+- **`status`:** `{"step":"pull-request","waitingFor":"owner","flail":{"count":0,"limit":3},"handover":"…A GitHub read token is missing."}`.
+- **`why`:** `why unclear-request` gave `present: true` with the reason `judge unavailable or malformed reply; add conservatively`. `why mutation` gave its signal (`behavior-change`) and reason. `why reviewer.correctness` gave `state: chosen`, reason `signal behavior-change`.
+- **Child-session hooks:** the shim asks the core before every call in a subagent session too, passing the parent session. The log has a `session-adopted` event each time the open step moved between the main session and a subagent session. A probe subagent that tried to edit `src/lib.rs` during `pull-request` was denied with the core's message: ``Step `pull-request` may write no files; `src/lib.rs` is outside it. Do not write files in this step; call next to see the open step.`` The file stayed unchanged.
+- **Missing binary:** with `ADLC_NEXT_BIN` pointing at a path that does not exist, a `read` of `src/lib.rs` passed. A shell write was blocked with `adlc-next is unavailable. To repair it, install adlc-next, put it on PATH, then run adlc-next doctor.` The file was not created. `start` returned the same message.
+- **Queued-prompt fallback:** in a separate server, a copy of the installed shim in `$TMP` had `session.synthetic` forced to throw. After `start` and a one-word turn, three turn ends delivered the core's nudge (`The open step is `plan`. …`) as ordinary **user** messages through `session.prompt` with `delivery: "queue"`, and each resumed the agent. In the main run the same nudges arrived as `synthetic` messages. The forced failure is the only change to the shim; it is not a way OpenCode fails on its own.
+
+## Sending `/adlc-next` without a terminal
+
+- `opencode run "/adlc-next <request>"` does **not** expand the command. 2.2.7 has no `--command` flag on `run`. The text goes to the model as plain chat. The agent still called `adlc_next start`, but the request it passed kept the `/adlc-next ` prefix.
+- The command callback runs only through the server route. With a server started with a **known** `OPENCODE_SERVER_PASSWORD` (the CLI rejects the generated one), this works:
+
+  ```sh
+  H="x-opencode-directory:$REPO"
+  opencode api --server "$SERVER" POST "/api/session/$SESSION/command" \
+    -H "$H" -H "content-type:application/json" \
+    -d '{"name":"adlc-next","text":"<request>"}'
+  ```
+
+  It returns HTTP 204 and schedules the turn. The first user message starts `Call adlc_next with action start and the following request, word for word.` This answer is also posted on #14 for the install command.
+
+## Model behavior
+
+- A dispatched subagent has no memory of the ticket shape, so a cheap planner needed several tries (see #173).
+- In one extra probe the main agent answered a handover question (`stop`) itself instead of relaying it to the owner. The core accepted it, as it cannot tell who typed an answer (#62).
+- The agent's first planner dispatch, and the first one of a later fresh turn, used the model `openai/gpt-6-luna` and the agent `planner`. OpenCode rejected both (`Model … is not available`, `Unknown agent: planner`). The agent recovered with `vercel/openai/gpt-6-luna` and the `general` agent (#175).
+
+## Issues found
+
+| What | Where |
+|---|---|
+| The plan brief does not show the ticket or spec shape | #173, fixed in #176 (merged as `e7c4742`) |
+| Plan files are never committed, so `test-first` cannot be recorded, and the guard refuses `git add` of them | #174 (open; the fix changes the shell guard) |
+| The dispatch packet names a model and role that OpenCode rejects | #175 (open; needs a contract decision) |
+| The `pull-request` refusal tells the agent to set `GH_TOKEN`, which only the owner can do, and the flail limit hands over after three identical refusals | not filed separately |
+
+## Cost
+
+OpenCode reported about **$0.09** across 17 sessions: the main session, every planner and builder subagent, and the probes above. The core's `spend.jsonl` has no entries, because the core itself made no provider calls: `AI_GATEWAY_API_KEY` was unset. All agent turns used `vercel/openai/gpt-6-luna`.
+
+## Cleanup
+
+The explicit servers were stopped and `$TMP` was removed. No credentials, raw transcripts or server passwords were kept or committed.
