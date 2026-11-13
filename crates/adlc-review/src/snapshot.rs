@@ -1,0 +1,115 @@
+use crate::Result;
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+pub(crate) fn command(top: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(top)
+        .stdin(Stdio::null())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    command
+}
+pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>> {
+    let output = command
+        .output()
+        .map_err(|_| "Cannot run git for review. Install git and retry done.".to_string())?;
+    if !output.status.success() {
+        return Err("Git could not build the review snapshot. Check the run base and repository, then retry done.".into());
+    }
+    Ok(output.stdout)
+}
+pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String> {
+    String::from_utf8(output(command(top).args(args))?)
+        .map_err(|_| "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into())
+}
+pub(crate) fn object(id: &str) -> Result<()> {
+    if ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid review tree id. Restore the run base and retry done.".into());
+    }
+    Ok(())
+}
+pub fn tree(top: &Path) -> Result<String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let git_dir = text(top, &["rev-parse", "--absolute-git-dir"])?;
+    let index = Path::new(git_dir.trim()).join(format!(
+        "review-index-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _remove = Remove(index.clone());
+    let head = command(top)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
+        .output()
+        .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".to_string())?;
+    let start = if head.status.success() {
+        "HEAD"
+    } else if head.status.code() == Some(1) {
+        "--empty"
+    } else {
+        return Err("Cannot inspect HEAD for review. Check git and retry done.".into());
+    };
+    output(
+        command(top)
+            .env("GIT_INDEX_FILE", &index)
+            .args(["read-tree", start]),
+    )?;
+    output(
+        command(top)
+            .env("GIT_INDEX_FILE", &index)
+            .args(["add", "-A", "--", "."]),
+    )?;
+    let tree = String::from_utf8(output(
+        command(top)
+            .env("GIT_INDEX_FILE", &index)
+            .args(["write-tree"]),
+    )?)
+    .map_err(|_| "Cannot read review tree. Check git and retry done.".to_string())?;
+    Ok(tree.trim().into())
+}
+pub fn unified_diff(top: &Path, from: &str, to: &str) -> Result<String> {
+    object(from)?;
+    object(to)?;
+    text(
+        top,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--unified=0",
+            from,
+            to,
+            "--",
+        ],
+    )
+}
+pub fn paths(top: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    object(from)?;
+    object(to)?;
+    let bytes =
+        output(command(top).args(["diff", "--name-only", "--no-renames", "-z", from, to, "--"]))?;
+    let mut paths = bytes
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            String::from_utf8(p.to_vec())
+                .map_err(|_| "A changed path is not UTF-8. Rename it and retry done.".to_string())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    paths.sort();
+    Ok(paths)
+}

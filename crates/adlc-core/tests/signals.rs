@@ -1243,10 +1243,11 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
             "plan-approval",
             "test-first",
             "build",
-            "static-checks"
+            "static-checks",
+            "review"
         ])
     );
-    for step in ["test-first", "build", "static-checks"] {
+    for step in ["test-first", "build", "static-checks", "review"] {
         assert!(
             !saved["notRun"]
                 .as_array()
@@ -1610,7 +1611,8 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
             "plan",
             "test-first",
             "build",
-            "static-checks"
+            "static-checks",
+            "review"
         ])
     );
     let marker = r.repo.join(".git/static-checked.txt");
@@ -1642,7 +1644,19 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
         std::fs::read_to_string(&marker).unwrap(),
         "export const value = 1;\n"
     );
-    let finished = r.call(&["done", "--step", "static-checks"]);
+    let reviewed = r.call(&["done", "--step", "static-checks"]);
+    assert_eq!(reviewed["ok"], true, "{reviewed}");
+    assert_eq!(reviewed["step"], "review", "{reviewed}");
+    r.key.clear(); // This fixture tests static checks, not a live review provider.
+    let waiting = r.call(&["done"]);
+    assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
+    assert_eq!(waiting["questions"][0]["id"], "not-run-review");
+    assert_eq!(
+        r.chain(id).last().unwrap()["predicate"]["result"],
+        "not-run"
+    );
+    r.call(&["answer", "not-run-review", "continue"]);
+    let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");
     assert!(finished["step"].is_null(), "{finished}");
     assert_eq!(
@@ -1741,7 +1755,8 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
             "build",
             "plan-approval",
             "build",
-            "static-checks"
+            "static-checks",
+            "review"
         ])
     );
     assert_eq!(
@@ -1783,6 +1798,16 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
         ""
     );
     assert_eq!(r.call(&["done"])["step"], "static-checks");
+    assert_eq!(r.call(&["done"])["step"], "review");
+    r.key.clear(); // The review is now a real step; skip only with an owner answer.
+    let waiting = r.call(&["done"]);
+    assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
+    assert_eq!(waiting["questions"][0]["id"], "not-run-review");
+    assert_eq!(
+        r.chain(id).last().unwrap()["predicate"]["result"],
+        "not-run"
+    );
+    r.call(&["answer", "not-run-review", "continue"]);
     let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");
     assert!(finished["step"].is_null(), "{finished}");

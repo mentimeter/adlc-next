@@ -86,6 +86,14 @@ impl RunLookup for StoreLookup<'_> {
         let mut frozen =
             adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
                 .unwrap_or_else(|_| vec!["**".into()]);
+        if step.id == "review" {
+            frozen.extend(crate::review_step::frozen_paths(&run.run));
+            frozen.extend(
+                adlc_review::state::load(&state::run_dir(&self.repo.common_dir, &run.run))
+                    .map(|state| state.map_or_else(Vec::new, |state| state.frozen))
+                    .unwrap_or_else(|_| vec!["**".into()]),
+            );
+        }
         // The core owns its state. A shared git dir outside top is already
         // outside the writable repository; protect an in-repo one explicitly.
         let common = self
@@ -121,7 +129,15 @@ impl RunLookup for StoreLookup<'_> {
             harness: HARNESS.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
-            may_write: step.may_write_for(&run.run),
+            may_write: if step.id == "review" {
+                adlc_review::step::may_write(
+                    &state::run_dir(&self.repo.common_dir, &run.run),
+                    &run.run,
+                )
+                .unwrap_or_default()
+            } else {
+                step.may_write_for(&run.run)
+            },
             frozen: frozen.into_iter().collect(),
             harness_owned,
         })

@@ -1,0 +1,399 @@
+#[path = "../../adlc-review/tests/support/mod.rs"]
+mod support;
+use adlc_core::{
+    engine::Engine,
+    steps::{self, CheckCtx, Outcome, Step, StepTable},
+};
+use serde_json::{Value, json};
+use support::{Repo, StandIn};
+
+fn check(ctx: &CheckCtx) -> Outcome {
+    adlc_core::review_step::check_with_provider(
+        ctx,
+        Some(&StandIn {
+            finding: true,
+            ..Default::default()
+        }),
+    )
+}
+fn engine(repo: &Repo) -> Engine {
+    Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            id: "review",
+            instruction: "Call done to review.",
+            may_write: &["**"],
+            why: "Synthetic review",
+            check,
+            dispatch: Some(adlc_core::review_step::dispatch),
+        }])
+        .unwrap(),
+    )
+}
+fn ask(engine: &Engine, op: &str) -> Value {
+    engine.handle(&json!({"session":"review-fixture","op":op,"request":"Synthetic change"}))
+}
+fn start(repo: &Repo, engine: &Engine) -> String {
+    let reply = ask(engine, "start");
+    let run = reply["run"].as_str().unwrap().to_owned();
+    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
+    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    run
+}
+fn verdict(repo: &Repo, run: &str, outcome: &str) {
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("review.json")).unwrap()).unwrap();
+    let verdicts = state["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| r["findings"].as_array().unwrap())
+        .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior"}))
+        .collect::<Vec<_>>();
+    let changes = repo.top.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(&changes).unwrap();
+    std::fs::write(
+        changes.join("review-verdicts.json"),
+        json!({"verdicts":verdicts}).to_string(),
+    )
+    .unwrap();
+    commit(repo);
+}
+fn commit(repo: &Repo) {
+    support::git(&repo.top, &["add", "."]);
+    support::git(
+        &repo.top,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Synthetic committed review work",
+        ],
+    );
+}
+#[test]
+fn confirmed_finding_leads_to_fixer_dispatch() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+    verdict(&repo, &run, "confirmed");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["dispatch"]["role"], "fixer", "{reply}");
+    assert_eq!(reply["waitingFor"], "agent");
+    assert!(
+        reply["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("fresh context")
+    );
+}
+#[test]
+fn dismissed_high_finding_waits_for_owner() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    ask(&engine, "done");
+    verdict(&repo, &run, "dismissed");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert!(!reply["questions"].as_array().unwrap().is_empty());
+    let chain = adlc_evidence::read_chain(&repo.top, &run).unwrap();
+    let statement: adlc_evidence::Statement =
+        serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+    assert_eq!(
+        statement.predicate.result,
+        adlc_evidence::StepResult::NeedsAttention
+    );
+    let reviewer = statement
+        .predicate
+        .reviewers
+        .iter()
+        .find(|r| r.id == "correctness")
+        .unwrap();
+    assert_eq!(reviewer.dismissed, 1);
+    assert_eq!(reviewer.needs_person, 1);
+}
+#[test]
+fn review_stops_after_configured_rounds() {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        r#"{"review":{"rounds":1},"signing":{"mode":"unsigned"}}"#,
+    );
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    ask(&engine, "done");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    repo.write("src/a.rs", "fixed\n");
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("review.json")).unwrap()).unwrap();
+    assert_eq!(state["round"], 1);
+    assert_eq!(state["phase"], "owner");
+    assert_eq!(
+        steps::builtin()
+            .ids()
+            .iter()
+            .filter(|s| **s == "review")
+            .count(),
+        1
+    );
+}
+
+fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
+    // Windows temp_dir may use an 8.3 alias. Like tool_before.rs, build absolute
+    // requests from Git's root, which is the spelling the core compares against.
+    let root = adlc_core::git::discover(&repo.top).unwrap().top;
+    engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"write","args":{"filePath":root.join(path),"content":"synthetic write"}}))
+}
+
+#[test]
+fn fixer_cannot_edit_config_without_a_test_first_freeze() {
+    for config_exists in [true, false] {
+        let repo = Repo::default();
+        if !config_exists {
+            std::fs::remove_file(repo.top.join(".adlc/config.json")).unwrap();
+        }
+        let engine = engine(&repo);
+        let run = start(&repo, &engine);
+        let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+        assert!(!dir.join("frozen.json").exists());
+        repo.write("src/a.rs", "changed\n");
+        commit(&repo);
+        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+        verdict(&repo, &run, "confirmed");
+        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+        let state = adlc_review::state::load(&dir).unwrap().unwrap();
+        assert!(state.frozen.contains(&".adlc/config.json".into()));
+        // Runs saved by an older binary must acquire the mandatory freeze too.
+        let mut legacy = adlc_review::state::load(&dir).unwrap().unwrap();
+        legacy.frozen.retain(|path| path != ".adlc/config.json");
+        adlc_review::state::save(&dir, &legacy).unwrap();
+        assert_eq!(
+            write_decision(&engine, &repo, ".adlc/config.json")["decision"],
+            "deny"
+        );
+        repo.write(
+            ".adlc/config.json",
+            r#"{"review":{"rounds":1},"signing":{"mode":"unsigned"}}"#,
+        );
+        let error =
+            adlc_review::fix::check_fix(&repo.top, &state.to, &state.may_write, &state.frozen)
+                .unwrap_err();
+        assert!(
+            error.contains("frozen") && error.contains(".adlc/config.json"),
+            "{error}"
+        );
+        commit(&repo);
+        let refused = ask(&engine, "done");
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("frozen"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn review_tool_before_and_packets_follow_phase_permissions_and_fail_closed() {
+    use adlc_paths::decide::RunLookup;
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    let verifying = ask(&engine, "done");
+    let discovered = adlc_core::git::discover(&repo.top).unwrap();
+    let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
+    let lookup = adlc_core::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
+    let response = format!(".adlc/changes/{run}/review-verdicts.json");
+    assert_eq!(
+        write_decision(&engine, &repo, "src/a.rs")["decision"],
+        "deny"
+    );
+    let response_decision = write_decision(&engine, &repo, &response);
+    assert_eq!(
+        response_decision["decision"], "allow",
+        "{response_decision}"
+    );
+    assert_eq!(verifying["mayWrite"], json!([response]));
+    assert_eq!(
+        verifying["mayWrite"],
+        json!(lookup.step_of("review-fixture").unwrap().may_write)
+    );
+    verdict(&repo, &run, "confirmed");
+    let fixing = ask(&engine, "done");
+    assert_eq!(fixing["mayWrite"], json!(["**"]));
+    assert_eq!(
+        fixing["mayWrite"],
+        json!(lookup.step_of("review-fixture").unwrap().may_write)
+    );
+    assert_eq!(
+        write_decision(&engine, &repo, "src/a.rs")["decision"],
+        "allow"
+    );
+    for path in [
+        format!(".adlc/changes/{run}/spec.md"),
+        ".adlc/config.json".into(),
+    ] {
+        assert_eq!(
+            write_decision(&engine, &repo, &path)["decision"],
+            "deny",
+            "{path}"
+        );
+    }
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::write(dir.join("review.json"), "corrupt JSON").unwrap();
+    let context = lookup.step_of("review-fixture").unwrap();
+    assert!(context.may_write.is_empty());
+    assert!(
+        ask(&engine, "next")["mayWrite"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for path in [
+        "src/a.rs",
+        &response,
+        ".adlc/config.json",
+        "new-file",
+        ".git/adlc-next/other",
+    ] {
+        assert_eq!(
+            write_decision(&engine, &repo, path)["decision"],
+            "deny",
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn review_write_decisions_accept_windows_separators_but_not_different_roots() {
+    use adlc_paths::decide::{RunLookup, decide};
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    let discovered = adlc_core::git::discover(&repo.top).unwrap();
+    let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
+    let lookup = adlc_core::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
+    let mut context = lookup.step_of("review-fixture").unwrap();
+    // Synthetic Windows roots use the same text-only resolver on every host.
+    context.root = r"C:\Users\Fixture User\repo".into();
+    let response = format!(".adlc/changes/{run}/review-verdicts.json");
+    let decision = |path: &str| {
+        decide(
+            &context,
+            "write",
+            &json!({"filePath":path,"content":"synthetic write"}),
+        )
+        .to_json()
+    };
+    for root in [r"C:\Users\Fixture User\repo", "c:/Users/Fixture User/repo"] {
+        for path in [response.clone(), response.replace('/', "\\")] {
+            let reply = decision(&format!("{root}/{path}"));
+            assert_eq!(reply["decision"], "allow", "{reply}");
+        }
+        for path in [
+            "src/a.rs".to_string(),
+            format!(".adlc/changes/{run}/spec.md"),
+            ".adlc/config.json".into(),
+            ".git/adlc-next/state.json".into(),
+        ] {
+            let reply = decision(&format!("{root}/{}", path.replace('/', "\\")));
+            assert_eq!(reply["decision"], "deny", "{reply}");
+        }
+    }
+    // A different spelling of the root is not a separator mismatch: this
+    // resolver cannot establish that an 8.3 name denotes the same directory.
+    for root in [
+        r"C:\Users\FIXTUR~1\repo",
+        r"C:\Users\Fixture User\elsewhere",
+    ] {
+        let reply = decision(&format!("{root}/{}", response.replace('/', "\\")));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .contains("outside the repository"),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
+    let repo = Repo::default();
+    let provider =
+        adlc_models::ScriptedProvider::new(vec![
+            Err(adlc_models::ProviderError::Transport {
+                message: format!(
+                    "Synthetic failure {}",
+                    ["gh", "p_", &"a".repeat(36)].concat()
+                ),
+                next: "Check the provider configuration."
+            });
+            3
+        ]);
+    let ctx = CheckCtx {
+        top: &repo.top,
+        run: support::RUN,
+        state_dir: &repo.dir,
+        answers: &[],
+        on_done: true,
+    };
+    repo.write("src/a.rs", "changed\n");
+    let Outcome::NotReady { message, .. } =
+        adlc_core::review_step::check_with_provider(&ctx, Some(&provider))
+    else {
+        panic!("provider failure must refuse");
+    };
+    assert!(
+        message.contains("Synthetic failure <redacted:token>"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Check the provider configuration"),
+        "{message}"
+    );
+    let repo = Repo::default();
+    repo.write("src/a.rs", &"x".repeat(512 * 1024));
+    let provider = StandIn::default();
+    let ctx = CheckCtx {
+        top: &repo.top,
+        run: support::RUN,
+        state_dir: &repo.dir,
+        answers: &[],
+        on_done: true,
+    };
+    let Outcome::NotReady { message, .. } =
+        adlc_core::review_step::check_with_provider(&ctx, Some(&provider))
+    else {
+        panic!("oversized packet must refuse");
+    };
+    assert!(
+        message.contains("512 KiB") && message.contains("Split the change"),
+        "{message}"
+    );
+    assert!(provider.requests.lock().unwrap().is_empty());
+}

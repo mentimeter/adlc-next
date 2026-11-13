@@ -2,6 +2,7 @@
 pub mod conformance;
 mod diff;
 pub mod judge;
+pub mod reviewers;
 mod rules;
 pub mod steps;
 pub use adlc_paths::config::ConfigError;

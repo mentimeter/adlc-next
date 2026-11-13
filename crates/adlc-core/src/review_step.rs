@@ -1,0 +1,113 @@
+//! Thin workflow adapter; the review crate owns packets and checks.
+use crate::state::Question;
+use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step};
+use adlc_models::{GatewayProvider, Provider};
+use adlc_review::step::{self, Action, Context};
+
+pub fn step() -> Step {
+    Step {
+        id: "review",
+        instruction: "Call done to run the parallel reviewers. Dispatch the verifier or fresh-context fixer exactly as given. Commit the reviewed changes, including review-verdicts.json and any fix, before calling done. If review is waiting for a commit, commit those changes and call done again. Relay any owner question without deciding it yourself.",
+        may_write: &[],
+        why: "Independent reviewers check the change; confirmed findings are fixed and only the fix is re-reviewed.",
+        check,
+        dispatch: Some(dispatch),
+    }
+}
+fn check(ctx: &CheckCtx) -> Outcome {
+    let provider = GatewayProvider::from_env().ok();
+    check_with_provider(ctx, provider.as_ref().map(|p| p as &dyn Provider))
+}
+pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
+    let result = || -> Result<Action, String> {
+        if !ctx.on_done {
+            return Ok(match adlc_review::state::load(ctx.state_dir)? {
+                Some(state) if state.phase == adlc_review::state::Phase::Owner => Action::Owner(
+                    state
+                        .owner_reason
+                        .unwrap_or_else(|| "Review needs the owner.".into()),
+                ),
+                _ => Action::Continue,
+            });
+        }
+        let signals = crate::signals::load(ctx.state_dir).map_err(|r| r.message)?;
+        let base = signals
+            .as_ref()
+            .and_then(|s| s.base.clone())
+            .map(Ok)
+            .unwrap_or_else(|| {
+                adlc_packs::changes::base(ctx.state_dir).map_err(|e| e.to_string())
+            })?;
+        let reviewers = signals
+            .as_ref()
+            .map(|s| adlc_review::reviewers::select(&s.signals))
+            .unwrap_or_else(|| {
+                adlc_review::reviewers::all()
+                    .iter()
+                    .map(|r| r.id.clone())
+                    .collect()
+            });
+        let config = crate::models::load(ctx.top).map_err(|r| r.message)?;
+        crate::signing::load(ctx.top).map_err(|r| r.message)?;
+        let mut frozen =
+            adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
+        frozen.extend(frozen_paths(ctx.run));
+        let may_write = vec!["**".into()];
+        let signal_ids = signals.map_or_else(Vec::new, |s| s.signals.ids());
+        step::advance(&Context {
+            top: ctx.top,
+            run_dir: ctx.state_dir,
+            run: ctx.run,
+            base: &base,
+            reviewers,
+            may_write,
+            frozen,
+            signals: signal_ids,
+            config: &config,
+            provider,
+        })
+    }();
+    match result {
+        Ok(Action::Pass) => Outcome::Pass,
+        Ok(Action::Continue) => Outcome::Continue,
+        Ok(Action::Owner(text)) => Outcome::Ask { questions: vec![Question { id: "handover-review".into(), text, options: vec!["stop".into()] }] },
+        Ok(Action::NotRun) if ctx.answers.iter().any(|a| a.question == "not-run-review" && a.text.trim().eq_ignore_ascii_case("continue")) => Outcome::Pass,
+        Ok(Action::NotRun) => Outcome::Ask { questions: vec![Question { id: "not-run-review".into(), text: "Review could not run without a provider key. Continue without review, or stop and configure the provider?".into(), options: vec!["continue".into(), "stop".into()] }] },
+        Ok(Action::Failed) => {
+            let errors = adlc_review::state::load(ctx.state_dir).ok().flatten().map(|state| state.results.into_iter().filter_map(|r| r.error.map(|error| format!("{}: {error}", r.id))).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+            not_ready(format!("Reviewers failed: {errors} Successful reviewers are saved. Call done to retry only failed reviewers."))
+        },
+        Err(message) => not_ready(message),
+    }
+}
+fn not_ready(message: String) -> Outcome {
+    Outcome::NotReady {
+        message,
+        next: "Follow the review error's next action, then call done.".into(),
+    }
+}
+pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
+    let handoff = step::dispatch(ctx.state_dir).ok()??;
+    Some(Dispatch {
+        role: handoff.role,
+        model: None,
+        effort: None,
+        brief: "{request}",
+        input: Some(DispatchInput {
+            label: "review handoff",
+            text: handoff.brief.replace("{run}", ctx.run),
+            file: ctx.state_dir.join("review-findings.json"),
+        }),
+    })
+}
+pub fn may_write(ctx: &CheckCtx) -> Vec<String> {
+    step::may_write(ctx.state_dir, ctx.run).unwrap_or_default()
+}
+
+pub(crate) fn frozen_paths(run: &str) -> Vec<String> {
+    vec![
+        ".adlc/config.json".into(),
+        format!(".adlc/changes/{run}/spec.md"),
+        format!(".adlc/changes/{run}/ticket.json"),
+    ]
+}

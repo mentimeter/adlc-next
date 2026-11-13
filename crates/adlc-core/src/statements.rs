@@ -180,15 +180,27 @@ pub(crate) fn head(repo: &Repo) -> Result<String, Refusal> {
     git(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])
 }
 
+#[derive(Default)]
+pub struct Recorded {
+    pub notice: Option<String>,
+    /// HEAD is clean, but it does not match the reviewed snapshot tree.
+    pub review_pending: bool,
+}
+
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
-pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Result<(), Refusal> {
+pub fn record(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    table: &StepTable,
+) -> Result<Recorded, Refusal> {
     if !checked(step) {
-        return Ok(());
+        return Ok(Recorded::default());
     }
     require_clean(repo, step)?;
     if closed(repo, st)? {
-        return Ok(());
+        return Ok(Recorded::default());
     }
     let reference = st.branch.as_ref().map_or_else(
         || "HEAD^{commit}".into(),
@@ -228,7 +240,61 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
         ));
     }
     let digest = adlc_evidence::subject(&repo.top, &head, base.as_deref()).map_err(failure)?;
-    let result = StepResult::Pass;
+    let review = if step == "review" {
+        Some(
+            adlc_review::step::terminal(&state::run_dir(&repo.common_dir, &st.run))
+                .map_err(|message| {
+                    Refusal::new("evidence", message, "Restore review.json and retry done.")
+                })?
+                .ok_or_else(|| {
+                    Refusal::new(
+                        "evidence",
+                        "Review has no terminal result to record.",
+                        "Finish the review before calling done.",
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    let mut result = review
+        .as_ref()
+        .map_or(StepResult::Pass, |review| review.result.clone());
+    let reviewed_pass = review.is_some() && result == StepResult::Pass;
+    let mut notices = Vec::new();
+    if let Some(review) = &review {
+        // require_clean has already refused uncommitted files. This is the
+        // separate case of a different commit made after the review snapshot.
+        if review.reviewed_tree != digest.git_tree {
+            if result == StepResult::Pass {
+                result = StepResult::NeedsAttention;
+            }
+            notices.push(
+                "HEAD differs from the reviewed snapshot tree. No passing review was recorded."
+                    .into(),
+            );
+        }
+        if reviewed_pass && result != StepResult::Pass {
+            notices.push("Restore the reviewed tree, commit the restored changes, then call done; otherwise ask the owner to stop this run and start a new one.".into());
+        } else if review.result != StepResult::Pass && review.reviewed_tree != digest.git_tree {
+            notices.push("Call next to see the run's current review questions and status.".into());
+        }
+        if let Some(reason) = &review.notice {
+            notices.push(reason.clone());
+        }
+    }
+    let review_pending = reviewed_pass && result != StepResult::Pass;
+    let notice = (!notices.is_empty()).then(|| notices.join(" "));
+    let (reviewers, evidence, missing_capabilities) = review.map_or_else(
+        || (vec![], vec![], vec![]),
+        |review| {
+            (
+                review.reviewers,
+                review.evidence,
+                review.missing_capabilities,
+            )
+        },
+    );
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;
     if let Some((_, bytes)) = entries.last() {
         let last: Statement = serde_json::from_slice(bytes).map_err(|error| {
@@ -240,6 +306,9 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
         })?;
         if last.predicate.step == step
             && last.predicate.result == result
+            && last.predicate.reviewers == reviewers
+            && last.predicate.evidence == evidence
+            && last.predicate.missing_capabilities == missing_capabilities
             && last
                 .subject
                 .iter()
@@ -247,7 +316,10 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
         {
             adlc_evidence::check_chain(&repo.top, &st.run, &adlc_evidence::Verify::Unsigned)
                 .map_err(failure)?;
-            return Ok(());
+            return Ok(Recorded {
+                notice,
+                review_pending,
+            });
         }
     }
     let statement = Statement {
@@ -262,9 +334,9 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
             step: step.into(),
             result,
             signals: crate::signals::signal_ids(&state::run_dir(&repo.common_dir, &st.run), table)?,
-            reviewers: vec![],
-            missing_capabilities: vec![],
-            evidence: vec![],
+            reviewers,
+            missing_capabilities,
+            evidence,
             tool: Tool {
                 version: crate::version().into(),
                 policy: None,
@@ -280,7 +352,10 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
         &crate::signing::load_for_approval(&repo.top)?.signer,
     )
     .map_err(failure)?;
-    Ok(())
+    Ok(Recorded {
+        notice,
+        review_pending,
+    })
 }
 
 /// A local certificate lets a retry skip recording the step again and reach

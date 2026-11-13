@@ -333,7 +333,8 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
         adlc_signals::request_rules(&st.request, &rules),
         Source::Request,
     ));
-    let derived = adlc_signals::steps::derive(&signals, &table.ids());
+    let mut derived = adlc_signals::steps::derive(&signals, &table.ids());
+    derived.reviewers = adlc_review::reviewers::select(&signals);
     st.signal_base = Some(SignalBase {
         base: base.clone(),
         start_head: start_head.clone(),
@@ -452,7 +453,8 @@ pub fn after(
         adlc_evidence::chain_signals(&repo.top, &st.run)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
-    let derived = adlc_signals::steps::derive(&run.signals, &table.ids());
+    let mut derived = adlc_signals::steps::derive(&run.signals, &table.ids());
+    derived.reviewers = adlc_review::reviewers::select(&run.signals);
     run.derived.steps =
         adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
     run.derived.not_run = derived.not_run;
@@ -506,7 +508,7 @@ pub fn after(
             Outcome::NotReady { message, next } => {
                 return Err(Refusal::new("not-ready", message, next));
             }
-            Outcome::Ask { .. } => {
+            Outcome::Ask { .. } | Outcome::Continue => {
                 return Err(Refusal::new(
                     "not-ready",
                     "The build preparation needs a decision.",

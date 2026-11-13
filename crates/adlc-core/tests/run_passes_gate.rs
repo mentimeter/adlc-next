@@ -57,7 +57,7 @@ impl Run {
             ],
         );
         git(&repo.0, &["checkout", "-q", "-b", "change"]);
-        let models = Stub::start(vec![Response::json(
+        let mut replies = vec![Response::json(
             200,
             json!({
                 "model":"synthetic/judge",
@@ -67,7 +67,19 @@ impl Run {
                 ]}).to_string()}}],
                 "usage":{"prompt_tokens":1,"completion_tokens":1}
             }),
-        )]);
+        )];
+        // A late behavior-change now queues correctness and tests reviewers.
+        replies.extend((0..2).map(|_| {
+            Response::json(
+                200,
+                json!({
+                    "model":"synthetic/reviewer",
+                    "choices":[{"message":{"content":json!({"findings":[]}).to_string()}}],
+                    "usage":{"prompt_tokens":1,"completion_tokens":1}
+                }),
+            )
+        }));
+        let models = Stub::start(replies);
         let mut run = Self {
             repo,
             remote,
@@ -163,10 +175,38 @@ impl Run {
             .map(|(sha, bytes)| (sha, serde_json::from_slice(&bytes).unwrap()))
             .collect()
     }
-    fn finish(&self) {
+    fn finish(&self, expect_review: bool) {
         let packet = self.call(&["done"]);
         assert_eq!(packet["step"], "static-checks", "{packet}");
-        let packet = self.call(&["done"]);
+        let mut packet = self.call(&["done"]);
+        if expect_review {
+            assert_eq!(packet["step"], "review", "{packet}");
+            packet = self.call(&["done"]);
+            let reviews: Vec<_> = self
+                .chain()
+                .into_iter()
+                .filter(|(_, st)| st.predicate.step == "review")
+                .collect();
+            assert_eq!(reviews.len(), 1, "expected exactly one review statement");
+            let review = &reviews[0].1.predicate;
+            assert_eq!(review.result, StepResult::Pass);
+            assert!(
+                !review.reviewers.is_empty(),
+                "review must record its reviewers"
+            );
+            assert!(
+                !review.evidence.is_empty(),
+                "review must record its evidence"
+            );
+        } else {
+            assert!(packet["step"].is_null(), "{packet}");
+            assert!(
+                self.chain()
+                    .iter()
+                    .all(|(_, st)| st.predicate.step != "review"),
+                "this scenario must not run review"
+            );
+        }
         assert_eq!(packet["ok"], true, "{packet}");
         assert!(packet["step"].is_null(), "{packet}");
     }
@@ -315,7 +355,7 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     .unwrap();
     assert!(frozen.to_string().contains("tests/expected.rs"));
     run.repo.commit("actual.txt", expected);
-    run.finish();
+    run.finish(true);
     assert_eq!(run.call(&["status"])["finished"], true);
     assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
     assert_eq!(std::fs::read(ticket).unwrap(), original);
@@ -337,7 +377,7 @@ fn sparse_checkout_run_finishes_with_an_absent_index_entry() {
         git(&run.repo.0, &["ls-files", "-v", "base.txt"]),
         "S base.txt"
     );
-    run.finish();
+    run.finish(false);
     assert_eq!(run.call(&["status"])["finished"], true);
     assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
 }
@@ -521,7 +561,7 @@ fn real_run_passes_verify_in_enforce_mode() {
         return;
     }
     let run = Run::build_open();
-    run.finish();
+    run.finish(false);
     let chain = run.chain();
     assert_eq!(
         chain
@@ -581,7 +621,7 @@ fn deleting_a_statement_fails_verify() {
         return;
     }
     let run = Run::build_open();
-    run.finish();
+    run.finish(false);
     let chain = run.chain();
     let removed = chain
         .iter()
@@ -919,7 +959,7 @@ fn committed_test_first_passes_verify() {
     assert_eq!(statement.subject[0].digest.git_commit, test_commit);
     std::fs::write(run.repo.0.join("actual.txt"), "    fn expected() {}\n").unwrap();
     run.commit_all();
-    run.finish();
+    run.finish(false);
     let output = run.verify();
     assert!(
         output.status.success(),
@@ -965,7 +1005,7 @@ fn missing_origin_head_refuses_done_with_recovery() {
     );
     assert_eq!(run.chain().len(), 1);
     git(&run.repo.0, &["remote", "set-head", "origin", "--auto"]);
-    run.finish();
+    run.finish(false);
     assert!(run.verify().status.success());
 }
 

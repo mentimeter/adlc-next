@@ -102,15 +102,10 @@ pub fn explain(
 }
 pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     let mut wanted = vec![];
-    let mut reviewers = vec![];
     for s in signals.iter() {
         wanted.extend_from_slice(added_by(s.id));
-        match s.id {
-            SignalId::BehaviorChange => reviewers.extend(["correctness".into(), "tests".into()]),
-            SignalId::SensitiveCode => reviewers.push("security".into()),
-            _ => {}
-        }
     }
+    let reviewers = crate::reviewers::select(signals);
     let mut out = RunSteps {
         steps: vec![],
         not_run: vec![],

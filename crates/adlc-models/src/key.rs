@@ -26,7 +26,12 @@ impl ApiKey {
     }
 
     pub fn scrub(&self, text: &str) -> String {
-        text.replace(&self.0, "<redacted>")
+        self.scrub_with_marker(text, "<redacted>")
+    }
+
+    /// Replace only the key value, without rewriting markers already in the input.
+    pub fn scrub_with_marker(&self, text: &str, marker: &str) -> String {
+        text.replace(&self.0, marker)
     }
 
     /// Scrub after JSON decoding too: the server may escape characters in an echo.
