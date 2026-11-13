@@ -622,17 +622,33 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         loop {
             let before = words.len();
             words = skip_assignments(words);
-            let prefix = words
-                .iter()
-                .take_while(|w| {
-                    w.plain
-                        && [
-                            "if", "then", "elif", "else", "do", "while", "until", "!", "time", "{",
-                            "}",
-                        ]
-                        .contains(&w.text.as_str())
-                })
-                .count();
+            let prefix = match words
+                .first()
+                .filter(|word| word.plain)
+                .map(|word| word.text.as_str())
+            {
+                Some("time") => {
+                    1 + words[1..]
+                        .iter()
+                        .take_while(|word| ["-p", "--"].contains(&word.text.as_str()))
+                        .count()
+                }
+                Some("coproc") => {
+                    if words
+                        .get(2)
+                        .is_some_and(|word| word.plain && word.text == "{")
+                    {
+                        3
+                    } else {
+                        1
+                    }
+                }
+                Some(
+                    "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!" | "{" | "}"
+                    | "builtin" | "noglob" | "nocorrect" | "-",
+                ) => 1,
+                _ => 0,
+            };
             words = &words[prefix..];
             if words.len() == before {
                 break;
@@ -722,13 +738,12 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 true
             }
             "env"
-                if args.windows(2).any(|a| {
-                    matches!(a[0].text.as_str(), "-S" | "--split-string")
-                        && reserved(&a[1].text, depth + 1, parse_error, Some(facts))
-                }) || args.iter().any(|a| {
-                    a.text
-                        .strip_prefix("--split-string=")
-                        .is_some_and(|text| reserved(text, depth + 1, parse_error, Some(facts)))
+                if env_split_codes(args).iter().any(|word| {
+                    if word.literal().is_err() {
+                        facts.markers || facts.names.used_by(word)
+                    } else {
+                        reserved(&word.text, depth + 1, parse_error, Some(facts))
+                    }
                 }) =>
             {
                 true
@@ -741,6 +756,15 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         matches!(name.as_str(), "adlc-next" | "git") || code_runner(&name).is_some()
                     })
                     || program(wrapped, depth + 1, parse_error, facts, piped, redirects)
+                    || name == "script"
+                        && program(
+                            wrapped_program_reading(&name, args, true),
+                            depth + 1,
+                            parse_error,
+                            facts,
+                            piped,
+                            redirects,
+                        )
             }
             _ if name.starts_with("git-") => {
                 let mut git_args = vec![Word {
@@ -948,9 +972,59 @@ fn short_flag(text: &str, flag: char) -> bool {
     text.starts_with('-') && !text.starts_with("--") && text[1..].contains(flag)
 }
 
+fn env_split_flag(text: &str) -> Option<&str> {
+    if text == "--split-string" {
+        return Some("");
+    }
+    if let Some(value) = text.strip_prefix("--split-string=") {
+        return Some(value);
+    }
+    if text.starts_with('-') && !text.starts_with("--") {
+        return text.find('S').map(|at| &text[at + 1..]);
+    }
+    None
+}
+
+fn env_split_codes(args: &[Word]) -> Vec<Word> {
+    let mut codes = Vec::new();
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        if !word.text.starts_with('-') || word.text == "--" {
+            break;
+        }
+        if let Some(value) = env_split_flag(&word.text) {
+            if value.is_empty() {
+                if let Some(code) = args.get(i + 1) {
+                    codes.push(code.clone());
+                }
+                i += 2;
+            } else {
+                codes.push(Word {
+                    text: value.into(),
+                    ..word.clone()
+                });
+                i += 1;
+            }
+        } else {
+            i += if ["-u", "--unset", "-C", "--chdir", "-a", "--argv0", "-P"]
+                .contains(&word.text.as_str())
+            {
+                2
+            } else {
+                1
+            };
+        }
+    }
+    codes
+}
+
 /// The literal program after a supported wrapper's options. Command strings
 /// passed to shells or script are checked separately by reserved_signing.
 fn wrapped_program<'a>(name: &str, args: &'a [Word]) -> &'a [Word] {
+    wrapped_program_reading(name, args, false)
+}
+
+fn wrapped_program_reading<'a>(name: &str, args: &'a [Word], script_t_value: bool) -> &'a [Word] {
     let valued: &[&str] = match name {
         "env" => &[
             "-u",
@@ -961,6 +1035,7 @@ fn wrapped_program<'a>(name: &str, args: &'a [Word]) -> &'a [Word] {
             "--argv0",
             "-S",
             "--split-string",
+            "-P",
         ],
         "exec" => &["-a"],
         "sudo" => &[
@@ -978,6 +1053,14 @@ fn wrapped_program<'a>(name: &str, args: &'a [Word]) -> &'a [Word] {
             "--prompt",
             "-U",
             "--other-user",
+            "-r",
+            "--role",
+            "-t",
+            "--type",
+            "-T",
+            "--command-timeout",
+            "-R",
+            "--chroot",
         ],
         "stdbuf" => &["-i", "--input", "-o", "--output", "-e", "--error"],
         "arch" => &["-arch"],
@@ -1002,6 +1085,9 @@ fn wrapped_program<'a>(name: &str, args: &'a [Word]) -> &'a [Word] {
             "-s",
             "--max-chars",
             "--process-slot-var",
+            "-J",
+            "-R",
+            "-S",
         ],
         "script" => &[
             "-c",
@@ -1016,6 +1102,8 @@ fn wrapped_program<'a>(name: &str, args: &'a [Word]) -> &'a [Word] {
             "--log-timing",
             "-m",
             "--logging-format",
+            "-E",
+            "-o",
         ],
         _ => &[],
     };
@@ -1028,7 +1116,13 @@ fn wrapped_program<'a>(name: &str, args: &'a [Word]) -> &'a [Word] {
         if !word.text.starts_with('-') || word.text == "-" {
             break;
         }
-        i += if valued.contains(&word.text.as_str()) {
+        i += if name == "env"
+            && let Some(value) = env_split_flag(&word.text)
+        {
+            if value.is_empty() { 2 } else { 1 }
+        } else if valued.contains(&word.text.as_str())
+            || name == "script" && script_t_value && word.text == "-t"
+        {
             2
         } else {
             1
@@ -1039,7 +1133,7 @@ fn wrapped_program<'a>(name: &str, args: &'a [Word]) -> &'a [Word] {
     if matches!(name, "timeout" | "script") {
         i += 1;
     }
-    if name == "env" {
+    if matches!(name, "env" | "sudo") {
         while args.get(i).is_some_and(|w| w.text.contains('=')) {
             i += 1;
         }
