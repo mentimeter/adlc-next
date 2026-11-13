@@ -653,17 +653,11 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
     Ok(base_read_command(repo, &trusted_program("git", repo)?))
 }
 
-fn publish_base(repo: &Path) -> Result<(Command, PathBuf), Error> {
-    let trusted = trusted_program_on_path(
-        "git",
-        repo,
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-        true,
-    )?;
+fn publish_base(repo: &Path, trusted: &TrustedProgram) -> (Command, PathBuf) {
     let mut command = Command::new(&trusted.executable);
     command
         .current_dir(repo)
-        .env("PATH", trusted.path)
+        .env("PATH", &trusted.path)
         .env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
@@ -681,7 +675,7 @@ fn publish_base(repo: &Path) -> Result<(Command, PathBuf), Error> {
             "-c",
             "push.gpgSign=false",
         ]);
-    Ok((command, trusted.executable))
+    (command, trusted.executable.clone())
 }
 
 // Match git's url_is_local_not_ssh, including drive paths understood by its sh.
@@ -701,8 +695,7 @@ pub(crate) fn local_url(url: &str) -> bool {
             && matches!(url.as_bytes().get(2), Some(b'/' | b'\\'))
 }
 
-pub(crate) fn local_pack(repo: &Path, pack: &str) -> Result<String, Error> {
-    let (_, executable) = publish_base(repo)?;
+fn local_pack(executable: &Path, pack: &str) -> String {
     let path = executable.to_string_lossy();
     let path = if cfg!(windows) {
         path.replace('\\', "/")
@@ -711,13 +704,13 @@ pub(crate) fn local_pack(repo: &Path, pack: &str) -> Result<String, Error> {
     };
     let path = path.replace('\'', "'\\''");
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    Ok(format!(
+    format!(
         "'{path}' -c core.hooksPath={null} -c core.alternateRefsCommand= -c receive.denyCurrentBranch=refuse -c receive.autogc=false {pack}"
-    ))
+    )
 }
 
-fn publication_keys(repo: &Path) -> Result<Vec<String>, Error> {
-    let output = publish_base(repo)?
+fn publication_keys(repo: &Path, trusted: &TrustedProgram) -> Result<Vec<String>, Error> {
+    let output = publish_base(repo, trusted)
         .0
         .args([
             "config",
@@ -787,22 +780,79 @@ fn publication_keys(repo: &Path) -> Result<Vec<String>, Error> {
 
 /// Refuse clone-local program settings before any publication operation.
 pub fn publication_programs(repo: &Path) -> Result<(), Error> {
-    publication_keys(repo).map(|_| ())
+    Publisher::new(repo).map(|_| ())
 }
 
 /// Publication keeps the person's config and environment, not clone programs.
 pub fn git_publish_command(repo: &Path) -> Result<Command, Error> {
-    let keys = publication_keys(repo)?;
-    let mut command = publish_base(repo)?.0;
-    if std::env::var_os("GIT_SSH_COMMAND").is_none()
-        && std::env::var_os("GIT_SSH").is_none()
-        && !keys
-            .iter()
-            .any(|key| key.eq_ignore_ascii_case("core.sshCommand"))
-    {
-        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    Ok(Publisher::new(repo)?.command())
+}
+
+pub(crate) struct Publisher {
+    repo: PathBuf,
+    trusted: TrustedProgram,
+    default_ssh: bool,
+}
+
+impl Publisher {
+    pub(crate) fn new(repo: &Path) -> Result<Self, Error> {
+        let trusted = trusted_program_on_path(
+            "git",
+            repo,
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+            true,
+        )?;
+        let keys = publication_keys(repo, &trusted)?;
+        let default_ssh = std::env::var_os("GIT_SSH_COMMAND").is_none()
+            && std::env::var_os("GIT_SSH").is_none()
+            && !keys
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case("core.sshCommand"));
+        Ok(Self {
+            repo: repo.to_path_buf(),
+            trusted,
+            default_ssh,
+        })
     }
-    Ok(command)
+
+    fn command(&self) -> Command {
+        let mut command = publish_base(&self.repo, &self.trusted).0;
+        if self.default_ssh {
+            command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+        }
+        command
+    }
+
+    pub(crate) fn pack(&self, pack: &str) -> String {
+        local_pack(&self.trusted.executable, pack)
+    }
+
+    pub(crate) fn text(&self, args: &[&str]) -> Result<String, Error> {
+        let output = self.command().args(args).output().map_err(|e| {
+            Error::new(
+                format!("Cannot run git: {e}."),
+                "Check that git is installed, then retry publication.",
+            )
+        })?;
+        if !output.status.success() {
+            return Err(Error::new(
+                format!(
+                    "git {} failed: {}",
+                    args.first().copied().unwrap_or(""),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+                "Fix the git error above, then retry the operation.",
+            ));
+        }
+        String::from_utf8(output.stdout)
+            .map(|text| text.trim().to_owned())
+            .map_err(|e| {
+                Error::new(
+                    format!("Git returned non-UTF-8 data: {e}."),
+                    "Rename the remote or URL to UTF-8, then retry publication.",
+                )
+            })
+    }
 }
 
 #[cfg(test)]

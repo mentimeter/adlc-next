@@ -718,18 +718,14 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 // submodule HEAD inherited from the enclosing repository.
                 continue;
             }
-            let new = if status == Status::Deleted {
-                None
-            } else {
-                Some(submodule_heads.get(&path).cloned().unwrap_or_else(|| {
-                    Git::new(&directory)
-                        .and_then(|git| git.run(&["rev-parse", "--verify", "HEAD"]))
-                        .ok()
-                        .and_then(|bytes| String::from_utf8(bytes).ok())
-                        .map(|s| s.trim().into())
-                        .unwrap_or_else(|| parts[3].into())
-                }))
-            };
+            let new =
+                if status == Status::Deleted {
+                    None
+                } else {
+                    Some(submodule_heads.get(&path).cloned().unwrap_or_else(|| {
+                        gitlink_head(&directory).unwrap_or_else(|| parts[3].into())
+                    }))
+                };
             if fallback.contains(&path) && new.as_deref() == Some(parts[2]) && !mode_changed {
                 continue;
             }
@@ -829,11 +825,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         let path = diff_path(bytes)?;
         if path.ends_with('/') {
             let path = path.trim_end_matches('/').to_string();
-            let new = Git::new(&checked_join(top, path.as_bytes())?)
-                .and_then(|git| git.run(&["rev-parse", "--verify", "HEAD"]))
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .map(|s| s.trim().into());
+            let new = gitlink_head(&checked_join(top, path.as_bytes())?);
             files.push(FileChange {
                 path,
                 status: Status::Added,
@@ -857,6 +849,20 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         });
     }
     Ok(Diff { files })
+}
+
+fn gitlink_head(directory: &Path) -> Option<String> {
+    let output = adlc_evidence::git_read_command(directory)
+        .ok()?
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|s| s.trim().into())
 }
 
 fn flagged_matches_index(
