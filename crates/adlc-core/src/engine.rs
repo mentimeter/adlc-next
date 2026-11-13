@@ -47,9 +47,9 @@ impl Engine {
 
     /// Answers one request. The reply has no `id`; the caller adds it.
     pub fn handle(&self, req: &Value) -> Value {
-        // One request reads each statement object once. Reads by full object id
-        // run without replace objects or grafts, so they cannot change. Refs are
-        // resolved again on every read.
+        // One request reads each statement object once, by full object id.
+        // Without replace objects or grafts, those bytes cannot change.
+        // Refs are resolved again on every read.
         adlc_evidence::reuse_object_reads(|| match self.dispatch(req) {
             Ok(reply) => reply,
             Err(refusal) => refusal.to_json(),

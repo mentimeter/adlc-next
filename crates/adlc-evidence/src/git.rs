@@ -305,13 +305,16 @@ mod tests {
                 assert_eq!(SPAWNS.get(), index + 1);
             }
             for _ in 0..2 {
+                let before = SPAWNS.get();
                 run(&repo.0, &["cat-file", "commit", "HEAD"], &[]).unwrap();
+                assert!(SPAWNS.get() > before);
+                let before = SPAWNS.get();
                 assert_eq!(
                     resolve(&repo.0, "refs/heads/main").unwrap(),
                     Some(oid.clone())
                 );
+                assert!(SPAWNS.get() > before);
             }
-            assert_eq!(SPAWNS.get(), forms.len() + 4);
         });
         let before = SPAWNS.get();
         for args in forms {

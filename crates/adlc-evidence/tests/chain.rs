@@ -21,8 +21,24 @@ fn removed_statement_object_fails_outside_a_scope() {
         std::fs::set_permissions(&object, permissions).unwrap();
     }
     std::fs::remove_file(object).unwrap();
-    assert!(read_chain(&repo.0, TICKET).is_err());
-    reuse_object_reads(|| assert!(read_chain(&repo.0, TICKET).is_err()));
+    let error = read_chain(&repo.0, TICKET).unwrap_err();
+    assert!(
+        error
+            .message
+            .starts_with(&format!("Certificate commit {tip}:")),
+        "Unexpected error: {}",
+        error.message
+    );
+    reuse_object_reads(|| {
+        let error = read_chain(&repo.0, TICKET).unwrap_err();
+        assert!(
+            error
+                .message
+                .starts_with(&format!("Certificate commit {tip}:")),
+            "Unexpected error: {}",
+            error.message
+        );
+    });
 }
 
 #[test]
