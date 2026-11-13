@@ -134,6 +134,28 @@ fn merge_keeps_first_source_and_reason() {
     );
     assert_eq!(signals.iter().next(), Some(&first));
 }
+
+#[test]
+fn real_sources_replace_only_chain_provenance() {
+    for from in [Source::Request, Source::Diff, Source::RepoConfig] {
+        let mut signals = SignalSet::default();
+        signals.merge_chain(["behavior-change".into(), "future-signal".into()]);
+        let restored = Signal {
+            id: SignalId::BehaviorChange,
+            from,
+            reason: "re-derived from the real source".into(),
+        };
+        assert!(signals.merge([restored.clone()]).is_empty());
+        signals.merge_chain(["behavior-change".into()]);
+        signals.merge([Signal {
+            id: restored.id,
+            from: Source::Chain,
+            reason: "chain fallback must not replace the source".into(),
+        }]);
+        assert_eq!(signals.iter().next(), Some(&restored));
+        assert_eq!(signals.ids(), ["behavior-change", "future-signal"]);
+    }
+}
 #[test]
 fn long_packets_add_without_a_provider_call() {
     let outcome = request_rules("Improve it", &RepoRules::default());

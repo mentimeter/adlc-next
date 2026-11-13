@@ -86,7 +86,14 @@ impl SignalSet {
     pub fn merge(&mut self, signals: impl IntoIterator<Item = Signal>) -> Vec<SignalId> {
         let mut added = Vec::new();
         for signal in signals {
-            if !self.contains(signal.id) {
+            if let Some(existing) = self.0.iter_mut().find(|s| s.id() == signal.id.as_str()) {
+                // Chain provenance is a fallback, not the signal's original source.
+                if signal.from != Source::Chain
+                    && matches!(existing, RecordedSignal::Known(s) if s.from == Source::Chain)
+                {
+                    *existing = RecordedSignal::Known(signal);
+                }
+            } else {
                 added.push(signal.id);
                 self.0.push(RecordedSignal::Known(signal));
             }

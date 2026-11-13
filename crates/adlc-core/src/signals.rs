@@ -379,7 +379,11 @@ pub fn after(
         }
         let diff = adlc_signals::read_diff(&repo.top, base.as_deref()).map_err(diff_failure)?;
         let mut outcome = adlc_signals::diff_rules(&diff, &rules);
-        outcome.undecided.retain(|u| !run.signals.contains(u.id));
+        outcome.undecided.retain(|u| {
+            !run.signals
+                .iter()
+                .any(|s| s.id == u.id && s.from != Source::Chain)
+        });
         added.extend(judge(
             &dir,
             text.as_ref().ok().and_then(|t| t.as_deref()),
