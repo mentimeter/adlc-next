@@ -19,6 +19,11 @@ fn git_read_command_ignores_graft_file() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap().trim(),
         format!("{head} {parent}")

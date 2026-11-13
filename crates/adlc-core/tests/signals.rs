@@ -1008,6 +1008,15 @@ fn broken_chain_refuses_before_deriving_steps() {
         .repo
         .join(format!(".git/adlc-next/runs/{id}/signals.json"));
     let before = std::fs::read(&path).unwrap();
+    assert!(r.saved(id)["signals"].as_array().unwrap().is_empty());
+    std::fs::write(r.repo.join("app.rs"), "fn answer() -> u8 { 42 }\n").unwrap();
+    let diff = adlc_signals::read_diff(&r.repo, Some("HEAD")).unwrap();
+    assert!(
+        adlc_signals::diff_rules(&diff, &adlc_signals::RepoRules::default())
+            .raised
+            .iter()
+            .any(|s| s.id == adlc_signals::SignalId::BehaviorChange)
+    );
     let error = adlc_core::signals::after(
         &repo,
         &mut state,
@@ -1058,6 +1067,21 @@ fn chain_signal_keeps_provenance_after_plan_round_trip() {
     assert_eq!(questions["step"], "questions", "{questions}");
     let ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(ticket["signals"], original);
+    let mut ticket = ticket;
+    ticket["signals"][0].as_object_mut().unwrap().remove("from");
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    // Exercise hint recovery directly; the planning check requires ticket provenance.
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    adlc_core::signals::after(
+        &repo,
+        &mut state,
+        &adlc_core::steps::signals_fixture(),
+        "questions",
+        false,
+    )
+    .unwrap();
+    assert_eq!(r.saved(id)["signals"], original);
     let approval = r.call(&["done"]);
     assert_eq!(approval["step"], "plan-approval", "{approval}");
     assert_eq!(r.saved(id)["signals"], original);

@@ -568,6 +568,75 @@ mod planted_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    fn assert_base_history_refusal(error: Refusal) {
+        assert_eq!(error.code, "signals-diff");
+        assert!(error.next.contains("Fetch the base history"), "{error:?}");
+        assert!(error.next.contains("git fetch --unshallow"), "{error:?}");
+        assert!(error.next.ends_with("then call start again."), "{error:?}");
+    }
+
+    #[test]
+    fn run_base_refuses_shallow_head_without_common_history() {
+        let repo = fixture::Repo::new();
+        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+        let head = repo.commit("branch.md", "Branch change\n");
+        std::fs::write(repo.0.join(".git/shallow"), format!("{head}\n")).unwrap();
+        assert_base_history_refusal(run_base(&repo.0, &head).unwrap_err());
+    }
+
+    #[test]
+    fn run_base_refuses_unrelated_candidate() {
+        let repo = fixture::Repo::new();
+        let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        let tree = fixture::git(&repo.0, &["rev-parse", "HEAD^{tree}"]);
+        let orphan = fixture::git(
+            &repo.0,
+            &[
+                "commit-tree",
+                "--no-gpg-sign",
+                &tree,
+                "-m",
+                "Unrelated base",
+            ],
+        );
+        fixture::git(
+            &repo.0,
+            &["update-ref", "refs/remotes/origin/main", &orphan],
+        );
+        assert_base_history_refusal(run_base(&repo.0, &head).unwrap_err());
+    }
+
+    #[test]
+    fn run_base_refuses_missing_history_object() {
+        let repo = fixture::Repo::new();
+        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+        let middle = repo.commit("middle.md", "Middle change\n");
+        let head = repo.commit("branch.md", "Branch change\n");
+        std::fs::remove_file(
+            repo.0
+                .join(".git/objects")
+                .join(&middle[..2])
+                .join(&middle[2..]),
+        )
+        .unwrap();
+        assert_base_history_refusal(run_base(&repo.0, &head).unwrap_err());
+    }
+
+    #[test]
+    fn run_base_accepts_shallow_history_with_a_merge_base() {
+        let repo = fixture::Repo::new();
+        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+        let head = repo.commit("branch.md", "Branch change\n");
+        std::fs::write(repo.0.join(".git/shallow"), format!("{base}\n")).unwrap();
+        assert_eq!(
+            run_base(&repo.0, &head).unwrap(),
+            (base, "origin/main".into())
+        );
+    }
+
     #[test]
     fn run_base_ignores_graft_file() {
         let repo = fixture::Repo::new();
