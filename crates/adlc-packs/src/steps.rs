@@ -25,6 +25,10 @@ pub struct Ctx<'a> {
     /// The run may require tests even when its saved planning ticket did not.
     /// False retains ticket-based requirements; it never waives them.
     pub tests_required: bool,
+    /// Subject commit of the last passing test-first statement, not a run cache.
+    pub frozen_at: Option<String>,
+    /// Tree of the last passing build statement, or a checked minimal refresh.
+    pub built_tree: Option<String>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -148,7 +152,7 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
     if freeze::Frozen::load(ctx.run_dir)?.is_some() {
-        Record::load(ctx.run_dir)?.verify(ctx.top, ctx.run_dir)?;
+        Record::load(ctx.run_dir)?.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
     }
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
     config::static_checks(ctx.top, manifest::builtin()?)?;
@@ -201,7 +205,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
     if freeze::Frozen::load(ctx.run_dir)?.is_some() {
-        Record::load(ctx.run_dir)?.verify(ctx.top, ctx.run_dir)?;
+        Record::load(ctx.run_dir)?.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
     }
     if ticket["tests"]["skipReason"]
         .as_str()
@@ -290,7 +294,7 @@ fn build_check(ctx: &Ctx) -> Result<(), PackError> {
 }
 fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     let frozen = Record::load(ctx.run_dir)?;
-    frozen.verify(ctx.top, ctx.run_dir)?;
+    frozen.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     let command = required_command(ctx.top)?;
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
@@ -314,7 +318,7 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let result = run_checks(ctx, "build", checks);
-    frozen.verify(ctx.top, ctx.run_dir)?;
+    frozen.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
     if issues.is_empty() {
         result?;
         let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
@@ -352,7 +356,12 @@ pub fn static_checks(ctx: &Ctx) -> Verdict {
 }
 /// Let the workflow refresh a minimal run without invoking build's plan checks.
 pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
-    Ok(changes::snapshot(ctx.top, ctx.run_dir)? != changes::load_built(ctx.run_dir)?)
+    let Some(tree) = &ctx.built_tree else {
+        return Ok(true);
+    };
+    let head = adlc_evidence::subject(ctx.top, "HEAD", None)
+        .map_err(|e| PackError::new(e.message, e.next))?;
+    Ok(head.git_tree != *tree)
 }
 pub fn mutation(ctx: &Ctx) -> Verdict {
     crate::mutation::check(ctx)
@@ -412,16 +421,18 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
         }
     }
     let frozen = Record::load(ctx.run_dir)?;
-    frozen.verify(ctx.top, ctx.run_dir)?;
+    frozen.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
-    let mut built = changes::load_built(ctx.run_dir)?;
-    if changes::snapshot(ctx.top, ctx.run_dir)? != built {
+    // Keep validating the cache format, but never let its contents skip checks.
+    changes::load_built(ctx.run_dir)?;
+    let mut built = changes::snapshot(ctx.top, ctx.run_dir)?;
+    if built_snapshot_moved(ctx)? {
         built = build_checked(ctx)?;
         changes::save_built(ctx.run_dir, &built)?;
     }
     let plan = static_check_plan(ctx.top, &changed(ctx)?)?;
     let result = run_checks(ctx, "static-checks", plan.checks);
-    frozen.verify(ctx.top, ctx.run_dir)?;
+    frozen.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
     let paths = changes::differ(&built, &changes::snapshot(ctx.top, ctx.run_dir)?);
     if !paths.is_empty() {
         return Err(code_changed("A static check", &paths));

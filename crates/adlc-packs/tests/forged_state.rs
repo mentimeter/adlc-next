@@ -48,12 +48,25 @@ impl Scenario {
         Self { top, state }
     }
     fn ctx(&self) -> Ctx<'_> {
+        let statements: Vec<Statement> = adlc_evidence::read_chain(&self.top, RUN)
+            .unwrap()
+            .into_iter()
+            .map(|(_, bytes)| serde_json::from_slice(&bytes).unwrap())
+            .collect();
+        let last = |step: &str| {
+            statements.iter().rev().find(|statement| {
+                statement.predicate.step == step && statement.predicate.result == StepResult::Pass
+            })
+        };
         Ctx {
             top: &self.top,
             run: RUN,
             run_dir: &self.state,
             deadline: Instant::now() + steps::STEP_BUDGET,
             tests_required: true,
+            frozen_at: last("test-first")
+                .map(|statement| statement.subject[0].digest.git_commit.clone()),
+            built_tree: last("build").map(|statement| statement.subject[0].digest.git_tree.clone()),
         }
     }
     fn statement(&self, step: &str) {

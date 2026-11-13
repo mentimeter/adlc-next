@@ -30,10 +30,10 @@ fn dispatch(brief: &'static str) -> Option<Dispatch> {
     })
 }
 fn test_first(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::test_first)
+    check(ctx, "test-first", steps::test_first)
 }
 fn build(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::build)
+    check(ctx, "build", steps::build)
 }
 fn static_checks(ctx: &CheckCtx) -> Outcome {
     if ctx.on_done {
@@ -52,7 +52,11 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
                 && !state.derived.steps.iter().any(|step| step == "build")
         });
         if minimal {
-            match steps::built_snapshot_moved(&pack_context(ctx)) {
+            let mut pack = pack_context(ctx);
+            if let Err(outcome) = statement_state(ctx, &mut pack) {
+                return outcome;
+            }
+            match steps::built_snapshot_moved(&pack) {
                 Ok(true) => match crate::signals::minimal(ctx) {
                     Outcome::Pass => {}
                     other => return other,
@@ -65,18 +69,33 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
                     };
                 }
             }
+            // Minimal has no build statement or plan. Its checked refresh above
+            // supplies the current tree until the closing minimal statement.
+            pack.built_tree = match adlc_evidence::subject(ctx.top, "HEAD", None) {
+                Ok(subject) => Some(subject.git_tree),
+                Err(error) => {
+                    return Outcome::NotReady {
+                        message: error.message,
+                        next: error.next,
+                    };
+                }
+            };
+            return match steps::static_checks(&pack) {
+                Verdict::Pass => Outcome::Pass,
+                Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
+            };
         }
     }
-    check(ctx, steps::static_checks)
+    check(ctx, "static-checks", steps::static_checks)
 }
 pub fn record_minimal(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::record_minimal)
+    check(ctx, "minimal", steps::record_minimal)
 }
 pub fn prepare_without_test_first(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::prepare_without_test_first)
+    check(ctx, "prepare", steps::prepare_without_test_first)
 }
 fn mutation(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::mutation)
+    check(ctx, "mutation", steps::mutation)
 }
 fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
     let mut dispatch = dispatch(MUTATION_BRIEF)?;
@@ -90,7 +109,7 @@ fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
         });
     Some(dispatch)
 }
-fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
+fn check(ctx: &CheckCtx, step: &str, run: fn(&Ctx) -> Verdict) -> Outcome {
     if !ctx.on_done {
         return Outcome::NotReady {
             message: "The core runs this check on done.".into(),
@@ -107,6 +126,37 @@ fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
             };
         }
     };
+    if matches!(step, "test-first" | "build" | "static-checks") {
+        if let Err(outcome) = statement_state(ctx, &mut pack) {
+            return outcome;
+        }
+        let scheduled = match crate::signals::load(ctx.state_dir) {
+            Ok(signals) => signals.map(|signals| {
+                signals
+                    .derived
+                    .steps
+                    .iter()
+                    .any(|step| step == "test-first")
+            }),
+            Err(refusal) => {
+                return Outcome::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                };
+            }
+        };
+        // Fixed lifecycle fixtures do not emit statements. Real runs always
+        // have checked signals, including their scheduled test-first step.
+        if step != "test-first"
+            && scheduled.is_some_and(|scheduled| pack.tests_required || scheduled)
+            && pack.frozen_at.is_none()
+        {
+            return Outcome::NotReady {
+                message: "This run has no passing test-first statement.".into(),
+                next: "Restore the passing test-first statement ref, or ask the owner to restart the run with /adlc-next and finish test-first before build.".into(),
+            };
+        }
+    }
     match run(&pack) {
         Verdict::Pass => Outcome::Pass,
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
@@ -119,7 +169,35 @@ fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         run_dir: ctx.state_dir,
         deadline: std::time::Instant::now() + steps::STEP_BUDGET,
         tests_required: false,
+        frozen_at: None,
+        built_tree: None,
     }
+}
+fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
+    let failure = |error: adlc_evidence::Error| Outcome::NotReady {
+        message: error.message,
+        next: error.next,
+    };
+    // tests_required validates this chain first. Minimal's refresh also uses
+    // this adapter, so validate there rather than trusting parsed JSON alone.
+    adlc_evidence::chain_signals(ctx.top, ctx.run).map_err(failure)?;
+    for (_, bytes) in adlc_evidence::read_chain(ctx.top, ctx.run).map_err(failure)? {
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&bytes).map_err(|error| Outcome::NotReady {
+                message: format!("Cannot read the run's statement: {error}."),
+                next: "Restore the original certificate ref, then call done again.".into(),
+            })?;
+        if statement.predicate.result != adlc_evidence::StepResult::Pass {
+            continue;
+        }
+        let digest = &statement.subject[0].digest;
+        match statement.predicate.step.as_str() {
+            "test-first" => pack.frozen_at = Some(digest.git_commit.clone()),
+            "build" | "minimal" => pack.built_tree = Some(digest.git_tree.clone()),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {

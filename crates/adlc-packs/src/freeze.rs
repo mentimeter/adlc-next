@@ -155,6 +155,75 @@ impl Record {
         }
         Ok(())
     }
+
+    /// Build checks anchor the cache to immutable test-first objects. Mutation
+    /// retains its existing in-call record checks without Git reads before baseline.
+    pub(crate) fn verify_at(
+        &self,
+        top: &Path,
+        run_dir: &Path,
+        frozen_at: Option<&str>,
+    ) -> Result<(), PackError> {
+        if let Some(commit) = frozen_at {
+            let diff = adlc_signals::diff_between(top, &crate::changes::base(run_dir)?, commit)
+                .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
+            let packs = crate::manifest::builtin()?;
+            let mut paths: Vec<_> = diff
+                .files
+                .iter()
+                .filter(|file| {
+                    file.status != adlc_signals::Status::Deleted
+                        && packs.iter().any(|pack| pack.is_test(&file.path))
+                })
+                .map(|file| file.path.clone())
+                .collect();
+            let config = frozen_git(
+                top,
+                &["ls-tree", "--name-only", commit, "--", ".adlc/config.json"],
+            )?;
+            if !config.is_empty() {
+                paths.push(".adlc/config.json".into());
+            } else if top.join(".adlc/config.json").exists() {
+                return Err(error(
+                    "Frozen test or config `.adlc/config.json` was added after test-first.",
+                ));
+            }
+            for path in paths {
+                let cached = self.frozen.files.iter().find(|file| file.path == path)
+                    .ok_or_else(|| error(format!("Frozen file `{path}` is missing from frozen.json; test-first recorded it.")))?;
+                let bytes = frozen_git(top, &["cat-file", "blob", &format!("{commit}:{path}")])?;
+                if format!("{:x}", Sha256::digest(&bytes)) != cached.sha256 {
+                    // Statement blobs use Git's canonical bytes. Keep the same
+                    // personal CRLF checkout exception as clean statements.
+                    let (_, autocrlf) =
+                        adlc_evidence::GitReader::open_with_checkout(top).map_err(|e| {
+                            error(format!("Cannot read frozen checkout settings: {e}."))
+                        })?;
+                    if !autocrlf || !adlc_evidence::crlf_checkout(&bytes, &read(top, &path)?) {
+                        return Err(error(format!(
+                            "Frozen file `{path}` in frozen.json differs from the test-first statement."
+                        )));
+                    }
+                }
+            }
+        }
+        self.verify(top, run_dir)
+    }
+}
+
+fn frozen_git(top: &Path, args: &[&str]) -> Result<Vec<u8>, PackError> {
+    let out = adlc_evidence::git_read_command(top)
+        .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))?
+        .args(args)
+        .output()
+        .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
+    if !out.status.success() {
+        return Err(error(format!(
+            "Cannot read frozen test objects: {}.",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(out.stdout)
 }
 
 fn ticket_path(run: &str) -> String {
