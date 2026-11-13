@@ -1004,11 +1004,18 @@ mod tests {
     fn review_wrapper_option_values_keep_the_following_command_position() {
         for (wrapper, options) in [
             ("xcrun", "-sdk --sdk -toolchain --toolchain"),
-            ("nice", "-n"),
-            ("timeout", "-s -k"),
-            ("env", "-u -C -S"),
-            ("sudo", "-u -g -C -D -h -p -U -r -t"),
-            ("xargs", "-n -L -P -I -d -E -s -a"),
+            ("nice", "-n --adjustment"),
+            ("timeout", "-s -k --signal --kill-after"),
+            ("env", "-u -C --unset --chdir"),
+            (
+                "sudo",
+                "-u -g -C -D -h -p -U -r -t --user --group --close-from --chdir --host --prompt --other-user --role --type",
+            ),
+            (
+                "xargs",
+                "-n -L -P -I -d -E -s -a --max-args --max-lines --max-procs --replace --delimiter --eof --max-chars --arg-file",
+            ),
+            ("exec", "-a"),
         ] {
             for option in options.split_whitespace() {
                 let duration = if wrapper == "timeout" { " 5" } else { "" };
@@ -1037,6 +1044,50 @@ mod tests {
             r"python3 gen.py '\057tmp\057x'",
         ] {
             assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn rereview_find_keeps_its_program_across_all_exec_clauses() {
+        for program in ["find", "gfind", "bfs"] {
+            for end in [r"\;", "+"] {
+                for option in ["-exec", "-execdir", "-ok", "-okdir"] {
+                    let command =
+                        format!("{program} . -exec true {{}} {end} {option} ditto src/a/b top \\;");
+                    assert!(risk(&command, None, "/work/repo").is_some(), "{command}");
+                }
+            }
+        }
+        for command in ["env -S 'ditto src/a/b top'", "env -S'ditto src/a/b top'"] {
+            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn rereview_ansi_escapes_only_deny_path_characters_and_parse_errors() {
+        for escape in [r"\057", r"\x2f", r"\u002f", r"\U0000002f", r"\cA", r"\\"] {
+            let command = format!("make $'{escape}'");
+            assert!(risk(&command, None, "/work/repo").is_some(), "{command}");
+        }
+        for escape in [
+            r"\n", r"\t", r"\r", r"\e", r"\a", r"\b", r"\f", r"\v", r"\'", r#"\""#, r"\?",
+        ] {
+            let command = format!("make $'{escape}'");
+            assert_eq!(risk(&command, None, "/work/repo"), None, "{command}");
+        }
+        assert!(risk("touch $'\\057tmp\\057x' \\", None, "/work/repo").is_some());
+        // known limit: the guardrail does not decode escapes inside executed code.
+        assert_eq!(
+            risk(r#"eval "touch $'\057tmp\057x'""#, None, "/work/repo"),
+            None
+        );
+        for command in [
+            "touch $'/'tmp/x",
+            "echo hi > $'/'tmp/x",
+            "cp a $'/'tmp/x",
+            "make $\"/\"tmp/x",
+        ] {
+            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
         }
     }
 

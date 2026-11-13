@@ -114,7 +114,7 @@ fn unquoted_backslash_is_seen_but_quoted_and_continuations_are_not() {
 }
 
 #[test]
-fn review_windows_shell_syntax_escapes_are_not_path_separators() {
+fn review_windows_unquoted_escapes_are_denied_even_for_shell_syntax() {
     let mut ctx = case_context(r"C:\work\repo");
     ctx.frozen.clear();
     for tool in ["bash", "shell"] {
@@ -126,7 +126,11 @@ fn review_windows_shell_syntax_escapes_are_not_path_separators() {
         ] {
             assert_eq!(
                 decide(&ctx, tool, &json!({"command":command})),
-                Decision::Allow,
+                // known limit: any unquoted `\` is denied on a Windows root; quote the word.
+                Decision::Deny {
+                    reason: "This command has an unquoted `\\`, which bash reads as an escape and cmd reads as a folder separator.".into(),
+                    next: "Quote the word that holds `\\`, such as `';'`, or write paths with `/`.".into(),
+                },
                 "{command}"
             );
         }
@@ -134,7 +138,10 @@ fn review_windows_shell_syntax_escapes_are_not_path_separators() {
             let command = format!("grep a\\{escaped}b src");
             assert_eq!(
                 decide(&ctx, tool, &json!({"command":command})),
-                Decision::Allow,
+                Decision::Deny {
+                    reason: "This command has an unquoted `\\`, which bash reads as an escape and cmd reads as a folder separator.".into(),
+                    next: "Quote the word that holds `\\`, such as `';'`, or write paths with `/`.".into(),
+                },
                 "{command}"
             );
         }
