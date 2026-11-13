@@ -4,7 +4,7 @@ mod support;
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 struct Run {
@@ -1884,8 +1884,13 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
     ) {
         return;
     }
+    let Some(tools) = typescript_mutation_tools() else {
+        return;
+    };
     let mut r = Run::new("signals-escalation-final-static");
     r.table = "builtin";
+    typescript_project(&r.repo);
+    link_typescript_tools(&r.repo, &tools);
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::create_dir_all(r.repo.join("src")).unwrap();
     std::fs::write(
@@ -2016,7 +2021,11 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
     ) {
         return;
     }
+    let Some(tools) = typescript_mutation_tools() else {
+        return;
+    };
     let (mut r, id) = late_sensitive_build_fixture();
+    link_typescript_tools(&r.repo, &tools);
     let id = id.as_str();
     assert_eq!(
         signing_fixture::git(&r.repo, &["status", "--porcelain"]),
@@ -2063,6 +2072,50 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
     );
 }
 
+fn typescript_mutation_tools() -> Option<PathBuf> {
+    if !adlc_conformance::mutator::needs_node("typescript signal mutation") {
+        return None;
+    }
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/typescript/test-repo");
+    if !fixture.join("node_modules/typescript/bin/tsc").is_file() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "install TypeScript fixture dependencies"
+        );
+        eprintln!(
+            "skipped: run npm ci in conformance/packs/typescript/test-repo (typescript signal mutation)"
+        );
+        return None;
+    }
+    Some(fixture.join("node_modules").canonicalize().unwrap())
+}
+
+fn typescript_project(repo: &Path) {
+    std::fs::write(repo.join(".gitignore"), "/node_modules\n").unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/packs/typescript/test-repo/tsconfig.json"),
+        repo.join("tsconfig.json"),
+    )
+    .unwrap();
+}
+
+fn link_typescript_tools(repo: &Path, tools: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(tools, repo.join("node_modules")).unwrap();
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(repo.join("node_modules"))
+            .arg(tools)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 fn late_sensitive_build_fixture() -> (Run, String) {
     let mut r = Run::with_judge(
         "signals-late-sensitive",
@@ -2072,6 +2125,7 @@ fn late_sensitive_build_fixture() -> (Run, String) {
         ]}),
     );
     r.table = "builtin";
+    typescript_project(&r.repo);
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::create_dir_all(r.repo.join("src/sensitive")).unwrap();
     std::fs::write(r.repo.join(".adlc/config.json"), json!({

@@ -800,6 +800,7 @@ fn check_test_repo(v: &Value) -> Result<(), String> {
                     opt("mutantsMax", Ty::Count),
                     opt("survivorsMin", Ty::Count),
                     opt("survivorsMax", Ty::Count),
+                    opt("unviableMin", Ty::Count),
                     opt("invalidBelowPercent", Ty::Count),
                     opt("linesWithinChanged", Ty::Bool),
                 ],

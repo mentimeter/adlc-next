@@ -55,7 +55,13 @@ pub fn commit(top: &Path) {
 pub fn fixture(top: &Path) {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/rust/test-repo");
-    for path in ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/passing.rs"] {
+    for path in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "src/lib.rs",
+        "src/unviable.rs",
+        "tests/passing.rs",
+    ] {
         let target = top.join(path);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         copy_fixture_text(&source.join(path), &target);

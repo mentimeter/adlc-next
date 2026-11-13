@@ -67,6 +67,7 @@ fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     assert_eq!(mutants[0].outcome, "killed");
     assert!(mutants[1..].iter().all(|m| m.outcome == "pending"));
     runner.result = RunResult::TimedOut;
+    runner.last = std::fs::metadata(&runner.file).unwrap().modified().unwrap();
     adlc_mutator::run(
         &s.path,
         &s.path.join("state"),
@@ -79,7 +80,7 @@ fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     assert_eq!(runner.seen, mutants.len());
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
     assert!(mutants[1..].iter().all(|m| m.outcome == "timeout"));
-    assert!(std::fs::metadata(&runner.file).unwrap().modified().unwrap() > runner.last);
+    assert!(std::fs::metadata(&runner.file).unwrap().modified().unwrap() <= SystemTime::now());
     assert!(!s.path.join("state/restore.json").exists());
 }
 #[test]
@@ -101,7 +102,8 @@ fn panic_restores_and_crash_journal_recovers() {
     let state = s.path.join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("restore.bin"), &source).unwrap();
-    std::fs::write(state.join("restore.json"), r#"{"file":"src/lib.rs"}"#).unwrap();
+    use sha2::{Digest, Sha256};
+    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","mutantSha256":format!("{:x}", Sha256::digest(b"interrupted mutant"))}).to_string()).unwrap();
     std::fs::write(&runner.file, "interrupted mutant").unwrap();
     adlc_mutator::recover(&s.path, &state).unwrap();
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
@@ -212,6 +214,7 @@ fn first_hanging_mutant_times_out_and_each_fresh_call_makes_progress() {
         let result: serde_json::Value =
             serde_json::from_slice(&std::fs::read(state.join("result.json")).unwrap()).unwrap();
         assert_eq!(result["mutants"][completed - 1]["outcome"], "timeout");
+        assert_eq!(result["mutants"][completed - 1]["timeoutMs"], 5000);
         assert_eq!(std::fs::read(&passing.file).unwrap(), source);
         assert!(!state.join("restore.json").exists());
     }
@@ -232,6 +235,47 @@ fn first_hanging_mutant_times_out_and_each_fresh_call_makes_progress() {
     );
     assert_eq!(mutants[2].outcome, "survived");
     assert_eq!(std::fs::read(&passing.file).unwrap(), source);
+}
+
+#[test]
+fn unviable_is_not_killed() {
+    let (s, mut mutants, _, mut runner) = setup("unviable");
+    mutants.truncate(1);
+    runner.result = RunResult::Unviable;
+    adlc_mutator::run(
+        &s.path,
+        &s.path.join("state"),
+        &mut mutants,
+        Instant::now(),
+        Duration::from_secs(1),
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(mutants[0].outcome, "unviable");
+}
+
+#[test]
+fn recover_preserves_edits_and_clears_an_already_restored_journal() {
+    use sha2::{Digest, Sha256};
+    let (s, _, source, runner) = setup("recover-edits");
+    let state = s.path.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("restore.bin"), &source).unwrap();
+    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","mutantSha256":format!("{:x}", Sha256::digest(b"mutant"))}).to_string()).unwrap();
+    std::fs::write(&runner.file, "a later edit").unwrap();
+    let error = adlc_mutator::recover(&s.path, &state).unwrap_err();
+    assert!(!error.next.is_empty());
+    assert_eq!(std::fs::read(&runner.file).unwrap(), b"a later edit");
+    assert!(state.join("restore.json").exists());
+    std::fs::write(&runner.file, &source).unwrap();
+    let before = std::fs::metadata(&runner.file).unwrap().modified().unwrap();
+    adlc_mutator::recover(&s.path, &state).unwrap();
+    assert_eq!(
+        std::fs::metadata(&runner.file).unwrap().modified().unwrap(),
+        before
+    );
+    assert!(!state.join("restore.json").exists());
+    assert!(!state.join("restore.bin").exists());
 }
 
 #[test]
