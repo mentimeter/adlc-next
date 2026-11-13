@@ -168,7 +168,10 @@ fn signal_start_refuses_dirty_work_before_creating_a_run() {
         std::fs::write(r.repo.join("README.md"), "Pre-start docs\n").unwrap();
         std::fs::write(r.repo.join("extra.md"), "Pre-start file\n").unwrap();
         let started = r.call(&["start", "Edit README.md"]);
-        assert_eq!(started["refusal"]["code"], "uncommitted-changes", "{started}");
+        assert_eq!(
+            started["refusal"]["code"], "uncommitted-changes",
+            "{started}"
+        );
         let message = started["refusal"]["message"].as_str().unwrap();
         assert!(message.contains("README.md"), "{started}");
         assert!(message.contains("extra.md"), "{started}");
@@ -189,7 +192,10 @@ fn dirty_work_before_start_cannot_pass_minimal() {
     let r = Run::new("signals-pre-start-dirty-minimal");
     std::fs::write(r.repo.join("README.md"), "Pre-start docs\n").unwrap();
     let refused = r.call(&["start", "Edit README.md"]);
-    assert_eq!(refused["refusal"]["code"], "uncommitted-changes", "{refused}");
+    assert_eq!(
+        refused["refusal"]["code"], "uncommitted-changes",
+        "{refused}"
+    );
     r.commit_all();
     let started = r.call(&["start", "Edit README.md"]);
     assert_eq!(started["ok"], true, "{started}");
@@ -650,6 +656,7 @@ fn premortem_not_run_asks_a_person() {
         r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}}}"#,
     )
     .unwrap();
+    r.commit_all();
     let p = r.call(&["start", "Edit auth/README.md"]);
     let id = p["run"].as_str().unwrap();
     assert_eq!(p["waitingFor"], "owner", "{p}");

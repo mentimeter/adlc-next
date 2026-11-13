@@ -287,6 +287,12 @@ Also `status` (where the run is and who is waiting) and `why` (why a signal or a
 
 No verb writes a `plan-approval` statement. `answer` with `approve` is refused; ask the owner to run `adlc-next approve`.
 
+For signal-driven step tables (`builtin` and `signals-fixture`), `start` requires a clean working tree under §9.2's
+rules. After checking for detached HEAD and an open run, it refuses `uncommitted-changes` before creating a run folder
+or recording the base. Its next action is "Commit or stash these changes, then call start again." Hidden index flags
+also name the action to clear skip-worktree and assume-unchanged. No working-tree snapshot is taken. Fixed step tables
+may still start on a dirty tree.
+
 **Proposed (#5).** `why <signal>` returns `signal`, `present`, `from`, `reason` and the steps it adds,
 each with `step`, `state` (`in-run` or `not-run`) and the saved reason when not run. A present signal
 uses the run's recorded steps and `notRun`, not a fresh derivation. An absent signal returns
@@ -874,10 +880,16 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   statement of step `minimal` (**decided**).
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit (**decided**).
 
+Signal-driven `start` requires a clean working tree before recording the run's starting HEAD. A dirty tree refuses
+`uncommitted-changes` before any run folder is created; commit or stash the changes, then call `start` again (§7.2).
+No snapshot is taken. `minimal` requires a new committed change after that starting HEAD, so committing pre-start
+work before retrying `start` cannot satisfy it.
+
 The core writes a checked-step or closing statement only from a clean working tree, including tracked changes and
-untracked files. Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Only
-committed `.gitignore` files in the superproject exempt ignored files from changes. Clone-local `.git/info/exclude`,
-`core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt changes. An untracked
+untracked files. The start check uses the same rules. Plan-approval statements, not-run statements and
+non-signal-driven step tables are exempt. Only committed `.gitignore` files in the superproject exempt ignored files
+from changes. Clone-local `.git/info/exclude`, `core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files
+cannot exempt changes. An untracked
 `.gitignore` in a non-ignored directory is itself a change, even when it ignores itself. Names are matched
 case-insensitively; an untracked ignore file under any case is a change. Ignore files inside ignored
 directories are not read. Apply these rules inside each initialized submodule too, using its own trusted reader and
