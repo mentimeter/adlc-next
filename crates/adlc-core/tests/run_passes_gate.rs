@@ -77,8 +77,8 @@ impl Run {
                 "usage":{"prompt_tokens":1,"completion_tokens":1}
             }),
         )];
-        // Both initial and late behavior changes run correctness and tests review, then second-opinion.
-        replies.extend((0..3).map(|_| {
+        // Behavior changes run correctness and tests; trust-root changes run second-opinion.
+        replies.extend((0..2).map(|_| {
             Response::json(
                 200,
                 json!({
@@ -240,9 +240,14 @@ impl Run {
             .iter()
             .any(|(_, statement)| statement.predicate.step == "review");
         if !reviewed {
+            let second_opinion = self
+                .chain()
+                .iter()
+                .any(|(_, statement)| statement.predicate.step == "second-opinion");
             assert_eq!(
-                model_calls, 1,
-                "the whole non-review run must use exactly one model call"
+                model_calls,
+                if second_opinion { 2 } else { 1 },
+                "the whole non-review run must use one judge call and one call per second-opinion"
             );
         }
         let server = gate_server::Server::new();

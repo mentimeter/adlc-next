@@ -46,6 +46,7 @@ fn missing_statement_identity_names_git_configuration_not_signal_state() {
     command
         .args(["start", "Edit .github/workflows/ci.yml"])
         .current_dir(&repo)
+        .env("ADLC_NEXT_STEP_TABLE", "signals-fixture")
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("XDG_CONFIG_HOME", &home)
