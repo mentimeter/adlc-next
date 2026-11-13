@@ -98,6 +98,7 @@ pub fn rules_reply(v: &Value) -> Value {
         request,
         &diff,
     ));
+    signals.merge_chain(strings(&v["chainSignals"]));
     json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>()})
 }
 pub fn steps_reply(v: &Value) -> Value {

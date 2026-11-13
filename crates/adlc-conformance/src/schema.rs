@@ -210,6 +210,7 @@ pub const SPECS: &[Spec] = &[
             opt("baseConfig", Ty::Obj),
             opt("questions", Ty::StrList),
             opt("plannerSignals", Ty::StrList),
+            opt("chainSignals", Ty::StrList),
             opt("files", Ty::List),
             opt("judge", Ty::Obj),
             req("expect", Ty::Obj),
@@ -406,7 +407,10 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
             signal,
             &[
                 req("id", Ty::OneOf(SIGNAL_IDS)),
-                req("from", Ty::OneOf(&["request", "diff", "repo-config"])),
+                req(
+                    "from",
+                    Ty::OneOf(&["request", "diff", "repo-config", "chain"]),
+                ),
             ],
             "signal",
         )?;

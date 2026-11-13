@@ -188,13 +188,20 @@ pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
     }
 }
 /// Planner entries are hints by id, not statements with an authoritative source.
-pub fn planner_signals(entries: &serde_json::Value) -> Vec<Signal> {
+pub fn planner_signals(entries: &serde_json::Value, current: &SignalSet) -> Vec<Signal> {
     entries
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|entry| {
             let id = SignalId::parse(entry.get("id")?.as_str()?)?;
+            // Only the run's saved provenance can identify a repeated chain hint.
+            if current
+                .iter()
+                .any(|s| s.id == id && s.from == Source::Chain)
+            {
+                return None;
+            }
             let reason = entry["reason"]
                 .as_str()
                 .unwrap_or("reported by the planner");

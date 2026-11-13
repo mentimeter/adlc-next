@@ -3,6 +3,33 @@ mod repo;
 use repo::{Repo, git};
 use std::process::Command;
 
+#[test]
+fn git_read_command_ignores_graft_file() {
+    let repo = Repo::new();
+    let parent = git(&repo.0, &["rev-parse", "HEAD"]);
+    let head = repo.commit("branch.md", "Branch change\n");
+    std::fs::write(repo.0.join(".git/info/grafts"), format!("{head}\n")).unwrap();
+    let output = adlc_evidence::git_read_command(&repo.0)
+        .unwrap()
+        .args(["rev-list", "--parents", "-1", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        format!("{head} {parent}")
+    );
+}
+
 // Re-exec instead of changing the process environment of parallel Rust tests.
 #[cfg(unix)]
 #[test]

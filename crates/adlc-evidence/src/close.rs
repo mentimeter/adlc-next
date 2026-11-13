@@ -1,6 +1,6 @@
 use crate::{
     CloseReport, CloseRun, Error, PREDICATE_TYPE, Predicate, STATEMENT_TYPE, Statement, StepResult,
-    Subject, Tool, Verify, chain, check_chain, evidence, git, read_chain, set_reviewed, statement,
+    Subject, Tool, chain, chain_signals, evidence, git, read_chain, set_reviewed, statement,
     subject, time,
 };
 
@@ -71,7 +71,7 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
 }
 
 fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
-    check_chain(req.repo, req.ticket, &Verify::Unsigned)?;
+    let kept = chain_signals(req.repo, req.ticket)?;
     let entries = read_chain(req.repo, req.ticket)?;
     if let Some((commit, bytes)) = entries.last() {
         let st = statement::decode(commit, bytes)?;
@@ -83,12 +83,9 @@ fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
         }
     }
     let mut signals = req.signals.to_vec();
-    for (commit, bytes) in &entries {
-        let st = statement::decode(commit, bytes)?;
-        for signal in st.predicate.signals {
-            if !signals.contains(&signal) {
-                signals.push(signal);
-            }
+    for signal in kept {
+        if !signals.contains(&signal) {
+            signals.push(signal);
         }
     }
     let base = git::resolve(req.repo, "refs/remotes/origin/HEAD")?

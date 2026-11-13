@@ -2,6 +2,24 @@ use adlc_signals::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{path::Path, process::Command};
 static N: AtomicU32 = AtomicU32::new(0);
+
+#[test]
+fn diff_ignores_replaced_base_tree() {
+    let top = repo("signals-replaced-tree");
+    std::fs::write(top.join("a.rs"), "fn value() -> u8 { 1 }\n").unwrap();
+    commit(&top);
+    let base = oid(&top);
+    std::fs::write(top.join("a.rs"), "fn value() -> u8 { 2 }\n").unwrap();
+    commit(&top);
+    git(
+        &top,
+        &["replace", &format!("{base}^{{tree}}"), "HEAD^{tree}"],
+    );
+    let diff = read_diff(&top, Some(&base)).unwrap();
+    let file = diff.files.iter().find(|f| f.path == "a.rs").unwrap();
+    assert_eq!(file.old.as_deref(), Some("fn value() -> u8 { 1 }\n"));
+    assert_eq!(file.new.as_deref(), Some("fn value() -> u8 { 2 }\n"));
+}
 fn git(top: &Path, args: &[&str]) {
     let out = git_command(top)
         .args(args)

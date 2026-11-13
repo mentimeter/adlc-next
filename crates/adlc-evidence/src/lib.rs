@@ -15,7 +15,9 @@ mod statement;
 mod time;
 pub use not_run::{NotRun, not_run};
 
-pub use chain::{append, append_local, append_person, check_chain, check_statements, read_chain};
+pub use chain::{
+    append, append_local, append_person, chain_signals, check_chain, check_statements, read_chain,
+};
 pub use close::close_run;
 pub use evidence::{local_refs, publish, push, put_evidence, set_reviewed};
 pub use git::{subject, untracked};

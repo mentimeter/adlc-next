@@ -4,6 +4,40 @@ use sha2::{Digest as _, Sha256};
 use support::*;
 
 #[test]
+fn chain_signals_empty() {
+    let repo = Repo::new();
+    assert!(chain_signals(&repo.0, TICKET).unwrap().is_empty());
+}
+
+#[test]
+fn chain_signals_deduplicates_ids() {
+    let repo = Repo::new();
+    for (step, ids) in [
+        ("build", vec!["behavior-change", "behavior-change"]),
+        ("review", vec!["future-signal", "behavior-change"]),
+    ] {
+        let mut st = statement(&repo.0, step);
+        st.predicate.signals = ids.into_iter().map(String::from).collect();
+        append_local(&repo.0, TICKET, st, &Signer::Unsigned).unwrap();
+    }
+    assert_eq!(
+        chain_signals(&repo.0, TICKET).unwrap(),
+        ["behavior-change", "future-signal"]
+    );
+}
+
+#[test]
+fn chain_signals_refuses_broken_chain() {
+    let repo = Repo::new();
+    let entries = chain(&repo.0, &Signer::Unsigned);
+    rewrite(&repo.0, &entries, 0, false);
+    let expected = check_chain(&repo.0, TICKET, &Verify::Unsigned).unwrap_err();
+    let error = chain_signals(&repo.0, TICKET).unwrap_err();
+    assert_eq!(error.message, expected.message);
+    assert_eq!(error.next, expected.next);
+}
+
+#[test]
 fn vectors_match_check_statements() {
     for line in include_str!("../../../conformance/vectors/evidence/statements.jsonl").lines() {
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();

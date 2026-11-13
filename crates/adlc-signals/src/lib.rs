@@ -45,6 +45,7 @@ pub enum Source {
     Request,
     Diff,
     RepoConfig,
+    Chain,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,27 +56,84 @@ pub struct Signal {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct SignalSet(Vec<Signal>);
+pub struct SignalSet(Vec<RecordedSignal>);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum RecordedSignal {
+    Known(Signal),
+    Unknown(UnknownSignal),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnknownSignal {
+    id: String,
+    from: Source,
+    reason: String,
+}
+
+impl RecordedSignal {
+    fn id(&self) -> &str {
+        match self {
+            Self::Known(signal) => signal.id.as_str(),
+            Self::Unknown(signal) => &signal.id,
+        }
+    }
+}
+
 impl SignalSet {
     pub fn merge(&mut self, signals: impl IntoIterator<Item = Signal>) -> Vec<SignalId> {
         let mut added = Vec::new();
         for signal in signals {
-            if !self.contains(signal.id) {
+            if let Some(existing) = self.0.iter_mut().find(|s| s.id() == signal.id.as_str()) {
+                // Chain provenance is a fallback, not the signal's original source.
+                if signal.from != Source::Chain
+                    && matches!(existing, RecordedSignal::Known(s) if s.from == Source::Chain)
+                {
+                    *existing = RecordedSignal::Known(signal);
+                }
+            } else {
                 added.push(signal.id);
-                self.0.push(signal);
+                self.0.push(RecordedSignal::Known(signal));
             }
         }
-        self.0.sort_by_key(|s| s.id);
+        self.sort();
         added
     }
-    pub fn contains(&self, id: SignalId) -> bool {
-        self.0.iter().any(|s| s.id == id)
+
+    /// Unknown ids stay in the certificate but cannot switch on steps.
+    pub fn merge_chain(&mut self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            if self.0.iter().any(|signal| signal.id() == id) {
+                continue;
+            }
+            let from = Source::Chain;
+            let reason = "kept from the statement chain".into();
+            self.0.push(match SignalId::parse(&id) {
+                Some(id) => RecordedSignal::Known(Signal { id, from, reason }),
+                None => RecordedSignal::Unknown(UnknownSignal { id, from, reason }),
+            });
+        }
+        self.sort();
     }
+
+    fn sort(&mut self) {
+        self.0.sort_by(|a, b| a.id().cmp(b.id()));
+    }
+
+    pub fn contains(&self, id: SignalId) -> bool {
+        self.iter().any(|s| s.id == id)
+    }
+    /// Only known signals participate in step derivation and explanations.
     pub fn iter(&self) -> impl Iterator<Item = &Signal> {
-        self.0.iter()
+        self.0.iter().filter_map(|s| match s {
+            RecordedSignal::Known(signal) => Some(signal),
+            RecordedSignal::Unknown(_) => None,
+        })
     }
     pub fn ids(&self) -> Vec<String> {
-        self.0.iter().map(|s| s.id.as_str().into()).collect()
+        self.0.iter().map(|s| s.id().into()).collect()
     }
 }
 #[derive(Debug, Clone, Default)]

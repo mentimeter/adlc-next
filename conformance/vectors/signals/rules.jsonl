@@ -183,3 +183,4 @@
 {"id":"signals.tr.jenkinsfile-ligature","section":"5","issue":60,"phase":"diff","files":[{"path":"Jenkinsﬁle","status":"A"}],"expect":{"signals":[{"id":"behavior-change","from":"diff"},{"id":"trust-root-change","from":"diff"}],"judgeAsked":[]}}
 {"id":"signals.tr.source-directory-mode-not-parent","section":"5","issue":60,"phase":"diff","files":[{"path":"src","status":"A","mode":true}],"expect":{"signals":[{"id":"behavior-change","from":"diff"}],"judgeAsked":[]}}
 {"id":"signals.tr.nested-github-mode-not-parent","section":"5","issue":60,"phase":"diff","files":[{"path":"lib/.github","status":"A","mode":true}],"expect":{"signals":[{"id":"behavior-change","from":"diff"}],"judgeAsked":[]}}
+{"id":"signals.chain.behavior-retained","section":"5","issue":106,"phase":"diff","chainSignals":["behavior-change"],"files":[{"path":"README.md","status":"M","old":"old","new":"new"}],"expect":{"signals":[{"id":"behavior-change","from":"chain"}],"judgeAsked":[]}}

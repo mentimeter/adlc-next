@@ -134,6 +134,49 @@ fn merge_keeps_first_source_and_reason() {
     );
     assert_eq!(signals.iter().next(), Some(&first));
 }
+
+#[test]
+fn real_sources_replace_only_chain_provenance() {
+    for from in [Source::Request, Source::Diff, Source::RepoConfig] {
+        let mut signals = SignalSet::default();
+        signals.merge_chain(["behavior-change".into(), "future-signal".into()]);
+        let restored = Signal {
+            id: SignalId::BehaviorChange,
+            from,
+            reason: "re-derived from the real source".into(),
+        };
+        assert!(signals.merge([restored.clone()]).is_empty());
+        signals.merge_chain(["behavior-change".into()]);
+        signals.merge([Signal {
+            id: restored.id,
+            from: Source::Chain,
+            reason: "chain fallback must not replace the source".into(),
+        }]);
+        assert_eq!(signals.iter().next(), Some(&restored));
+        assert_eq!(signals.ids(), ["behavior-change", "future-signal"]);
+    }
+}
+
+#[test]
+fn ticket_round_trip_keeps_chain_provenance() {
+    let mut signals = SignalSet::default();
+    signals.merge_chain(["behavior-change".into()]);
+    let original = json!(signals);
+    let mut entries = original.clone();
+    entries[0].as_object_mut().unwrap().remove("from");
+    let hints = planner_signals(&entries, &signals);
+    signals.merge(hints);
+    assert_eq!(json!(signals), original);
+}
+
+#[test]
+fn fresh_planner_chain_label_is_a_request_hint() {
+    let entries = json!([{"id":"behavior-change","from":"chain","reason":"Fresh planner hint"}]);
+    let signals = planner_signals(&entries, &SignalSet::default());
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].id, SignalId::BehaviorChange);
+    assert_eq!(signals[0].from, Source::Request);
+}
 #[test]
 fn long_packets_add_without_a_provider_call() {
     let outcome = request_rules("Improve it", &RepoRules::default());
