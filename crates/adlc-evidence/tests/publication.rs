@@ -17,6 +17,38 @@ fn prepared() -> (Repo, std::path::PathBuf) {
 
 #[cfg(unix)]
 #[test]
+fn local_destination_hooks_do_not_run() {
+    for custom in [false, true] {
+        let (repo, remote) = prepared();
+        let hooks = remote.join(if custom { "planted-hooks" } else { "hooks" });
+        std::fs::create_dir_all(&hooks).unwrap();
+        let marker = remote.join("planted-program-ran");
+        write_executable(&hooks.join("pre-receive"), &format!("#!/bin/sh\n: > '{}'\nexit 1\n", marker.display()), 0o755);
+        if custom {
+            git(&remote, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        }
+        let result = publish(&repo.0, TICKET);
+        assert!(!marker.exists(), "destination hook ran: custom={custom}");
+        result.unwrap();
+        assert!(!git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
+    }
+}
+
+#[test]
+fn mixed_local_and_network_push_urls_refuse() {
+    let (repo, remote) = prepared();
+    git(&repo.0, &["remote", "set-url", "--add", "--push", "origin", remote.to_str().unwrap()]);
+    git(&repo.0, &["remote", "set-url", "--add", "--push", "origin", "https://127.0.0.1:1/synthetic"]);
+    for result in [publish(&repo.0, TICKET), push(&repo.0, "origin", TICKET)] {
+        let error = result.unwrap_err();
+        assert_eq!(error.message, "Cannot publish: origin mixes local and network push URLs.");
+        assert_eq!(error.next, "Use one kind of push URL for origin, then retry.");
+    }
+    assert!(git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
 fn publication_ignores_planted_git_and_ssh_on_path() {
     let name = "publication_ignores_planted_git_and_ssh_on_path";
     if let Some(top) = std::env::var_os("ADLC_PUBLICATION_PATH") {
