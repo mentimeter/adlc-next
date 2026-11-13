@@ -392,7 +392,7 @@ impl Engine {
         }
         let checked_head = if (self.table.signal_driven()
             && (crate::statements::checked(open.id) || open.id == "minimal"))
-            || open.id == "review"
+            || crate::second_opinion_step::review_like(open.id)
         {
             crate::statements::require_clean(repo, open.id)?;
             Some(crate::statements::head(repo)?)
@@ -431,8 +431,9 @@ impl Engine {
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         // Review can finish with an owner question or a stale-snapshot refusal,
         // not just Pass. Record its terminal facts before returning any of them.
-        let terminal_review = open.id == "review"
-            && adlc_review::step::terminal(&dir).is_ok_and(|result| result.is_some());
+        let terminal_review = crate::second_opinion_step::review_like(open.id)
+            && crate::second_opinion_step::terminal(&dir, open.id)
+                .is_ok_and(|result| result.is_some());
         let review_record = if terminal_review {
             crate::statements::record(repo, st, open.id, &self.table)?
         } else {
@@ -441,7 +442,7 @@ impl Engine {
         let review_notice = review_record.notice;
         match outcome {
             Outcome::Continue => {
-                if open.id == "review" {
+                if crate::second_opinion_step::review_like(open.id) {
                     crate::publication::publish(repo, st)?;
                 }
                 st.flail.remove(open.id);
@@ -459,7 +460,7 @@ impl Engine {
                 Ok(packet)
             }
             Outcome::NotReady { message, next } => {
-                if open.id == "review" {
+                if crate::second_opinion_step::review_like(open.id) {
                     crate::publication::publish(repo, st)?;
                 }
                 let message = review_notice
@@ -480,7 +481,9 @@ impl Engine {
                 }
                 let notice = if terminal_review {
                     review_notice
-                } else if self.table.signal_driven() || open.id == "review" {
+                } else if self.table.signal_driven()
+                    || crate::second_opinion_step::review_like(open.id)
+                {
                     // Even fixed review-only tables must use the same writer.
                     // record() refuses a Pass without a terminal review payload.
                     crate::statements::record(repo, st, open.id, &self.table)?.notice
@@ -817,8 +820,9 @@ impl Engine {
             answers: &st.answers,
             on_done: false,
         };
-        if step == "review" {
-            may_write = crate::review_step::may_write(&ctx);
+        if crate::second_opinion_step::review_like(step.as_str().unwrap_or_default()) {
+            may_write =
+                crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
         }
         let dispatch = self
             .open_step(st, repo)

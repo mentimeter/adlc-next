@@ -18,6 +18,8 @@ pub enum Status {
 pub struct ReviewResult {
     pub id: String,
     pub model: String,
+    /// Same family as the builder for reviewers; same family as the reviewers
+    /// for second-opinion.
     pub same_family: bool,
     pub status: Status,
     pub findings: Vec<Finding>,
@@ -55,6 +57,54 @@ impl Provider for PromptProvider<'_> {
         let request = prepare_request(request, self.prompt)?;
         self.provider.send(&request)
     }
+}
+pub fn run_second_opinion(
+    provider: &dyn Provider,
+    resolution: &adlc_models::Resolution,
+    reviewer_families: &[String],
+    packet: &Packet,
+    run_dir: &std::path::Path,
+) -> Result<ReviewResult> {
+    const PROMPT: &str = "Review the whole change as second-opinion. Check the spec, ticket, base REVIEW.md rules and the review's confirmed findings. Find concrete correctness, security and contract bugs; do not merely repeat prior findings. In later rounds review only the fix's diff. Return only the strict findings schema with changed paths and lines.";
+    let data = packet.render()?;
+    let request = adlc_models::call::role_request(resolution, &data, findings::schema());
+    prepare_request(&request, PROMPT).map_err(|e| scrub(&e.to_string()))?;
+    let provider = PromptProvider {
+        provider,
+        prompt: PROMPT,
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let reply = adlc_models::call_role(
+            &provider,
+            resolution,
+            "second-opinion",
+            &data,
+            findings::schema(),
+            Some(&run_dir.join("spend.jsonl")),
+        )
+        .map_err(|e| scrub(&e.to_string()))?;
+        findings::parse_reply(&reply.answer, packet, "second-opinion")
+    }))
+    .unwrap_or_else(|_| {
+        Err("Second-opinion provider panicked. Call done to retry second-opinion.".into())
+    });
+    let (status, findings, error) = match result {
+        Ok(findings) => (Status::Passed, findings, None),
+        Err(error) => (
+            Status::Failed,
+            vec![],
+            Some(crate::scrub::evidence_text(&error)),
+        ),
+    };
+    Ok(ReviewResult {
+        id: "second-opinion".into(),
+        model: resolution.model.as_str().into(),
+        // Second-opinion compares against reviewers, not the builder.
+        same_family: reviewer_families.contains(&resolution.family),
+        status,
+        findings,
+        error,
+    })
 }
 pub fn run_reviewers(
     provider: &dyn Provider,

@@ -1431,9 +1431,6 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
     }
     let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = started["run"].as_str().unwrap();
-    for question in started["questions"].as_array().unwrap() {
-        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
-    }
     support::planning::write_plan(&r.repo, id);
     let dir = r.repo.join(format!(".adlc/changes/{id}"));
     let path = dir.join("ticket.json");
@@ -1456,11 +1453,28 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
     assert_eq!(build["step"], "build", "{build}");
     assert_eq!(
         r.saved(id)["steps"],
-        json!(["plan", "plan-approval", "build", "static-checks"])
+        json!([
+            "plan",
+            "plan-approval",
+            "build",
+            "static-checks",
+            "second-opinion"
+        ])
     );
     r.commit_all();
     let checked = r.call(&["done"]);
     assert_eq!(checked["step"], "static-checks", "{checked}");
+    assert_eq!(r.call(&["done"])["step"], "second-opinion");
+    r.key.clear(); // Exercise the owner acknowledgement when no provider key is available.
+    let waiting = r.call(&["done"]);
+    assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
+    assert_eq!(waiting["questions"][0]["id"], "not-run-second-opinion");
+    let chain = r.chain(id);
+    let statement = &chain.last().unwrap()["predicate"];
+    assert_eq!(statement["step"], "second-opinion");
+    assert_eq!(statement["result"], "not-run");
+    assert!(!statement["reason"].as_str().unwrap().trim().is_empty());
+    r.call(&["answer", "not-run-second-opinion", "continue"]);
     let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");
     assert!(finished["step"].is_null(), "{finished}");
@@ -1834,6 +1848,16 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
         "not-run"
     );
     r.call(&["answer", "not-run-review", "continue"]);
+    assert_eq!(r.call(&["done"])["step"], "second-opinion");
+    let waiting = r.call(&["done"]);
+    assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
+    assert_eq!(waiting["questions"][0]["id"], "not-run-second-opinion");
+    let chain = r.chain(id);
+    let statement = &chain.last().unwrap()["predicate"];
+    assert_eq!(statement["step"], "second-opinion");
+    assert_eq!(statement["result"], "not-run");
+    assert!(!statement["reason"].as_str().unwrap().trim().is_empty());
+    r.call(&["answer", "not-run-second-opinion", "continue"]);
     let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");
     assert!(finished["step"].is_null(), "{finished}");
@@ -1926,7 +1950,8 @@ fn late_sensitive_build_fixture() -> (Run, String) {
             "build",
             "static-checks",
             "mutation",
-            "review"
+            "review",
+            "second-opinion"
         ])
     );
     assert_eq!(

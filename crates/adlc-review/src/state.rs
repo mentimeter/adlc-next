@@ -38,16 +38,35 @@ pub struct State {
     #[serde(default, skip_serializing)]
     pub statement_written: bool,
     pub owner_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_run_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_note: Option<String>,
+}
+impl State {
+    pub fn notice(&self) -> Option<String> {
+        let notes = self
+            .owner_reason
+            .iter()
+            .chain(&self.resolution_note)
+            .cloned()
+            .collect::<Vec<_>>();
+        (!notes.is_empty()).then(|| notes.join(" "))
+    }
 }
 pub fn load(dir: &Path) -> Result<Option<State>> {
-    match std::fs::read(dir.join("review.json")) {
+    load_kind(dir, crate::step::Kind::Review)
+}
+pub fn load_kind(dir: &Path, kind: crate::step::Kind) -> Result<Option<State>> {
+    let name = kind.file(".json");
+    match std::fs::read(dir.join(&name)) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
-            .map_err(|_| "Invalid review.json. Restore the saved run state and retry done.".into()),
+            .map_err(|_| format!("Invalid {name}. Restore the saved run state and retry done.")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => {
-            Err("Cannot read review.json. Make the run folder readable and retry done.".into())
-        }
+        Err(_) => Err(format!(
+            "Cannot read {name}. Make the run folder readable and retry done."
+        )),
     }
 }
 pub fn write(dir: &Path, name: &str, value: &impl Serialize) -> Result<()> {
@@ -66,5 +85,8 @@ fn io_error(_: std::io::Error) -> String {
     "Cannot save review state. Make the run folder writable and retry done.".into()
 }
 pub fn save(dir: &Path, state: &State) -> Result<()> {
-    write(dir, "review.json", state)
+    save_kind(dir, state, crate::step::Kind::Review)
+}
+pub fn save_kind(dir: &Path, state: &State, kind: crate::step::Kind) -> Result<()> {
+    write(dir, &kind.file(".json"), state)
 }

@@ -1,0 +1,147 @@
+//! Workflow wiring only; the review crate owns the second-opinion state machine.
+use crate::{
+    state::Question,
+    steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step},
+};
+use adlc_models::{GatewayProvider, Provider};
+use adlc_review::step::{self, Action, Context, Kind};
+use std::path::Path;
+
+pub fn review_like(id: &str) -> bool {
+    matches!(id, "review" | "second-opinion")
+}
+pub fn load(dir: &Path, id: &str) -> adlc_review::Result<Option<adlc_review::state::State>> {
+    adlc_review::state::load_kind(dir, Kind::for_step(id))
+}
+pub fn terminal(dir: &Path, id: &str) -> adlc_review::Result<Option<step::Terminal>> {
+    step::terminal_kind(dir, Kind::for_step(id))
+}
+pub fn may_write(ctx: &CheckCtx, id: &str) -> Vec<String> {
+    step::may_write_kind(ctx.state_dir, ctx.run, Kind::for_step(id)).unwrap_or_default()
+}
+pub fn step() -> Step {
+    Step {
+        id: "second-opinion",
+        instruction: "Call done for an independent whole-change second opinion. Dispatch the verifier or fresh-context fixer exactly as given. Commit second-opinion-verdicts.json and any fix before calling done. Relay owner questions without deciding them yourself.",
+        may_write: &[],
+        why: "A model of another family checks sensitive changes; confirmed findings are fixed and the fix is re-reviewed.",
+        check,
+        dispatch: Some(dispatch),
+    }
+}
+fn check(ctx: &CheckCtx) -> Outcome {
+    let provider = GatewayProvider::from_env().ok();
+    check_with_provider(ctx, provider.as_ref().map(|p| p as &dyn Provider))
+}
+pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
+    let result = || -> Result<Action, String> {
+        if !ctx.on_done {
+            return Ok(match load(ctx.state_dir, "second-opinion")? {
+                Some(state) if state.phase == adlc_review::state::Phase::Owner => Action::Owner(
+                    state
+                        .notice()
+                        .unwrap_or_else(|| "Ask the owner to inspect second-opinion.".into()),
+                ),
+                _ => Action::Continue,
+            });
+        }
+        let signals = crate::signals::load(ctx.state_dir).map_err(|r| r.message)?;
+        let base = signals
+            .as_ref()
+            .and_then(|s| s.base.clone())
+            .map(Ok)
+            .unwrap_or_else(|| {
+                adlc_packs::changes::base(ctx.state_dir).map_err(|e| e.to_string())
+            })?;
+        let reviewers = signals
+            .as_ref()
+            .map(|s| adlc_review::reviewers::select(&s.signals))
+            .unwrap_or_else(adlc_review::reviewers::by_signal);
+        let config = crate::models::load(ctx.top).map_err(|r| r.message)?;
+        crate::signing::load(ctx.top).map_err(|r| r.message)?;
+        let mut frozen =
+            adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
+        frozen.extend(crate::review_step::frozen_paths(ctx.run));
+        step::advance_kind(
+            &Context {
+                top: ctx.top,
+                run_dir: ctx.state_dir,
+                run: ctx.run,
+                base: &base,
+                reviewers,
+                may_write: vec!["**".into()],
+                frozen,
+                signals: signals.map_or_else(Vec::new, |s| s.signals.ids()),
+                config: &config,
+                provider,
+            },
+            Kind::SecondOpinion,
+        )
+    }();
+    match result {
+        Ok(Action::Pass) => Outcome::Pass,
+        Ok(Action::Continue) => Outcome::Continue,
+        Ok(Action::Owner(text)) => Outcome::Ask {
+            questions: vec![Question {
+                id: "handover-second-opinion".into(),
+                text,
+                options: vec!["stop".into()],
+            }],
+        },
+        Ok(Action::NotRun)
+            if ctx.answers.iter().any(|a| {
+                a.question == "not-run-second-opinion"
+                    && a.text.trim().eq_ignore_ascii_case("continue")
+            }) =>
+        {
+            Outcome::Pass
+        }
+        Ok(Action::NotRun) => {
+            let reason = terminal(ctx.state_dir, "second-opinion").ok().flatten().and_then(|t| match t.result { adlc_evidence::StepResult::NotRun { reason } => Some(reason), _ => None }).unwrap_or_else(|| "Second-opinion could not run. Configure another model family and its provider key.".into());
+            Outcome::Ask {
+                questions: vec![Question {
+                    id: "not-run-second-opinion".into(),
+                    text: format!("{reason} Continue without second-opinion, or stop?"),
+                    options: vec!["continue".into(), "stop".into()],
+                }],
+            }
+        }
+        Ok(Action::Failed) => {
+            let errors = load(ctx.state_dir, "second-opinion")
+                .ok()
+                .flatten()
+                .map(|s| {
+                    s.results
+                        .into_iter()
+                        .filter_map(|r| r.error)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            not_ready(format!(
+                "Second-opinion failed: {errors} Call done to retry second-opinion."
+            ))
+        }
+        Err(message) => not_ready(message),
+    }
+}
+fn not_ready(message: String) -> Outcome {
+    Outcome::NotReady {
+        message,
+        next: "Follow the second-opinion error's next action, then call done.".into(),
+    }
+}
+pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
+    let handoff = step::dispatch_kind(ctx.state_dir, Kind::SecondOpinion).ok()??;
+    Some(Dispatch {
+        role: handoff.role,
+        model: None,
+        effort: None,
+        brief: "{request}",
+        input: Some(DispatchInput {
+            label: "second-opinion handoff",
+            text: handoff.brief.replace("{run}", ctx.run),
+            file: ctx.state_dir.join("second-opinion-findings.json"),
+        }),
+    })
+}

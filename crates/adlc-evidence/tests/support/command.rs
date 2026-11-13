@@ -10,7 +10,8 @@ use std::{
 };
 
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
-pub const ISOLATED_TIMEOUT: Duration = Duration::from_secs(180);
+// Windows runners need over 170 s for the longest signed-run scenarios (each step signs a statement), so 180 s is a coin flip.
+pub const ISOLATED_TIMEOUT: Duration = Duration::from_secs(420);
 
 struct Capture(PathBuf);
 impl Capture {

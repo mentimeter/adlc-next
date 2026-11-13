@@ -240,17 +240,24 @@ pub fn record(
         ));
     }
     let digest = adlc_evidence::subject(&repo.top, &head, base.as_deref()).map_err(failure)?;
-    let review = if step == "review" {
+    let review = if crate::second_opinion_step::review_like(step) {
         Some(
-            adlc_review::step::terminal(&state::run_dir(&repo.common_dir, &st.run))
+            crate::second_opinion_step::terminal(&state::run_dir(&repo.common_dir, &st.run), step)
                 .map_err(|message| {
-                    Refusal::new("evidence", message, "Restore review.json and retry done.")
+                    Refusal::new(
+                        "evidence",
+                        message,
+                        format!("Restore {step}.json and retry done."),
+                    )
                 })?
                 .ok_or_else(|| {
                     Refusal::new(
                         "evidence",
-                        "Review has no terminal result to record.",
-                        "Finish the review before calling done.",
+                        format!(
+                            "{} has no terminal result to record.",
+                            adlc_review::step::Kind::for_step(step).title()
+                        ),
+                        format!("Finish the {step} before calling done."),
                     )
                 })?,
         )
@@ -269,15 +276,16 @@ pub fn record(
             if result == StepResult::Pass {
                 result = StepResult::NeedsAttention;
             }
-            notices.push(
-                "HEAD differs from the reviewed snapshot tree. No passing review was recorded."
-                    .into(),
-            );
+            notices.push(format!(
+                "HEAD differs from the reviewed snapshot tree. No passing {step} was recorded."
+            ));
         }
         if reviewed_pass && result != StepResult::Pass {
             notices.push("Restore the reviewed tree, commit the restored changes, then call done; otherwise ask the owner to stop this run and start a new one.".into());
         } else if review.result != StepResult::Pass && review.reviewed_tree != digest.git_tree {
-            notices.push("Call next to see the run's current review questions and status.".into());
+            notices.push(format!(
+                "Call next to see the run's current {step} questions and status."
+            ));
         }
         if let Some(reason) = &review.notice {
             notices.push(reason.clone());
