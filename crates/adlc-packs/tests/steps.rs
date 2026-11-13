@@ -13,6 +13,7 @@ const RUN: &str = "T-00000000000000000000000000";
 struct Scenario {
     top: PathBuf,
     state: PathBuf,
+    required: bool,
 }
 impl Scenario {
     fn new(label: &str, required: bool, command: &str) -> Self {
@@ -36,11 +37,16 @@ impl Scenario {
         ticket["id"] = json!(RUN);
         ticket["tests"] = json!({"required":required,"skipReason":"Synthetic scenario"});
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-        let scenario = Self { top, state };
+        let scenario = Self {
+            top,
+            state,
+            required,
+        };
         scenario.spec(
             &support::file_check("Cargo.toml"),
             &support::file_check("Cargo.lock"),
         );
+        adlc_packs::freeze::accept_planner_ticket(&scenario.top, RUN, &scenario.state).unwrap();
         scenario
     }
     fn ctx(&self) -> Ctx<'_> {
@@ -52,7 +58,7 @@ impl Scenario {
             run: RUN,
             run_dir: &self.state,
             deadline: Instant::now() + budget,
-            tests_required: false,
+            tests_required: self.required,
         }
     }
     fn spec(&self, one: &str, two: &str) {
@@ -122,20 +128,338 @@ fn skip_records_the_config_freeze_and_build_refuses_command_changes() {
 }
 
 #[test]
-fn skip_without_config_saves_an_explicit_empty_freeze() {
-    if !support::isolate_cargo("skip_without_config_saves_an_explicit_empty_freeze") {
+fn skip_without_config_freezes_the_ticket() {
+    if !support::isolate_cargo("skip_without_config_freezes_the_ticket") {
         return;
     }
     let s = Scenario::new("skip-empty", false, "cargo test --offline");
     std::fs::remove_file(s.top.join(".adlc/config.json")).unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    assert!(
-        adlc_packs::freeze::Frozen::load(&s.state)
-            .unwrap()
-            .expect("explicit freeze required")
-            .files
-            .is_empty()
+    let frozen = adlc_packs::freeze::Frozen::load(&s.state)
+        .unwrap()
+        .expect("explicit freeze required");
+    assert_eq!(frozen.files.len(), 1);
+    assert_eq!(
+        frozen.files[0].path,
+        format!(".adlc/changes/{RUN}/ticket.json")
     );
+    assert_eq!(
+        steps::mutation(&s.ctx()),
+        Verdict::Pass,
+        "a skip declared before test-first still passes"
+    );
+    std::fs::write(s.top.join(&frozen.files[0].path), "{}").unwrap();
+    refusal(steps::mutation(&s.ctx()), "Frozen");
+}
+
+#[test]
+fn prepare_without_test_first_seals_ticket_and_skip_rejects_drift() {
+    let s = Scenario::new("prepare-ticket-seal", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let path = format!(".adlc/changes/{RUN}/ticket.json");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("ticket-seal.json")).unwrap()).unwrap();
+    let expected = adlc_packs::freeze::freeze(&s.top, std::slice::from_ref(&path)).unwrap();
+    assert_eq!(record["sha256"], expected.files[0].sha256);
+    assert_eq!(steps::mutation(&s.ctx()), Verdict::Pass);
+    let mut bytes = std::fs::read(s.top.join(&path)).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(s.top.join(&path), bytes).unwrap();
+    let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
+    assert!(
+        next.contains(&format!("Restore {path}"))
+            && next.contains(
+                "the whole ticket is frozen after test-first, including core and planner writes"
+            ),
+        "{next}"
+    );
+}
+
+#[test]
+fn verified_requirement_runs_mutation_despite_frozen_planning_skip() {
+    let s = Scenario::new("trusted-mutation-requirement", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    assert_eq!(steps::mutation(&ctx), Verdict::Pass);
+    assert!(
+        s.state.join("mutation/result.json").is_file(),
+        "a verified requirement must execute mutation, not take the ticket's skip"
+    );
+}
+
+#[test]
+fn damaged_ticket_seal_is_not_adopted_by_a_skip_or_preparation() {
+    let s = Scenario::new("damaged-ticket-seal", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let ticket = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
+    let before = std::fs::read(&ticket).unwrap();
+    let frozen = std::fs::read(s.state.join("frozen.json")).unwrap();
+    std::fs::write(s.state.join("ticket-seal.json"), "{").unwrap();
+    for verdict in [
+        steps::mutation(&s.ctx()),
+        steps::prepare_without_test_first(&s.ctx()),
+    ] {
+        let (message, next) = mutation_refusal(verdict);
+        assert!(message.contains("ticket-seal.json"), "{message}");
+        assert!(next.contains("restart"), "{next}");
+    }
+    assert_eq!(std::fs::read(ticket).unwrap(), before);
+    assert_eq!(std::fs::read(s.state.join("frozen.json")).unwrap(), frozen);
+    assert_eq!(
+        std::fs::read(s.state.join("ticket-seal.json")).unwrap(),
+        b"{"
+    );
+}
+
+#[test]
+fn missing_freeze_cannot_unlock_a_sealed_ticket_during_preparation() {
+    let s = Scenario::new("missing-ticket-freeze", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    std::fs::remove_file(s.state.join("frozen.json")).unwrap();
+    let (_, next) = mutation_refusal(steps::prepare_without_test_first(&s.ctx()));
+    assert!(next.contains("restart"), "{next}");
+    assert!(
+        !s.state.join("frozen.json").exists(),
+        "missing freeze state cannot silently be re-created"
+    );
+}
+
+#[test]
+fn deleting_both_ticket_seal_and_freeze_cannot_create_an_unfrozen_seal() {
+    let s = Scenario::new("lost-ticket-seal-state", false, "git --version");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::remove_file(s.state.join("frozen.json")).unwrap();
+    std::fs::remove_file(s.state.join("ticket-seal.json")).unwrap();
+    let error = adlc_packs::freeze::verify_ticket(&s.top, RUN, &s.state).unwrap_err();
+    assert!(error.next.contains("restart"), "{error}");
+    let path = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
+    let written = adlc_ticket::ticket::record_answer(&path, "D2", "Keep this boundary?", "Yes")
+        .unwrap()
+        .unwrap();
+    assert!(adlc_packs::freeze::seal_ticket(&s.top, RUN, &s.state, &written).is_err());
+    assert!(!s.state.join("frozen.json").exists());
+    assert!(!s.state.join("ticket-seal.json").exists());
+}
+
+#[test]
+fn frozen_ticket_rejects_planner_and_core_resealing() {
+    let s = Scenario::new("immutable-ticket", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let frozen = std::fs::read(s.state.join("frozen.json")).unwrap();
+    let seal = std::fs::read(s.state.join("ticket-seal.json")).unwrap();
+    assert!(adlc_packs::freeze::accept_planner_ticket(&s.top, RUN, &s.state).is_err());
+    let path = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
+    let written = adlc_ticket::ticket::record_answer(&path, "D2", "Change the frozen plan?", "No")
+        .unwrap()
+        .unwrap();
+    assert!(adlc_packs::freeze::seal_ticket(&s.top, RUN, &s.state, &written).is_err());
+    assert_eq!(std::fs::read(s.state.join("frozen.json")).unwrap(), frozen);
+    assert_eq!(
+        std::fs::read(s.state.join("ticket-seal.json")).unwrap(),
+        seal
+    );
+    refusal(steps::mutation(&s.ctx()), "Frozen ticket");
+}
+
+#[test]
+fn skipped_preparation_cannot_rebaseline_config_in_a_later_test_first() {
+    let s = Scenario::new("prepared-config-drift", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"git --help"}}).to_string(),
+    )
+    .unwrap();
+    refusal(steps::test_first(&s.ctx()), "Frozen test or config");
+}
+
+fn mutation_ready(label: &str) -> Scenario {
+    let command = format!("./.git/mutation-baseline{}", std::env::consts::EXE_SUFFIX);
+    let s = Scenario::new(label, true, &command);
+    // The helper models a baseline whose result changes without editing frozen
+    // files or implementation. Its control files stay outside the code snapshot.
+    std::fs::write(
+        s.top.join(".git/baseline_helper.rs"),
+        r#"
+use std::{fs,process,thread,time::Duration};
+fn main() {
+    match fs::read_to_string(".git/baseline-mode").unwrap_or_default().as_str() {
+        "pass" => {},
+        "wait" => {
+            fs::write(".git/baseline-started", "yes").unwrap();
+            thread::sleep(Duration::from_secs(30));
+        },
+        _ => process::exit(1),
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new("rustc")
+        .arg(".git/baseline_helper.rs")
+        .arg("-o")
+        .arg(command.trim_start_matches("./"))
+        .current_dir(&s.top)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    s.red();
+    std::fs::write(s.top.join(".git/baseline-mode"), "pass").unwrap();
+    let file = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&file).unwrap().replace(
+        "    if weight_kg > 30 {",
+        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+    );
+    std::fs::write(file, source).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    s
+}
+
+fn mutation_refusal(verdict: Verdict) -> (String, String) {
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected mutation refusal")
+    };
+    (message, next)
+}
+
+#[test]
+fn baseline_failure_names_allowed_test_repairs_and_restoring_the_build() {
+    let s = mutation_ready("baseline-repair");
+    std::fs::write(s.top.join(".git/baseline-mode"), "fail").unwrap();
+    let (message, next) = mutation_refusal(steps::mutation(&s.ctx()));
+    assert!(message.contains("without mutants"), "{message}");
+    assert!(next.contains("Fix or remove the new test files"), "{next}");
+    assert!(
+        next.contains("no new tests") && next.contains("restore the implementation from build"),
+        "{next}"
+    );
+}
+
+fn assert_baseline_budget(verdict: Verdict) {
+    let (message, next) = mutation_refusal(verdict);
+    assert!(
+        message.contains("baseline") && message.contains("budget"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("fails"),
+        "a budget cut is not a failing baseline: {message}"
+    );
+    assert!(
+        next.to_lowercase().contains("call done to continue"),
+        "{next}"
+    );
+}
+
+#[test]
+fn expired_baseline_budget_names_the_budget_and_continuation() {
+    let s = mutation_ready("baseline-expired");
+    assert_baseline_budget(steps::mutation(&s.budget(Duration::ZERO)));
+}
+
+#[test]
+fn running_baseline_budget_cut_is_not_reported_as_test_failure() {
+    let s = mutation_ready("baseline-budget-cut");
+    std::fs::write(s.top.join(".git/baseline-mode"), "wait").unwrap();
+    assert_baseline_budget(steps::mutation(&s.budget(Duration::from_secs(2))));
+    assert!(
+        s.top.join(".git/baseline-started").is_file(),
+        "exercise a running baseline, not just an expired deadline"
+    );
+}
+
+#[test]
+fn fresh_baseline_budget_cut_warns_about_hangs_and_names_the_step_budget() {
+    let s = mutation_ready("baseline-hang-guidance");
+    std::fs::write(s.top.join(".git/baseline-mode"), "wait").unwrap();
+    let (message, next) = mutation_refusal(steps::mutation(&s.budget(Duration::from_secs(2))));
+    assert!(
+        message.contains("baseline") && message.contains("budget"),
+        "{message}"
+    );
+    assert!(
+        s.top.join(".git/baseline-started").is_file(),
+        "exercise a running baseline"
+    );
+    assert!(next.contains("test command may hang"), "{next}");
+    assert!(
+        next.contains(&format!("{} seconds", steps::STEP_BUDGET.as_secs())),
+        "name the full fresh-call budget: {next}"
+    );
+    assert!(
+        next.contains("new test files") && next.contains("restore the implementation from build"),
+        "give an allowed repair instead of only repeating done: {next}"
+    );
+}
+
+#[test]
+fn unreadable_mutation_notes_name_the_run_file_and_required_schema() {
+    let s = mutation_ready("mutation-notes-unreadable");
+    std::fs::create_dir(s.top.join(format!(".adlc/changes/{RUN}/mutation.json"))).unwrap();
+    let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
+    assert_eq!(
+        next,
+        format!(
+            "Fix .adlc/changes/{RUN}/mutation.json to schema adlc.mutation-notes/1 with {{mutant, reason}} entries."
+        )
+    );
+}
+
+#[test]
+fn malformed_mutation_notes_name_the_run_file_and_required_schema() {
+    let s = mutation_ready("mutation-notes-schema");
+    let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));
+    let expected = format!(
+        "Fix .adlc/changes/{RUN}/mutation.json to schema adlc.mutation-notes/1 with {{mutant, reason}} entries."
+    );
+    for text in [
+        "{".to_string(),
+        json!({"schema":"other","explanations":[]}).to_string(),
+        json!({"schema":"adlc.mutation-notes/1","explanations":{}}).to_string(),
+        json!({"schema":"adlc.mutation-notes/1","explanations":[{"mutant":7,"reason":"reason"}]})
+            .to_string(),
+        json!({"schema":"adlc.mutation-notes/1","explanations":[{"mutant":"id"}]}).to_string(),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
+        assert_eq!(next, expected, "invalid notes: {text}");
+    }
+}
+
+#[test]
+fn rejected_explanations_name_the_mutant_and_reason_limits() {
+    let s = mutation_ready("mutation-reason-limits");
+    mutation_refusal(steps::mutation(&s.ctx()));
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("mutation/result.json")).unwrap())
+            .unwrap();
+    let id = report["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["outcome"] == "survived")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));
+    for reason in ["  ".to_string(), "x".repeat(2001)] {
+        std::fs::write(&path, json!({"schema":"adlc.mutation-notes/1","explanations":[{"mutant":id,"reason":reason}]}).to_string()).unwrap();
+        let (message, next) = mutation_refusal(steps::mutation(&s.ctx()));
+        assert!(
+            message.contains(&format!("Rejected explanation for `{id}`")),
+            "{message}"
+        );
+        assert!(
+            next.contains("non-blank") && next.contains("at most 2000 characters"),
+            "{next}"
+        );
+    }
 }
 
 #[test]

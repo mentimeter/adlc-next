@@ -38,6 +38,12 @@ fn start(repo: &Repo, engine: &Engine) -> String {
     let run = reply["run"].as_str().unwrap().to_owned();
     repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
     repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    adlc_packs::freeze::accept_planner_ticket(
+        &repo.top,
+        &run,
+        &repo.top.join(format!(".git/adlc-next/runs/{run}")),
+    )
+    .unwrap();
     run
 }
 fn verdict(repo: &Repo, run: &str, outcome: &str) {

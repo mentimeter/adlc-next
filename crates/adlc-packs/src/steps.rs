@@ -108,6 +108,10 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
     verdict(test_first_check(ctx))
 }
 fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
+    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    if freeze::Frozen::load(ctx.run_dir)?.is_some() {
+        Record::load(ctx.run_dir)?.verify(ctx.top, ctx.run_dir)?;
+    }
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
     config::static_checks(ctx.top, manifest::builtin()?)?;
     if !ctx.tests_required && ticket["tests"]["required"] == false {
@@ -126,6 +130,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     }
     let command = required_command(ctx.top)?;
     tests.extend(config_freeze(ctx));
+    tests.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
     let frozen = freeze::freeze(ctx.top, &tests)?;
     let ran = command::run(ctx.top, &command, &limits(ctx, "test-first", "test")?);
     if !freeze::drift(ctx.top, &frozen).is_empty() {
@@ -157,6 +162,9 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
 }
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
+    if freeze::Frozen::load(ctx.run_dir)?.is_some() {
+        Record::load(ctx.run_dir)?.verify(ctx.top, ctx.run_dir)?;
+    }
     if ticket["tests"]["skipReason"]
         .as_str()
         .is_none_or(|s| s.trim().is_empty())
@@ -166,12 +174,15 @@ fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), Pac
             "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
         ));
     }
-    freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.run_dir)
+    let mut frozen_metadata = config_freeze(ctx);
+    frozen_metadata.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
+    freeze::freeze(ctx.top, &frozen_metadata)?.save(ctx.run_dir)
 }
 
 /// Prepare the config freeze when the run does not require a test-first step.
 pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
     verdict((|| {
+        freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
         let ticket =
             ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
         if ctx.tests_required || ticket["tests"]["required"] != false {
@@ -301,10 +312,20 @@ fn code_changed(what: &str, paths: &[String]) -> PackError {
 pub fn static_checks(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx))
 }
-
 /// Let the workflow refresh a minimal run without invoking build's plan checks.
 pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
     Ok(changes::snapshot(ctx.top, ctx.run_dir)? != changes::load_built(ctx.run_dir)?)
+}
+pub fn mutation(ctx: &Ctx) -> Verdict {
+    crate::mutation::check(ctx)
+}
+pub fn may_write_mutation() -> &'static [&'static str] {
+    static GLOBS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    GLOBS.get_or_init(|| {
+        let mut globs = may_write_test_first().to_vec();
+        globs.push(".adlc/changes/{run}/mutation.json");
+        globs
+    })
 }
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;

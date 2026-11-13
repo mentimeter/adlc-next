@@ -8,5 +8,7 @@
     { "id": "format", "command": "cargo fmt --check" },
     { "id": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings" }
   ],
-  "syntaxCheck": "cargo check --offline --all-targets --quiet"
+  "syntaxCheck": "cargo check --offline --all-targets --quiet",
+  "grammars": [{ "files": ["**/*.rs"], "wasm": "rust.wasm" }],
+  "rules": "rules.json"
 }

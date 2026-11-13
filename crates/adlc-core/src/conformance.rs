@@ -13,6 +13,9 @@ pub const AREAS: &[&str] = &[
     "signals",
     "statements",
     "scrub",
+    "substitute",
+    "run-tests",
+    "mutate",
 ];
 
 /// The next action for a missing or unknown conformance area.
@@ -48,6 +51,9 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         "signals" => adlc_signals::conformance::reply,
         "statements" => statements_reply,
         "scrub" => scrub_reply,
+        "substitute" => adlc_packs::mutation::substitute_reply,
+        "run-tests" => adlc_packs::mutation::run_tests_reply,
+        "mutate" => adlc_packs::mutation::mutate_reply,
         _ => unreachable!("every conformance area has a handler"),
     };
     for line in input.lines() {

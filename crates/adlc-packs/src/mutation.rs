@@ -1,0 +1,595 @@
+//! Pack loading and workflow policy; parsing and mutation stay in the engine.
+use crate::{
+    PackError, changes,
+    command::{self, Exit, Limits},
+    config,
+    freeze::{self, Record},
+    manifest::{self, Pack},
+    steps::{Ctx, Verdict},
+};
+use adlc_mutator::{Generated, Grammar, Input, Mutator, MutatorError, RunResult, Runner};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+fn error(message: impl Into<String>) -> PackError {
+    PackError::new(
+        message,
+        "Fix the pack or restore the affected files, then call done again.",
+    )
+}
+fn engine_error(e: MutatorError) -> PackError {
+    PackError::new(e.message, e.next)
+}
+fn safe_file(top: &Path, name: &str) -> Result<PathBuf, PackError> {
+    if name.is_empty()
+        || name.contains(['\\', ':'])
+        || name.split('/').any(|part| ["", ".", ".."].contains(&part))
+    {
+        return Err(error(format!("Invalid relative file `{name}`.")));
+    }
+    let path = top.join(name);
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| error(format!("Cannot read `{name}`: {e}.")))?;
+    if !canonical.starts_with(top.canonicalize().map_err(|e| error(e.to_string()))?) {
+        return Err(error(format!("File `{name}` leaves its folder.")));
+    }
+    Ok(path)
+}
+fn load(
+    pack: &Pack,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, PackError>,
+) -> Result<Mutator, PackError> {
+    // Packs may supply checks before mutation data. An empty engine reports
+    // their selected files as unmatched instead of claiming mutation coverage.
+    let Some(rules) = pack.rules.as_ref().filter(|_| !pack.grammars.is_empty()) else {
+        return Mutator::load(Vec::new(), r#"{"schema":"adlc.rules/1","rules":[]}"#)
+            .map_err(engine_error);
+    };
+    let rules = String::from_utf8(read(rules)?).map_err(|e| error(e.to_string()))?;
+    let grammars = pack
+        .grammars
+        .iter()
+        .map(|g| {
+            Ok(Grammar {
+                name: g.wasm.clone(),
+                files: g.files.clone(),
+                bytes: read(&g.wasm)?,
+            })
+        })
+        .collect::<Result<Vec<_>, PackError>>()?;
+    Mutator::load(grammars, &rules).map_err(engine_error)
+}
+pub fn load_dir(dir: &Path) -> Result<(Pack, Mutator), PackError> {
+    let id = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| error("The pack folder needs a UTF-8 name."))?;
+    let text = fs::read_to_string(dir.join("pack.json")).map_err(|e| error(e.to_string()))?;
+    let pack = manifest::parse(id, &text)?;
+    let engine = load(&pack, |name| {
+        fs::read(safe_file(dir, name)?).map_err(|e| error(e.to_string()))
+    })?;
+    Ok((pack, engine))
+}
+pub fn builtin(id: &str) -> Result<Mutator, PackError> {
+    let pack = manifest::builtin()?
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| error(format!("Unknown built-in pack `{id}`.")))?;
+    load(pack, |name| {
+        manifest::builtin_file(id, name)
+            .map(Vec::from)
+            .ok_or_else(|| error(format!("Pack `{id}` has no embedded `{name}`.")))
+    })
+}
+struct CommandRunner<'a> {
+    top: &'a Path,
+    command: &'a str,
+    log: Option<PathBuf>,
+}
+impl Runner for CommandRunner<'_> {
+    fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+        let ran = command::run(
+            self.top,
+            self.command,
+            &Limits {
+                timeout,
+                log: self.log.clone(),
+                ..Limits::default()
+            },
+        )
+        .map_err(|e| MutatorError {
+            message: e.message,
+            next: e.next,
+        })?;
+        Ok(match ran.exit {
+            Exit::Code(0) => RunResult::Passed,
+            Exit::TimedOut => RunResult::TimedOut,
+            _ => RunResult::Failed,
+        })
+    }
+}
+fn baseline(top: &Path, command: &str, deadline: Instant) -> Result<Duration, PackError> {
+    let budget_cut = || {
+        PackError::new(
+            "The mutation step budget ran out before the baseline could finish.",
+            format!(
+                "The test command may hang. A fresh mutation step has a budget of {} seconds. Check the new test files for hangs; fix or remove those files. If it still hangs with no new tests, restore the implementation from build. Call done to continue once the command can finish within the budget.",
+                crate::steps::STEP_BUDGET.as_secs()
+            ),
+        )
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(budget_cut());
+    }
+    let started = Instant::now();
+    let mut runner = CommandRunner {
+        top,
+        command,
+        log: None,
+    };
+    match runner.run(left).map_err(engine_error)? {
+        RunResult::Passed => {}
+        RunResult::TimedOut => return Err(budget_cut()),
+        RunResult::Failed => {
+            return Err(PackError::new(
+                "The test command fails without mutants.",
+                "Fix or remove the new test files, then call done. If it fails with no new tests, restore the implementation from build, then retry.",
+            ));
+        }
+    }
+    Ok(started.elapsed())
+}
+fn timeout(baseline: Duration) -> Duration {
+    Duration::from_secs(60).max(baseline.saturating_mul(5))
+}
+fn owned_input(
+    top: &Path,
+    pack: &Pack,
+    file: &str,
+    lines: Option<std::collections::BTreeSet<usize>>,
+) -> Result<Option<Input>, PackError> {
+    if file.starts_with(".adlc/")
+        || !pack.owns(file)
+        || pack.is_test(file)
+        || !top.join(file).is_file()
+    {
+        return Ok(None);
+    }
+    let bytes = fs::read(safe_file(top, file)?).map_err(|e| error(e.to_string()))?;
+    Ok(Some(Input {
+        file: file.into(),
+        bytes,
+        lines,
+    }))
+}
+fn reply(input: &Value, work: impl FnOnce() -> Result<Value, PackError>) -> Value {
+    match work() {
+        Ok(mut answer) => {
+            answer["id"] = input["id"].clone();
+            answer
+        }
+        Err(e) => json!({"id":input["id"],"error":e.message,"next":e.next}),
+    }
+}
+fn field<'a>(input: &'a Value, name: &str) -> Result<&'a str, PackError> {
+    input[name]
+        .as_str()
+        .ok_or_else(|| error(format!("Send `{name}` as a string.")))
+}
+pub fn substitute_reply(input: &Value) -> Value {
+    reply(input, || {
+        let text = field(input, "text")?;
+        let spec = serde_json::from_value(input["substitute"].clone())
+            .map_err(|e| error(e.to_string()))?;
+        Ok(json!({"mutants":adlc_mutator::substitute::apply(text,&spec).map_err(engine_error)?}))
+    })
+}
+pub fn run_tests_reply(input: &Value) -> Value {
+    reply(input, || {
+        let top = Path::new(field(input, "repo")?);
+        let command = field(input, "testCommand")?;
+        let ran = command::run(top, command, &Limits::default())?;
+        Ok(json!({"passed":ran.passed()}))
+    })
+}
+pub fn mutate_reply(input: &Value) -> Value {
+    reply(input, || {
+        let top = Path::new(field(input, "repo")?);
+        let id = field(input, "pack")?;
+        let command = field(input, "testCommand")?;
+        let changed = input["changed"]
+            .as_array()
+            .ok_or_else(|| error("Send changed as a list of files and lines."))?;
+        let pack = manifest::builtin()?
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| error(format!("Unknown built-in pack `{id}`.")))?;
+        let state = top.join(".adlc/mutation-conformance");
+        adlc_mutator::recover(top, &state).map_err(engine_error)?;
+        let deadline = Instant::now() + crate::steps::STEP_BUDGET;
+        let baseline = baseline(top, command, deadline)?;
+        let mut inputs = Vec::new();
+        for entry in changed {
+            let file = field(entry, "file")?;
+            let lines = if entry["lines"].is_null() {
+                None
+            } else {
+                Some(
+                    entry["lines"]
+                        .as_array()
+                        .ok_or_else(|| error("lines must be a list or null."))?
+                        .iter()
+                        .map(|v| {
+                            v.as_u64()
+                                .filter(|n| *n > 0)
+                                .map(|n| n as usize)
+                                .ok_or_else(|| error("Line numbers must be positive integers."))
+                        })
+                        .collect::<Result<_, _>>()?,
+                )
+            };
+            if let Some(input) = owned_input(top, pack, file, lines)? {
+                inputs.push(input);
+            }
+        }
+        let mut generated = builtin(id)?.generate(inputs).map_err(engine_error)?;
+        let mut runner = CommandRunner {
+            top,
+            command,
+            log: None,
+        };
+        adlc_mutator::run(
+            top,
+            &state,
+            &mut generated.mutants,
+            deadline,
+            timeout(baseline),
+            &mut runner,
+        )
+        .map_err(engine_error)?;
+        Ok(
+            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched}),
+        )
+    })
+}
+
+fn snapshot(ctx: &Ctx) -> Result<Value, PackError> {
+    let mut snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
+    let prefix = format!(".adlc/changes/{}/", ctx.run);
+    snapshot["files"]
+        .as_array_mut()
+        .expect("snapshot files")
+        .retain(|v| !v["path"].as_str().is_some_and(|p| p.starts_with(&prefix)));
+    Ok(snapshot)
+}
+fn notes_path(ctx: &Ctx) -> PathBuf {
+    ctx.top
+        .join(format!(".adlc/changes/{}/mutation.json", ctx.run))
+}
+fn explanations(ctx: &Ctx) -> Result<Vec<(String, String)>, PackError> {
+    let invalid = |message: String| {
+        PackError::new(
+            message,
+            format!(
+                "Fix .adlc/changes/{}/mutation.json to schema adlc.mutation-notes/1 with {{mutant, reason}} entries.",
+                ctx.run
+            ),
+        )
+    };
+    let text = match fs::read(notes_path(ctx)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(invalid(format!("Cannot read mutation.json: {e}."))),
+    };
+    let value: Value = serde_json::from_slice(&text)
+        .map_err(|e| invalid(format!("Invalid mutation.json: {e}.")))?;
+    if value["schema"] != "adlc.mutation-notes/1" {
+        return Err(invalid(
+            "mutation.json needs schema adlc.mutation-notes/1.".into(),
+        ));
+    }
+    value["explanations"]
+        .as_array()
+        .ok_or_else(|| invalid("mutation.json needs explanations.".into()))?
+        .iter()
+        .map(|v| {
+            let mutant = field(v, "mutant").map_err(|e| invalid(e.message))?;
+            let reason = field(v, "reason").map_err(|e| invalid(e.message))?;
+            Ok((mutant.into(), reason.into()))
+        })
+        .collect()
+}
+fn valid_reason(reason: &str) -> bool {
+    !reason.trim().is_empty() && reason.chars().count() <= 2000
+}
+fn unexplained(ctx: &Ctx, result: &Value) -> Result<Vec<Value>, PackError> {
+    let notes = explanations(ctx)?;
+    Ok(result["mutants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            m["outcome"] == "survived"
+                && !notes
+                    .iter()
+                    .any(|(id, reason)| m["id"] == *id && valid_reason(reason))
+        })
+        .cloned()
+        .collect())
+}
+pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf)> {
+    let file = state.join("mutation/result.json");
+    let result = serde_json::from_slice::<Value>(&fs::read(&file).ok()?).ok()?;
+    let ctx = Ctx {
+        top,
+        run,
+        run_dir: state,
+        deadline: Instant::now(),
+        tests_required: false,
+    };
+    let survivors = unexplained(&ctx, &result).ok()?;
+    if survivors.is_empty() {
+        return None;
+    }
+    let text = survivors
+        .iter()
+        .map(|m| {
+            format!(
+                "{} {}:{} {} → {}",
+                m["id"].as_str().unwrap_or(""),
+                m["file"].as_str().unwrap_or(""),
+                m["line"],
+                m["original"],
+                m["replacement"]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((text, file))
+}
+pub fn check(ctx: &Ctx) -> Verdict {
+    check_inner(ctx).map_or_else(Verdict::from, |()| Verdict::Pass)
+}
+fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
+    let state = ctx.run_dir.join("mutation");
+    fs::create_dir_all(&state).map_err(|e| error(e.to_string()))?;
+    fs::write(
+        state.join("summary.json.tmp"),
+        json!({"message":message}).to_string(),
+    )
+    .and_then(|()| fs::rename(state.join("summary.json.tmp"), state.join("summary.json")))
+    .map_err(|e| error(format!("Cannot save mutation summary: {e}.")))?;
+    // The existing verdict has no success payload. Keep stdout JSON-only.
+    eprintln!("{message}");
+    Ok(())
+}
+fn check_inner(ctx: &Ctx) -> Result<(), PackError> {
+    let frozen = Record::load(ctx.run_dir)?;
+    frozen.verify(ctx.top, ctx.run_dir)?;
+    if !ctx.tests_required {
+        return summary(
+            ctx,
+            "Mutation skipped: verified run evidence does not require tests.",
+        );
+    }
+    let state = ctx.run_dir.join("mutation");
+    // Recover before comparing snapshots: an interrupted mutant is not an agent edit.
+    adlc_mutator::recover(ctx.top, &state).map_err(engine_error)?;
+    let built = changes::load_built(ctx.run_dir)?;
+    let before = changes::snapshot(ctx.top, ctx.run_dir)?;
+    let notes = format!(".adlc/changes/{}/mutation.json", ctx.run);
+    let packs = manifest::builtin()?;
+    let base = changes::base(ctx.run_dir)?;
+    for file in changes::differ(&built, &before) {
+        let existed = built["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|v| v["path"] == file && !v["sha256"].is_null())
+            || changes::existed_at_base(ctx.top, &base, &file)?;
+        if file != notes
+            && (existed
+                || !packs.iter().any(|p| p.is_test(&file))
+                || !ctx.top.join(&file).is_file())
+        {
+            return Err(PackError::new(
+                "Restore the implementation; in this step only new test files and mutation.json may change.",
+                "Restore the changed implementation and frozen files, then add tests in new test files or explain each survivor in mutation.json.",
+            ));
+        }
+    }
+    let command = config::test_command(ctx.top)?
+        .ok_or_else(|| error("Set test.command before running mutation."))?;
+    let mut hash = Sha256::new();
+    for value in [
+        serde_json::to_vec(&snapshot(ctx)?).expect("snapshot JSON"),
+        command.as_bytes().to_vec(),
+    ] {
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value);
+    }
+    for pack in packs {
+        for name in std::iter::once("pack.json").chain(
+            pack.rules
+                .iter()
+                .map(String::as_str)
+                .chain(pack.grammars.iter().map(|g| g.wasm.as_str())),
+        ) {
+            let bytes = manifest::builtin_file(&pack.id, name)
+                .ok_or_else(|| error(format!("Missing embedded file `{name}`.")))?;
+            hash.update(Sha256::digest(bytes));
+        }
+    }
+    let key = format!("sha256:{:x}", hash.finalize());
+    let cached = match fs::read(state.join("result.json")) {
+        Ok(bytes) => Some(
+            serde_json::from_slice::<Value>(&bytes)
+                .map_err(|e| error(format!("Invalid mutation result: {e}.")))?,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(error(e.to_string())),
+    };
+    let reuse = cached.as_ref().is_some_and(|v| v["key"] == key);
+    let complete = reuse
+        && cached.as_ref().unwrap()["mutants"]
+            .as_array()
+            .is_some_and(|mutants| mutants.iter().all(|m| m["outcome"] != "pending"));
+    let result = if complete {
+        cached.clone().unwrap()
+    } else {
+        let baseline = baseline(ctx.top, &command, ctx.deadline)?;
+        frozen.verify(ctx.top, ctx.run_dir)?;
+        if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+            return Err(error(
+                "The baseline test command changed files. Restore them and stop the command from editing files.",
+            ));
+        }
+        let base = changes::base(ctx.run_dir)?;
+        let paths = changes::changed_files(ctx.top, &base)?;
+        let mut generated = Generated::default();
+        for pack in packs {
+            let mut inputs = Vec::new();
+            for file in &paths {
+                if let Some(input) = owned_input(
+                    ctx.top,
+                    pack,
+                    file,
+                    changes::changed_lines(ctx.top, &base, file)?,
+                )? {
+                    inputs.push(input);
+                }
+            }
+            if inputs.is_empty() {
+                continue;
+            }
+            let out = builtin(&pack.id)?.generate(inputs).map_err(engine_error)?;
+            generated.mutants.extend(out.mutants);
+            generated.skipped.extend(out.skipped);
+            generated.unmatched.extend(out.unmatched);
+        }
+        generated
+            .mutants
+            .sort_by(|a, b| (&a.file, a.start, a.end).cmp(&(&b.file, b.start, b.end)));
+        if reuse {
+            for mutant in &mut generated.mutants {
+                if let Some(old) = cached.as_ref().unwrap()["mutants"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|v| v["id"] == mutant.id)
+                {
+                    mutant.outcome = field(old, "outcome")?.into();
+                    mutant.ms = old["ms"].as_u64().unwrap_or(0).into();
+                }
+            }
+        }
+        let value = json!({"schema":"adlc.mutation-result/1","key":key,"testCommand":command,"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched});
+        adlc_mutator::save(&state, &value).map_err(engine_error)?;
+        let mut runner = CommandRunner {
+            top: ctx.top,
+            command: &command,
+            log: Some(ctx.run_dir.join("output/mutation/test.log")),
+        };
+        adlc_mutator::run(
+            ctx.top,
+            &state,
+            &mut generated.mutants,
+            ctx.deadline,
+            timeout(baseline),
+            &mut runner,
+        )
+        .map_err(engine_error)?;
+        let mut result = value;
+        result["mutants"] = serde_json::to_value(generated.mutants).expect("mutants JSON");
+        adlc_mutator::save(&state, &result).map_err(engine_error)?;
+        result
+    };
+    frozen.verify(ctx.top, ctx.run_dir)?;
+    if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+        return Err(error(
+            "The test command changed files while running mutants. Restore them and stop it from editing files.",
+        ));
+    }
+    let mutants = result["mutants"]
+        .as_array()
+        .ok_or_else(|| error("Mutation result needs mutants."))?;
+    let pending = mutants.iter().filter(|m| m["outcome"] == "pending").count();
+    if pending > 0 {
+        return Err(PackError::new(
+            format!(
+                "Ran {} of {} mutants; call done to continue.",
+                mutants.len() - pending,
+                mutants.len()
+            ),
+            "Call done to continue the saved mutation run.",
+        ));
+    }
+    let survivors = unexplained(ctx, &result)?;
+    if !survivors.is_empty() {
+        let mut message = survivors
+            .iter()
+            .take(20)
+            .map(|m| m["id"].as_str().unwrap_or("").to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if survivors.len() > 20 {
+            message.push_str(&format!(
+                "\nand {} more, in {}",
+                survivors.len() - 20,
+                state.join("result.json").display()
+            ));
+        }
+        for (id, reason) in explanations(ctx)? {
+            if !valid_reason(&reason) && survivors.iter().any(|m| m["id"] == id) {
+                message.push_str(&format!("\nRejected explanation for `{id}`: reason must be non-blank and at most 2000 characters."));
+            }
+        }
+        return Err(PackError::new(
+            format!("Surviving mutants need tests or explanations:\n{message}"),
+            "Dispatch the builder to add tests in new test files that kill the survivors, or write a reason for each in mutation.json. Reasons must be non-blank and at most 2000 characters. Then call done again.",
+        ));
+    }
+    let mut paths = freeze::frozen_paths(ctx.run_dir)?;
+    paths.extend(
+        changes::changed_files(ctx.top, &changes::base(ctx.run_dir)?)?
+            .into_iter()
+            .filter(|file| ctx.top.join(file).is_file() && packs.iter().any(|p| p.is_test(file))),
+    );
+    paths.sort();
+    paths.dedup();
+    let count = |outcome: &str| mutants.iter().filter(|m| m["outcome"] == outcome).count();
+    let ignored = explanations(ctx)?
+        .into_iter()
+        .filter(|(id, _)| {
+            !mutants
+                .iter()
+                .any(|m| m["id"] == *id && m["outcome"] == "survived")
+        })
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    summary(
+        ctx,
+        &format!(
+            "Mutation passed: {} total, {} killed, {} survived (explained), {} invalid, {} timeout. Unmatched: {}. Skipped: {}. Ignored explanations: {}.",
+            mutants.len(),
+            count("killed"),
+            count("survived"),
+            count("invalid"),
+            count("timeout"),
+            result["unmatched"],
+            result["skipped"],
+            ignored.join(", ")
+        ),
+    )?;
+    freeze::freeze(ctx.top, &paths)?.save(ctx.run_dir)?;
+    changes::save_built(ctx.run_dir, &before)?;
+    Ok(())
+}

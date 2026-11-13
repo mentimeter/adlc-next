@@ -78,6 +78,24 @@ published JSON Schema.
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
+The **whole** `.adlc/changes/{run}/ticket.json` is sealed, including before `test-first`. Every non-planning step check
+requires its bytes to match the last core seal. An edit to scope, title, request, decisions or run fields after approval
+is refused with the next action to restore the ticket; `test-first` cannot adopt that edit as its initial freeze.
+
+Planner writing is allowed only in `plan`, `questions`, and a `plan-approval` change dispatched by the core after the
+owner supplied the requested change. The core re-seals those drafts. A new approval request or terminal approval
+closes that change-writing permission. Invalid drafts get normal schema or planning feedback, not a request to
+restart the run. No other step may change the ticket directly.
+
+After `test-first` accepts the run, the ticket is also in the whole-file freeze with the tests and repository config.
+Skip preparation freezes it too, including a run that goes to `build` without `test-first`. After that boundary,
+neither the core nor a planner may rewrite the ticket. Later requirements live in run signals and statements.
+
+During planning, the core records a ticket digest after each accepted draft and each of its own writes, including
+owner-answer recording and run-field updates. A core write verifies the previous seal unless accepting an authorized
+planner draft. It seals the whole result and never blesses an intervening edit outside that writing phase. Run-field
+updates occur only in `plan`, `questions`, and the initial `plan-approval`, before any checked step.
+
 ## 4. The spec
 
 Markdown prose with no ids in it (**decided**). Required headings:
@@ -128,6 +146,20 @@ Rules (**decided**):
 - Signals are computed from the request at the start, from the diff after the build, and by CI on the trusted base.
   During a run a signal can be added, never dropped.
   Signals from the checked statement chain are merged into the run before its steps are derived.
+- Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
+  and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
+  including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
+  Against the core-owned baseline, rewrites may add signal ids and scheduled steps, including repeat checks, but cannot
+  remove an existing signal or a scheduled occurrence of a step. `tests.required` may change from `false` to `true`,
+  never from `true` to `false`. A rejected write leaves the ticket unchanged and names the next action. Late signals
+  add requirements and may trigger re-approval, but never refresh the frozen planning ticket.
+- The core checks `signals.json` against the current or previous SHA-256 digest in `state.json`, as well as its saved
+  run base and starting HEAD. The digest detects changes to `signals.json` alone; it is unkeyed and cannot authenticate
+  edits to both files. State files rely on the path rules, which are a guardrail, not a sandbox for code the agent runs.
+  Mutation applicability uses these checked signals and the validated statement chain, never unchecked ticket fields.
+  A `behavior-change` signal in either source, or a `test-first` statement for the run, requires mutation. Independently
+  of the digest, the chain check refuses a schedule that omits pending mutation or review supported by this binary.
+  A completed check or an explicit `not-run` statement retains the normal completion or unavailable-step path.
 - When the classifier is unsure, the signal is added and the case is written as a lesson record.
 - A repository can add a path-based signal, add steps to a signal, or switch a signal off for a directory. An
   organisation's policy can lock a signal.
@@ -193,6 +225,16 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | The pull request exists; the tool never merges unless a setting allows it | Unless the owner holds it |
+
+`test-first` freezes the whole ticket, tests and repository config. Build preparation without `test-first` freezes the
+ticket and config too. Mutation reads the core's verified `tests_required` context, not the ticket's planning-time
+`tests.required`. A late test requirement still runs mutation when the frozen planning ticket records a skip.
+
+The mutation step's batch budget is a soft deadline. A call with pending mutants runs its first pending mutant with
+the **full per-mutant timeout**, even if the batch deadline has already expired, and then stops when the budget is
+spent. It may overrun the batch budget by at most one mutant timeout. Later mutants use only the remaining budget;
+a budget-cut later mutant stays pending for the next call. This guarantees progress without falsely timing out the
+first mutant because of time spent in the baseline or setup.
 
 Smaller steps named in the signal table (`consumer-list`, `rollback-note`, `removal-check`, `advisory-check`,
 `visual-check`, `split-offer`, `consent`) follow the same shape.
@@ -1041,6 +1083,28 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
 
 - Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
   (**decided**). The log holds every request and its answer.
+- `ticket-seal.json` (`adlc.ticket-seal/1`) records the relative `path`, whole-file `sha256`, `frozen` flag and last
+  core-owned `runFields`. Owner-answer recording and draft acceptance preserve that core-owned baseline. Only a core
+  run-field update replaces it. The digest is enforced before every non-planning check, not only after the freeze.
+  Once frozen it must also agree with the ticket entry in `frozen.json`.
+- `ticket-lock.json` independently records that the ticket crossed the freeze boundary. Missing or inconsistent seal
+  state after that point refuses the check and requires restoring run state or starting a new run; deleting both
+  `frozen.json` and `ticket-seal.json` cannot create a new unfrozen seal. Before that boundary, an authorized planning
+  step may initialize a seal; a non-planning step with an unsealed ticket must first finish planning and approval.
+  No core or planner write may re-seal the ticket after this boundary.
+- `current-approval.json` records the approval request and phase. Its change phase permits the dispatched planner to
+  write the draft until the next approval request or terminal approval, but only before the ticket is frozen;
+  ordinary approval waiting does not.
+- `state.json` holds `signals_sha256` and `previous_signals_sha256`. Before replacing `signals.json`, the core saves
+  its new digest and the digest of the previous file without saving unfinished workflow progress. Either digest is
+  accepted during recovery. A refused operation may roll back workflow progress, but not this digest transition.
+  This keeps the run resumable across a refusal or a crash on either side of the signals-file rename.
+- The unkeyed digest detects edits to `signals.json` alone. The path rules guard `state.json`; they are not a sandbox.
+  The validated statement chain independently keeps supported pending mutation and review checks scheduled, even if
+  both files and their digest are edited. Pack checks derive `tests_required` from checked run signals and that chain.
+- Runs started before signal digests were introduced must be restarted. A missing digest refuses `done`; its next
+  action asks the owner to archive the old run folder and start a new run. Optional legacy base metadata remains
+  readable only when the run has a digest; it is not a migration path for runs without one.
 - Copied to `refs/adlc/runs/<ticket id>` on push.
 - A new session resumes with `/adlc-next` and no other text (**decided**, spike 6).
 - Heavy steps (builds, test suites, mutation) take a machine-wide lock. A waiting run says what it waits for.

@@ -134,6 +134,7 @@ pub fn needs_node(name: &str, tools: bool) -> bool {
 pub struct TypeScriptScenario {
     pub top: PathBuf,
     pub state: PathBuf,
+    required: bool,
 }
 impl TypeScriptScenario {
     pub fn new(label: &str, required: bool, command: &str, overrides: serde_json::Value) -> Self {
@@ -172,11 +173,17 @@ impl TypeScriptScenario {
             serde_json::json!({"test":{"command":command},"staticChecks":overrides}).to_string(),
         )
         .unwrap();
-        let result = Self { top, state };
+        let result = Self {
+            top,
+            state,
+            required,
+        };
         result.spec(
             "node --test test/passing.test.ts",
             "node --test test/strong.test.ts",
         );
+        adlc_packs::freeze::accept_planner_ticket(&result.top, result.ctx().run, &result.state)
+            .unwrap();
         result
     }
     pub fn ctx(&self) -> adlc_packs::steps::Ctx<'_> {
@@ -185,7 +192,7 @@ impl TypeScriptScenario {
             run: "T-00000000000000000000000000",
             run_dir: &self.state,
             deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
-            tests_required: false,
+            tests_required: self.required,
         }
     }
     pub fn spec(&self, first: &str, second: &str) {

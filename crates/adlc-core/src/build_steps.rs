@@ -1,15 +1,17 @@
 //! Thin workflow adapters: the pack crate owns every build check.
-use crate::steps::{CheckCtx, Dispatch, Outcome, Step, StepTable};
+use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step, StepTable};
 use adlc_packs::steps::{self, Ctx, Verdict};
 
-const TEST_BRIEF: &str = "Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Commit the change, then call done; the core runs the repository's test.command and requires a nonzero exit code. The core then freezes the changed test files and the test-command config. Do not change the implementation in this step.";
-const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the frozen tests and .adlc/config.json unchanged. Change the implementation so the test command and every Check N in the Appendix pass. Commit the change, then call done; the core runs every check itself.";
+const TEST_BRIEF: &str = "Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Commit the change, then call done; the core runs the repository's test.command and requires a nonzero exit code. At test-first, the core freezes the changed test files, .adlc/config.json and ticket.json. Do not change the implementation in this step.";
+const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. Change the implementation so the test command and every Check N in the Appendix pass. Commit the change, then call done; the core runs every check itself.";
+const MUTATION_BRIEF: &str = "Strengthen tests for run {run}. Keep implementation and frozen tests unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Commit the change, then call done to rerun mutation. Survivors or request:\n{request}";
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "test-first", instruction: "Dispatch the builder to write a failing test for the approved plan. Commit the change, then call done; the core runs test.command and freezes the test files. A skip needs tests.skipReason in the ticket.", may_write: steps::may_write_test_first(), why: "The test must fail for the missing behaviour before the implementation changes.", check: test_first, dispatch: Some(test_builder) },
         Step { id: "build", instruction: "Dispatch the builder to change the implementation, not the frozen tests or test-command config. Commit the change, then call done; the core runs test.command and every Appendix check itself.", may_write: &["**"], why: "The core verifies the approved outcomes instead of trusting an agent's report.", check: build, dispatch: Some(builder) },
         Step { id: "static-checks", instruction: "Call done to run the applicable language packs' static checks. If a check fails, dispatch the builder to fix it without changing frozen tests. Commit the change, then call done again.", may_write: &["**"], why: "Every changed language gets its pack's static checks.", check: static_checks, dispatch: None },
+        Step { id: "mutation", instruction: "Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them in new test files, or to write a reason for each in `.adlc/changes/{run}/mutation.json`. Commit the change, then call done again.", may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
     ]).expect("build steps have unique ids and short instructions")
 }
 fn test_builder(_: &CheckCtx) -> Option<Dispatch> {
@@ -73,6 +75,21 @@ pub fn record_minimal(ctx: &CheckCtx) -> Outcome {
 pub fn prepare_without_test_first(ctx: &CheckCtx) -> Outcome {
     check(ctx, steps::prepare_without_test_first)
 }
+fn mutation(ctx: &CheckCtx) -> Outcome {
+    check(ctx, steps::mutation)
+}
+fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
+    let mut dispatch = dispatch(MUTATION_BRIEF)?;
+    dispatch.input =
+        adlc_packs::mutation::survivors(ctx.top, ctx.run, ctx.state_dir).map(|(text, file)| {
+            DispatchInput {
+                label: "survivors",
+                text,
+                file,
+            }
+        });
+    Some(dispatch)
+}
 fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
     if !ctx.on_done {
         return Outcome::NotReady {
@@ -81,12 +98,8 @@ fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
         };
     }
     let mut pack = pack_context(ctx);
-    pack.tests_required = match crate::signals::load(ctx.state_dir) {
-        Ok(signals) => signals.is_some_and(|state| {
-            state
-                .signals
-                .contains(adlc_signals::SignalId::BehaviorChange)
-        }),
+    pack.tests_required = match crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir) {
+        Ok(required) => required,
         Err(refusal) => {
             return Outcome::NotReady {
                 message: refusal.message,
@@ -116,13 +129,24 @@ mod tests {
     #[test]
     fn prepare_without_test_first_cannot_override_a_behavior_signal() {
         let top = crate::testutil::temp_repo("signals-prepare-required");
-        let dir = top.join("run-state");
-        std::fs::create_dir_all(&dir).unwrap();
-        let run = "T-0000000000000000000000000A";
-        std::fs::write(dir.join("signals.json"), json!({
+        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let started = engine.handle(&json!({"session":"prepare-required", "op":"start", "request":"Synthetic behavior change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let bytes = json!({
             "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"changes behavior"}],
             "steps":["plan","test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
-        }).to_string()).unwrap();
+        }).to_string();
+        std::fs::write(dir.join("signals.json"), &bytes).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: None,
+            start_head: None,
+        });
+        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(bytes.as_bytes())));
+        crate::state::save_atomic(&dir, &state).unwrap();
         let changes = top.join(format!(".adlc/changes/{run}"));
         std::fs::create_dir_all(&changes).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
@@ -133,6 +157,7 @@ mod tests {
         ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
         let edited = ticket.to_string();
         std::fs::write(changes.join("ticket.json"), &edited).unwrap();
+        adlc_packs::freeze::accept_planner_ticket(&top, run, &dir).unwrap();
         let ctx = CheckCtx {
             top: &top,
             run,

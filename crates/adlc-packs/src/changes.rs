@@ -152,3 +152,67 @@ pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
     }
     Ok(paths.into_iter().collect())
 }
+/// A tracked file unchanged at build time is absent from the changed snapshot.
+pub(crate) fn existed_at_base(top: &Path, base: &str, path: &str) -> Result<bool, PackError> {
+    let out = git(top, &["ls-tree", "-z", "--name-only", base, "--", path])?;
+    Ok(!success(out)?.is_empty())
+}
+pub fn changed_lines(
+    top: &Path,
+    base: &str,
+    path: &str,
+) -> Result<Option<BTreeSet<usize>>, PackError> {
+    if !top.join(path).is_file() {
+        return Ok(Some(BTreeSet::new()));
+    }
+    let untracked = success(git(
+        top,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            path,
+        ],
+    )?)?;
+    if !untracked.is_empty() {
+        return Ok(None);
+    }
+    let diff = success(git(
+        top,
+        &[
+            "-c",
+            "core.quotepath=off",
+            "diff",
+            "--unified=0",
+            "--inter-hunk-context=0",
+            "--text",
+            "--no-textconv",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "--diff-algorithm=histogram",
+            base,
+            "--",
+            path,
+        ],
+    )?)?;
+    let text = std::str::from_utf8(&diff).map_err(|_| error("Git diff is not UTF-8.".into()))?;
+    let mut lines = BTreeSet::new();
+    for header in text.lines().filter(|line| line.starts_with("@@ ")) {
+        let range = header
+            .split_whitespace()
+            .nth(2)
+            .and_then(|s| s.strip_prefix('+'))
+            .ok_or_else(|| error("Invalid diff hunk header.".into()))?;
+        let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+        let start = start.parse::<usize>().map_err(|e| error(e.to_string()))?;
+        let count = count.parse::<usize>().map_err(|e| error(e.to_string()))?;
+        let end = start
+            .checked_add(count)
+            .ok_or_else(|| error("Diff line number overflow.".into()))?;
+        lines.extend(start..end);
+    }
+    Ok(Some(lines))
+}

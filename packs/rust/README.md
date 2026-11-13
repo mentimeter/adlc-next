@@ -4,3 +4,25 @@ The synthetic test repository lives in [`conformance/packs/rust/test-repo`](../.
 Scenarios copy it to scratch repositories; they never change the source fixture.
 Test files match `testFiles` globs under `tests/`; inline test modules are not frozen here.
 Grammar and mutation-rule loading belong to the mutator. Results use exit codes (`results: null`).
+
+## Mutation data
+
+`rust.wasm` is the unchanged `tree-sitter-rust.wasm` asset from
+[tree-sitter-rust v0.24.2](https://github.com/tree-sitter/tree-sitter-rust/releases/tag/v0.24.2).
+Its MIT licence is in [LICENSE](LICENSE). Verify it with
+`shasum -a 256 -c grammars.sha256` from this folder.
+The SHA-256 is `24c89bd9252255e4aebbcbd7d2d308bd92c86dd95a130fdc80efa49577b8d738`.
+
+To update, download a release asset, verify its published provenance and checksum,
+record the version and checksum here and in `grammars.sha256`, and run the workspace
+tests. Keep the grammar licence alongside it.
+
+`rules.json` holds comparisons, boolean operators, arithmetic and compound assignments,
+decimal integers (including integer suffixes), return values, boolean literals,
+removed `!`, negated conditions and removed early returns. The engine reparses each
+mutant; compiler errors count as killed mutants when the test command fails.
+
+During `mutation`, strengthen tests in **new test files** under `testFiles`.
+Frozen files stay frozen. Inline `#[cfg(test)]` modules cannot be added in this step
+because implementation files are not writable. Explain intentional survivors in
+`.adlc/changes/{run}/mutation.json`.

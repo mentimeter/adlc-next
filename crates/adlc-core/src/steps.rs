@@ -416,7 +416,7 @@ mod tests {
             .iter()
             .filter_map(|s| s.dispatch.as_ref())
             .collect();
-        assert_eq!(briefs.len(), 6); // Review adds a verifier/fixer dispatch hook.
+        assert_eq!(briefs.len(), 7); // Review and mutation each add a dispatch hook.
         let top = temp_dir("dispatch-briefs");
         let ctx = CheckCtx {
             top: &top,

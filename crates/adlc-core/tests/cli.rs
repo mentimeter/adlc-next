@@ -306,7 +306,7 @@ fn conformance_usage_errors_exit_2() {
         if args.len() == 2 {
             assert!(
                 error.contains(
-                    "`x` is not a conformance area. Use `glob` or `tool-before` or `signing` or `local-signature` or `signals` or `statements` or `scrub`."
+                    "`x` is not a conformance area. Use `glob` or `tool-before` or `signing` or `local-signature` or `signals` or `statements` or `scrub` or `substitute` or `run-tests` or `mutate`."
                 ),
                 "{error}"
             );
@@ -355,7 +355,10 @@ fn every_conformance_area_has_a_handler() {
             "local-signature",
             "signals",
             "statements",
-            "scrub"
+            "scrub",
+            "substitute",
+            "run-tests",
+            "mutate"
         ]
     );
     for area in adlc_core::conformance::AREAS {
@@ -367,7 +370,7 @@ fn every_conformance_area_has_a_handler() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         error.to_string(),
-        "`x` is not a conformance area. Use `glob` or `tool-before` or `signing` or `local-signature` or `signals` or `statements` or `scrub`."
+        "`x` is not a conformance area. Use `glob` or `tool-before` or `signing` or `local-signature` or `signals` or `statements` or `scrub` or `substitute` or `run-tests` or `mutate`."
     );
 }
 

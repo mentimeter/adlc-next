@@ -6,3 +6,5 @@ are kept with it.
 
 The TypeScript pack preserves the tree-sitter TypeScript grammar's MIT notice in
 [`packs/typescript/LICENSE`](packs/typescript/LICENSE).
+
+The tree-sitter-rust v0.24.2 WebAssembly grammar is MIT-licensed; its notice is kept in [packs/rust/LICENSE](packs/rust/LICENSE).

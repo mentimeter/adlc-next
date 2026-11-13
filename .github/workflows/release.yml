@@ -119,7 +119,18 @@ jobs:
             echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld" >> "$GITHUB_ENV"
           else
             echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc' >> "$GITHUB_ENV"
+            echo 'CC_x86_64_unknown_linux_musl=musl-gcc' >> "$GITHUB_ENV"
           fi
+      - name: Install the pinned cross C compiler
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          archive="$RUNNER_TEMP/zig.tar.xz"
+          curl --fail --location --retry 3 https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz --output "$archive"
+          echo '24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  '"$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf "$archive" --strip-components=1 -C "$RUNNER_TEMP/zig"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          echo "CC_aarch64_unknown_linux_musl=$PWD/release/zig-cc-aarch64-linux-musl" >> "$GITHUB_ENV"
       - name: Build and prove this target
         run: |
           cargo build --locked --release -p adlc-core --bin adlc-next --target "$T"
