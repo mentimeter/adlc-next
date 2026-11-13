@@ -127,6 +127,61 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn build_refuses_a_missing_passing_test_first_statement() {
+        let top = crate::testutil::temp_repo("missing-test-first-statement");
+        assert!(
+            std::process::Command::new("git")
+                .args(["commit", "--allow-empty", "--quiet", "-m", "fixture"])
+                .current_dir(&top)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let started = engine.handle(
+            &json!({"session":"missing-statement", "op":"start", "request":"Synthetic change"}),
+        );
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let signals = json!({
+            "base":null,"signals":[],"steps":["test-first","build"],
+            "notRun":[],"reviewers":[],"size":"standard"
+        })
+        .to_string();
+        std::fs::write(dir.join("signals.json"), &signals).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: None,
+            start_head: None,
+        });
+        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(signals.as_bytes())));
+        crate::state::save_atomic(&dir, &state).unwrap();
+        adlc_evidence::not_run(&adlc_evidence::NotRun {
+            repo: &top,
+            ticket: run,
+            step: "test-first",
+            reason: "Synthetic pending step",
+            signals: &[],
+            signer: &adlc_evidence::Signer::Unsigned,
+        })
+        .unwrap();
+        let outcome = build(&CheckCtx {
+            top: &top,
+            run,
+            state_dir: &dir,
+            answers: &[],
+            on_done: true,
+        });
+        assert!(
+            matches!(outcome, Outcome::NotReady { ref message, ref next }
+            if message.contains("passing test-first statement") && next.contains("test-first")),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
     fn prepare_without_test_first_cannot_override_a_behavior_signal() {
         let top = crate::testutil::temp_repo("signals-prepare-required");
         let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
