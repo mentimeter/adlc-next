@@ -87,7 +87,16 @@ fn compare_index(
         Err(e) => return Err(failure(e)),
     };
     if mode == "160000" {
-        return Ok(metadata.is_dir());
+        // An uninitialized gitlink folder has no HEAD; callers check its files.
+        if !metadata.is_dir() || !disk.join(".git").exists() {
+            return Ok(metadata.is_dir());
+        }
+        let output = command
+            .current_dir(&disk)
+            .args(["rev-parse", "--verify", "--end-of-options", "HEAD"])
+            .output()
+            .map_err(failure)?;
+        return Ok(output.status.success() && output.stdout.trim_ascii_end() == oid.as_bytes());
     }
     let content = match mode {
         "100644" | "100755" if metadata.is_file() => {

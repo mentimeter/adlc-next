@@ -28,6 +28,7 @@ levels to bound work.
 
 Share the flagged-path comparison between clean statements and signal diff. Compare type, mode and raw blob bytes,
 never a hash that runs checkout conversions. Honor only the person's system/global line-ending preference.
+Compare an initialized gitlink's HEAD with its indexed commit. Dismiss line-ending changes only for regular files.
 Pin stat settings on clean-check reads, and Unix mode/link settings. Refuse top-level worktree redirects except
 submodule git directories; recursive checks must resolve back to the indexed submodule folder. Keep index path
 bytes on Unix. Missing flagged entries pass only for skip-worktree with sparse checkout enabled.
@@ -44,6 +45,10 @@ directly after it; a failed typed value match falls back to the ordinary field r
 - System/global config and environment are the person's; this is not a sandbox.
 - Clone-local program keys refuse even when the person set them. Git has no authorship record for config keys.
 - Remote helpers outside `file:git:http:https:ssh` refuse.
+- An atomic push is atomic per destination. A server that rejects refs outside its ref transaction, such as
+  `receive.hideRefs` or `transfer.hideRefs` covering `refs/adlc/`, can accept the others. The core cannot detect hidden
+  refs before pushing.
+- A remote with several push URLs is pushed one URL after another. A later rejection does not undo earlier pushes.
 - Flagged filtered files, including Git LFS, refuse. A stale stat cache reports filtered files as changed until the
   person's git refreshes the index.
 - The person's `autocrlf` permits an LF-to-CRLF-only flagged difference even under `-text`.

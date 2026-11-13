@@ -268,6 +268,37 @@ fn malformed_tree_paths_are_refused_before_reading_the_worktree() {
 }
 
 #[test]
+fn flagged_submodule_with_moved_head_refuses() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let source = repo("signals-flagged-module-source");
+        commit(&source);
+        let top = repo("signals-flagged-module");
+        git(
+            &top,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                source.to_str().unwrap(),
+                "module",
+            ],
+        );
+        commit(&top);
+        git(&top, &["update-index", flag, "module"]);
+        read_diff(&top, Some("HEAD")).unwrap();
+        std::fs::write(top.join("module/change.rs"), "fn changed() {}\n").unwrap();
+        commit(&top.join("module"));
+        let error = read_diff(&top, Some("HEAD")).unwrap_err().to_string();
+        assert!(error.contains("module"), "{flag}: {error}");
+        assert!(
+            error.contains("git update-index --no-assume-unchanged --no-skip-worktree"),
+            "{flag}: {error}"
+        );
+    }
+}
+
+#[test]
 fn submodule_ignore_settings_do_not_hide_a_committed_bump() {
     for setting in ["local", "diff", "gitmodules"] {
         let source = repo("signals-module-source");

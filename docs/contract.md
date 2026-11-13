@@ -893,7 +893,8 @@ folder. In a recursive submodule check, its resolved top-level folder must still
 For skip-worktree or assume-unchanged paths present in the working tree, the core and signal diff share a comparison
 of type, mode and raw bytes with the indexed blob, without clone conversion. Modes `100644` and `100755` require a
 regular file and, on Unix, the matching owner execute bit. Mode `120000` requires a link whose text equals the blob;
-on Windows a regular file with those bytes also matches. Mode `160000` requires a directory, checked recursively.
+on Windows a regular file with those bytes also matches. Mode `160000` requires a directory whose HEAD equals the
+indexed commit, checked recursively. An uninitialized folder is checked as described above.
 When the person's system or global `core.autocrlf` is true, LF-to-CRLF checkout bytes without NUL also match for regular
 files. A mismatch refuses even when git status hides it. Matching flags alone do not prevent reading the diff.
 Absent skip-worktree entries pass only with `core.sparseCheckout` enabled; other absent flagged paths refuse.

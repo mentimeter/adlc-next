@@ -265,6 +265,7 @@ fn collect(
         if autocrlf
             && line.starts_with(b" M ")
             && let Some(&(mode, oid)) = blobs.get(path)
+            && matches!(mode, "100644" | "100755")
             && reader
                 .flagged_matches_index(top, path, mode, oid, autocrlf)
                 .map_err(failure)?
@@ -971,6 +972,79 @@ mod tests {
                 .message
                 .contains("sub")
         );
+    }
+
+    #[test]
+    fn moved_submodule_head_refuses_with_person_autocrlf() {
+        let name = "statements::tests::moved_submodule_head_refuses_with_person_autocrlf";
+        if let Some(top) = std::env::var_os("ADLC_MOVED_SUBMODULE_REPO") {
+            let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
+            assert!(
+                super::require_clean(&repo, "build")
+                    .unwrap_err()
+                    .message
+                    .contains("sub")
+            );
+            return;
+        }
+        let repo = submodule_repo();
+        super::git(
+            &repo.top.join("sub"),
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                "Moved head",
+            ],
+        )
+        .unwrap();
+        let config = repo.top.join(".git/person-config");
+        std::fs::write(&config, "[core]\n\tautocrlf = true\n").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("ADLC_MOVED_SUBMODULE_REPO", &repo.top)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env(
+                "GIT_CONFIG_SYSTEM",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn flagged_submodule_with_moved_head_refuses() {
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            let repo = submodule_repo();
+            super::git(&repo.top, &["update-index", flag, "sub"]).unwrap();
+            super::require_clean(&repo, "build").unwrap();
+            super::git(
+                &repo.top.join("sub"),
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "--allow-empty",
+                    "-m",
+                    "Moved head",
+                ],
+            )
+            .unwrap();
+            assert!(
+                super::require_clean(&repo, "build")
+                    .unwrap_err()
+                    .message
+                    .contains("sub")
+            );
+        }
     }
 
     #[test]
