@@ -355,7 +355,28 @@ fn normalize_line_endings(
     }
     let explicit = value(b"text") == b"set"
         || (value(b"text") != b"auto" && matches!(value(b"eol"), b"lf" | b"crlf"));
-    let autocrlf = git(top, &["config", "--get", "core.autocrlf"])?;
+    // Only this config-value lookup may read system/global settings. `git config`
+    // does not run filters, textconv, hooks or fsmonitor; all file reads stay isolated.
+    let mut config = trusted_git(top)?;
+    config
+        .env("GIT_CONFIG_NOSYSTEM", "0")
+        .env_remove("GIT_CONFIG_GLOBAL");
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_GLOBAL",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            config.env(key, value);
+        }
+    }
+    let autocrlf = config
+        .args(["config", "--type=bool-or-str", "--get", "core.autocrlf"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| error(format!("Cannot read core.autocrlf: {e}.")))?;
     let autocrlf = if autocrlf.status.code() == Some(1) {
         Vec::new()
     } else {

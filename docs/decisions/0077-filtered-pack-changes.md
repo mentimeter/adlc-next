@@ -16,7 +16,9 @@ The check can move into signals later, without changing pack callers.
 For changed lines, read the base blob and working-tree bytes, then compare two plain files in a disposable folder
 with `git diff --no-index`. For paths without a current or base filter, normalize CRLF to LF on both sides when
 `core.autocrlf`, `text` or `eol` calls for it; `-text` keeps raw bytes. Auto conversion leaves binary data and lone
-carriage returns alone. No programs or global config reach the comparison. Keep the existing hunk parser. Delete the
+carriage returns alone. Read only `core.autocrlf` with system and global config allowed, using Git's `bool-or-str`
+type to normalize boolean spellings. This config lookup runs no filters, textconv or hooks. All other Git calls stay
+isolated; no programs or global config reach the comparison. Keep the existing hunk parser. Delete the
 disposable folder on success and error. Untracked files keep their existing all-lines behavior.
 
 The new dependencies reuse the signals reader and trusted Git command rather than maintaining a second filter scan
@@ -28,6 +30,8 @@ base filters with staged and unstaged attributes, deterministic racy and stat-cl
 
 ## Known limits
 
+- A line-ending-only change can return no changed lines after normalization.
+- Each changed-line call reads base attributes through a disposable index with `read-tree`.
 - Smudge-only differences, including expanded large-file pointers, count as changed. This can run more checks, never
   fewer. Filtered paths keep raw bytes. Changed-line comparisons do not apply `ident` or `working-tree-encoding`.
 - The signals reader hashes base paths on each call. Packs also reads the base tree and checks current and base attributes;
