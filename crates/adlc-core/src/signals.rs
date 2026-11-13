@@ -176,7 +176,9 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
         Refusal::new(
             "base-config-unreadable",
             message,
-            "Fetch the base commit's objects (for example `git fetch`, or clone without a partial-clone filter), then call start again.",
+            format!(
+                "Fetch the base commit's objects: run `git fetch --refetch --no-filter origin` or `git cat-file -p {base}:.adlc/config.json` with network access, then call start again."
+            ),
         )
     };
     let read = |args: &[&str]| {
@@ -197,6 +199,13 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
         }
         Ok(output.stdout)
     };
+    let directory = read(&["ls-tree", "-z", base, "--", ".adlc"])?;
+    if directory.is_empty() {
+        return Ok(RepoRules::default());
+    }
+    if !directory.starts_with(b"040000 tree ") {
+        return Err(config_error("Make .adlc a directory in the base commit."));
+    }
     let listing = read(&["ls-tree", "-z", base, "--", ".adlc/config.json"])?;
     if listing.is_empty() {
         return Ok(RepoRules::default());
@@ -208,8 +217,10 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
         return Err(malformed());
     };
     let fields: Vec<_> = metadata.split(' ').collect();
-    let [_, "blob", oid] = fields.as_slice() else {
-        return Err(malformed());
+    let ["100644" | "100755", "blob", oid] = fields.as_slice() else {
+        return Err(config_error(
+            "Make .adlc/config.json a regular file in the base commit.",
+        ));
     };
     let config = read(&["cat-file", "blob", oid])?;
     RepoRules::from_config_json(Some(&String::from_utf8_lossy(&config))).map_err(config_error)
