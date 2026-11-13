@@ -15,6 +15,54 @@ fn prepared() -> (Repo, std::path::PathBuf) {
     (repo, remote)
 }
 
+#[cfg(unix)]
+#[test]
+fn publication_path_omits_group_writable_folders() {
+    use std::os::unix::fs::PermissionsExt;
+    let name = "publication_path_omits_group_writable_folders";
+    if let Some(top) = std::env::var_os("ADLC_PUBLICATION_PERMISSIONS") {
+        let command = git_publish_command(std::path::Path::new(&top)).unwrap();
+        let path = command
+            .get_envs()
+            .find(|(key, _)| *key == "PATH")
+            .unwrap()
+            .1
+            .unwrap();
+        let tools = std::path::PathBuf::from(std::env::var_os("ADLC_WRITABLE_TOOLS").unwrap());
+        assert!(!std::env::split_paths(path).any(|folder| folder == tools));
+        return;
+    }
+    let repo = Repo::new();
+    let tools = Repo(repo.0.with_extension("tools"));
+    std::fs::create_dir(&tools.0).unwrap();
+    std::fs::set_permissions(&tools.0, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let marker = tools.0.join("planted-program-ran");
+    write_executable(
+        &tools.0.join("planted-helper"),
+        &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+        0o755,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(tools.0.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("ADLC_PUBLICATION_PERMISSIONS", &repo.0)
+        .env("ADLC_WRITABLE_TOOLS", tools.0.canonicalize().unwrap())
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!marker.exists());
+}
+
 #[test]
 fn close_preserves_commit_and_program_key_action() {
     let (repo, remote) = prepared();
@@ -66,6 +114,36 @@ fn local_destination_hooks_do_not_run() {
         result.unwrap();
         assert!(!git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn local_destination_alternate_refs_program_does_not_run() {
+    let (repo, remote) = prepared();
+    let marker = remote.join("planted-program-ran");
+    let program = remote.join("planted-alternate-refs");
+    write_executable(
+        &program,
+        &format!("#!/bin/sh\n: > '{}'\nexit 1\n", marker.display()),
+        0o755,
+    );
+    git(
+        &remote,
+        &[
+            "config",
+            "core.alternateRefsCommand",
+            program.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(
+        remote.join("objects/info/alternates"),
+        format!("{}\n", repo.0.join(".git/objects").display()),
+    )
+    .unwrap();
+    let result = publish(&repo.0, TICKET);
+    assert!(!marker.exists());
+    result.unwrap();
+    assert!(!git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
 }
 
 #[test]

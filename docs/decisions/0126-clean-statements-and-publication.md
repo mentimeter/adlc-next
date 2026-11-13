@@ -16,6 +16,10 @@ A build runs project code which can write local config. Git records the scope, n
 worktree program keys even if the person set them. Give the person a global-config or removal action. Included
 files inherit their config scope. URL rewrites remain useful and allowed because the transport allow-list still
 refuses program transports. Disable client hooks, push signing and recursive submodule pushes separately.
+Local transports drop git's inherited config pins. Invoke the trusted executable's receive-pack and upload-pack
+with their own hook, alternate-ref and receive pins. Refuse mixed local/network push URL lists before contacting
+any destination. Clone-local TLS and proxy keys also refuse: they can expose the person's credentials without
+running a program. Extra headers remain allowed for CI checkouts. Reuse one lookup and key scan per publication.
 
 Inspect initialized submodules with their own readers instead of asking git status to recurse. This applies the
 same filter, ignore and flagged-path rules at each level without starting clone-configured programs. Refuse files
@@ -24,10 +28,16 @@ levels to bound work.
 
 Share the flagged-path comparison between clean statements and signal diff. Compare type, mode and raw blob bytes,
 never a hash that runs checkout conversions. Honor only the person's system/global line-ending preference.
+Pin stat settings on clean-check reads, and Unix mode/link settings. Refuse top-level worktree redirects except
+submodule git directories; recursive checks must resolve back to the indexed submodule folder. Keep index path
+bytes on Unix. Missing flagged entries pass only for skip-worktree with sparse checkout enabled.
 
 Scrub URL users that look secret-shaped, fat-arrow values, unspaced equality values and simple typed assignments.
 Keep comparisons followed by whitespace and annotations without assignment unchanged. Existing vectors remain
 unchanged; new vectors assemble synthetic values at run time.
+Colon-less URL users need at least 16 characters. Assignment separators include `:=`, `?=` and `+=`; unquoted
+values stop before a closing parenthesis. Typed assignment detection requires whitespace around `=` or a quote
+directly after it; a failed typed value match falls back to the ordinary field rule so padding cannot hide a value.
 
 ## Known limits
 
@@ -40,6 +50,17 @@ unchanged; new vectors assemble synthetic values at run time.
 - Unix filesystems without an execute bit make a flagged `100644` path refuse.
 - Config changes between scan and command are not caught.
 - Submodules nested beyond eight levels refuse.
+- Review snapshots (`adlc-review`) and change packs (`adlc-packs`) still read checkout files with PATH git and
+  clone config. Discovery in `adlc-core/src/git.rs` also uses PATH git and follows `core.worktree`. The clean check
+  refuses a redirect itself, but starting at the top of a submodule checkout trusts its `core.worktree`. Follow-up #137.
+- Windows git's stat cache has no change time, so same-size edits with restored mtime are not seen. With no execute
+  bit or link type to check, `core.fileMode` and `core.symlinks` remain as the clone sets them.
+- Some Unix git builds compare change time only to whole seconds; a same-size edit with restored mtime within
+  that second can escape the stat cache too.
+- Absent skip-worktree entries pass with clone-controlled `core.sparseCheckout`; the committed tree holds the file.
+- Publication PATH drops untrusted-permission folders. Bare-name credential helpers in group-writable folders,
+  such as a group-writable `/usr/local/bin`, need absolute-path configuration instead.
 - Scrub does not recognise call-wrapped values (`Some("…")`) or types containing quotes.
+- Scrub misses unspaced typed assignments such as `password:string=value`; type recognition needs language knowledge.
 - Local evidence writes in `git.rs` and `sign.rs` (`update-ref`, `mktree`, `hash-object -w`, commit) still use git from
   PATH and clone hooks. Follow-up #134 covers these writes; signing must keep the person's normal setup.

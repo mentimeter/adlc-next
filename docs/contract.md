@@ -354,7 +354,7 @@ path or working folder. Every ancestor with a `.git` entry of any kind, or with 
 The PATH folder counts as inside a checkout when any of its ancestors, after resolving links, is inside one.
 The resolved executable is checked again after resolving links. Path comparisons ignore case on macOS and Windows.
 
-Commands that read working-tree content blank every filter driver named by clone config, including included files
+The core's clean check, signal diff and evidence readers blank every filter driver named by clone config, including included files
 and worktree config: `clean`, `smudge` and `process` become empty, and `required` becomes false. Scan the names once
 per working-tree reader and reuse its commands. The scan itself uses trusted git and runs no clone program.
 A failed config scan refuses with a config repair action. Object and ref reads run no filter programs, so they do
@@ -387,6 +387,10 @@ Known limits:
   folder (`~/.local/bin`, `~/.cargo/bin`, `~/.nix-profile/bin`) or a Homebrew tap under `/opt/homebrew`.
   This fails closed; the refusal names the folder and checkout.
 - Windows checks location only, not who can write to the executable.
+- Review snapshots (`adlc-review`) and change packs (`adlc-packs`) still read the working tree with PATH git and
+  clone config. Repository discovery in `adlc-core/src/git.rs` also uses PATH git and follows `core.worktree`.
+  The clean check refuses a redirect itself, but a run started at the top of a submodule checkout trusts that
+  submodule's `core.worktree`. Follow-up #137 covers these readers and discovery.
 
 Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
 For an unknown or missing `op`, the refusal's `next` lists every op, including `command` and `turn-ended`.
@@ -884,7 +888,7 @@ Run state under `.git/adlc-next` does not count. Files under `.adlc/changes/<run
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
 Every clean-check read pins `core.checkStat=default`, `core.trustctime=true` and `core.ignoreStat=false`; Unix also
 pins `core.fileMode=true` and `core.symlinks=true`. Read the person's `core.autocrlf` once per level and pin it on reads.
-Refuse `core.worktree` with an unset action, except for git directories under another git directory's `modules`
+At top level, refuse `core.worktree` with an unset action, except for git directories under another git directory's `modules`
 folder. In a recursive submodule check, its resolved top-level folder must still equal the submodule folder.
 For skip-worktree or assume-unchanged paths present in the working tree, the core and signal diff share a comparison
 of type, mode and raw bytes with the indexed blob, without clone conversion. Modes `100644` and `100755` require a
@@ -1004,7 +1008,20 @@ Limits of clean readers, publication and scrub (issue #126):
 - Unix filesystems without an execute bit make a flagged `100644` path refuse.
 - Config changed between the scan and command is not caught.
 - Submodules deeper than eight levels refuse.
+- Review snapshots (`adlc-review`) and change packs (`adlc-packs`) still use PATH git and clone config. Discovery in
+  `adlc-core/src/git.rs` follows `core.worktree` with PATH git. The clean check refuses redirects itself, but a run
+  started at the top of a submodule checkout trusts that submodule's `core.worktree`. Follow-up #137 covers both.
+- Windows git has no stat-cache change time. An edit keeping size and restoring mtime is not seen. There is no
+  execute bit or link type to check, so `core.fileMode` and `core.symlinks` stay as the clone sets them.
+- Some Unix git builds compare change time only to whole seconds. A same-size edit with restored mtime within
+  that second can also escape the stat cache.
+- Absent skip-worktree entries pass when the clone enables `core.sparseCheckout`, which the clone controls; the
+  committed tree still holds the file.
+- Publication PATH keeps only trusted-permission folders. Bare-name credential helpers in group-writable folders
+  (for example a group-writable `/usr/local/bin`) are not found; configure them by absolute path.
 - Scrub does not recognise call-wrapped values such as `Some("…")` or types containing quotes.
+- Scrub misses unspaced typed assignments such as `password:string=value`; telling a type from a padded value
+  needs language knowledge.
 - Local evidence writes in `git.rs` and `sign.rs` (`update-ref`, `mktree`, `hash-object -w`, commit) still use git from
   PATH with clone hooks. Follow-up #134 covers those writes without changing the person's signing setup.
 
