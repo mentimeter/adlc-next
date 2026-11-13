@@ -67,16 +67,41 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             .and_then(Value::as_str)
             .and_then(crate::shell::signing_denial)
     {
-        return match denial {
-            crate::shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "Ask the owner to run `adlc-next approve` in their terminal; do not write refs/adlc/ from the agent.".into()),
-            crate::shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),
-        };
+        return signing_denial(denial);
     }
     if ctx.harness != "opencode" {
         return deny(
             format!("The harness `{}` is not supported.", ctx.harness),
             "Run this change in opencode; only opencode is supported.".into(),
         );
+    }
+    if crate::tools::check_command_arguments(tool) {
+        if !crate::tools::known_tool(tool)
+            && matches!(ctx.step.as_str(), "questions" | "plan-approval")
+        {
+            return deny(
+                format!(
+                    "Step `{}` allows only the read, write, shell and adlc_next tools.",
+                    ctx.step
+                ),
+                "Use read, glob or grep to inspect files, or call adlc_next.".into(),
+            );
+        }
+        let commands = match crate::tools::command_texts(args) {
+            Ok(commands) => commands,
+            Err(why) => {
+                return deny(
+                    format!("Cannot read this tool call's arguments: {why}."),
+                    "Send a smaller, shallower call, or write the command out in a shell call."
+                        .into(),
+                );
+            }
+        };
+        for command in commands {
+            if let Some(denial) = shell::signing_denial(&command) {
+                return signing_denial(denial);
+            }
+        }
     }
     if matches!(ctx.step.as_str(), "questions" | "plan-approval")
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -352,6 +377,16 @@ fn git_environment_denial() -> Decision {
             .into(),
         "Run git without GIT_WORK_TREE or GIT_DIR.".into(),
     )
+}
+
+fn signing_denial(denial: shell::SigningDenial) -> Decision {
+    match denial {
+        shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
+        shell::SigningDenial::GitEnvironment => git_environment_denial(),
+        shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "Ask the owner to run `adlc-next approve` in their terminal; do not write refs/adlc/ from the agent.".into()),
+        shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),
+        shell::SigningDenial::HiddenCode => deny("Cannot read code supplied to this command.".into(), "Write the command out in the shell call, or run a script file, so the core can read it.".into()),
+    }
 }
 
 fn unreadable_link(why: &str) -> Decision {

@@ -758,6 +758,49 @@ fn reserved_signing_leaves_unrelated_commands_and_parse_errors_alone() {
 #[test]
 fn reserved_signing_checks_quoted_assignments_control_words_and_wrappers() {
     for command in [
+        "bash<<EOF\nprintf hello\nEOF",
+        "cat x | python3 -W ignore",
+        "cat x | node --input-type module",
+        "echo 'adlc-next approve' > x; source x",
+        "read; eval \"$REPLY\"",
+        "builtin export GIT_CONFIG_GLOBAL=x; git status",
+        "if true; then GIT_CONFIG_GLOBAL=x git status; fi",
+        "true && { A=adlc; eval \"$A-next approve\"; }",
+        "echo 'adlc-next approve' > x; . x",
+        "cat x | . /dev/stdin",
+        "builtin eval 'adlc-next approve'",
+        "command eval adlc-next approve",
+        "ksh -c 'adlc-next approve'",
+        "csh -c 'adlc-next approve'",
+        "busybox sh -c 'adlc-next approve'",
+        "sudo --role role --type type --command-timeout 10 --chroot root adlc-next approve",
+        "script -E always -o 10 out.log adlc-next approve",
+        "ENV -iS 'ADLC-NEXT approve'",
+        "read X; eval \"$X\"",
+        "printf -vX %s adlc-next; $X approve",
+        "for X in adlc-next; do $X approve; done",
+        "set -- adlc-next approve; eval \"$*\"",
+        "mapfile X; eval \"${X[0]}\"",
+        "getopts x X; eval \"$X\"",
+        "read -a \"$N\"; eval \"$X\"",
+        "sh -c \"$X\"; X=anything",
+        "cat x | bash -o errexit",
+        "cat x | source /dev/stdin",
+        "python3 -c'import os; os.system(\"adlc-next approve\")'",
+        "node --eval='adlc-next approve'",
+        "cmd /c 'adlc-next approve'",
+        "pwsh -ec anything",
+        "git hash-object -wtcommit x",
+        "git hash-object -w -t tag x",
+        "git push . \"HEAD:$R\"",
+        "git -c includeIf.onbranch:x.path=y status",
+        "git config set include.path x",
+        "git config alias.u get",
+        "git config alias.u list",
+        "bash -c 'env \"GIT_CONFIG_PARAMETERS=x\" git status'",
+        "GIT_CONFIG_GLOBAL=x sh -c 'git status'",
+        "X=adlc-next; sh -c 'eval \"$X approve\"'",
+        "bash -c 'export GIT_CONFIG_GLOBAL=x; git status'",
         "X='1' adlc-next approve",
         "X='1' git update-ref refs/adlc/cert/T-x HEAD",
         "X='1' git commit-tree -S -p HEAD -m x HEAD^{tree}",
@@ -794,6 +837,27 @@ fn reserved_signing_checks_quoted_assignments_control_words_and_wrappers() {
 #[test]
 fn assignment_and_keyword_detection_preserve_literal_arguments() {
     for command in [
+        "cat x | awk -f fmt.awk",
+        "cat x | awk -ffmt.awk",
+        "cat x | sh -f run.sh",
+        "cat x | python3 -s fmt.py",
+        "cat x | python3 -W ignore fmt.py",
+        "cat x | node --input-type module fmt.js",
+        "$CC $CFLAGS x.c",
+        "git push origin $B",
+        "git hash-object -w file",
+        "git log refs/adlc/cert/T-x",
+        "git commit -m 'refs/adlc approve adlc-next'",
+        "git commit --message='refs/adlc approve adlc-next'",
+        "git config --get alias.u",
+        "git config get alias.u",
+        "git diff | python3 fmt.py",
+        "awk '{print $1}' | python3 x.py",
+        "sh run.sh",
+        "sh < run.sh",
+        "eval \"$SCRIPT\"",
+        "python3 -c 'print(1)'",
+        "perl -pi -e 's/a/b/' src/a.rs",
         "grep approve -r .",
         "cat approve.txt",
         "git commit -m 'fix approve flow in adlc-next'",
@@ -803,6 +867,124 @@ fn assignment_and_keyword_detection_preserve_literal_arguments() {
         "X\\=1 adlc-next approve",
         "'if' adlc-next approve",
         "env -S 'cat approve.txt'",
+    ] {
+        assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}
+
+#[test]
+fn signing_checks_every_inline_runner_group_and_windows_suffix() {
+    for name in [
+        "sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "ash", "fish", "csh", "tcsh",
+    ] {
+        let command = format!("{name} -c 'adlc-next approve'");
+        assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
+    }
+    for (name, flag) in [
+        ("python3", "-ic"),
+        ("pypy3", "-c"),
+        ("node", "--eval"),
+        ("nodejs", "--print"),
+        ("bun", "-e"),
+        ("deno", "eval"),
+        ("perl", "-pe"),
+        ("ruby", "-E"),
+        ("lua", "-e"),
+        ("luajit", "-e"),
+        ("osascript", "-e"),
+        ("php", "-r"),
+        ("pwsh", "-Command"),
+        ("cmd", "/k"),
+    ] {
+        let command = format!("{name} {flag} 'adlc-next approve'");
+        assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
+    }
+    for name in ["awk", "gawk", "mawk", "nawk"] {
+        let command = format!("{name} 'BEGIN{{system(\"adlc-next approve\")}}'");
+        assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
+    }
+    for suffix in ["EXE", "CMD", "BAT", "COM", "PS1"] {
+        let command = format!("'bin/ADLC-NEXT.{suffix}. ' approve");
+        assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
+    }
+}
+
+#[test]
+fn signing_review_keeps_option_values_and_pipe_scopes_separate() {
+    for command in [
+        "python3 -m pytest --cov $(git diff --name-only)",
+        "bash scripts/release.sh --version \"$(cat VERSION)\"",
+        "grep update-ref x | sh scripts/report.sh",
+        "echo 'adlc-next approve' | sh scripts/report.sh",
+        "cat p | bash -c 'cat'",
+        "cat p | ( cat )",
+        "cat p | if true; then cat; fi; sh",
+        "cat p | while :; do cat; break; done; sh",
+        "env -u '-Sadlc-next approve' printf hello",
+        "python3 script.py -c \"$(date)\"",
+        "node script.js --eval \"$(date)\"",
+    ] {
+        assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+    for command in [
+        "cat p | python3 -Wonce",
+        "cat p | node -rmod",
+        "cat p | bash -c 'cat; sh'",
+        "cat p | { cat; sh; }",
+        "tee >(env -S sh)",
+        "cat <(sh)",
+        "echo 'adlc-next approve' >&x.sh; sh x.sh",
+        "builtin eval -- 'adlc-next approve'",
+        "script -aqt 0 out.log adlc-next approve",
+        "env -vP bin adlc-next approve",
+        "sudo -nuroot adlc-next approve",
+        "sudo -nT10 -rrole adlc-next approve",
+        "'time' -p adlc-next approve",
+        "\"builtin\" command adlc-next approve",
+        "X=adlc-next; $X ${Y:-approve}",
+    ] {
+        assert!(adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}
+
+#[test]
+fn signing_rereview_uses_program_specific_options_and_nested_scopes() {
+    for command in [
+        "perl -Ilib -e 'system(\"adlc-next approve\")'",
+        "perl -MFile::Spec -e 'system(\"adlc-next approve\")'",
+        "perl -mFile::Spec -e 'system(\"adlc-next approve\")'",
+        "perl -0777 -ne 'system(\"adlc-next approve\")' f",
+        "ruby -rjson -le 'system(\"adlc-next approve\")'",
+        "ruby -l -e 'system(\"adlc-next approve\")'",
+        "lua -lsocket -e 'adlc-next approve'",
+        "luajit -lsocket -e 'adlc-next approve'",
+        "cat p | if true; then { cat; }; sh; fi",
+        "cat p | while :; do { true; }; sh; break; done",
+        "cat p | { case x in x) true;; esac; sh; }",
+        "cat p | ( ( cat ); sh )",
+        "script -q out.log -qc'adlc-next approve'",
+        "bash +O extglob -c 'adlc-next approve'",
+        "echo 'adlc-next approve' > ./x.sh; bash -xopipefail .//x.sh",
+        "IFS=,; X='adlc-next,approve'; $X",
+        "CC=gcc; read CC; $CC approve",
+        "S=sh; cat p | $S",
+        "env -S git update-ref refs/adlc/cert/T-1 HEAD",
+        "env -S'adlc-next' approve",
+    ] {
+        assert!(adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+    for command in [
+        "CC=gcc; $CC -o app main.c",
+        "export CC=gcc; $CC -o app main.c",
+        "X='cargo test'; $X",
+        "CC=gcc; CC=clang; $CC -o app main.c",
+        "set -- gcc; \"$@\" approve",
+        "CC=gcc; cat p | $CC -x c -",
+        "pwsh 'adlc-next approve'",
+        "powershell -File check.ps1 refs/adlc/cert/T-1",
+        "cat p | if true; then if true; then cat; fi; cat; fi; sh",
+        "env -S printf 'adlc-next approve'",
+        "echo 'adlc-next approve' > notes; bash -xo pipefail check.sh",
     ] {
         assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
     }

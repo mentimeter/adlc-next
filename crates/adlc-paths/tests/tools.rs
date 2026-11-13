@@ -615,3 +615,208 @@ fn decisions_have_a_json_form() {
         json!({"decision": "deny", "reason": "r", "next": "n"})
     );
 }
+
+#[test]
+fn unknown_tool_walk_reads_normalised_keys_and_preserves_argv() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for args in [
+        json!({"COMMAND_LINE": "adlc-next approve"}),
+        json!({"options": {"Cmd": "adlc-next approve"}}),
+        json!({"argv": ["sh", "-c", "adlc-next approve"]}),
+        json!({"executable": "sh", "arguments": ["-c", "adlc-next approve"]}),
+        json!({"command": "adlc-next", "args": ["approve"]}),
+        json!({"keys": ["adlc-next approve", "Enter"]}),
+    ] {
+        deny(decide(&step, "custom_run", &args));
+    }
+    assert_eq!(
+        decide(
+            &step,
+            "custom_run",
+            &json!({"argv": ["printf", "adlc-next approve"]})
+        ),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide(
+            &step,
+            "write",
+            &json!({"filePath": "x", "content": "adlc-next approve"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn unknown_tool_walk_denies_past_depth_and_value_caps() {
+    let step = ctx("build", &["**"], &[], &[]);
+    let mut nested = json!({"command": "echo ok"});
+    for _ in 0..9 {
+        nested = json!({"options": nested});
+    }
+    let (reason, next) = deny(decide(&step, "custom_run", &nested));
+    assert!(reason.contains("Cannot read"), "{reason}");
+    assert!(!next.is_empty());
+    let (reason, _) = deny(decide(
+        &step,
+        "custom_run",
+        &json!({"args": vec!["ok"; 1025]}),
+    ));
+    assert!(reason.contains("Cannot read"), "{reason}");
+    assert_eq!(
+        decide(&step, "custom_run", &json!({"args": vec!["ok"; 1024]})),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn planning_allows_known_tools_but_not_unknown_tools() {
+    for step in ["questions", "plan-approval"] {
+        let step = ctx(step, &["**"], &[], &[]);
+        for tool in ["pty_spawn", "custom_reader"] {
+            let (reason, next) = deny(decide(&step, tool, &json!({})));
+            assert!(reason.contains("allows only"), "{reason}");
+            assert!(next.contains("adlc_next"), "{next}");
+        }
+        for tool in ["adlc_next", "read", "question", "lsp_hover"] {
+            assert_eq!(decide(&step, tool, &json!({})), Decision::Allow);
+        }
+    }
+}
+
+#[test]
+fn command_text_walk_quotes_argv_and_checks_its_exact_limits() {
+    use adlc_paths::tools::{command_texts, known_tool};
+    let texts =
+        command_texts(&json!({"Executable": "sh", "ARG-UMENTS": ["-c", "printf '%s' x"]})).unwrap();
+    assert!(
+        texts.contains(&"'sh' '-c' 'printf '\\''%s'\\'' x'".to_string()),
+        "{texts:?}"
+    );
+    for key in [
+        "COMMAND_LINE",
+        "command-line",
+        "CoDe",
+        "stdin",
+        "data",
+        "lines",
+    ] {
+        assert!(
+            command_texts(&json!({key: "echo x"}))
+                .unwrap()
+                .contains(&"echo x".into())
+        );
+    }
+    let mut nested = json!("x");
+    for _ in 0..8 {
+        nested = json!({"options": nested});
+    }
+    assert!(command_texts(&nested).is_ok());
+    assert!(command_texts(&json!({"options": nested})).is_err());
+    assert!(command_texts(&json!({"ignored": vec!["x"; 1024]})).is_ok());
+    assert!(command_texts(&json!({"ignored": vec!["x"; 1025]})).is_err());
+    for name in [
+        "READ",
+        "Shell",
+        "adlc_next",
+        "lsp_hover",
+        "multiEdit",
+        "apply_patch",
+    ] {
+        assert!(known_tool(name), "{name}");
+    }
+    assert!(!known_tool("custom_run"));
+}
+
+#[test]
+fn hidden_code_denials_name_a_readable_command_or_script_file() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for command in [
+        "cat x | sh",
+        "cat x | source /dev/stdin",
+        "xargs sh -c",
+        "pwsh -EncodedCommand x",
+    ] {
+        let (reason, next) = deny(decide(&step, "bash", &json!({"command":command})));
+        assert!(reason.contains("read"), "{reason}");
+        assert_eq!(
+            next,
+            "Write the command out in the shell call, or run a script file, so the core can read it."
+        );
+    }
+}
+
+#[test]
+fn unreadable_inline_code_has_a_neutral_reason_and_a_next_action() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for command in [
+        "eval \"$(ssh-agent -s)\"",
+        "sh -c \"$(cat x)\"",
+        "python3 -c \"$(cat x)\"",
+    ] {
+        let (reason, next) = deny(decide(&step, "bash", &json!({"command":command})));
+        assert!(!reason.contains("reserved signing text"), "{reason}");
+        assert!(reason.contains("read"), "{reason}");
+        assert!(!next.is_empty());
+    }
+}
+
+#[test]
+fn signing_depth_cap_names_flattening_the_command() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for command in [
+        format!("{}echo hi", "eval ".repeat(12)),
+        format!("{}echo hi", "command ".repeat(12)),
+    ] {
+        let (reason, next) = deny(decide(&step, "bash", &json!({"command":command})));
+        assert!(reason.contains("nested too deeply"), "{reason}");
+        assert!(next.to_ascii_lowercase().contains("flatten"), "{next}");
+    }
+}
+
+#[test]
+fn signing_checks_extended_tool_keys_and_lsp_prefixes() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for key in ["cmdline", "run"] {
+        deny(decide(
+            &step,
+            "custom_run",
+            &json!({key:"adlc-next approve"}),
+        ));
+    }
+    for program in ["bin", "binary", "exe", "run"] {
+        for argv in ["params", "parameters"] {
+            deny(decide(
+                &step,
+                "custom_run",
+                &json!({program:"adlc-next",argv:["approve"]}),
+            ));
+            assert_eq!(
+                decide(
+                    &step,
+                    "custom_run",
+                    &json!({program:"printf",argv:["adlc-next approve"]})
+                ),
+                Decision::Allow
+            );
+        }
+    }
+    for name in ["lsp_exec", "lspmcp_run", "lsp_hover"] {
+        deny(decide(&step, name, &json!({"command":"adlc-next approve"})));
+    }
+}
+
+#[test]
+fn unreadable_program_values_get_hidden_code_advice() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for command in [
+        "read X; $X approve",
+        "X='adlc-next approve'; $X",
+        "{adlc-next,approve}",
+    ] {
+        let (reason, next) = deny(decide(&step, "bash", &json!({"command":command})));
+        assert!(reason.contains("read"), "{reason}");
+        assert!(!reason.contains("reserved for the core"), "{reason}");
+        assert!(!next.contains("owner"), "{next}");
+    }
+}

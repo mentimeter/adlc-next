@@ -1,5 +1,6 @@
 //! Install the user-level adapter.
 pub const OPENCODE_PLUGIN: &str = include_str!("../../../adapters/opencode/index.ts");
+pub const SIGNING_KEY_NOTE: &str = "signing: note: a process started earlier (in a build step, in the background, or outside a run) can still drive adlc-next approve. Use a signing key that needs a touch or a passphrase for each signature to close that.";
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -236,6 +237,7 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         Ok((major, minor, patch)) => writeln!(out, "curl: {major}.{minor}.{patch}")?,
         Err(message) => writeln!(out, "curl: warning: {message}")?,
     }
+    writeln!(out, "{SIGNING_KEY_NOTE}")?;
     if state == PluginState::UpToDate {
         writeln!(out, "OK")?;
     }

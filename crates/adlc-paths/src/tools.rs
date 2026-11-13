@@ -53,6 +53,162 @@ const READ_TOOLS: &[&str] = &[
     "question",
 ];
 
+/// Tools with an explicit mapping, including the adapter's own entry point.
+pub fn known_tool(tool: &str) -> bool {
+    let name = tool.to_ascii_lowercase();
+    READ_TOOLS.contains(&name.as_str())
+        || name.starts_with("lsp")
+        || matches!(
+            name.as_str(),
+            "write"
+                | "edit"
+                | "multiedit"
+                | "apply_patch"
+                | "patch"
+                | "bash"
+                | "shell"
+                | "adlc_next"
+        )
+}
+
+/// The adapter does not enumerate LSP tools. Keep their read classification,
+/// but do not let an arbitrary LSP-prefixed tool bypass command checks.
+pub(crate) fn check_command_arguments(tool: &str) -> bool {
+    !known_tool(tool) || tool.to_ascii_lowercase().starts_with("lsp")
+}
+
+fn command_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+fn command_argument(key: &str) -> bool {
+    [
+        "command",
+        "cmd",
+        "commands",
+        "commandline",
+        "cmdline",
+        "run",
+        "bin",
+        "binary",
+        "exe",
+        "script",
+        "code",
+        "program",
+        "exec",
+        "shell",
+        "args",
+        "argv",
+        "arguments",
+        "params",
+        "parameters",
+        "input",
+        "stdin",
+        "keys",
+        "data",
+        "text",
+        "line",
+        "lines",
+    ]
+    .contains(&key)
+}
+
+fn argv_key(key: &str) -> bool {
+    ["args", "argv", "arguments", "params", "parameters"].contains(&key)
+}
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn quoted_argv(value: &Value) -> Option<String> {
+    let array = value.as_array()?;
+    array
+        .iter()
+        .map(|value| value.as_str().map(shell_quote))
+        .collect::<Option<Vec<_>>>()
+        .map(|words| words.join(" "))
+}
+
+/// Read command-like arguments of an unmapped tool. Work is bounded even for
+/// strings under unrelated keys; passing the budget fails closed.
+pub fn command_texts(args: &Value) -> Result<Vec<String>, String> {
+    fn walk(
+        value: &Value,
+        key: &str,
+        depth: usize,
+        strings: &mut usize,
+        texts: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if depth > 8 {
+            return Err("arguments are nested more than 8 levels; send a shallower call".into());
+        }
+        match value {
+            Value::String(text) => {
+                *strings += 1;
+                if *strings > 1024 {
+                    return Err(
+                        "arguments hold more than 1,024 string values; send a smaller call".into(),
+                    );
+                }
+                if command_argument(key) {
+                    texts.push(text.clone());
+                }
+            }
+            Value::Array(array) => {
+                for value in array {
+                    // An argv array represents one command: a printed literal
+                    // argument must not become a separate executable command.
+                    let child_key = if argv_key(key) { "" } else { key };
+                    walk(value, child_key, depth + 1, strings, texts)?;
+                }
+                if command_argument(key)
+                    && let Some(joined) = quoted_argv(value)
+                {
+                    texts.push(joined);
+                }
+            }
+            Value::Object(object) => {
+                for (key, value) in object {
+                    walk(value, &command_key(key), depth + 1, strings, texts)?;
+                }
+                for (_, program) in object.iter().filter(|(key, _)| {
+                    [
+                        "command",
+                        "cmd",
+                        "program",
+                        "file",
+                        "executable",
+                        "cmdline",
+                        "run",
+                        "bin",
+                        "binary",
+                        "exe",
+                    ]
+                    .contains(&command_key(key).as_str())
+                }) {
+                    let Some(program) = program.as_str() else {
+                        continue;
+                    };
+                    for (_, args) in object.iter().filter(|(key, _)| argv_key(&command_key(key))) {
+                        if let Some(args) = quoted_argv(args) {
+                            texts.push(format!("{} {args}", shell_quote(program)));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut texts = Vec::new();
+    walk(args, "", 0, &mut 0, &mut texts)?;
+    Ok(texts)
+}
+
 /// Argument names that hold a path, for a tool the map does not know.
 const PATH_KEYS: &[&str] = &[
     "filePath",
