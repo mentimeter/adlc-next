@@ -224,8 +224,9 @@ Local git-mode approval checks only signature shape; only the host check counts 
 ### 7.2 For the agent
 
 **Proposed (#23).** `why reviewer.<id>` returns `ok`, `reviewer`, `state` and `reasons`. State is `chosen` or
-`not-chosen` after review starts, and `would-run` or `not-chosen` before it starts. Before review, missing saved signals
-or a schedule without `review` returns `not-chosen` with no reasons. Read saved choices after start;
+`not-chosen` after review starts, and `would-run` or `not-chosen` before it starts. Before review, saved signals whose
+schedule has no `review` return `not-chosen` with no reasons. Without saved signals, fixed step tables preview review
+using the saved base and signal-backed fallback reviewers, as `done` does. Read saved choices after start;
 do not re-evaluate rules. Reasons use `by`: `signal` (with `signal`), `listed`, `path` (with `rule`, `source`, `path`),
 or `size` (with `rule`, `count`, `source`). Sources are `built-in`, `base` or `working`. Record the first matching
 path per rule. Unknown ids refuse `unknown-reviewer` and list known ids. Old state without choices remains readable.

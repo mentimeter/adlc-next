@@ -336,7 +336,13 @@ fn unreadable_base_and_non_directory_config_parent_do_not_use_defaults() {
     let repo = Repo::default();
     let error = adlc_review::config::at_tree(&repo.top, &"0".repeat(40), "base").unwrap_err();
     assert!(
-        error.contains("base 00000000") && error.contains("start a new run"),
+        error.contains("base 00000000")
+            && error.contains("git ls-tree")
+            && error.contains("git fetch --refetch --no-filter origin"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("base branch") && !error.contains("start a new run"),
         "{error}"
     );
     repo.write("link-text", "outside\n");
@@ -379,6 +385,7 @@ fn unreadable_base_and_non_directory_config_parent_do_not_use_defaults() {
             && error.contains("start a new run"),
         "{error}"
     );
+    assert!(!error.contains("git fetch"), "{error}");
     let error = adlc_review::config::at_tree(&repo.top, &tree, "working tree").unwrap_err();
     assert!(
         error.contains("regular file") && error.contains("working tree") && error.contains("retry"),
@@ -401,6 +408,31 @@ fn unreadable_base_and_non_directory_config_parent_do_not_use_defaults() {
     let error = adlc_review::config::at_tree(&repo.top, &tree, "base").unwrap_err();
     assert!(
         error.contains("JSON") && error.contains("base ") && error.contains("start a new run"),
+        "{error}"
+    );
+    assert!(!error.contains("git fetch"), "{error}");
+    let missing = "1".repeat(40);
+    support::git(
+        &repo.top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "100644",
+            &missing,
+            ".adlc/config.json",
+        ],
+    );
+    let tree = support::git(&repo.top, &["write-tree", "--missing-ok"]);
+    let error = adlc_review::config::at_tree(&repo.top, &tree, "base").unwrap_err();
+    assert!(
+        error.contains("config blob")
+            && error.contains("git cat-file")
+            && error.contains("git fetch --refetch --no-filter origin"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("base branch") && !error.contains("start a new run"),
         "{error}"
     );
 }

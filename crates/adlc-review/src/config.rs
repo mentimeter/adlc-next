@@ -105,9 +105,13 @@ pub fn rounds(top: &Path) -> Result<u8> {
 
 /// Read the exact snapshot and name the place where settings must be repaired.
 pub fn at_tree(top: &Path, tree: &str, place: &str) -> Result<Settings> {
-    tree_value(top, tree).and_then(|value| parse(&value)).map_err(|error| {
-        let detail = error.trim_end_matches(" in .adlc/config.json and retry.");
+    tree_value(top, tree).and_then(|value| parse(&value).map_err(TreeError::Content)).map_err(|error| {
         let short = tree.chars().take(8).collect::<String>();
+        let detail = match error {
+            TreeError::Read(detail) => return format!("{detail} ({place} {short}). Fetch the missing objects: run `git fetch --refetch --no-filter origin`, then retry done."),
+            TreeError::Content(detail) => detail,
+        };
+        let detail = detail.trim_end_matches(" in .adlc/config.json and retry.");
         if place == "base" {
             format!("{detail} (base {short}). Read .adlc/config.json at that base, fix it on the base branch and start a new run.")
         } else {
@@ -115,27 +119,51 @@ pub fn at_tree(top: &Path, tree: &str, place: &str) -> Result<Settings> {
         }
     })
 }
-fn tree_value(top: &Path, tree: &str) -> Result<Value> {
-    crate::snapshot::object(tree).map_err(|_| "Invalid review tree id".to_string())?;
-    let directory = crate::snapshot::text(top, &["ls-tree", tree, "--", ".adlc"])
-        .map_err(|_| "Cannot read the config directory objects".to_string())?;
+enum TreeError {
+    Read(String),
+    Content(String),
+}
+fn tree_value(top: &Path, tree: &str) -> std::result::Result<Value, TreeError> {
+    crate::snapshot::object(tree)
+        .map_err(|error| TreeError::Read(format!("Invalid review tree id: {error}")))?;
+    let directory =
+        crate::snapshot::text(top, &["ls-tree", tree, "--", ".adlc"]).map_err(|error| {
+            TreeError::Read(format!(
+                "Cannot read the config directory objects with git ls-tree {tree} -- .adlc: {error}"
+            ))
+        })?;
     if directory.is_empty() {
         return Ok(serde_json::json!({}));
     }
     let parts = directory.split_whitespace().collect::<Vec<_>>();
     if parts.len() != 4 || parts[0] != "040000" || parts[1] != "tree" {
-        return Err("Restore .adlc as a regular directory".into());
+        return Err(TreeError::Content(
+            "Restore .adlc as a regular directory".into(),
+        ));
     }
-    let entry = crate::snapshot::text(top, &["ls-tree", parts[2], "--", "config.json"])
-        .map_err(|_| "Cannot read the config entry objects".to_string())?;
+    let entry = crate::snapshot::text(top, &["ls-tree", parts[2], "--", "config.json"]).map_err(
+        |error| {
+            TreeError::Read(format!(
+                "Cannot read the config entry objects with git ls-tree {} -- config.json: {error}",
+                parts[2]
+            ))
+        },
+    )?;
     if entry.is_empty() {
         return Ok(serde_json::json!({}));
     }
     let parts = entry.split_whitespace().collect::<Vec<_>>();
     if parts.len() != 4 || !["100644", "100755"].contains(&parts[0]) || parts[1] != "blob" {
-        return Err("Restore .adlc/config.json as a regular file".into());
+        return Err(TreeError::Content(
+            "Restore .adlc/config.json as a regular file".into(),
+        ));
     }
-    let text = crate::snapshot::text(top, &["cat-file", "blob", parts[2]])
-        .map_err(|_| "Cannot read the config blob".to_string())?;
-    serde_json::from_str(&text).map_err(|_| "Invalid JSON in .adlc/config.json".into())
+    let text = crate::snapshot::text(top, &["cat-file", "blob", parts[2]]).map_err(|error| {
+        TreeError::Read(format!(
+            "Cannot read the config blob with git cat-file blob {}: {error}",
+            parts[2]
+        ))
+    })?;
+    serde_json::from_str(&text)
+        .map_err(|_| TreeError::Content("Invalid JSON in .adlc/config.json".into()))
 }

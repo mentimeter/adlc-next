@@ -464,13 +464,34 @@ fn why_reviewer_is_not_chosen_when_review_is_not_scheduled() {
         engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.contract"}))
     };
     let expected = json!({"ok":true,"reviewer":"contract","state":"not-chosen","reasons":[]});
-    assert_eq!(
-        why(),
-        expected,
-        "missing saved signals do not schedule review"
-    );
     review_signals(&repo, &run, &["build"]);
     assert_eq!(why(), expected, "path rules cannot schedule review");
+}
+
+#[test]
+fn why_reviewer_without_saved_signals_previews_non_signal_driven_review() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    assert!(
+        !repo
+            .top
+            .join(format!(".git/adlc-next/runs/{run}/signals.json"))
+            .exists()
+    );
+    repo.write("db/migrations/001.sql", "new migration\n");
+    let reply =
+        engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.contract"}));
+    assert_eq!(
+        reply,
+        json!({"ok":true,"reviewer":"contract","state":"would-run","reasons":[{"by":"path","rule":"**/migrations/**","source":"built-in","path":"db/migrations/001.sql"}]})
+    );
+    let reply = engine
+        .handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.correctness"}));
+    assert_eq!(
+        reply,
+        json!({"ok":true,"reviewer":"correctness","state":"would-run","reasons":[{"by":"listed"}]})
+    );
 }
 
 #[test]
