@@ -19,20 +19,20 @@ struct Run {
 }
 impl Run {
     fn build_open() -> Self {
-        Self::open(false)
+        Self::open_with_command(false, None)
     }
-    fn open(test_first: bool) -> Self {
-        Self::open_with_command(test_first, None)
+    fn behavior_change_open() -> Self {
+        Self::open_with_command(true, None)
     }
-    fn open_with_command(test_first: bool, command: Option<&str>) -> Self {
+    fn open_with_command(behavior_change: bool, command: Option<&str>) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
-        if test_first {
+        if behavior_change {
             std::fs::create_dir_all(repo.0.join("src")).unwrap();
             std::fs::create_dir_all(repo.0.join("tests")).unwrap();
             repo.commit(
                 "Cargo.toml",
-                "[package]\nname = \"synthetic-answer\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+                "[package]\nname = \"synthetic-answer\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
             );
             repo.commit(
                 "Cargo.lock",
@@ -46,7 +46,7 @@ impl Run {
             ".adlc/config.json",
             &json!({
                 "signing":{"mode":"git","emailDomain":"example.org"},
-                "test":{"command": command.unwrap_or(if test_first {
+                "test":{"command": command.unwrap_or(if behavior_change {
                     "cargo test --offline"
                 } else {
                     "git --version"
@@ -71,13 +71,13 @@ impl Run {
             json!({
                 "model":"synthetic/judge",
                 "choices":[{"message":{"content":json!({"verdicts":[
-                    {"signal":"behavior-change","verdict":if test_first { "add" } else { "none" },"reason":"synthetic request"},
+                    {"signal":"behavior-change","verdict":if behavior_change { "add" } else { "none" },"reason":"synthetic request"},
                     {"signal":"unclear-request","verdict":"add","reason":"needs a plan"}
                 ]}).to_string()}}],
                 "usage":{"prompt_tokens":1,"completion_tokens":1}
             }),
         )];
-        // A late behavior-change now queues correctness and tests reviewers.
+        // Both initial and late behavior changes run correctness and tests review.
         replies.extend((0..2).map(|_| {
             Response::json(
                 200,
@@ -98,7 +98,7 @@ impl Run {
         };
         let started = run.call(&[
             "start",
-            if test_first {
+            if behavior_change {
                 "Make answer return forty-two"
             } else {
                 "Clarify the documentation"
@@ -110,7 +110,7 @@ impl Run {
         let folder = run.repo.0.join(format!(".adlc/changes/{}", run.id));
         let path = folder.join("ticket.json");
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        if !test_first {
+        if !behavior_change {
             ticket["signals"] = json!([]);
             ticket["tests"] = json!({"required":false,"skipReason":"Documentation only"});
         }
@@ -126,10 +126,14 @@ impl Run {
         let packet = run.call(&["done"]);
         assert_eq!(
             packet["step"],
-            if test_first { "test-first" } else { "build" },
+            if behavior_change {
+                "test-first"
+            } else {
+                "build"
+            },
             "{packet}"
         );
-        if test_first {
+        if behavior_change {
             return run;
         }
         std::fs::write(run.repo.0.join("guide.md"), "# Synthetic guide\n").unwrap();
@@ -298,12 +302,12 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     }
     let run = Run::open_with_command(
         false,
-        Some("git diff --no-index --exit-code tests/expected.rs actual.txt"),
+        Some("git diff --no-index --exit-code tests/expected.rs src/app.rs"),
     );
     std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
     std::fs::create_dir_all(run.repo.0.join("src")).unwrap();
-    run.repo.commit("tests/expected.rs", "fn expected() {}\n");
-    run.repo.commit("actual.txt", "fn expected() {}\n");
+    run.repo
+        .commit("tests/expected.rs", "pub fn value() -> u8 { 0 }\n");
     run.repo
         .commit("src/app.rs", "pub fn value() -> u8 { 0 }\n");
     let ticket = run
@@ -331,7 +335,7 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
             .iter()
             .any(|s| s["id"] == "behavior-change" && s["from"] == "diff")
     );
-    for question in late["questions"].as_array().unwrap() {
+    for question in late["questions"].as_array().into_iter().flatten() {
         assert_eq!(
             run.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
             true
@@ -348,7 +352,7 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
             .contains("passed; it must fail first"),
         "{passing}"
     );
-    let expected = "fn expected() { assert!(true); }\n";
+    let expected = "pub fn value() -> u8 { 42 }\n";
     run.repo.commit("tests/expected.rs", expected);
     let built = run.call(&["done"]);
     assert_eq!(built["step"], "build", "{built}");
@@ -363,7 +367,7 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     )
     .unwrap();
     assert!(frozen.to_string().contains("tests/expected.rs"));
-    run.repo.commit("actual.txt", expected);
+    run.repo.commit("src/app.rs", expected);
     run.finish(true);
     assert_eq!(run.call(&["status"])["finished"], true);
     assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
@@ -925,7 +929,12 @@ fn committed_test_first_passes_verify() {
     if fixture::isolated("committed_test_first_passes_verify") {
         return;
     }
-    let run = Run::open(true);
+    let run = Run::behavior_change_open();
+    let ticket = run
+        .repo
+        .0
+        .join(format!(".adlc/changes/{}/ticket.json", run.id));
+    let sealed_ticket = std::fs::read(&ticket).unwrap();
     let packet = run.call(&["next"]);
     for text in ["instruction", "dispatch"] {
         let instruction = if text == "dispatch" {
@@ -971,6 +980,29 @@ fn committed_test_first_passes_verify() {
     .unwrap();
     run.commit_all();
     run.finish(true);
+    assert_eq!(
+        std::fs::read(ticket).unwrap(),
+        sealed_ticket,
+        "checked steps must not rewrite the sealed planning ticket"
+    );
+    let chain = run.chain();
+    let review = &chain
+        .iter()
+        .find(|(_, statement)| statement.predicate.step == "review")
+        .unwrap()
+        .1
+        .predicate;
+    for reviewer in ["correctness", "tests"] {
+        assert!(
+            review.reviewers.iter().any(|entry| entry.id == reviewer),
+            "{review:?}"
+        );
+    }
+    assert_eq!(
+        run.models.requests().len(),
+        3,
+        "one judge and both reviewers must run"
+    );
     for step in ["build", "static-checks", "mutation", "review"] {
         assert!(
             run.chain()
