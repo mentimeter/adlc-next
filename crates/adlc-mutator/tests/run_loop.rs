@@ -394,3 +394,177 @@ fn mutation_and_restore_replace_whole_files_instead_of_overwriting_them() {
     );
     assert_eq!(std::fs::read(observer.path).unwrap(), source);
 }
+
+#[test]
+fn run_maps_checkout_line_endings_without_changing_restored_bytes() {
+    for crlf_input in [true, false] {
+        let (s, _, _, mut runner) = setup("checkout-line-endings");
+        let mut input = support::input();
+        let lf = String::from_utf8(input.bytes)
+            .unwrap()
+            .replace("\r\n", "\n");
+        let crlf = lf.replace('\n', "\r\n");
+        input.bytes = if crlf_input {
+            crlf.as_bytes()
+        } else {
+            lf.as_bytes()
+        }
+        .to_vec();
+        let mut mutants = support::load().generate(vec![input]).unwrap().mutants;
+        let target = if crlf_input {
+            lf.as_bytes()
+        } else {
+            crlf.as_bytes()
+        };
+        std::fs::write(&runner.file, target).unwrap();
+        let mut target_input = support::input();
+        target_input.bytes = target.to_vec();
+        let expected = support::load()
+            .generate(vec![target_input])
+            .unwrap()
+            .mutants;
+        runner.expected = expected.iter().map(|m| m.apply(target)).collect();
+        adlc_mutator::run(
+            &s.path,
+            &s.path.join("state"),
+            &mut mutants,
+            Instant::now() + Duration::from_secs(3600),
+            Duration::from_secs(1),
+            &mut runner,
+        )
+        .unwrap();
+        assert_eq!(runner.seen, mutants.len());
+        assert_eq!(std::fs::read(&runner.file).unwrap(), target);
+    }
+}
+
+#[test]
+fn recovery_and_run_remove_the_recorded_source_temporary() {
+    struct Interrupted;
+    impl Runner for Interrupted {
+        fn run(&mut self, _: Duration) -> Result<RunResult, MutatorError> {
+            unreachable!("there are no pending mutants")
+        }
+    }
+    // Seed the on-disk state left between creating a source temporary and rename.
+    for resume in [false, true] {
+        use sha2::{Digest, Sha256};
+        let (s, _, source, runner) = setup("recover-source-temporary");
+        let state = s.path.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let name = ".adlc-mutation-123-456.tmp";
+        let temporary = runner.file.parent().unwrap().join(name);
+        std::fs::write(&temporary, b"partial replacement").unwrap();
+        std::fs::write(state.join("restore.bin"), &source).unwrap();
+        if resume {
+            std::fs::write(&runner.file, b"mutant").unwrap();
+        }
+        std::fs::write(
+            state.join("restore.json"),
+            serde_json::json!({
+                "file":"src/lib.rs", "temporary":name,
+                "originalSha256":format!("{:x}", Sha256::digest(&source)),
+                "mutantSha256":format!("{:x}", Sha256::digest(b"mutant"))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        if resume {
+            adlc_mutator::run(
+                &s.path,
+                &state,
+                &mut [],
+                Instant::now(),
+                Duration::from_secs(1),
+                &mut Interrupted,
+            )
+            .unwrap();
+        } else {
+            adlc_mutator::recover(&s.path, &state).unwrap();
+        }
+        assert!(
+            !temporary.exists(),
+            "recovery must remove the recorded temporary"
+        );
+        assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+        assert!(!state.join("restore.json").exists());
+    }
+}
+
+#[test]
+fn recovery_normalizes_a_future_timestamp_after_an_interrupted_restore() {
+    use sha2::{Digest, Sha256};
+    let (s, _, source, runner) = setup("recover-future-time");
+    let state = s.path.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("restore.bin"), &source).unwrap();
+    std::fs::write(
+        state.join("restore.json"),
+        serde_json::json!({
+            "file":"src/lib.rs",
+            "originalSha256":format!("{:x}", Sha256::digest(&source)),
+            "mutantSha256":format!("{:x}", Sha256::digest(b"mutant"))
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&runner.file)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+    let before = SystemTime::now();
+    adlc_mutator::recover(&s.path, &state).unwrap();
+    let modified = std::fs::metadata(&runner.file).unwrap().modified().unwrap();
+    assert!(
+        modified <= SystemTime::now(),
+        "recovery must not leave a future timestamp"
+    );
+    assert!(modified >= before - Duration::from_secs(2));
+    assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+    assert!(!state.join("restore.json").exists());
+}
+
+#[test]
+fn run_records_the_source_temporary_before_calling_the_runner() {
+    struct InspectJournal {
+        state: PathBuf,
+        source: PathBuf,
+        seen: bool,
+    }
+    impl Runner for InspectJournal {
+        fn run(&mut self, _: Duration) -> Result<RunResult, MutatorError> {
+            let journal: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(self.state.join("restore.json")).unwrap())
+                    .unwrap();
+            let name = journal["temporary"]
+                .as_str()
+                .expect("journal records source temporary");
+            assert!(name.starts_with(".adlc-mutation-") && name.ends_with(".tmp"));
+            let temporary = self.source.parent().unwrap().join(name);
+            assert!(!temporary.exists(), "temporary was renamed onto the source");
+            self.seen = true;
+            Ok(RunResult::Passed)
+        }
+    }
+    let (s, mut mutants, source, runner) = setup("journal-source-temporary");
+    mutants.truncate(1);
+    let mut inspector = InspectJournal {
+        state: s.path.join("state"),
+        source: runner.file,
+        seen: false,
+    };
+    adlc_mutator::run(
+        &s.path,
+        &inspector.state.clone(),
+        &mut mutants,
+        Instant::now(),
+        Duration::from_secs(1),
+        &mut inspector,
+    )
+    .unwrap();
+    assert!(inspector.seen);
+    assert_eq!(std::fs::read(&inspector.source).unwrap(), source);
+    assert!(!inspector.state.join("restore.json").exists());
+}
