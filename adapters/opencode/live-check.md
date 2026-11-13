@@ -298,12 +298,13 @@ Raw session transcripts, logs and generated server credentials were not committe
 
 Checked for #99 on 2026-11-13 with **`opencode v2.2.7`**. The release binary was built from `main` at the commit that added the pull-request step (#167). `HOME` was unchanged. Existing provider credentials were used without copying them. The run used the isolation of the first check: a fresh `$TMP`, `XDG_CONFIG_HOME` inside it, an explicit `opencode serve` on a free port, and the shim installed by `adlc-next doctor`.
 
-**Result:** a real model-backed run went from `/adlc-next` to the `pull-request` step. The core named the step's command and **refused to pass it without a pull request**. The step never passed, by design: the synthetic repository has no GitHub remote, and the check created no repository and pushed nowhere except to a bare `origin` inside `$TMP`.
+**Result:** a real model-backed run went from `/adlc-next` to the `pull-request` step. The core named the step's command and **refused to pass it**, because no GitHub token was set. It never got as far as looking for a pull request. The step never passed, by design: the synthetic repository has no GitHub remote, and the check created no repository and pushed nowhere except to a bare `origin` inside `$TMP`.
 
 Not shown by this run:
 
 - **Reviewers, judge and second opinion.** They call the AI Gateway from the core and need `AI_GATEWAY_API_KEY`. The key was unset, so the signal judge fell back to adding `behavior-change` and `unclear-request`, and `review` asked the owner `not-run-review`. The owner answer was `continue`.
 - **A pull request.** `GH_TOKEN` was unset on purpose.
+- **The gate.** `adlc-next verify` never checked the certificate, because no pull request existed.
 - **A hands-off plan.** The owner stand-in answered the handover questions, ran `adlc-next approve` in a pseudo-terminal, committed the plan files by hand and answered `not-run-review` with `continue`.
 
 ## Setup
@@ -385,7 +386,7 @@ After the third refusal the core handed the step to the owner (`handover-pull-re
 
 ## Cost
 
-OpenCode reported about **$0.09** across 17 sessions: the main session, every planner and builder subagent, and the probes above. The core's `spend.jsonl` has no entries, because no provider call ran without a key. All agent turns used `vercel/openai/gpt-6-luna`.
+OpenCode reported about **$0.09** across 17 sessions: the main session, every planner and builder subagent, and the probes above. The core's `spend.jsonl` has no entries, because the core itself made no provider calls: `AI_GATEWAY_API_KEY` was unset. All agent turns used `vercel/openai/gpt-6-luna`.
 
 ## Cleanup
 
