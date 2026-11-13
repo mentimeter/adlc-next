@@ -908,3 +908,41 @@ fn signing_checks_every_inline_runner_group_and_windows_suffix() {
         assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
     }
 }
+
+#[test]
+fn signing_review_keeps_option_values_and_pipe_scopes_separate() {
+    for command in [
+        "python3 -m pytest --cov $(git diff --name-only)",
+        "bash scripts/release.sh --version \"$(cat VERSION)\"",
+        "grep update-ref x | sh scripts/report.sh",
+        "echo 'adlc-next approve' | sh scripts/report.sh",
+        "cat p | bash -c 'cat'",
+        "cat p | ( cat )",
+        "cat p | if true; then cat; fi; sh",
+        "cat p | while :; do cat; break; done; sh",
+        "env -u '-Sadlc-next approve' printf hello",
+        "python3 script.py -c \"$(date)\"",
+        "node script.js --eval \"$(date)\"",
+    ] {
+        assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+    for command in [
+        "cat p | python3 -Wonce",
+        "cat p | node -rmod",
+        "cat p | bash -c 'cat; sh'",
+        "cat p | { cat; sh; }",
+        "tee >(env -S sh)",
+        "cat <(sh)",
+        "echo 'adlc-next approve' >&x.sh; sh x.sh",
+        "builtin eval -- 'adlc-next approve'",
+        "script -aqt 0 out.log adlc-next approve",
+        "env -vP bin adlc-next approve",
+        "sudo -nuroot adlc-next approve",
+        "sudo -nT10 -rrole adlc-next approve",
+        "'time' -p adlc-next approve",
+        "\"builtin\" command adlc-next approve",
+        "X=adlc-next; $X ${Y:-approve}",
+    ] {
+        assert!(adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}

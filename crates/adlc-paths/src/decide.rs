@@ -75,8 +75,10 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             "Run this change in opencode; only opencode is supported.".into(),
         );
     }
-    if !crate::tools::known_tool(tool) {
-        if matches!(ctx.step.as_str(), "questions" | "plan-approval") {
+    if crate::tools::check_command_arguments(tool) {
+        if !crate::tools::known_tool(tool)
+            && matches!(ctx.step.as_str(), "questions" | "plan-approval")
+        {
             return deny(
                 format!(
                     "Step `{}` allows only the read, write, shell and adlc_next tools.",
@@ -379,6 +381,7 @@ fn git_environment_denial() -> Decision {
 
 fn signing_denial(denial: shell::SigningDenial) -> Decision {
     match denial {
+        shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "Ask the owner to run `adlc-next approve` in their terminal; do not write refs/adlc/ from the agent.".into()),
         shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),

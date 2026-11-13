@@ -71,6 +71,12 @@ pub fn known_tool(tool: &str) -> bool {
         )
 }
 
+/// The adapter does not enumerate LSP tools. Keep their read classification,
+/// but do not let an arbitrary LSP-prefixed tool bypass command checks.
+pub(crate) fn check_command_arguments(tool: &str) -> bool {
+    !known_tool(tool) || tool.to_ascii_lowercase().starts_with("lsp")
+}
+
 fn command_key(key: &str) -> String {
     key.chars()
         .filter(|c| !matches!(c, '_' | '-'))
@@ -84,6 +90,11 @@ fn command_argument(key: &str) -> bool {
         "cmd",
         "commands",
         "commandline",
+        "cmdline",
+        "run",
+        "bin",
+        "binary",
+        "exe",
         "script",
         "code",
         "program",
@@ -92,6 +103,8 @@ fn command_argument(key: &str) -> bool {
         "args",
         "argv",
         "arguments",
+        "params",
+        "parameters",
         "input",
         "stdin",
         "keys",
@@ -104,7 +117,7 @@ fn command_argument(key: &str) -> bool {
 }
 
 fn argv_key(key: &str) -> bool {
-    ["args", "argv", "arguments"].contains(&key)
+    ["args", "argv", "arguments", "params", "parameters"].contains(&key)
 }
 
 fn shell_quote(text: &str) -> String {
@@ -163,8 +176,19 @@ pub fn command_texts(args: &Value) -> Result<Vec<String>, String> {
                     walk(value, &command_key(key), depth + 1, strings, texts)?;
                 }
                 for (_, program) in object.iter().filter(|(key, _)| {
-                    ["command", "cmd", "program", "file", "executable"]
-                        .contains(&command_key(key).as_str())
+                    [
+                        "command",
+                        "cmd",
+                        "program",
+                        "file",
+                        "executable",
+                        "cmdline",
+                        "run",
+                        "bin",
+                        "binary",
+                        "exe",
+                    ]
+                    .contains(&command_key(key).as_str())
                 }) {
                     let Some(program) = program.as_str() else {
                         continue;
