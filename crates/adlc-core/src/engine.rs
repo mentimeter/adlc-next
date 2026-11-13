@@ -419,10 +419,16 @@ impl Engine {
         let review_notice = review_record.notice;
         match outcome {
             Outcome::Continue => {
+                if open.id == "review" {
+                    crate::publication::publish(repo, st)?;
+                }
                 st.flail.remove(open.id);
                 self.packet(st, repo)
             }
             Outcome::Ask { questions } => {
+                if terminal_review {
+                    crate::publication::publish(repo, st)?;
+                }
                 self.apply_questions(st, questions);
                 let mut packet = self.packet(st, repo)?;
                 if let Some(notice) = review_notice {
@@ -431,6 +437,9 @@ impl Engine {
                 Ok(packet)
             }
             Outcome::NotReady { message, next } => {
+                if open.id == "review" {
+                    crate::publication::publish(repo, st)?;
+                }
                 let message = review_notice
                     .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
                 Err(self.flail(st, open.id, "not-ready", message, next))
@@ -441,6 +450,7 @@ impl Engine {
                 if review_record.review_pending {
                     // A clean but different HEAD cannot use the cached pass.
                     // The notice names how to restore the reviewed snapshot.
+                    crate::publication::publish(repo, st)?;
                     st.flail.remove(open.id);
                     let mut packet = self.packet(st, repo)?;
                     packet["notice"] = json!(review_notice);

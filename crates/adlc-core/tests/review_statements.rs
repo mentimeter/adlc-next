@@ -726,6 +726,92 @@ fn review_publication_retry_reuses_rich_statement_without_more_model_calls() {
 }
 
 #[test]
+fn owner_handoff_publication_failure_retries_atomically_without_duplicate_statement() {
+    let run = Run::new(finding, false);
+    let remote = run.repo.top.join(".git/owner-remote.git");
+    git(
+        &run.repo.top,
+        &["init", "--bare", "--quiet", remote.to_str().unwrap()],
+    );
+    git(
+        &run.repo.top,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    run.repo.write("src/a.rs", "changed\n");
+    run.commit();
+    assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
+    let discovered = adlc_core::git::discover(&run.repo.top).unwrap();
+    let published_before = adlc_core::state::load(&discovered.common_dir, &run.id)
+        .unwrap()
+        .published_refs;
+    assert!(
+        !published_before.is_empty(),
+        "review evidence was published at the verifier handoff"
+    );
+    run.write_verdicts("dismissed");
+    run.commit();
+    let absent = run.repo.top.join(".git/missing-owner-remote.git");
+    git(
+        &run.repo.top,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            absent.to_str().unwrap(),
+        ],
+    );
+    let refused = run.call("done");
+    assert_eq!(refused["refusal"]["code"], "evidence", "{refused}");
+    run.assert_rich(StepResult::NeedsAttention);
+    let before = run.reviews();
+    assert_eq!(
+        adlc_core::state::load(&discovered.common_dir, &run.id)
+            .unwrap()
+            .published_refs,
+        published_before
+    );
+    let pending = run.call("next");
+    assert_eq!(pending["waitingFor"], "agent", "{pending}");
+    assert!(
+        pending["questions"].is_null(),
+        "do not deliver questions before publication succeeds"
+    );
+    git(
+        &run.repo.top,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            remote.to_str().unwrap(),
+        ],
+    );
+    let reply = run.call("done");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert_eq!(run.reviews(), before);
+    let refs = adlc_evidence::local_refs(&run.repo.top, &run.id).unwrap();
+    assert_eq!(
+        adlc_core::state::load(&discovered.common_dir, &run.id)
+            .unwrap()
+            .published_refs,
+        refs
+    );
+    for (reference, sha) in refs {
+        assert_eq!(git(&remote, &["rev-parse", &reference]), sha);
+    }
+    assert_eq!(run.call("done")["refusal"]["code"], "waiting-for-owner");
+    assert_eq!(run.reviews(), before);
+    assert_eq!(
+        adlc_models::summary(&run.dir().join("spend.jsonl"))
+            .unwrap()
+            .run
+            .calls,
+        3
+    );
+}
+
+#[test]
 fn clean_rich_review_statement_passes_gate_in_enforce_mode() {
     if signing_fixture::isolated("clean_rich_review_statement_passes_gate_in_enforce_mode") {
         return;
