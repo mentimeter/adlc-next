@@ -88,6 +88,21 @@ pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainRe
     })
 }
 
+/// Keeps signal ids from a checked chain, including ids unknown to this version.
+/// A ticket without a certificate ref has no chain signals.
+pub fn chain_signals(repo: &Path, ticket: &str) -> Result<Vec<String>, Error> {
+    check_chain(repo, ticket, &Verify::Unsigned)?;
+    let mut signals = Vec::new();
+    for (commit, bytes) in read_chain(repo, ticket)? {
+        for id in statement::decode(&commit, &bytes)?.predicate.signals {
+            if !signals.contains(&id) {
+                signals.push(id);
+            }
+        }
+    }
+    Ok(signals)
+}
+
 fn check_entries(
     repo: &Path,
     ticket: &str,

@@ -136,25 +136,28 @@ fn config_error(error: impl std::fmt::Display) -> Refusal {
         "Fix .adlc/config.json and make it readable, then call start again.",
     )
 }
-fn head(top: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--verify", "HEAD"])
-        .current_dir(top)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().into())
+fn reader(top: &Path) -> Result<Command, Refusal> {
+    adlc_evidence::git_read_command(top)
+        .map_err(|e| Refusal::new("signals-diff", e.message, e.next))
 }
-fn run_base(top: &Path, head: &str) -> (String, String) {
+fn head(top: &Path) -> Result<Option<String>, Refusal> {
+    let out = reader(top)?
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .map_err(diff_failure)?;
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().into()))
+}
+fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     for (reference, label) in [
         ("refs/remotes/origin/HEAD", "refs/remotes/origin/HEAD"),
         ("refs/remotes/origin/main", "origin/main"),
         ("refs/remotes/origin/master", "origin/master"),
     ] {
-        let base = Command::new("git")
+        let base = reader(top)?
             .args(["merge-base", reference, head])
-            .current_dir(top)
             .output()
             .ok();
         let base = base
@@ -163,10 +166,10 @@ fn run_base(top: &Path, head: &str) -> (String, String) {
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty());
         if let Some(base) = base {
-            return (base, label.into());
+            return Ok((base, label.into()));
         }
     }
-    (head.into(), "HEAD".into())
+    Ok((head.into(), "HEAD".into()))
 }
 fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let Some(base) = base else {
@@ -182,15 +185,11 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
         )
     };
     let read = |args: &[&str]| {
-        let output = adlc_evidence::git_read_command(top)
-            .map_err(|e| Refusal::new("signals-diff", e.message, e.next))?
-            .args(args)
-            .output()
-            .map_err(|e| {
-                unreadable(format!(
-                    "Cannot read the base commit's .adlc/config.json: {e}."
-                ))
-            })?;
+        let output = reader(top)?.args(args).output().map_err(|e| {
+            unreadable(format!(
+                "Cannot read the base commit's .adlc/config.json: {e}."
+            ))
+        })?;
         if !output.status.success() {
             return Err(unreadable(format!(
                 "Cannot read the base commit's .adlc/config.json with git {}.",
@@ -263,10 +262,10 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let text = config(&repo.top).map_err(config_error)?;
-    let start_head = head(&repo.top);
+    let start_head = head(&repo.top)?;
     let (base, base_ref) = match start_head.as_deref() {
         Some(head) => {
-            let (base, reference) = run_base(&repo.top, head);
+            let (base, reference) = run_base(&repo.top, head)?;
             (Some(base), Some(reference))
         }
         None => (None, None),
@@ -391,6 +390,10 @@ pub fn after(
         ));
     }
     run.signals.merge(added);
+    run.signals.merge_chain(
+        adlc_evidence::chain_signals(&repo.top, &st.run)
+            .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
+    );
     let derived = adlc_signals::steps::derive(&run.signals, &table.ids());
     run.derived.steps =
         adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
@@ -580,10 +583,9 @@ mod planted_tests {
         let name = "signals::planted_tests::head_and_run_base_skip_planted_git";
         if let Some(top) = std::env::var_os("ADLC_BASE_READ_REPO") {
             let top = std::path::PathBuf::from(top);
-            let head = head(&top);
-            let _ = run_base(&top, "HEAD");
+            let head = head(&top).unwrap().unwrap();
+            assert_eq!(run_base(&top, &head).unwrap(), (head, "HEAD".into()));
             assert!(!top.join("planted-used").exists());
-            assert!(!format!("{head:?}").contains("planted"));
             return;
         }
         let repo = fixture::Repo::new();
@@ -803,6 +805,11 @@ mod planted_tests {
             assert!(error.next.contains("Install git"), "{error:?}");
             assert!(error.next.contains("write permission"), "{error:?}");
             assert!(!error.next.contains(".adlc/config.json"), "{error:?}");
+            for error in [head(&top).unwrap_err(), run_base(&top, "HEAD").unwrap_err()] {
+                assert_eq!(error.code, "signals-diff");
+                assert_eq!(error.message, lookup.message);
+                assert_eq!(error.next, lookup.next);
+            }
             return;
         }
         let repo = fixture::Repo::new();

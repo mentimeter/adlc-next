@@ -69,7 +69,7 @@ published JSON Schema.
 
 - `id` is `T-` plus a ULID, as today.
 - `signals` records each signal with where it came from and why (**decided**: every run keeps this for later study).
-  `from` is `request`, `diff`, `repo-config` or `ci`.
+  `from` is `request`, `diff`, `repo-config`, `ci` or `chain`.
 - `steps` is what the signals switched on. `size` is an internal summary (`small`, `standard`, `deep`) for metrics; people
   are shown the steps and the reasons, not the size (**decided**).
 - `decisions` holds each owner question with the answer word for word, and the spec section it changed, or `null` with
@@ -117,6 +117,7 @@ Rules (**decided**):
 
 - Signals are computed from the request at the start, from the diff after the build, and by CI on the trusted base.
   During a run a signal can be added, never dropped.
+  Signals from the checked statement chain are merged into the run before its steps are derived.
 - When the classifier is unsure, the signal is added and the case is written as a lesson record.
 - A repository can add a path-based signal, add steps to a signal, or switch a signal off for a directory. An
   organisation's policy can lock a signal.
