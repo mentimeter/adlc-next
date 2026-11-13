@@ -304,7 +304,7 @@ Not shown by this run:
 
 - **Reviewers, judge and second opinion.** They call the AI Gateway from the core and need `AI_GATEWAY_API_KEY`. The key was unset, so the signal judge fell back to adding `behavior-change` and `unclear-request`, and `review` asked the owner `not-run-review`. The owner answer was `continue`.
 - **A pull request.** `GH_TOKEN` was unset on purpose.
-- **The gate.** `adlc-next verify` never checked the certificate, because no pull request existed.
+- **The gate.** `adlc-next verify` ([contract 10](../../docs/contract.md#10-the-pull-request-gate)) never checked the certificate, because no pull request existed.
 - **A hands-off plan.** The owner stand-in answered the handover questions, ran `adlc-next approve` in a pseudo-terminal, committed the plan files by hand and answered `not-run-review` with `continue`.
 
 ## Setup
