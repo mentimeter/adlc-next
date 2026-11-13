@@ -146,11 +146,17 @@ fn push_is_atomic() {
     put_evidence(&repo.0, TICKET, EvidenceKind::Lesson, b"first\n").unwrap();
     let remote = repo.bare();
     push(&repo.0, "origin", TICKET).unwrap();
-    let before = git(&remote, &["for-each-ref", "refs/adlc/"]);
-    git(
+    // A diverged destination evidence ref fails the whole atomic push as non-fast-forward.
+    let evidence = git(
         &remote,
-        &["config", "receive.hideRefs", "refs/adlc/evidence/"],
+        &["for-each-ref", "--format=%(refname)", "refs/adlc/evidence/"],
     );
+    let reviewed = git(
+        &remote,
+        &["rev-parse", &format!("refs/adlc/reviewed/{TICKET}")],
+    );
+    git(&remote, &["update-ref", &evidence, &reviewed]);
+    let before = git(&remote, &["for-each-ref", "refs/adlc/"]);
     // Prepare the next local batch without publishing the new statement alone.
     git(&repo.0, &["remote", "remove", "origin"]);
     repo.commit("change.txt", "next\n");
