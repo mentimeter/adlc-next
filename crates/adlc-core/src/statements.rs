@@ -527,6 +527,43 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn missing_flagged_paths_require_sparse_checkout() {
+        let mut missed = vec![];
+        for (flag, sparse, accepts) in [("--assume-unchanged", false, false), ("--skip-worktree", false, false), ("--skip-worktree", true, true)] {
+            let repo = flagged_repo("missing-flagged");
+            super::git(&repo.top, &["config", "core.sparseCheckout", if sparse { "true" } else { "false" }]).unwrap();
+            super::git(&repo.top, &["update-index", flag, "base.txt"]).unwrap();
+            std::fs::remove_file(repo.top.join("base.txt")).unwrap();
+            let result = super::require_clean(&repo, "build");
+            if result.is_ok() != accepts { missed.push((flag, sparse, result)); }
+        }
+        assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn byte_paths_do_not_hide_flagged_edits_or_dirty_gitlinks() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"byte-\xff");
+        for submodule in [false, true] {
+            let repo = if submodule { submodule_repo() } else { flagged_repo("byte-flagged") };
+            let source = if submodule { "sub" } else { "base.txt" };
+            let output = adlc_evidence::git_read_command(&repo.top).unwrap().args([std::ffi::OsStr::new("mv"), std::ffi::OsStr::new(source), name]).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            super::git(&repo.top, &["commit", "--quiet", "--no-gpg-sign", "-am", "Synthetic byte path"]).unwrap();
+            if submodule {
+                std::fs::write(repo.top.join(name).join("base.txt"), "edit\n").unwrap();
+            } else {
+                let output = adlc_evidence::git_read_command(&repo.top).unwrap().args([std::ffi::OsStr::new("update-index"), std::ffi::OsStr::new("--assume-unchanged"), name]).output().unwrap();
+                assert!(output.status.success());
+                std::fs::write(repo.top.join(name), "edit\n").unwrap();
+            }
+            let error = super::require_clean(&repo, "build").unwrap_err();
+            assert_eq!(error.code, "uncommitted-changes", "{error:?}");
+        }
+    }
+
+    #[test]
     fn clean_refuses_worktree_redirects() {
         for nested in [false, true] {
             let repo = if nested {
@@ -1117,6 +1154,7 @@ mod tests {
         }
         super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
         std::fs::remove_file(repo.top.join("base.txt")).unwrap();
+        super::git(&repo.top, &["config", "core.sparseCheckout", "true"]).unwrap();
         super::require_clean(&repo, "build").unwrap();
         std::fs::write(repo.top.join("base.txt"), "Changed sparse entry\n").unwrap();
         let refusal = super::require_clean(&repo, "build").unwrap_err();
