@@ -450,12 +450,21 @@ fn planner_brief_alone_yields_a_valid_first_plan() {
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     assert!(brief.split_whitespace().count() <= 300, "{brief}");
     let json_start = brief.find("{\"schema\"").expect("inline ticket shape");
-    let value = serde_json::Deserializer::from_str(&brief[json_start..])
+    let mut value = serde_json::Deserializer::from_str(&brief[json_start..])
         .into_iter::<Value>()
         .next()
         .expect("inline ticket JSON")
         .expect("valid ticket JSON");
     assert_eq!(value["id"], run);
+    let signal_start = brief
+        .find(r#"{"id":"unclear-request""#)
+        .expect("inline unclear-request signal shape");
+    let signal = serde_json::Deserializer::from_str(&brief[signal_start..])
+        .into_iter::<Value>()
+        .next()
+        .expect("inline signal JSON")
+        .expect("valid signal JSON");
+    value["signals"] = json!([signal]);
     let spec = brief
         .split_once("spec.md:")
         .expect("spec skeleton")
@@ -468,6 +477,13 @@ fn planner_brief_alone_yields_a_valid_first_plan() {
     save_ticket(&mut model, &run, &value);
     write(&mut model, &run, "spec.md", &spec);
     assert_packet(&model.one(Call::send("done")), "questions", [2, 7]);
+    assert!(
+        ticket(&model, &run)["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|signal| signal["id"] == "unclear-request")
+    );
 }
 
 #[test]

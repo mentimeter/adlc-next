@@ -10,8 +10,8 @@ use adlc_ticket::{
 };
 
 const BRIEF: &str = r#"Plan run {run}. Read the full request verbatim in `{requestFile}`. The owner's request: {request}
-Write .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md with Intent, Done when, Out of scope, optional Behavior, and Appendix in order. Give each Done-when line a Check N: `<command>` in Appendix. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. Add unclear-request to ticket.signals when confidence is low. Preserve every answer exactly. Link each decision to a changed specSection or mark noChange true with specSection null. Call done when the files are ready.
-Use this ticket shape; replace <placeholders>. The core owns signals/steps/size/tests.
+Write .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md with Intent, Done when, Out of scope, optional Behavior, and Appendix in order. Give each Done-when line a Check N: `<command>` in Appendix. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. To flag low confidence, add {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve every answer exactly. Link each decision to a changed specSection or mark noChange true with specSection null. Call done when the files are ready.
+Use this ticket shape; replace <placeholders>. The core owns steps/size/tests and adds its own signals.
 {"schema":"adlc.ticket/1","id":"{run}","title":"<title>","request":{"text":"<request text>","source":{"kind":"text","ref":null}},"scope":["<path>"],"signals":[],"steps":["plan"],"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}}
 A Done-when line carries no check marker. Line N gets exactly one Check N: `<command>` line in Appendix. Each command must run in this repo.
 spec.md:
