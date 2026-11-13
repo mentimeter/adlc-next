@@ -141,15 +141,21 @@ impl Run {
         run
     }
     fn call(&self, args: &[&str]) -> Value {
-        let output = support::command()
+        self.call_with_env(args, None)
+    }
+    fn call_with_env(&self, args: &[&str], extra: Option<(&str, &std::ffi::OsStr)>) -> Value {
+        let mut command = support::command();
+        command
             .current_dir(&self.repo.0)
             .args(args)
             .env("ADLC_NEXT_SESSION", "statement-test")
             .env("ADLC_NEXT_STEP_TABLE", "builtin")
             .env(adlc_models::GatewayProvider::BASE_ENV, self.models.url())
-            .env(adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-"))
-            .output()
-            .unwrap();
+            .env(adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-"));
+        if let Some((key, value)) = extra {
+            command.env(key, value);
+        }
+        let output = command.output().unwrap();
         serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
     }
@@ -274,6 +280,63 @@ impl Run {
             "verify must not call a model"
         );
         output
+    }
+}
+
+#[test]
+fn done_reads_each_statement_object_once() {
+    if fixture::isolated("done_reads_each_statement_object_once") {
+        return;
+    }
+    let run = Run::build_open();
+    let chain = run.chain();
+    assert!(!chain.is_empty());
+    let trace = run.repo.0.join(".git/object-reads.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let mut reads = std::collections::BTreeSet::new();
+    for line in std::fs::read_to_string(trace).unwrap().lines() {
+        let event: Value = serde_json::from_str(line).unwrap();
+        if event["event"] != "start" {
+            continue;
+        }
+        let args: Vec<_> = event["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        let (form, oid) = match args.as_slice() {
+            [.., "cat-file", "commit", oid] => ("commit", *oid),
+            [.., "ls-tree", "-z", oid] => ("tree", *oid),
+            [.., "show", "-s", "--format=%B", oid] => ("message", *oid),
+            [.., "show", path] => {
+                let Some(oid) = path.strip_suffix(":statement.json") else {
+                    continue;
+                };
+                ("statement", oid)
+            }
+            _ => continue,
+        };
+        if !matches!(oid.len(), 40 | 64)
+            || !oid
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            continue;
+        }
+        assert!(
+            reads.insert((form.to_string(), oid.to_string())),
+            "repeated {form} read for {oid}"
+        );
+    }
+    for (oid, _) in chain {
+        for form in ["commit", "tree", "message", "statement"] {
+            assert!(
+                reads.contains(&(form.to_string(), oid.clone())),
+                "missing {form} read for {oid}"
+            );
+        }
     }
 }
 

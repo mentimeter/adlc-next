@@ -5,6 +5,7 @@ mod evidence;
 mod git;
 mod github;
 mod identity;
+mod memo;
 mod not_run;
 mod program;
 mod scrub;
@@ -23,6 +24,8 @@ pub use evidence::{local_refs, publish, push, put_evidence, set_reviewed};
 pub use git::{subject, untracked};
 pub use github::{GitHub, Secret};
 pub use identity::*;
+/// Reuses successful immutable object reads within this thread's request scope.
+pub use memo::reuse_object_reads;
 pub use program::git_read_command;
 pub use scrub::scrub;
 pub use settings::{Settings, signing_settings};
