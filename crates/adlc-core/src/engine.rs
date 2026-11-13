@@ -264,6 +264,16 @@ impl Engine {
                 format!("Call next to resume {}.", open.run),
             ));
         }
+        if self.table.signal_driven() {
+            crate::statements::require_clean(
+                repo,
+                "start",
+                (
+                    "Commit these changes, then call start again.",
+                    "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again.",
+                ),
+            )?;
+        }
         let (run, dir) = new_run_dir(&repo.common_dir)?;
         adlc_packs::changes::record_base(&repo.top, &dir)
             .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
@@ -394,7 +404,7 @@ impl Engine {
             && (crate::statements::checked(open.id) || open.id == "minimal"))
             || crate::second_opinion_step::review_like(open.id)
         {
-            crate::statements::require_clean(repo, open.id)?;
+            crate::statements::require_clean(repo, open.id, crate::statements::DONE_CLEAN_NEXT)?;
             Some(crate::statements::head(repo)?)
         } else {
             None
@@ -419,7 +429,7 @@ impl Engine {
             },
         };
         if let Some(head) = checked_head {
-            crate::statements::require_clean(repo, open.id)?;
+            crate::statements::require_clean(repo, open.id, crate::statements::DONE_CLEAN_NEXT)?;
             if crate::statements::head(repo)? != head {
                 return Err(Refusal::new(
                     "uncommitted-changes",
@@ -519,7 +529,11 @@ impl Engine {
                 }
                 if st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len() {
                     if self.table.signal_driven() {
-                        crate::statements::require_clean(repo, open.id)?;
+                        crate::statements::require_clean(
+                            repo,
+                            open.id,
+                            crate::statements::DONE_CLEAN_NEXT,
+                        )?;
                     }
                     let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
                         repo: &repo.top,

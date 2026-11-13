@@ -42,6 +42,27 @@ fn missing_statement_identity_names_git_configuration_not_signal_state() {
     std::fs::create_dir(&home).unwrap();
     let global = home.join("empty-gitconfig");
     std::fs::write(&global, "").unwrap();
+    for args in [
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Synthetic home fixture",
+        ],
+    ] {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+    }
     let mut command = support::command();
     command
         .args(["start", "Edit .github/workflows/ci.yml"])

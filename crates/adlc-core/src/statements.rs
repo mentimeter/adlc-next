@@ -60,19 +60,34 @@ fn git_with_input(top: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Str
     Ok(String::from_utf8_lossy(&output.stdout).trim_end().into())
 }
 
-/// Checked and closing statements must describe the committed working tree.
-pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
+pub(crate) const DONE_CLEAN_NEXT: (&str, &str) = (
+    "Commit or remove these changes, then retry done.",
+    "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then retry done.",
+);
+
+/// Signal-driven starts and checked or closing statements need a clean tree.
+/// The caller supplies next actions for changed paths and hidden index flags.
+pub fn require_clean(
+    repo: &Repo,
+    step: &str,
+    (next, hidden_next): (&str, &str),
+) -> Result<(), Refusal> {
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
     collect(&repo.top, "", 0, step, &mut hidden, &mut changed)?;
+    let action = if step == "start" {
+        "start".to_owned()
+    } else {
+        format!("record {step}")
+    };
     if !hidden.is_empty() {
         return Err(Refusal::new(
             "uncommitted-changes",
             format!(
-                "Cannot record {step} while index flags hide tracked paths: {}.",
+                "Cannot {action} while index flags hide tracked paths: {}.",
                 list_paths(&hidden.iter().map(String::as_str).collect::<Vec<_>>())
             ),
-            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then retry done.",
+            hidden_next,
         ));
     }
     if changed.is_empty() {
@@ -81,10 +96,10 @@ pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
     Err(Refusal::new(
         "uncommitted-changes",
         format!(
-            "Cannot record {step} with uncommitted changes: {}.",
+            "Cannot {action} with uncommitted changes: {}.",
             list_paths(&changed.iter().map(String::as_str).collect::<Vec<_>>())
         ),
-        "Commit or remove these changes, then retry done.",
+        next,
     ))
 }
 
@@ -373,7 +388,7 @@ pub fn record(
     if !checked(step) {
         return Ok(Recorded::default());
     }
-    require_clean(repo, step)?;
+    require_clean(repo, step, DONE_CLEAN_NEXT)?;
     if closed(repo, st)? {
         return Ok(Recorded::default());
     }
@@ -593,7 +608,7 @@ mod tests {
             .unwrap();
             super::git(&repo.top, &["update-index", flag, "base.txt"]).unwrap();
             std::fs::remove_file(repo.top.join("base.txt")).unwrap();
-            let result = super::require_clean(&repo, "build");
+            let result = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT);
             if result.is_ok() != accepts {
                 missed.push((flag, sparse, result));
             }
@@ -653,7 +668,7 @@ mod tests {
                 assert!(output.status.success());
                 std::fs::write(repo.top.join(name), "edit\n").unwrap();
             }
-            let error = super::require_clean(&repo, "build").unwrap_err();
+            let error = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
             assert_eq!(error.code, "uncommitted-changes", "{error:?}");
         }
     }
@@ -680,7 +695,7 @@ mod tests {
                 &["config", "core.worktree", decoy.top.to_str().unwrap()],
             )
             .unwrap();
-            let error = super::require_clean(&repo, "build").unwrap_err();
+            let error = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
             assert_eq!(error.code, "evidence", "nested={nested}: {error:?}");
             assert_eq!(error.message, "This clone's git config sets core.worktree.");
             assert!(error.next.contains("git config --unset core.worktree"));
@@ -738,7 +753,7 @@ mod tests {
                     std::fs::write(&path, "base\n").unwrap();
                 }
             }
-            if super::require_clean(&repo, "build").is_ok() {
+            if super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).is_ok() {
                 missed.push(case);
             }
         }
@@ -751,7 +766,7 @@ mod tests {
         if let Some(top) = std::env::var_os("ADLC_STATUS_REPO") {
             let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
             let accepts = std::env::var("ADLC_STATUS_ACCEPTS").unwrap() == "true";
-            let result = super::require_clean(&repo, "build");
+            let result = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT);
             assert_eq!(result.is_ok(), accepts, "{result:?}");
             return;
         }
@@ -813,7 +828,7 @@ mod tests {
                 .unwrap()
                 .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
                 .unwrap();
-            let result = super::require_clean(&repo, "build");
+            let result = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT);
             assert!(!repo.top.join("planted-filter-ran").exists());
             result.unwrap();
         }
@@ -866,7 +881,7 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
             .unwrap();
-        super::require_clean(&repo, "build").unwrap();
+        super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap();
         assert!(!marker.exists(), "config-defined reader hook ran");
     }
 
@@ -936,7 +951,7 @@ mod tests {
                 _ => std::fs::write(sub.join(".gitignore"), "*\n").unwrap(),
             }
             std::fs::write(sub.join("hidden.rs"), "synthetic\n").unwrap();
-            let error = super::require_clean(&repo, "build").unwrap_err();
+            let error = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
             assert_eq!(error.code, "uncommitted-changes");
             assert!(
                 error.message.contains(if source == "untracked" {
@@ -956,7 +971,7 @@ mod tests {
         let sub = repo.top.join("sub");
         super::git(&sub, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
         std::fs::write(sub.join("base.txt"), "edit\n").unwrap();
-        let error = super::require_clean(&repo, "build").unwrap_err();
+        let error = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
         assert!(error.message.contains("sub/base.txt"));
     }
 
@@ -981,7 +996,7 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
             .unwrap();
-        let result = super::require_clean(&repo, "build");
+        let result = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT);
         assert!(!sub.join("planted-filter-ran").exists());
         result.unwrap();
     }
@@ -990,9 +1005,9 @@ mod tests {
     fn uninitialized_submodule_folder_refuses_files() {
         let repo = submodule_repo();
         super::git(&repo.top, &["submodule", "deinit", "--force", "sub"]).unwrap();
-        super::require_clean(&repo, "build").unwrap();
+        super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap();
         std::fs::write(repo.top.join("sub/planted.rs"), "synthetic\n").unwrap();
-        let error = super::require_clean(&repo, "build").unwrap_err();
+        let error = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
         assert_eq!(error.code, "uncommitted-changes");
         assert!(
             error
@@ -1004,7 +1019,7 @@ mod tests {
     #[test]
     fn clean_submodule_passes_and_moved_head_refuses() {
         let repo = submodule_repo();
-        super::require_clean(&repo, "build").unwrap();
+        super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap();
         super::git(
             &repo.top.join("sub"),
             &[
@@ -1018,7 +1033,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            super::require_clean(&repo, "build")
+            super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT)
                 .unwrap_err()
                 .message
                 .contains("sub")
@@ -1031,7 +1046,7 @@ mod tests {
         if let Some(top) = std::env::var_os("ADLC_MOVED_SUBMODULE_REPO") {
             let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
             assert!(
-                super::require_clean(&repo, "build")
+                super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT)
                     .unwrap_err()
                     .message
                     .contains("sub")
@@ -1076,7 +1091,7 @@ mod tests {
         for flag in ["--assume-unchanged", "--skip-worktree"] {
             let repo = submodule_repo();
             super::git(&repo.top, &["update-index", flag, "sub"]).unwrap();
-            super::require_clean(&repo, "build").unwrap();
+            super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap();
             super::git(
                 &repo.top.join("sub"),
                 &[
@@ -1090,7 +1105,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                super::require_clean(&repo, "build")
+                super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT)
                     .unwrap_err()
                     .message
                     .contains("sub")
@@ -1104,7 +1119,10 @@ mod tests {
         if let Some(top) = std::env::var_os("ADLC_FLAGGED_REPO") {
             let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
             let accepts = std::env::var("ADLC_FLAGGED_ACCEPTS").unwrap() == "true";
-            assert_eq!(super::require_clean(&repo, "build").is_ok(), accepts);
+            assert_eq!(
+                super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).is_ok(),
+                accepts
+            );
             return;
         }
         let repo = flagged_repo("flagged-crlf");
@@ -1167,10 +1185,10 @@ mod tests {
             std::fs::Permissions::from_mode(0o755),
         )
         .unwrap();
-        assert!(super::require_clean(&repo, "build").is_err());
+        assert!(super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).is_err());
         std::fs::remove_file(repo.top.join("base.txt")).unwrap();
         std::os::unix::fs::symlink("base\n", repo.top.join("base.txt")).unwrap();
-        assert!(super::require_clean(&repo, "build").is_err());
+        assert!(super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).is_err());
         std::fs::remove_file(repo.top.join("base.txt")).unwrap();
         std::fs::write(repo.top.join("base.txt"), "base\n").unwrap();
         let oid = super::git(&repo.top, &["rev-parse", "HEAD:base.txt"]).unwrap();
@@ -1196,7 +1214,7 @@ mod tests {
             std::fs::Permissions::from_mode(0o644),
         )
         .unwrap();
-        assert!(super::require_clean(&repo, "build").is_err());
+        assert!(super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).is_err());
     }
 
     #[test]
@@ -1220,7 +1238,10 @@ mod tests {
         )
         .unwrap();
         super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
-        assert_eq!(super::require_clean(&repo, "build").is_ok(), cfg!(windows));
+        assert_eq!(
+            super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).is_ok(),
+            cfg!(windows)
+        );
     }
 
     #[test]
@@ -1317,7 +1338,7 @@ mod tests {
             if source != "ignore-case" {
                 std::fs::write(repo.top.join("hidden.rs"), "synthetic\n").unwrap();
             }
-            let result = super::require_clean(&repo, "build");
+            let result = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT);
             if source == "committed" {
                 result.unwrap();
             } else if let Err(refusal) = result {
@@ -1359,7 +1380,7 @@ mod tests {
         let repo = flagged_repo("clean-sparse-flags");
         for flag in ["--skip-worktree", "--assume-unchanged"] {
             super::git(&repo.top, &["update-index", flag, "base.txt"]).unwrap();
-            super::require_clean(&repo, "build").unwrap();
+            super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap();
             super::git(
                 &repo.top,
                 &[
@@ -1374,9 +1395,9 @@ mod tests {
         super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
         std::fs::remove_file(repo.top.join("base.txt")).unwrap();
         super::git(&repo.top, &["config", "core.sparseCheckout", "true"]).unwrap();
-        super::require_clean(&repo, "build").unwrap();
+        super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap();
         std::fs::write(repo.top.join("base.txt"), "Changed sparse entry\n").unwrap();
-        let refusal = super::require_clean(&repo, "build").unwrap_err();
+        let refusal = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
         assert_eq!(refusal.code, "uncommitted-changes");
         assert!(refusal.message.contains("base.txt"));
     }
@@ -1391,9 +1412,9 @@ mod tests {
                 .unwrap()
                 .starts_with("h ")
         );
-        super::require_clean(&repo, "build").unwrap();
+        super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap();
         std::fs::write(repo.top.join("base.txt"), "Hidden modified content\n").unwrap();
-        let refusal = super::require_clean(&repo, "build").unwrap_err();
+        let refusal = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
         assert_eq!(refusal.code, "uncommitted-changes");
         assert!(refusal.message.contains("base.txt"));
     }
@@ -1410,15 +1431,15 @@ mod tests {
         )
         .unwrap();
         super::git(&repo.top, &["update-index", "--skip-worktree", "link"]).unwrap();
-        super::require_clean(&repo, "build").unwrap();
+        super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap();
         std::fs::remove_file(repo.top.join("link")).unwrap();
         std::os::unix::fs::symlink("missing", repo.top.join("link")).unwrap();
-        let refusal = super::require_clean(&repo, "build").unwrap_err();
+        let refusal = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
         assert_eq!(refusal.code, "uncommitted-changes");
         assert!(refusal.message.contains("link"));
         std::fs::remove_file(repo.top.join("link")).unwrap();
         std::fs::create_dir(repo.top.join("link")).unwrap();
-        let refusal = super::require_clean(&repo, "build").unwrap_err();
+        let refusal = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
         assert_eq!(refusal.code, "uncommitted-changes");
         assert!(refusal.message.contains("link"));
     }
