@@ -444,6 +444,33 @@ fn approve(model: &mut Model, reply: &Value) {
 }
 
 #[test]
+fn planner_brief_alone_yields_a_valid_first_plan() {
+    let (mut model, run) = start("planning-brief-alone");
+    let reply = model.one(Call::send("next"));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    let json_start = brief.find("{\"schema\"").expect("inline ticket shape");
+    let value = serde_json::Deserializer::from_str(&brief[json_start..])
+        .into_iter::<Value>()
+        .next()
+        .expect("inline ticket JSON")
+        .expect("valid ticket JSON");
+    assert_eq!(value["id"], run);
+    let spec = brief
+        .split_once("spec.md:")
+        .expect("spec skeleton")
+        .1
+        .split_once("End of spec.md.")
+        .expect("end of spec skeleton")
+        .0
+        .trim()
+        .replace("<command>", "cargo test");
+    save_ticket(&mut model, &run, &value);
+    write(&mut model, &run, "spec.md", &spec);
+    assert_packet(&model.one(Call::send("done")), "questions", [2, 7]);
+}
+
+#[test]
 fn start_dispatches_the_planner() {
     let (mut model, run) = start("planning-dispatch");
     let reply = model.one(Call::send("next"));
