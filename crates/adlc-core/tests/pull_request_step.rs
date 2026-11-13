@@ -91,7 +91,7 @@ fn head_moved_after_certificate() {
 fn empty_body_not_ready() {
     next(
         scenario(|_, p| p.body = " \n".into()).1,
-        "gh pr edit 7 --body",
+        "gh pr edit 7 --body \"<description>\"",
     );
 }
 #[test]

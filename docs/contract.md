@@ -202,9 +202,11 @@ and the run asks a person.
 
 **Proposed (#15).** `certificate` is the core's closing action, not an agent step. After it, `pull-request`
 runs last when available, unless personal `pullRequest.hold` is true. Its read-only check requires an open pull
-request whose head branch is the run's branch, whose head commit is the certified commit, and whose description
-is not blank. HEAD and the run branch must still name that commit. A missing, stale, closed or empty pull request
-names the command to fix it; a merged pull request asks the owner to stop. Passing writes no statement and finishes
+request, including a draft, whose head repository matches the selected repository (ignoring case), whose head branch
+is the run's branch, whose head commit is the certified commit, and whose description is not blank. HEAD and the run
+branch must still name that commit. Pass the title and description inline; the step may write no file. A stale or
+empty pull request names the command to fix it. Without an open match, a merged match asks the owner to stop;
+otherwise the core names `gh pr create`. Passing writes no statement and finishes
 the run, waiting for the owner. There is no merge path or merge setting. An unavailable tail is silently omitted.
 
 **Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
@@ -588,10 +590,13 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 
 - The core, not the adapter, knows which argument of which tool is a path. It checks paths, not content (**decided**,
   spike 4: a content match gave a false block). Shell commands and patches are parsed by the core.
-- **Proposed (#15).** `gh pr` followed by `create`, `edit`, `view`, `list`, `status`, `diff`, `checks`, `ready`,
-  `reopen` or `comment` is a known command with no local writes. `pr` must be the first argument, with no leading
-  options. Redirects still get normal path checks. Other `gh` commands stay unknown, including `merge`, `checkout`,
-  `api` and `close`; the pull-request step's empty write scope denies them.
+- **Proposed (#15).** `gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step.
+  Only the `pull-request` step also recognizes `create`, description/title-only `edit`, and `reopen`. `edit` accepts
+  only long title and body options; instructions always use inline text.
+  `pr` must be the first argument. Leading options or environment assignments, editor/browser flags (`-e`, `--editor`,
+  `-w`, `--web`) and all other `gh` commands stay unknown. This includes `ready`, `comment`, `merge`, `checkout`, `api`
+  and `close`. Narrow or frozen steps deny unknown commands; the existing broad-step rule remains unchanged.
+  Redirects still get normal path checks. Planning's separate read-only shell restriction also remains unchanged.
 - A broad step has a `mayWrite` pattern that matches every path and no frozen files. It may write only inside the
   worktree; writes outside the repository never pass. Unknown shell commands stay allowed in a broad step unless their
   text, including quoted text, contains a link command (`ln`, `link`, `mklink`, `ditto`, `cp -s`/`-l`, or a visible symlink call),

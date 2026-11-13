@@ -225,6 +225,15 @@ const PATH_KEYS: &[&str] = &[
 
 /// Classifies one tool call of `harness`.
 pub fn classify(harness: &str, tool: &str, args: &Value) -> Access {
+    classify_for_step(harness, tool, args, false)
+}
+
+pub(crate) fn classify_for_step(
+    harness: &str,
+    tool: &str,
+    args: &Value,
+    pull_request: bool,
+) -> Access {
     if harness != "opencode" {
         return Access::Unknown {
             why: format!("the harness `{harness}` is not supported"),
@@ -246,7 +255,7 @@ pub fn classify(harness: &str, tool: &str, args: &Value) -> Access {
             },
             None => unreadable(&name, "patchText"),
         },
-        "bash" | "shell" => shell_access(&name, args),
+        "bash" | "shell" => shell_access(&name, args, pull_request),
         _ => guess_by_argument_names(args),
     }
 }
@@ -262,7 +271,7 @@ fn unreadable(tool: &str, key: &str) -> Access {
     }
 }
 
-fn shell_access(tool: &str, args: &Value) -> Access {
+fn shell_access(tool: &str, args: &Value, pull_request: bool) -> Access {
     let Some(command) = text(args, "command") else {
         return unreadable(tool, "command");
     };
@@ -271,7 +280,7 @@ fn shell_access(tool: &str, args: &Value) -> Access {
         Some(Value::String(dir)) => Some(dir.as_str()),
         Some(_) => return unreadable(tool, "workdir"),
     };
-    match shell::targets(command, workdir) {
+    match shell::targets_for_step(command, workdir, pull_request) {
         shell::ShellTargets::Known(targets) => Access::Write(targets),
         shell::ShellTargets::Unknown { why } => Access::Unknown { why },
     }

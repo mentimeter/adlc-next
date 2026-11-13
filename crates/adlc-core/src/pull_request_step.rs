@@ -23,82 +23,6 @@ pub struct PullRequest {
 #[cfg(test)]
 #[path = "../tests/support/pull_server.rs"]
 mod host_fixture;
-#[cfg(test)]
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod repo_fixture;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use repo_fixture::{Repo, git};
-    fn host(server: &host_fixture::Server) -> GitHubPullRequests {
-        GitHubPullRequests(
-            GitHub::new(
-                server.url.clone(),
-                "example/project".into(),
-                Secret::new(["synthetic", "read"].join("-")),
-            )
-            .unwrap(),
-        )
-    }
-    #[test]
-    fn fork_pr_with_the_same_branch_does_not_match() {
-        let server = host_fixture::Server::new();
-        let sha = "a".repeat(40);
-        server.open(&sha);
-        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"other/project"}},"state":"open","merged_at":null,"body":"Description"}]));
-        assert!(host(&server).for_commit(&sha).unwrap().is_empty());
-    }
-    #[test]
-    fn draft_open_pr_passes_and_repository_comparison_ignores_case() {
-        let repo = Repo::new();
-        let server = host_fixture::Server::new();
-        let sha = git(&repo.0, &["rev-parse", "HEAD"]);
-        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"main","sha":sha,"repo":{"full_name":"EXAMPLE/Project"}},"state":"open","draft":true,"merged_at":null,"body":"Description"}]));
-        let dir = repo.0.join(".git/run");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
-        let run = "T-0000000000000000000000000A";
-        adlc_evidence::close_run(&adlc_evidence::CloseRun {
-            repo: &repo.0,
-            ticket: run,
-            branch: Some("main"),
-            signals: &[],
-            signer: &adlc_evidence::Signer::Unsigned,
-        });
-        assert_eq!(
-            check_with(
-                &CheckCtx {
-                    top: &repo.0,
-                    run,
-                    state_dir: &dir,
-                    answers: &[],
-                    on_done: true
-                },
-                &host(&server),
-                &Settings::default()
-            ),
-            Outcome::Pass
-        );
-        assert!(server.requests.lock().unwrap()[0].contains("/pulls?per_page=100"));
-    }
-    #[test]
-    fn api_commit_requires_full_lowercase_hex_before_lookup() {
-        let server = host_fixture::Server::new();
-        for sha in [
-            "a".repeat(39),
-            "A".repeat(40),
-            "g".repeat(64),
-            "../other".into(),
-        ] {
-            assert!(host(&server).for_commit(&sha).is_err(), "{sha}");
-        }
-        assert!(server.requests.lock().unwrap().is_empty());
-        for sha in ["a".repeat(40), "b".repeat(64)] {
-            assert!(host(&server).for_commit(&sha).is_ok());
-        }
-    }
-}
 pub trait PullRequests {
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal>;
 }
@@ -107,7 +31,7 @@ fn host_error(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "pull-request-host",
         message,
-        "Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), check GITHUB_API_URL and origin, then call done.",
+        "Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), check GITHUB_API_URL and origin, then call done. Pass the pull request description inline with --body \"<description>\".",
     )
 }
 impl GitHubPullRequests {
@@ -135,11 +59,17 @@ impl GitHubPullRequests {
 }
 impl PullRequests for GitHubPullRequests {
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal> {
+        if !valid_commit(sha) {
+            return Err(certificate_error());
+        }
         let value = self
             .0
             .api_call(
                 "GET",
-                &format!("/repos/{}/commits/{sha}/pulls", self.0.repository()),
+                &format!(
+                    "/repos/{}/commits/{sha}/pulls?per_page=100",
+                    self.0.repository()
+                ),
                 None,
             )
             .map_err(|_| host_error("GitHub pull-request lookup failed."))?;
@@ -171,14 +101,23 @@ impl PullRequests for GitHubPullRequests {
                 },
             })
         };
-        value
+        let values = value
             .as_array()
-            .ok_or_else(|| host_error("GitHub returned an invalid pull-request list."))?
-            .iter()
-            .map(|v| {
-                parse(v).ok_or_else(|| host_error("GitHub returned invalid pull-request fields."))
-            })
-            .collect()
+            .ok_or_else(|| host_error("GitHub returned an invalid pull-request list."))?;
+        let mut pulls = Vec::new();
+        for value in values {
+            let repository = value["head"]["repo"]["full_name"]
+                .as_str()
+                .ok_or_else(|| host_error("GitHub returned no head repository."))?;
+            if !repository.eq_ignore_ascii_case(self.0.repository()) {
+                continue;
+            }
+            pulls.push(
+                parse(value)
+                    .ok_or_else(|| host_error("GitHub returned invalid pull-request fields."))?,
+            );
+        }
+        Ok(pulls)
     }
 }
 pub fn repository_from_origin(url: &str) -> Option<String> {
@@ -215,7 +154,7 @@ fn read_git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
 pub fn step() -> Step {
     Step {
         id: "pull-request",
-        instruction: "Write a pull request description that explains the change and its checks. Create the pull request with `gh pr create --head <branch> --body-file <file>`, using the run's branch and your description file. Keep its head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
+        instruction: "Explain the change and its checks in an inline description. Run `gh pr create --head <branch> --title \"…\" --body \"<description>\"`, using the run's branch. For an empty description, run `gh pr edit N --body \"<description>\"`. Pass the description inline; this step may write no file and cannot use heredocs. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
@@ -223,10 +162,29 @@ pub fn step() -> Step {
     }
 }
 fn not_ready(message: impl Into<String>, next: impl Into<String>) -> Outcome {
+    let mut next = next.into();
+    if !next.contains("inline") {
+        next.push_str(" Pass the pull request description inline with --body \"<description>\".");
+    }
     Outcome::NotReady {
         message: message.into(),
-        next: next.into(),
+        next,
     }
+}
+
+fn valid_commit(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64)
+        && sha
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn certificate_error() -> Refusal {
+    Refusal::new(
+        "pull-request-certificate",
+        "The certificate has no valid subject commit.",
+        "Restore the certificate with a full lowercase hexadecimal commit, then call done. Pass any pull request description inline with --body \"<description>\".",
+    )
 }
 pub fn check(ctx: &CheckCtx) -> Outcome {
     if !ctx.on_done {
@@ -278,10 +236,15 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 "Finish the checked steps and certificate, then call done.",
             ));
         }
-        let certified = &statement.subject[0].digest.git_commit;
+        let certified = statement
+            .subject
+            .first()
+            .map(|subject| subject.digest.git_commit.as_str())
+            .filter(|sha| valid_commit(sha))
+            .ok_or_else(certificate_error)?;
         let head = read_git(ctx.top, &["rev-parse", "HEAD"])?;
         let branch_head = read_git(ctx.top, &["rev-parse", &format!("refs/heads/{branch}")])?;
-        if head != *certified || branch_head != *certified {
+        if head != certified || branch_head != certified {
             return Ok(not_ready(
                 "HEAD moved after the certificate.",
                 format!(
@@ -295,11 +258,13 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             .iter()
             .find(|p| p.state == "open" && !p.merged)
             .copied()
-            .or_else(|| matching.first().copied())
+            .or_else(|| matching.iter().find(|p| p.merged).copied())
         else {
             return Ok(not_ready(
                 "No pull request has this run's branch as its head.",
-                format!("Run `gh pr create --head {branch} --body-file <file>`, then call done."),
+                format!(
+                    "Run `gh pr create --head {branch} --title \"…\" --body \"<description>\"` with the description inline, then call done."
+                ),
             ));
         };
         if pr.merged {
@@ -314,7 +279,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 }],
             });
         }
-        if pr.head_sha != *certified {
+        if pr.head_sha != certified {
             return Ok(not_ready(
                 "The pull request head differs from the certified commit.",
                 format!(
@@ -322,36 +287,124 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 ),
             ));
         }
-        if pr.state != "open" {
-            return Ok(not_ready(
-                "The pull request is closed.",
-                format!("Run `gh pr reopen {}`, then call done.", pr.number),
-            ));
-        }
         if pr.body.trim().is_empty() {
             return Ok(not_ready(
                 "The pull request description is empty.",
                 format!(
-                    "Run `gh pr edit {} --body-file <file>`, then call done.",
+                    "Run `gh pr edit {} --body \"<description>\"` with the description inline, then call done.",
                     pr.number
                 ),
             ));
         }
         let record = json!({"schema":"adlc.pull-request/1","number":pr.number,"url":pr.url,"headRef":pr.head_ref,"headSha":pr.head_sha});
+        let recorded = std::fs::read(ctx.state_dir.join("pull-request.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|old| old["number"] == pr.number && old["headSha"] == pr.head_sha);
         std::fs::write(
             ctx.state_dir.join("pull-request.json"),
             format!("{record}\n"),
         )
         .map_err(|_| host_error("Make the run folder writable, then call done."))?;
-        state::append_log(
-            ctx.state_dir,
-            &json!({"event":"pull-request","number":pr.number,"url":pr.url}),
-        )
-        .map_err(|_| host_error("Make log.jsonl writable, then call done."))?;
+        if !recorded {
+            state::append_log(
+                ctx.state_dir,
+                &json!({"event":"pull-request","number":pr.number,"url":pr.url}),
+            )
+            .map_err(|_| host_error("Make log.jsonl writable, then call done."))?;
+        }
         Ok(Outcome::Pass)
     }();
     match result {
         Ok(outcome) => outcome,
         Err(error) => not_ready(error.message, error.next),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::git;
+    fn host(server: &host_fixture::Server) -> GitHubPullRequests {
+        GitHubPullRequests(
+            GitHub::new(
+                server.url.clone(),
+                "example/project".into(),
+                Secret::new(["synthetic", "read"].join("-")),
+            )
+            .unwrap(),
+        )
+    }
+    #[test]
+    fn fork_pr_with_the_same_branch_does_not_match() {
+        let server = host_fixture::Server::new();
+        let sha = "a".repeat(40);
+        server.open(&sha);
+        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"other/project"}},"state":"open","merged_at":null,"body":"Description"}]));
+        assert!(host(&server).for_commit(&sha).unwrap().is_empty());
+    }
+    #[test]
+    fn draft_open_pr_passes_and_repository_comparison_ignores_case() {
+        let repo = crate::testutil::temp_repo("draft-pull-request");
+        git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
+        git(
+            &repo,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic base",
+            ],
+        )
+        .unwrap();
+        let server = host_fixture::Server::new();
+        let sha = git(&repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"main","sha":sha,"repo":{"full_name":"EXAMPLE/Project"}},"state":"open","draft":true,"merged_at":null,"body":"Description"}]));
+        let dir = repo.join(".git/run");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
+        let run = "T-0000000000000000000000000A";
+        adlc_evidence::close_run(&adlc_evidence::CloseRun {
+            repo: &repo,
+            ticket: run,
+            branch: Some("main"),
+            signals: &[],
+            signer: &adlc_evidence::Signer::Unsigned,
+        });
+        assert_eq!(
+            check_with(
+                &CheckCtx {
+                    top: &repo,
+                    run,
+                    state_dir: &dir,
+                    answers: &[],
+                    on_done: true
+                },
+                &host(&server),
+                &Settings::default()
+            ),
+            Outcome::Pass
+        );
+        assert!(server.requests.lock().unwrap()[0].contains("/pulls?per_page=100"));
+    }
+    #[test]
+    fn api_commit_requires_full_lowercase_hex_before_lookup() {
+        let server = host_fixture::Server::new();
+        for sha in [
+            "a".repeat(39),
+            "A".repeat(40),
+            "g".repeat(64),
+            "../other".into(),
+        ] {
+            assert!(host(&server).for_commit(&sha).is_err(), "{sha}");
+        }
+        assert!(server.requests.lock().unwrap().is_empty());
+        for sha in ["a".repeat(40), "b".repeat(64)] {
+            assert!(host(&server).for_commit(&sha).is_ok());
+        }
     }
 }

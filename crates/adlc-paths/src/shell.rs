@@ -141,7 +141,15 @@ impl Line {
 
 /// The write targets of `command`, run in `workdir` (the root when `None`).
 pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
-    match read(command, workdir) {
+    targets_for_step(command, workdir, false)
+}
+
+pub(crate) fn targets_for_step(
+    command: &str,
+    workdir: Option<&str>,
+    pull_request: bool,
+) -> ShellTargets {
+    match read_for_step(command, workdir, pull_request) {
         Ok(line) => ShellTargets::Known(line.targets()),
         Err(why) => ShellTargets::Unknown { why },
     }
@@ -2281,7 +2289,11 @@ mod escape_fallback_tests {
 
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
-    read_checked(command, workdir, None).map_err(|error| match error {
+    read_for_step(command, workdir, false)
+}
+
+fn read_for_step(command: &str, workdir: Option<&str>, pull_request: bool) -> Result<Line, String> {
+    read_checked_for_step(command, workdir, None, pull_request).map_err(|error| match error {
         ReadError::Unknown(why)
         | ReadError::Link(why)
         | ReadError::Directory(why)
@@ -2292,10 +2304,20 @@ pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn read_checked(
     command: &str,
     workdir: Option<&str>,
     root: Option<&str>,
+) -> Result<Line, ReadError> {
+    read_checked_for_step(command, workdir, root, false)
+}
+
+pub(crate) fn read_checked_for_step(
+    command: &str,
+    workdir: Option<&str>,
+    root: Option<&str>,
+    pull_request: bool,
 ) -> Result<Line, ReadError> {
     if crate::broad::has_glob_markers(command) {
         return Err(
@@ -2401,7 +2423,11 @@ pub(crate) fn read_checked(
                     return Err("many `cd` commands".into());
                 }
             } else if !is_link_command(words)? {
-                let paths = match program_targets(words) {
+                if name == "gh" && cmd.words.len() != words.len() {
+                    unknown.get_or_insert("gh after an environment assignment".into());
+                    continue;
+                }
+                let paths = match program_targets(words, pull_request) {
                     Ok(paths) => paths,
                     Err(why) => {
                         // Keep checking later directory changes even when an
@@ -2580,7 +2606,9 @@ pub(crate) fn read_checked(
                             .iter()
                             .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
-                    if let Some(transfer) = transfer_operands(words, &program_targets(words)?)? {
+                    if let Some(transfer) =
+                        transfer_operands(words, &program_targets(words, pull_request)?)?
+                    {
                         let folders =
                             transfer.source_folders(root, cwd, !line.commands.is_empty())?;
                         found.subtrees.extend(
@@ -4195,7 +4223,7 @@ mod carry_tests {
     fn transfer(command: &str) -> TransferOperands {
         let commands = split_commands(tokenise(command).unwrap()).unwrap();
         let words = &commands[0].words;
-        transfer_operands(words, &program_targets(words).unwrap())
+        transfer_operands(words, &program_targets(words, false).unwrap())
             .unwrap()
             .unwrap()
     }
@@ -5335,7 +5363,7 @@ mod gh_tests {
 }
 
 /// What the program of a simple command writes, by its arguments.
-fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
+fn program_targets(words: &[Word], pull_request: bool) -> Result<Vec<String>, String> {
     let program = program_name(&words[0])?;
     let args = &words[1..];
     match program {
@@ -5355,27 +5383,7 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
         "sed" => in_place_editor(args, Editor::Sed),
         "perl" => in_place_editor(args, Editor::Perl),
         "git" => git(args),
-        "gh" => match args {
-            [group, command, ..]
-                if group.text == "pr"
-                    && matches!(
-                        command.text.as_str(),
-                        "create"
-                            | "edit"
-                            | "view"
-                            | "list"
-                            | "status"
-                            | "diff"
-                            | "checks"
-                            | "ready"
-                            | "reopen"
-                            | "comment"
-                    ) =>
-            {
-                Ok(Vec::new())
-            }
-            _ => Err("gh with a command that is not a read or open of a pull request".into()),
-        },
+        "gh" => gh_targets(args, pull_request),
         "find" => find(args),
         "sort" => sort(args),
         "uniq" => {
@@ -5424,6 +5432,48 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
         "pytest" => Ok(Vec::new()),
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
         other => Err(other.to_string()),
+    }
+}
+
+fn gh_targets(args: &[Word], pull_request: bool) -> Result<Vec<String>, String> {
+    let unknown = || "gh with a command that is not a read or open of a pull request".to_string();
+    if args.iter().any(|arg| {
+        let option = arg.text.split('=').next().unwrap_or_default();
+        matches!(option, "--editor" | "--web")
+            || (option.starts_with('-')
+                && !option.starts_with("--")
+                && option[1..].contains(['e', 'w']))
+    }) {
+        return Err(unknown());
+    }
+    let [group, command, rest @ ..] = args else {
+        return Err(unknown());
+    };
+    if group.text != "pr" {
+        return Err(unknown());
+    }
+    match command.text.as_str() {
+        "view" | "list" | "status" | "diff" | "checks" => Ok(Vec::new()),
+        "create" | "reopen" if pull_request => Ok(Vec::new()),
+        "edit" if pull_request => {
+            let mut args = rest.iter();
+            while let Some(arg) = args.next() {
+                if !arg.text.starts_with('-') {
+                    continue;
+                }
+                let (option, inline) = arg
+                    .text
+                    .split_once('=')
+                    .map_or((arg.text.as_str(), false), |(key, _)| (key, true));
+                if !matches!(option, "--title" | "--body" | "--body-file")
+                    || (!inline && args.next().is_none())
+                {
+                    return Err(unknown());
+                }
+            }
+            Ok(Vec::new())
+        }
+        _ => Err(unknown()),
     }
 }
 

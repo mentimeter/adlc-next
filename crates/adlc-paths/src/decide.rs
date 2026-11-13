@@ -13,7 +13,7 @@
 
 use crate::normalise::{PathError, fold_windows_names};
 use crate::resolve::{ResolveError, resolve};
-use crate::tools::{Access, Target, classify};
+use crate::tools::{Access, Target};
 use crate::{glob, shell};
 use serde_json::{Value, json};
 
@@ -114,7 +114,8 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
     {
         return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without git or environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
-    let access = classify(&ctx.harness, tool, args);
+    let access =
+        crate::tools::classify_for_step(&ctx.harness, tool, args, ctx.step == "pull-request");
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && windows_root(&ctx.root)
         && args["command"]
@@ -136,8 +137,12 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
         Access::Unknown { why } => {
             if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 && let Some(command) = args["command"].as_str()
-                && let Err(error) =
-                    shell::read_checked(command, args["workdir"].as_str(), Some(&ctx.root))
+                && let Err(error) = shell::read_checked_for_step(
+                    command,
+                    args["workdir"].as_str(),
+                    Some(&ctx.root),
+                    ctx.step == "pull-request",
+                )
             {
                 match error {
                     shell::ReadError::Link(why) => return unreadable_link(&why),
@@ -153,10 +158,11 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
         }
         Access::Write(targets) => {
             let line = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
-                match shell::read_checked(
+                match shell::read_checked_for_step(
                     args["command"].as_str().unwrap_or(""),
                     args["workdir"].as_str(),
                     Some(&ctx.root),
+                    ctx.step == "pull-request",
                 ) {
                     // Known runners can write through their own code even
                     // when the parser finds no explicit write targets.
