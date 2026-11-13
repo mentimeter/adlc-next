@@ -896,6 +896,11 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   `mutation`, `review`, `second-opinion`), then `certificate`, which closes the run. A change with no signal gets one
   statement of step `minimal` (**decided**).
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit (**decided**).
+- A `static-checks` statement has one evidence entry named `replaced:<pack>/<check-id>` for each check that ran with a
+  repository replacement command. Its digest pins scrubbed raw JSON evidence with `check` (`pack/check-id`) and
+  `command` strings. The entry name contains no command. The core also gives a notice naming each replaced check.
+  A missing or unreadable static-check record refuses the statement with the next action
+  "Call done to rerun static checks." Replacements do not change the result or produce a gate warning.
 
 Signal-driven `start` requires a clean working tree before recording the run's starting HEAD. A dirty tree refuses
 `uncommitted-changes` before any run folder is created; commit the changes, then call `start` again (§7.2).
@@ -1127,6 +1132,12 @@ The manifest:
 - Static commands run without a shell. A standalone `{files}` argument expands to that pack's changed files that still
   exist, one argument per path. Without it, the command runs once for the project. Repository `.adlc/config.json`
   `staticChecks` maps `pack/check-id` to replacement commands; unknown keys are refused. This config freezes after `test-first`.
+  Each check that runs with a replacement is named in the `static-checks` statement (§9.2), even if the replacement
+  equals the shipped command. Overrides for packs with no changed files are not recorded. Static checks delete the
+  old `static-checks.json` record in the run folder before checking, and write a new list of `{check, command}` entries
+  only after all checks and frozen-file and snapshot checks pass. No replacements produces an empty list.
+  The tool records replacements but does not judge them: a no-op command can still pass. This rule does not cover
+  replacements for `test.command` or mutation commands.
 - Changed-file and changed-line reads never run configured filter programs. Paths filtered now or at the run's base
   compare raw working-tree bytes with the base blob, so even a smudge-only difference counts as changed. For other
   paths, changed-line reads normalize CRLF when `core.autocrlf`, `text` or `eol` calls for it; `-text` keeps raw bytes.
