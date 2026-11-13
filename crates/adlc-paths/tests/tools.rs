@@ -745,3 +745,63 @@ fn hidden_code_denials_name_a_readable_command_or_script_file() {
         );
     }
 }
+
+#[test]
+fn unreadable_inline_code_has_a_neutral_reason_and_a_next_action() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for command in [
+        "eval \"$(ssh-agent -s)\"",
+        "sh -c \"$(cat x)\"",
+        "python3 -c \"$(cat x)\"",
+    ] {
+        let (reason, next) = deny(decide(&step, "bash", &json!({"command":command})));
+        assert!(!reason.contains("reserved signing text"), "{reason}");
+        assert!(reason.contains("read"), "{reason}");
+        assert!(!next.is_empty());
+    }
+}
+
+#[test]
+fn signing_depth_cap_names_flattening_the_command() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for command in [
+        format!("{}echo hi", "eval ".repeat(12)),
+        format!("{}echo hi", "command ".repeat(12)),
+    ] {
+        let (reason, next) = deny(decide(&step, "bash", &json!({"command":command})));
+        assert!(reason.contains("nested too deeply"), "{reason}");
+        assert!(next.to_ascii_lowercase().contains("flatten"), "{next}");
+    }
+}
+
+#[test]
+fn signing_checks_extended_tool_keys_and_lsp_prefixes() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for key in ["cmdline", "run"] {
+        deny(decide(
+            &step,
+            "custom_run",
+            &json!({key:"adlc-next approve"}),
+        ));
+    }
+    for program in ["bin", "binary", "exe", "run"] {
+        for argv in ["params", "parameters"] {
+            deny(decide(
+                &step,
+                "custom_run",
+                &json!({program:"adlc-next",argv:["approve"]}),
+            ));
+            assert_eq!(
+                decide(
+                    &step,
+                    "custom_run",
+                    &json!({program:"printf",argv:["adlc-next approve"]})
+                ),
+                Decision::Allow
+            );
+        }
+    }
+    for name in ["lsp_exec", "lspmcp_run", "lsp_hover"] {
+        deny(decide(&step, name, &json!({"command":"adlc-next approve"})));
+    }
+}
