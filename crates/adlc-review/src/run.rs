@@ -18,6 +18,8 @@ pub enum Status {
 pub struct ReviewResult {
     pub id: String,
     pub model: String,
+    /// Same family as the builder for reviewers; same family as the reviewers
+    /// for second-opinion.
     pub same_family: bool,
     pub status: Status,
     pub findings: Vec<Finding>,
@@ -97,6 +99,7 @@ pub fn run_second_opinion(
     Ok(ReviewResult {
         id: "second-opinion".into(),
         model: resolution.model.as_str().into(),
+        // Second-opinion compares against reviewers, not the builder.
         same_family: reviewer_families.contains(&resolution.family),
         status,
         findings,

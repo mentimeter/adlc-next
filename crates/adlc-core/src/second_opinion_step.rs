@@ -39,7 +39,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             return Ok(match load(ctx.state_dir, "second-opinion")? {
                 Some(state) if state.phase == adlc_review::state::Phase::Owner => Action::Owner(
                     state
-                        .owner_reason
+                        .notice()
                         .unwrap_or_else(|| "Ask the owner to inspect second-opinion.".into()),
                 ),
                 _ => Action::Continue,

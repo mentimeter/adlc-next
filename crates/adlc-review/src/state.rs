@@ -40,6 +40,19 @@ pub struct State {
     pub owner_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_run_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_note: Option<String>,
+}
+impl State {
+    pub fn notice(&self) -> Option<String> {
+        let notes = self
+            .owner_reason
+            .iter()
+            .chain(&self.resolution_note)
+            .cloned()
+            .collect::<Vec<_>>();
+        (!notes.is_empty()).then(|| notes.join(" "))
+    }
 }
 pub fn load(dir: &Path) -> Result<Option<State>> {
     load_kind(dir, crate::step::Kind::Review)

@@ -156,6 +156,95 @@ fn round_one_includes_reviews_confirmed_findings_and_fallback_is_reported() {
             .missing_capabilities
             .contains(&"second-opinion-third-family".into())
     );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(repo.dir.join("second-opinion.json")).unwrap())
+            .unwrap();
+    let note = saved["resolution_note"].as_str().unwrap();
+    assert!(note.contains("reviewers' family"), "{note}");
+    assert_eq!(terminal.notice.as_deref(), Some(note));
+    let mut old = saved;
+    old.as_object_mut().unwrap().remove("resolution_note");
+    assert!(serde_json::from_value::<adlc_review::state::State>(old).is_ok());
+}
+
+#[test]
+fn second_opinion_names_the_step_after_pass_and_during_review() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "change\n");
+    let provider = StandIn::default();
+    assert_eq!(advance(&repo, &provider), Action::Pass);
+    repo.write("src/a.rs", "later change\n");
+    let config = ModelsConfig::builtin();
+    let context = Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into()],
+        may_write: vec!["src/**".into()],
+        frozen: vec![],
+        signals: vec![],
+        config: &config,
+        provider: Some(&provider),
+    };
+    let error = step::advance_kind(&context, Kind::SecondOpinion).unwrap_err();
+    assert!(error.contains("after second-opinion passed"), "{error}");
+    let mut state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    state.phase = adlc_review::state::Phase::Reviewing;
+    adlc_review::state::save_kind(&repo.dir, &state, Kind::SecondOpinion).unwrap();
+    let error = step::advance_kind(&context, Kind::SecondOpinion).unwrap_err();
+    assert!(error.contains("during second-opinion"), "{error}");
+}
+
+#[test]
+fn second_opinion_round_limit_owner_message_includes_the_saved_note() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "change\n");
+    let finding = FixedReply(
+        json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
+    );
+    assert_eq!(advance(&repo, &finding), Action::Continue);
+    confirm(&repo, "confirmed");
+    assert_eq!(advance(&repo, &finding), Action::Continue);
+    let mut state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    state.limit = state.round;
+    adlc_review::state::save_kind(&repo.dir, &state, Kind::SecondOpinion).unwrap();
+    repo.write("src/a.rs", "fixed change\n");
+    let Action::Owner(message) = advance(&repo, &finding) else {
+        panic!("expected owner")
+    };
+    assert!(message.starts_with("Second-opinion reached"), "{message}");
+    assert!(message.contains("reviewers' family"), "{message}");
+    assert_eq!(advance(&repo, &finding), Action::Owner(message.clone()));
+    let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    assert_eq!(terminal.notice.as_deref(), Some(message.as_str()));
+}
+
+#[test]
+fn second_opinion_names_the_step_when_the_provider_changes_the_tree() {
+    struct MovingProvider<'a>(&'a Repo);
+    impl adlc_models::Provider for MovingProvider<'_> {
+        fn send(
+            &self,
+            request: &adlc_models::ModelRequest,
+        ) -> Result<adlc_models::ModelReply, adlc_models::ProviderError> {
+            self.0.write("src/a.rs", "moved while running\n");
+            adlc_models::Provider::send(&StandIn::default(), request)
+        }
+    }
+    let repo = Repo::default();
+    repo.write("src/a.rs", "change\n");
+    let Action::Owner(message) = advance(&repo, &MovingProvider(&repo)) else {
+        panic!("expected owner")
+    };
+    assert!(message.contains("while second-opinion ran"), "{message}");
+    assert!(message.contains("reviewers' family"), "{message}");
 }
 
 #[test]

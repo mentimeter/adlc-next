@@ -146,16 +146,23 @@ pub fn resolve_second_opinion(
         }
     }
     let other_family = |candidate: &&Resolution| candidate.family != builder.family;
-    if let Some(candidate) = candidates
+    let third_family = candidates
         .iter()
         .filter(other_family)
-        .find(|candidate| !reviewer_families.contains(&candidate.family))
-    {
-        return Ok(candidate.clone());
-    }
-    if let Some(candidate) = candidates.iter().find(other_family) {
+        .find(|candidate| !reviewer_families.contains(&candidate.family));
+    if let Some(candidate) = third_family.or_else(|| candidates.iter().find(other_family)) {
         let mut candidate = candidate.clone();
-        candidate.note = Some("No third family is configured; second-opinion uses the reviewers' family. Add a third family to models.strengths or a pinned role in .adlc/config.json.".into());
+        let mut notes = vec![];
+        if third_family.is_none() {
+            notes.push("No third family is configured; second-opinion uses the reviewers' family. Add a third family to models.strengths or a pinned role in .adlc/config.json.".to_string());
+        }
+        if matches!(candidate.strength, Some(Strength::Mid | Strength::Cheap)) {
+            notes.push(format!(
+                "Second-opinion uses {} below frontier strength, at the best strength available in the selected family.",
+                candidate.model.as_str()
+            ));
+        }
+        candidate.note = (!notes.is_empty()).then(|| notes.join(" "));
         return Ok(candidate);
     }
     Err("Second-opinion cannot review the builder's family. Add another family to models.strengths or a pinned role in .adlc/config.json, then ask the owner to start a new run.".into())

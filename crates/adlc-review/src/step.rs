@@ -26,6 +26,12 @@ impl Kind {
             Self::SecondOpinion => "second-opinion",
         }
     }
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Review => "Review",
+            Self::SecondOpinion => "Second-opinion",
+        }
+    }
     pub fn file(self, suffix: &str) -> String {
         format!("{}{suffix}", self.id())
     }
@@ -171,6 +177,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
                 statement_written: false,
                 owner_reason: None,
                 not_run_reason: None,
+                resolution_note: None,
             }
         }
     };
@@ -183,16 +190,18 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
     let action = match state.phase {
         Phase::Passed => {
             if crate::snapshot::tree(ctx.top)? != state.to {
-                return Err("The change moved after review passed. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.".into());
+                return Err(format!(
+                    "The change moved after {} passed. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.",
+                    ctx.kind.id()
+                ));
             }
             Action::Pass
         }
         Phase::NotRun => Action::NotRun,
         Phase::Owner => Action::Owner(
             state
-                .owner_reason
-                .clone()
-                .unwrap_or_else(|| "Review needs an owner decision.".into()),
+                .notice()
+                .unwrap_or_else(|| format!("{} needs an owner decision.", ctx.kind.title())),
         ),
         Phase::Reviewing => review(ctx, &mut state)?,
         Phase::Verifying => verify(ctx, &mut state)?,
@@ -217,7 +226,10 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         return Ok(Action::NotRun);
     };
     if crate::snapshot::tree(ctx.top)? != state.to {
-        return Err("The change moved during review. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.".into());
+        return Err(format!(
+            "The change moved during {}. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.",
+            ctx.kind.id()
+        ));
     }
     let mut packet = Packet::between(
         ctx.top,
@@ -286,7 +298,10 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 .collect();
         }
         match adlc_models::resolve_second_opinion(ctx.config, &builder, &families) {
-            Ok(resolution) => Some((resolution, families)),
+            Ok(resolution) => {
+                state.resolution_note = resolution.note.clone();
+                Some((resolution, families))
+            }
             Err(reason) => {
                 state.phase = Phase::NotRun;
                 state.not_run_reason = Some(reason);
@@ -344,7 +359,14 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         return owner(
             ctx,
             state,
-            "The change moved while reviewers ran. Ask the owner to stop this run and start a new one; the saved answers apply only to the earlier packet.",
+            &format!(
+                "The change moved while {} ran. Ask the owner to stop this run and start a new one; the saved answers apply only to the earlier packet.",
+                if ctx.kind == Kind::Review {
+                    "reviewers"
+                } else {
+                    ctx.kind.id()
+                }
+            ),
         );
     }
     // Persist normalized, scrubbed answers only. Never archive arbitrary reply data
@@ -501,7 +523,10 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         return owner(
             ctx,
             state,
-            "Review reached the configured rounds limit after the last fix. Ask the owner to inspect the final fix before continuing.",
+            &format!(
+                "{} reached the configured rounds limit after the last fix. Ask the owner to inspect the final fix before continuing.",
+                ctx.kind.title()
+            ),
         );
     }
     state.from = state.to.clone();
@@ -523,7 +548,7 @@ fn owner(ctx: &StepContext, state: &mut State, reason: &str) -> Result<Action> {
     state.owner_reason = Some(reason.into());
     let tree = state.to.clone();
     pin_snapshot(ctx, state, &tree)?;
-    Ok(Action::Owner(reason.into()))
+    Ok(Action::Owner(state.notice().unwrap()))
 }
 fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
     if !state.evidence.contains(&evidence) {
@@ -598,13 +623,14 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
     } else {
         vec![]
     };
+    let notice = state.notice();
     Ok(Some(Terminal {
         result,
         reviewers,
         evidence: state.evidence,
         missing_capabilities,
         reviewed_tree: state.to,
-        notice: state.owner_reason,
+        notice,
     }))
 }
 

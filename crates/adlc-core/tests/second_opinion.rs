@@ -103,10 +103,22 @@ fn no_key_records_not_run_reason_and_waits_for_owner() {
 }
 
 #[test]
+fn missing_terminal_result_names_second_opinion() {
+    let (_repo, engine, _run) = run(|_| Outcome::Pass, "sensitive-code");
+    let reply = done(&engine).to_string();
+    assert!(
+        reply.contains("Second-opinion has no terminal result"),
+        "{reply}"
+    );
+    assert!(reply.contains("Finish the second-opinion"), "{reply}");
+}
+
+#[test]
 fn trust_root_statement_names_family_and_model_and_counts_one_spend_call() {
     let (repo, engine, run) = run(clean, "trust-root-change");
     let reply = done(&engine);
     assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.to_string().contains("reviewers' family"), "{reply}");
     let statement = statement(&repo, &run);
     assert_eq!(statement.predicate.step, "second-opinion");
     assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Pass);
