@@ -129,6 +129,49 @@ fn matching_forged_frozen_hash_cannot_accept_a_rewritten_test() {
 }
 
 #[test]
+fn forged_base_at_test_first_cannot_hide_a_rewritten_test() {
+    let s = Scenario::new();
+    s.red();
+    let frozen_at = s.ctx().frozen_at.unwrap();
+    std::fs::write(s.top.join("tests/new.rs"), "// weakened test\n").unwrap();
+    s.forge_freeze(false);
+    std::fs::write(s.state.join("base"), frozen_at).unwrap();
+    support::commit(&s.top);
+    support::refusal(steps::build(&s.ctx()), "base");
+    support::refusal(steps::static_checks(&s.ctx()), "base");
+    assert!(!s.state.join("output/build").exists());
+}
+
+#[test]
+fn an_empty_frozen_test_set_is_refused() {
+    let s = Scenario::new();
+    s.red();
+    let base = changes::base(&s.state).unwrap();
+    std::fs::remove_file(s.top.join("tests/new.rs")).unwrap();
+    support::commit(&s.top);
+    s.statement("test-first");
+    // The statement's range has only config and ticket changes, not tests.
+    assert_ne!(base, s.ctx().frozen_at.unwrap());
+    s.forge_freeze(true);
+    support::refusal(steps::build(&s.ctx()), "No changed frozen test");
+}
+
+#[test]
+fn forged_base_outside_test_first_history_is_refused() {
+    let s = Scenario::new();
+    s.red();
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let unrelated = support::git(&s.top, &["commit-tree", &tree, "-m", "Unrelated base"]);
+    std::fs::write(s.top.join("tests/new.rs"), "// weakened test\n").unwrap();
+    s.forge_freeze(false);
+    std::fs::write(s.state.join("base"), unrelated).unwrap();
+    support::commit(&s.top);
+    support::refusal(steps::build(&s.ctx()), "base");
+    support::refusal(steps::static_checks(&s.ctx()), "base");
+    assert!(!s.state.join("output/build").exists());
+}
+
+#[test]
 fn dropping_a_frozen_test_cannot_accept_its_rewrite() {
     let s = Scenario::new();
     s.red();
