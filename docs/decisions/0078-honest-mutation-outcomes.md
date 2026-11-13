@@ -14,7 +14,9 @@ Save the baseline duration with the outcomes and include the binary version in t
 must not repeatedly spend its budget on the same baseline. Record the actual per-mutant limit, and count timeouts
 only when they received the full limit. Tests and viability checks share one deadline.
 
-Recovery compares the current source to the saved mutant hash before writing. A later edit is not an interrupted
+Recovery verifies the saved original hash and compares the current source to the saved mutant hash before writing. The
+original bytes and journal are synced before mutation. Source writes replace a same-folder temporary file atomically.
+A later edit is not an interrupted
 mutant. An already restored file needs only journal cleanup. Restore timestamps to the current time so mutation
 does not leave source files dated in the future.
 
@@ -24,5 +26,7 @@ does not leave source files dated in the future.
   the sealed ticket and preserves any later verified requirement. Approval binding is deferred to #145.
 - TypeScript's `--noCheck` does not identify type-only errors. Those failures still count as killed.
 - A rebuild can consume the full mutant limit before tests run. It counts as timeout, not proof of an assertion.
+- When tests fail but classification exhausts the shared limit, the timeout counts as caught without a viability
+  decision. It is not a compile failure or proof that a test assertion caught a viable mutant.
 
 The Rust conformance vector and pack pinning tests are linked in [contract §6](../contract.md#6-steps).

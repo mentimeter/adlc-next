@@ -264,14 +264,21 @@ source does not parse), `unviable` (tests and `syntaxCheck` both fail), and `tim
 not as a fault caught by tests. Only unexplained survivors block a completed mutation step. The Rust
 [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that distinction.
 
-Before writing a mutant, `restore.json` records its SHA-256 and `restore.bin` saves the original bytes. Recovery
+Before writing a mutant, `restore.json` records `originalSha256` and `mutantSha256`, and `restore.bin` saves the original
+bytes. The original bytes and their directory entry are synced before publishing the synced journal by rename
+(directory syncing where supported). Mutant writes and restores atomically rename a same-folder temporary file, then
+set the final file's timestamp. Recovery refuses a `restore.bin` that does not match `originalSha256` with a next action
+and leaves the source untouched. Recovery
 restores only when the source still matches that mutant. If it already matches the original, recovery only clears
 the journal. Any other content is refused with a next action so later edits are not overwritten. A restored file's
 last-modified time is the real current time, not the future time used to invalidate build caches for a mutant.
 
 **Known limits (#78):** the TypeScript pack's `syntaxCheck` uses `--noCheck`, so a type-only failure still counts as
 `killed`, not `unviable`. A mutant whose rebuild alone exceeds the full limit is recorded as `timeout`; that is not
-proof that a test assertion caught it. These limits are pinned by `type_only_failure_is_still_killed_with_no_check_syntax_check`
+proof that a test assertion caught it. When tests fail and classification exhausts the shared limit, the full-limit
+`timeout` counts as caught without a viability decision, never as a compile failure. This is pinned by
+`slow_classification_counts_as_timeout_without_a_viability_decision` in
+[`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs). The other limits are pinned by `type_only_failure_is_still_killed_with_no_check_syntax_check`
 in [`typescript_mutation.rs`](../crates/adlc-packs/tests/typescript_mutation.rs) and `recorded_timeout_uses_the_full_limit`
 in [`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs).
 

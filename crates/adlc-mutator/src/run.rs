@@ -4,7 +4,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs,
+    io::Write,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime},
 };
 fn error(e: impl std::fmt::Display) -> MutatorError {
@@ -25,10 +27,35 @@ fn path(top: &Path, file: &str) -> Result<PathBuf, MutatorError> {
     Ok(target)
 }
 fn write(path: &Path, bytes: &[u8], advance: bool) -> Result<(), MutatorError> {
-    let last = fs::metadata(path)
+    // Replace the referent, not a source symlink pointing at it.
+    let path = path.canonicalize().map_err(error)?;
+    let last = fs::metadata(&path)
         .and_then(|m| m.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH);
-    fs::write(path, bytes).map_err(error)?;
+    let parent = path.parent().expect("canonical source has a parent");
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let temporary = parent.join(format!(
+        ".adlc-mutation-{}-{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(error)?;
+    let replaced = (|| {
+        file.write_all(bytes).map_err(error)?;
+        file.set_permissions(fs::metadata(&path).map_err(error)?.permissions())
+            .map_err(error)?;
+        file.sync_all().map_err(error)?;
+        drop(file);
+        fs::rename(&temporary, &path).map_err(error)
+    })();
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    replaced?;
     let now = SystemTime::now();
     let time = if advance {
         now.max(last + Duration::from_secs(2))
@@ -37,9 +64,28 @@ fn write(path: &Path, bytes: &[u8], advance: bool) -> Result<(), MutatorError> {
     };
     fs::OpenOptions::new()
         .write(true)
-        .open(path)
-        .and_then(|f| f.set_modified(time))
-        .map_err(error)
+        .open(&path)
+        .and_then(|f| {
+            f.set_modified(time)?;
+            f.sync_all()
+        })
+        .map_err(error)?;
+    sync_dir(parent)
+}
+fn sync_dir(path: &Path) -> Result<(), MutatorError> {
+    // Windows does not support opening directories through std::fs::File.
+    #[cfg(unix)]
+    fs::File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(error)?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+fn save_synced(path: &Path, bytes: &[u8]) -> Result<(), MutatorError> {
+    let mut file = fs::File::create(path).map_err(error)?;
+    file.write_all(bytes).map_err(error)?;
+    file.sync_all().map_err(error)
 }
 pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
     let bytes = match fs::read(state.join("restore.json")) {
@@ -53,6 +99,13 @@ pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
         .ok_or_else(|| error("journal needs file"))?;
     let target = path(top, file)?;
     let original = fs::read(state.join("restore.bin")).map_err(error)?;
+    let digest = format!("{:x}", Sha256::digest(&original));
+    if journal["originalSha256"].as_str() != Some(digest.as_str()) {
+        return Err(MutatorError {
+            message: format!("Cannot recover `{file}`: restore.bin does not match originalSha256."),
+            next: "Restore a verified copy of the original bytes to restore.bin, then call done again. Keep the source and restore.json unchanged until recovery succeeds.".into(),
+        });
+    }
     let current = fs::read(&target).map_err(error)?;
     if current != original {
         let digest = format!("{:x}", Sha256::digest(&current));
@@ -158,15 +211,16 @@ fn run_inner(
                 "source differs from generated mutant; regenerate mutations",
             ));
         }
-        fs::write(state.join("restore.bin"), &original).map_err(error)?;
+        save_synced(&state.join("restore.bin"), &original)?;
+        sync_dir(state)?;
         let mutated = mutant.apply(&original);
-        fs::write(
-            state.join("restore.json.tmp"),
-            json!({"file":mutant.file,"mutantSha256":format!("{:x}", Sha256::digest(&mutated))})
-                .to_string(),
-        )
-        .and_then(|()| fs::rename(state.join("restore.json.tmp"), state.join("restore.json")))
-        .map_err(error)?;
+        save_synced(
+            &state.join("restore.json.tmp"),
+            json!({"file":mutant.file,"originalSha256":format!("{:x}", Sha256::digest(&original)),"mutantSha256":format!("{:x}", Sha256::digest(&mutated))})
+                .to_string().as_bytes(),
+        )?;
+        fs::rename(state.join("restore.json.tmp"), state.join("restore.json")).map_err(error)?;
+        sync_dir(state)?;
         times.0.insert(file.clone());
         let mut restore = Restore {
             file,
