@@ -13,8 +13,8 @@ use std::{
 const RUN: &str = "T-00000000000000000000000000";
 
 #[test]
-fn packs_without_rules_or_grammars_report_owned_files_as_unmatched() {
-    for (has_rules, has_grammar) in [(false, false), (true, false), (false, true)] {
+fn packs_without_mutation_data_or_matching_grammars_report_owned_files_as_unmatched() {
+    for (has_rules, has_grammar) in [(false, false), (true, false), (false, true), (true, true)] {
         let top = support::scratch("optional-mutation-data");
         let dir = top.join("plain");
         std::fs::create_dir(&dir).unwrap();
@@ -28,7 +28,10 @@ fn packs_without_rules_or_grammars_report_owned_files_as_unmatched() {
             .unwrap();
         }
         if has_grammar {
-            value["grammars"] = json!([{"files":["**/*.unit"],"wasm":"syntax.wasm"}]);
+            // The fourth case has complete data but no grammar for its owned source.
+            // Keep the original missing-rules case's matching grammar unchanged.
+            let files = if has_rules { "**/*.other" } else { "**/*.unit" };
+            value["grammars"] = json!([{"files":[files],"wasm":"syntax.wasm"}]);
             std::fs::copy(root().join("packs/rust/rust.wasm"), dir.join("syntax.wasm")).unwrap();
         }
         std::fs::write(dir.join("pack.json"), value.to_string()).unwrap();
@@ -135,12 +138,25 @@ fn result(state: &Path) -> Value {
 }
 
 #[test]
-fn mutation_step_reports_source_without_mutation_data_and_passes() {
+fn mutation_step_requires_typescript_survivor_explanations_and_reuses_outcomes() {
     let (top, state) = built_change(false);
-    assert_eq!(steps::mutation(&ctx(&top, &state)), Verdict::Pass);
+    let Verdict::NotReady { message, .. } = steps::mutation(&ctx(&top, &state)) else {
+        panic!("TypeScript mutants must require tests or explanations")
+    };
+    assert!(message.contains("Surviving mutants"), "{message}");
     let report = result(&state);
-    assert_eq!(report["unmatched"], json!(["src/value.ts"]));
-    assert_eq!(report["mutants"], json!([]));
+    assert_eq!(report["unmatched"], json!([]));
+    let mutants = report["mutants"].as_array().unwrap();
+    assert_eq!(mutants.len(), 2);
+    assert!(
+        mutants
+            .iter()
+            .all(|m| m["file"] == "src/value.ts" && m["outcome"] == "survived")
+    );
+    for rule in ["integer-plus-one", "integer-minus-one"] {
+        assert!(mutants.iter().any(|m| m["rule"] == rule));
+    }
+    explain_and_reuse(&top, &state, &report);
     let summary: Value =
         serde_json::from_slice(&std::fs::read(state.join("mutation/summary.json")).unwrap())
             .unwrap();
@@ -148,36 +164,53 @@ fn mutation_step_reports_source_without_mutation_data_and_passes() {
         summary["message"]
             .as_str()
             .unwrap()
-            .contains("src/value.ts")
+            .contains("2 survived (explained)")
     );
 }
 
 #[test]
-fn mixed_mutation_keeps_supported_mutants_and_reports_unmatched_source() {
+fn mixed_mutation_requires_rust_and_typescript_survivor_explanations() {
     let (top, state) = built_change(true);
     let Verdict::NotReady { message, .. } = steps::mutation(&ctx(&top, &state)) else {
         panic!("supported mutants must still require tests or explanations")
     };
     assert!(message.contains("Surviving mutants"), "{message}");
     let report = result(&state);
-    assert_eq!(report["unmatched"], json!(["src/value.ts"]));
+    assert_eq!(report["unmatched"], json!([]));
     let mutants = report["mutants"].as_array().unwrap();
     assert!(!mutants.is_empty());
-    assert!(
+    assert!(mutants.iter().all(
+        |m| (m["file"] == "src/lib.rs" || m["file"] == "src/value.ts")
+            && m["outcome"] == "survived"
+    ));
+    for file in ["src/lib.rs", "src/value.ts"] {
+        assert!(
+            mutants.iter().any(|m| m["file"] == file),
+            "missing mutants for {file}"
+        );
+    }
+    assert_eq!(
         mutants
             .iter()
-            .all(|m| m["file"] == "src/lib.rs" && m["outcome"] == "survived")
+            .filter(|m| m["file"] == "src/value.ts")
+            .count(),
+        2
     );
+    explain_and_reuse(&top, &state, &report);
+}
+
+fn explain_and_reuse(top: &Path, state: &Path, report: &Value) {
+    let mutants = report["mutants"].as_array().unwrap();
     let notes = json!({"schema":"adlc.mutation-notes/1","explanations":mutants.iter().map(|m|json!({"mutant":m["id"],"reason":"Synthetic baseline accepts each supported mutant."})).collect::<Vec<_>>()});
     std::fs::write(
         top.join(".adlc/changes").join(RUN).join("mutation.json"),
         notes.to_string(),
     )
     .unwrap();
-    assert_eq!(steps::mutation(&ctx(&top, &state)), Verdict::Pass);
+    assert_eq!(steps::mutation(&ctx(top, state)), Verdict::Pass);
     assert_eq!(
-        result(&state),
-        report,
+        result(state),
+        *report,
         "explanations reuse the supported outcomes"
     );
 }
