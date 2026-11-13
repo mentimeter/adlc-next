@@ -125,7 +125,7 @@ fn panic_restores_and_crash_journal_recovers() {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("restore.bin"), &source).unwrap();
     use sha2::{Digest, Sha256};
-    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","mutantSha256":format!("{:x}", Sha256::digest(b"interrupted mutant"))}).to_string()).unwrap();
+    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","originalSha256":format!("{:x}", Sha256::digest(&source)),"mutantSha256":format!("{:x}", Sha256::digest(b"interrupted mutant"))}).to_string()).unwrap();
     std::fs::write(&runner.file, "interrupted mutant").unwrap();
     adlc_mutator::recover(&s.path, &state).unwrap();
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
@@ -283,7 +283,7 @@ fn recover_preserves_edits_and_clears_an_already_restored_journal() {
     let state = s.path.join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("restore.bin"), &source).unwrap();
-    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","mutantSha256":format!("{:x}", Sha256::digest(b"mutant"))}).to_string()).unwrap();
+    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","originalSha256":format!("{:x}", Sha256::digest(&source)),"mutantSha256":format!("{:x}", Sha256::digest(b"mutant"))}).to_string()).unwrap();
     std::fs::write(&runner.file, "a later edit").unwrap();
     let error = adlc_mutator::recover(&s.path, &state).unwrap_err();
     assert!(!error.next.is_empty());
@@ -319,4 +319,78 @@ fn expired_budget_does_not_falsely_time_out_a_first_mutant_that_can_survive() {
     assert_eq!(mutants[0].outcome, "survived");
     assert_eq!(mutants[1].outcome, "pending");
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+}
+
+#[test]
+fn recovery_refuses_a_truncated_original_without_touching_the_mutant() {
+    use sha2::{Digest, Sha256};
+    let (s, _, source, runner) = setup("recover-truncated");
+    let state = s.path.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("restore.bin"), &source[..source.len() / 2]).unwrap();
+    std::fs::write(
+        state.join("restore.json"),
+        serde_json::json!({
+            "file":"src/lib.rs",
+            "originalSha256":format!("{:x}", Sha256::digest(&source)),
+            "mutantSha256":format!("{:x}", Sha256::digest(b"mutant"))
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&runner.file, b"mutant").unwrap();
+    let error = adlc_mutator::recover(&s.path, &state).unwrap_err();
+    assert!(error.message.contains("restore.bin"), "{error:?}");
+    assert!(!error.next.is_empty());
+    assert_eq!(std::fs::read(&runner.file).unwrap(), b"mutant");
+    assert!(state.join("restore.json").exists());
+}
+
+#[test]
+fn mutation_and_restore_replace_whole_files_instead_of_overwriting_them() {
+    use std::io::Read;
+    struct Observer {
+        path: PathBuf,
+        original: Vec<u8>,
+        original_handle: std::fs::File,
+        mutant_handle: Option<std::fs::File>,
+    }
+    impl Runner for Observer {
+        fn run(&mut self, _: Duration) -> Result<RunResult, MutatorError> {
+            let mut bytes = Vec::new();
+            self.original_handle.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, self.original, "the old file must remain intact");
+            self.mutant_handle = Some(std::fs::File::open(&self.path).unwrap());
+            Ok(RunResult::Failed)
+        }
+    }
+    let (s, mut mutants, source, runner) = setup("atomic-source");
+    mutants.truncate(1);
+    let expected = mutants[0].apply(&source);
+    let mut observer = Observer {
+        original_handle: std::fs::File::open(&runner.file).unwrap(),
+        path: runner.file,
+        original: source.clone(),
+        mutant_handle: None,
+    };
+    adlc_mutator::run(
+        &s.path,
+        &s.path.join("state"),
+        &mut mutants,
+        Instant::now(),
+        Duration::from_secs(1),
+        &mut observer,
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    observer
+        .mutant_handle
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(
+        bytes, expected,
+        "restoring must not overwrite the mutant file"
+    );
+    assert_eq!(std::fs::read(observer.path).unwrap(), source);
 }

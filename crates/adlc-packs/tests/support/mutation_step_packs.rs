@@ -185,3 +185,43 @@ fn mixed_step_reports_unmatched_source_and_requires_supported_survivor_notes() {
     );
     scenario.assert_summary_names_unmatched();
 }
+
+#[test]
+fn resumed_mutation_rechecks_the_unmutated_syntax_baseline() {
+    let scenario = Scenario::new(true);
+    let top = &scenario.scratch.path;
+    let mut pack = manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|p| p.id == "rust")
+        .unwrap()
+        .clone();
+    pack.syntax_check =
+        Some("git diff --no-index --quiet -- .git/syntax-ready .git/syntax-ready".into());
+    fs::write(top.join(".git/syntax-ready"), "available").unwrap();
+    let check = || {
+        check_with_packs(
+            &scenario.ctx(),
+            std::slice::from_ref(&pack),
+            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+        )
+    };
+    assert!(matches!(check(), Verdict::NotReady { .. }));
+    let mut report = scenario.report();
+    for mutant in report["mutants"].as_array_mut().unwrap() {
+        mutant["outcome"] = json!("pending");
+    }
+    let result_path = scenario.state.join("mutation/result.json");
+    fs::write(&result_path, report.to_string()).unwrap();
+    fs::remove_file(top.join(".git/syntax-ready")).unwrap();
+    let Verdict::NotReady { message, next } = check() else {
+        panic!("resume must refuse an unavailable syntax checker");
+    };
+    assert!(message.contains("baseline syntaxCheck"), "{message}");
+    assert!(next.contains("install"), "{next}");
+    assert_eq!(
+        scenario.report(),
+        report,
+        "do not classify any pending mutant"
+    );
+}
