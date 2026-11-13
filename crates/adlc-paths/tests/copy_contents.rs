@@ -12,6 +12,8 @@ fn materialise_repo(input: &mut Value) -> Scratch {
     fixture
 }
 
+// Verbatim Windows operands with mixed separators retain main's fail-closed disk checks.
+#[cfg(unix)]
 #[test]
 fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
     let mut input = json!({
