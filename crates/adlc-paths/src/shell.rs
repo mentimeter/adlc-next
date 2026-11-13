@@ -158,32 +158,398 @@ pub(crate) enum SigningDenial {
     ParseError,
 }
 
-pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
-    fn reserved_text(command: &str) -> bool {
-        (command.contains("adlc-next") && command.contains("approve"))
-            || ["refs/adlc", "commit-tree", "update-ref"]
-                .iter()
-                .any(|text| command.contains(text))
+/// Program names use the same spelling on case-insensitive hosts and Windows.
+fn program_key(word: &Word) -> Option<String> {
+    word.literal().ok()?;
+    let mut name = word
+        .text
+        .rsplit(['/', '\\'])
+        .next()?
+        .trim_end_matches(['.', ' '])
+        .to_ascii_lowercase();
+    for extension in [".exe", ".cmd", ".bat", ".com", ".ps1"] {
+        if let Some(base) = name.strip_suffix(extension) {
+            name = base.to_string();
+            break;
+        }
     }
+    Some(name)
+}
+
+fn signing_markers(text: &str) -> bool {
+    fn contains(text: &str) -> bool {
+        (text.contains("adlc-next") && text.contains("approve"))
+            || [
+                "refs/adlc",
+                "commit-tree",
+                "update-ref",
+                "symbolic-ref",
+                "fast-import",
+            ]
+            .iter()
+            .any(|marker| text.contains(marker))
+    }
+    let lower = text.to_ascii_lowercase();
+    contains(&lower)
+        || contains(
+            &lower
+                .chars()
+                .filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '"' | '`' | '+' | ',' | '\\'))
+                .collect::<String>(),
+        )
+}
+
+enum Names {
+    Some(std::collections::BTreeSet<String>),
+    All,
+}
+
+impl Default for Names {
+    fn default() -> Self {
+        Self::Some(std::collections::BTreeSet::new())
+    }
+}
+
+impl Names {
+    fn add(&mut self, name: &str) {
+        if let Self::Some(names) = self {
+            names.insert(name.to_string());
+        }
+    }
+
+    fn operand(&mut self, word: &Word) {
+        let name = word
+            .text
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('+');
+        if word.dollar || word.glob || !assignment_name(name) {
+            *self = Self::All;
+        } else {
+            self.add(name);
+        }
+    }
+
+    fn used_by(&self, word: &Word) -> bool {
+        if word.literal().is_ok() {
+            return false;
+        }
+        let Self::Some(names) = self else { return true };
+        word.text.split('$').skip(1).any(|part| {
+            let part = part
+                .strip_prefix('{')
+                .unwrap_or(part)
+                .trim_start_matches('!');
+            let name: String = part
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '@' | '*' | '?'))
+                .collect();
+            names.contains(&name)
+        })
+    }
+}
+
+/// Collect visible assignments conservatively, without expanding their values.
+fn assigned_names(commands: &[Command]) -> Names {
+    let mut names = Names::default();
+    for cmd in commands {
+        let words = skip_assignments(&cmd.words);
+        for word in &cmd.words[..cmd.words.len() - words.len()] {
+            names.operand(word);
+        }
+        let Some(first) = words.first() else { continue };
+        let Some(name) = program_key(first) else {
+            continue;
+        };
+        let args = &words[1..];
+        match name.as_str() {
+            "export" | "declare" | "typeset" | "local" | "readonly" | "read" => {
+                for word in args.iter().filter(|w| !w.text.starts_with('-')) {
+                    names.operand(word);
+                }
+            }
+            "printf" => {
+                for (i, word) in args.iter().enumerate() {
+                    if word.text == "-v" {
+                        if let Some(name) = args.get(i + 1) {
+                            names.operand(name);
+                        }
+                    } else if let Some(name) = word.text.strip_prefix("-v") {
+                        names.operand(&Word {
+                            text: name.into(),
+                            ..word.clone()
+                        });
+                    }
+                }
+            }
+            "for" => {
+                if let Some(word) = args.first() {
+                    names.operand(word);
+                }
+            }
+            "mapfile" | "readarray" => {
+                if let Some(word) = args.last().filter(|w| !w.text.starts_with('-')) {
+                    names.operand(word);
+                } else {
+                    names.add("MAPFILE");
+                }
+            }
+            "getopts" => {
+                if let Some(word) = args.get(1) {
+                    names.operand(word);
+                }
+            }
+            "set" if !args.is_empty() => {
+                for name in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "@", "*"] {
+                    names.add(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodeRunner {
+    Shell,
+    PowerShell,
+    Cmd,
+    Python,
+    JavaScript,
+    Deno,
+    Expression,
+    Php,
+    Awk,
+}
+
+const CODE_RUNNERS: &[(&str, CodeRunner)] = &[
+    ("sh", CodeRunner::Shell),
+    ("bash", CodeRunner::Shell),
+    ("zsh", CodeRunner::Shell),
+    ("dash", CodeRunner::Shell),
+    ("ksh", CodeRunner::Shell),
+    ("mksh", CodeRunner::Shell),
+    ("yash", CodeRunner::Shell),
+    ("ash", CodeRunner::Shell),
+    ("fish", CodeRunner::Shell),
+    ("csh", CodeRunner::Shell),
+    ("tcsh", CodeRunner::Shell),
+    ("pwsh", CodeRunner::PowerShell),
+    ("powershell", CodeRunner::PowerShell),
+    ("cmd", CodeRunner::Cmd),
+    ("node", CodeRunner::JavaScript),
+    ("nodejs", CodeRunner::JavaScript),
+    ("bun", CodeRunner::JavaScript),
+    ("deno", CodeRunner::Deno),
+    ("perl", CodeRunner::Expression),
+    ("ruby", CodeRunner::Expression),
+    ("lua", CodeRunner::Expression),
+    ("luajit", CodeRunner::Expression),
+    ("osascript", CodeRunner::Expression),
+    ("php", CodeRunner::Php),
+    ("awk", CodeRunner::Awk),
+    ("gawk", CodeRunner::Awk),
+    ("mawk", CodeRunner::Awk),
+    ("nawk", CodeRunner::Awk),
+];
+
+fn code_runner(name: &str) -> Option<CodeRunner> {
+    if name.starts_with("python") || name.starts_with("pypy") {
+        Some(CodeRunner::Python)
+    } else {
+        CODE_RUNNERS
+            .iter()
+            .find(|(program, _)| *program == name)
+            .map(|(_, kind)| *kind)
+    }
+}
+
+/// Inline code words, including code attached to a short flag. The boolean
+/// denotes encoded PowerShell code, whose contents the guard cannot read.
+fn inline_code(kind: CodeRunner, args: &[Word]) -> (Vec<Word>, bool) {
+    let mut code = Vec::new();
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        let text = word.text.as_str();
+        let lower = text.to_ascii_lowercase();
+        if kind == CodeRunner::PowerShell
+            && ["-encodedcommand", "-e", "-ec", "-enc"].contains(&lower.as_str())
+        {
+            return (code, true);
+        }
+        let next = match kind {
+            CodeRunner::Shell => {
+                text == "--command"
+                    || text.starts_with('-') && !text.starts_with("--") && text.contains('c')
+            }
+            CodeRunner::PowerShell => ["-c", "-command"].contains(&lower.as_str()),
+            CodeRunner::Cmd => ["/c", "/k"].contains(&lower.as_str()),
+            CodeRunner::JavaScript => ["-e", "--eval", "-p", "--print"].contains(&text),
+            CodeRunner::Deno => text == "eval",
+            _ => false,
+        };
+        if next {
+            if let Some(value) = args.get(i + 1) {
+                code.push(value.clone());
+            }
+            i += 2;
+            continue;
+        }
+        let flag = match kind {
+            CodeRunner::Python => Some(&['c'][..]),
+            CodeRunner::Expression => Some(&['e', 'E'][..]),
+            CodeRunner::Php => Some(&['r'][..]),
+            CodeRunner::JavaScript => Some(&['e', 'p'][..]),
+            _ => None,
+        };
+        if let Some(flags) = flag
+            && text.starts_with('-')
+            && !text.starts_with("--")
+            && let Some((at, c)) = text.char_indices().skip(1).find(|(_, c)| flags.contains(c))
+        {
+            let tail = &text[at + c.len_utf8()..];
+            if tail.is_empty() {
+                if let Some(value) = args.get(i + 1) {
+                    code.push(value.clone());
+                }
+                i += 2;
+            } else {
+                code.push(Word {
+                    text: tail.into(),
+                    ..word.clone()
+                });
+                i += 1;
+            }
+            continue;
+        }
+        if kind == CodeRunner::JavaScript
+            && let Some((key, value)) = text.split_once('=')
+            && ["--eval", "--print"].contains(&key)
+        {
+            code.push(Word {
+                text: value.into(),
+                ..word.clone()
+            });
+        }
+        if kind == CodeRunner::Awk {
+            if ["-F", "-v", "-f", "--file"].contains(&text) {
+                i += 2;
+                continue;
+            }
+            if !text.starts_with('-') {
+                code.push(word.clone());
+                break;
+            }
+        }
+        i += 1;
+    }
+    (code, false)
+}
+
+fn stdin_code(args: &[Word]) -> bool {
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        let text = word.text.as_str();
+        if ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"].contains(&text) {
+            return true;
+        }
+        if text == "--" {
+            i += 1;
+            break;
+        }
+        if [
+            "-o",
+            "+o",
+            "-O",
+            "+O",
+            "--rcfile",
+            "--init-file",
+            "-f",
+            "--file",
+        ]
+        .contains(&text)
+        {
+            i += 2;
+            continue;
+        }
+        if !text.starts_with(['-', '+']) {
+            return false;
+        }
+        if !text.starts_with("--") && text.contains('s') {
+            return true;
+        }
+        i += 1;
+    }
+    args.get(i).is_none_or(|word| {
+        ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"].contains(&word.text.as_str())
+    })
+}
+
+fn unreadable_code(text: &str) -> bool {
+    if !["$(", "`", "<<"].iter().any(|syntax| text.contains(syntax)) {
+        return false;
+    }
+    let words: Vec<_> = text
+        .split_whitespace()
+        .map(|word| word.trim_matches(['\'', '"', ';']))
+        .collect();
+    words.iter().enumerate().any(|(i, word)| {
+        let name = word
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(word)
+            .to_ascii_lowercase();
+        name == "eval"
+            || code_runner(&name).is_some()
+                && words[i + 1..].iter().any(|word| {
+                    word.contains("<<")
+                        || word.starts_with('-')
+                            && (word.contains('c') || word.contains('e') || word.contains('r'))
+                        || ["/c", "/k", "eval"].contains(word)
+                })
+    })
+}
+
+struct SigningFacts {
+    names: Names,
+    markers: bool,
+}
+
+pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     fn reserved(command: &str, depth: usize, parse_error: &mut bool) -> bool {
         if depth > 8 {
             return true;
         }
-        let Ok(tokens) = tokenise(command) else {
-            let blocked = reserved_text(command);
+        let Ok(commands) = tokenise(command).and_then(split_commands) else {
+            let blocked = signing_markers(command) || unreadable_code(command);
             *parse_error |= blocked;
             return blocked;
         };
-        let Ok(commands) = split_commands(tokens) else {
-            let blocked = reserved_text(command);
-            *parse_error |= blocked;
-            return blocked;
+        let facts = SigningFacts {
+            names: assigned_names(&commands),
+            markers: signing_markers(command),
         };
-        commands
-            .iter()
-            .any(|cmd| program(&cmd.words, depth, parse_error))
+        commands.iter().any(|cmd| {
+            program(
+                &cmd.words,
+                depth,
+                parse_error,
+                &facts,
+                cmd.before == Some(Sep::Pipe),
+                &cmd.redirects,
+            )
+        })
     }
-    fn program(mut words: &[Word], depth: usize, parse_error: &mut bool) -> bool {
+    fn program(
+        mut words: &[Word],
+        depth: usize,
+        parse_error: &mut bool,
+        facts: &SigningFacts,
+        piped: bool,
+        redirects: &[(Redirect, Word)],
+    ) -> bool {
         if depth > 8 {
             return true;
         }
@@ -211,55 +577,75 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         let Some(first) = words.first() else {
             return false;
         };
-        let name = first.text.rsplit('/').next().unwrap_or_default();
         let args = &words[1..];
-        match name {
-            "adlc-next" | "adlc-next.exe" => args.iter().any(|w| w.text == "approve"),
-            "git" | "git.exe" => {
-                let mut i = 0;
-                while i < args.len() && args[i].text.starts_with('-') {
-                    let config = if matches!(args[i].text.as_str(), "-c" | "--config-env") {
-                        args.get(i + 1).map(|w| w.text.as_str())
-                    } else {
-                        args[i]
-                            .text
-                            .strip_prefix("-c")
-                            .or_else(|| args[i].text.strip_prefix("--config-env="))
-                    };
-                    if config.is_some_and(|value| {
-                        value.split_once('=').is_some_and(|(key, _)| {
-                            key.get(..6)
-                                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("alias."))
-                        })
-                    }) {
-                        return true;
-                    }
-                    if [
-                        "-c",
-                        "-C",
-                        "--git-dir",
-                        "--work-tree",
-                        "--namespace",
-                        "--config-env",
-                    ]
-                    .contains(&args[i].text.as_str())
-                    {
-                        i += 1;
-                    }
-                    i += 1;
-                }
-                let Some(sub) = args.get(i) else {
-                    return false;
-                };
-                sub.text == "commit-tree"
-                    || matches!(sub.text.as_str(), "update-ref" | "symbolic-ref")
-                        && args[i + 1..]
-                            .iter()
-                            .any(|w| w.text.starts_with("refs/adlc/") || w.text == "--stdin")
-                    || matches!(sub.text.as_str(), "push" | "fetch")
-                        && args[i + 1..].iter().any(|w| w.text.contains("refs/adlc/"))
+        let Some(name) = program_key(first) else {
+            return args.iter().any(|word| {
+                word.text.eq_ignore_ascii_case("approve") || facts.names.used_by(word)
+            }) || args.first().is_some_and(|word| word.literal().is_ok())
+                && signing_git(args);
+        };
+        if name == "eval" {
+            return if args.iter().all(|word| word.literal().is_ok()) {
+                reserved(
+                    &args
+                        .iter()
+                        .map(|word| word.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    depth + 1,
+                    parse_error,
+                )
+            } else {
+                facts.markers || args.iter().any(|word| facts.names.used_by(word))
+            };
+        }
+        if let Some(kind) = code_runner(&name) {
+            let (code, encoded) = inline_code(kind, args);
+            if encoded || piped && code.is_empty() && stdin_code(args) {
+                return true;
             }
-            "sh" | "bash" | "zsh" | "dash" | "script"
+            if code.iter().any(|word| {
+                if word.literal().is_err() {
+                    facts.markers || facts.names.used_by(word)
+                } else if matches!(kind, CodeRunner::Shell | CodeRunner::Cmd) {
+                    reserved(&word.text, depth + 1, parse_error)
+                } else {
+                    signing_markers(&word.text)
+                }
+            }) {
+                return true;
+            }
+            if redirects
+                .iter()
+                .filter(|(kind, _)| *kind == Redirect::Read)
+                .any(|(_, word)| {
+                    if word.literal().is_err() {
+                        facts.markers || facts.names.used_by(word)
+                    } else {
+                        reserved(&word.text, depth + 1, parse_error)
+                    }
+                })
+            {
+                return true;
+            }
+            // A script's contents are hidden; same-line reserved text is enough
+            // evidence to refuse a write-then-run command without reading files.
+            return code.is_empty() && facts.markers;
+        }
+        match name.as_str() {
+            "adlc-next" => args
+                .iter()
+                .any(|w| w.text == "approve" || w.literal().is_err()),
+            "git" => signing_git(args),
+            "busybox" => program(args, depth + 1, parse_error, facts, piped, redirects),
+            "." | "source" => {
+                piped
+                    && args.first().is_some_and(|word| {
+                        ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "-"]
+                            .contains(&word.text.as_str())
+                    })
+            }
+            "script"
                 if args.windows(2).any(|a| {
                     (a[0].text == "--command"
                         || a[0].text.starts_with('-')
@@ -284,17 +670,12 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             }
             "env" | "command" | "exec" | "sudo" | "nice" | "timeout" | "nohup" | "xargs"
             | "script" | "stdbuf" | "arch" | "caffeinate" => {
-                let wrapped = wrapped_program(name, args);
-                // xargs supplies additional arguments from stdin, which the
-                // guard cannot inspect. Do not accept either protected program.
+                let wrapped = wrapped_program(&name, args);
                 name == "xargs"
-                    && wrapped.first().is_some_and(|w| {
-                        matches!(
-                            w.text.rsplit('/').next(),
-                            Some("adlc-next" | "adlc-next.exe" | "git" | "git.exe")
-                        )
+                    && wrapped.first().and_then(program_key).is_some_and(|name| {
+                        matches!(name.as_str(), "adlc-next" | "git") || code_runner(&name).is_some()
                     })
-                    || program(wrapped, depth + 1, parse_error)
+                    || program(wrapped, depth + 1, parse_error, facts, piped, redirects)
             }
             _ => false,
         }
@@ -305,6 +686,52 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     } else {
         SigningDenial::Command
     })
+}
+
+fn signing_git(args: &[Word]) -> bool {
+    let mut i = 0;
+    while i < args.len() && args[i].text.starts_with('-') {
+        let config = if matches!(args[i].text.as_str(), "-c" | "--config-env") {
+            args.get(i + 1).map(|w| w.text.as_str())
+        } else {
+            args[i]
+                .text
+                .strip_prefix("-c")
+                .or_else(|| args[i].text.strip_prefix("--config-env="))
+        };
+        if config.is_some_and(|value| {
+            value.split_once('=').is_some_and(|(key, _)| {
+                key.get(..6)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("alias."))
+            })
+        }) {
+            return true;
+        }
+        if [
+            "-c",
+            "-C",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--config-env",
+        ]
+        .contains(&args[i].text.as_str())
+        {
+            i += 1;
+        }
+        i += 1;
+    }
+    let Some(sub) = args.get(i) else {
+        return false;
+    };
+    sub.literal().is_err()
+        || sub.text == "commit-tree"
+        || matches!(sub.text.as_str(), "update-ref" | "symbolic-ref")
+            && args[i + 1..].iter().any(|w| {
+                w.literal().is_err() || w.text.starts_with("refs/adlc/") || w.text == "--stdin"
+            })
+        || matches!(sub.text.as_str(), "push" | "fetch")
+            && args[i + 1..].iter().any(|w| w.text.contains("refs/adlc/"))
 }
 
 /// The literal program after a supported wrapper's options. Command strings
