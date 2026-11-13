@@ -288,6 +288,7 @@ fn executable(path: &Path) -> bool {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct TrustedProgram {
     pub(crate) executable: PathBuf,
     path: std::ffi::OsString,
@@ -301,6 +302,7 @@ pub(crate) fn trusted_program(name: &str, repo: &Path) -> Result<TrustedProgram,
         name,
         repo,
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        false,
     )
 }
 
@@ -308,6 +310,7 @@ fn trusted_program_on_path(
     name: &str,
     repo: &Path,
     paths: impl IntoIterator<Item = PathBuf>,
+    keep_tools: bool,
 ) -> Result<TrustedProgram, Error> {
     let repo_next = "Use the clone, or a directory inside it, as the repository, then retry.";
     let repo = repo
@@ -368,9 +371,16 @@ fn trusted_program_on_path(
         .into_iter()
         .filter(|p| p.is_absolute())
         .filter_map(|p| {
-            p.join(&program_name).symlink_metadata().ok()?;
+            if !keep_tools && p.join(&program_name).symlink_metadata().is_err() {
+                return None;
+            }
+            if !p.is_dir() {
+                return None;
+            }
             if let Some((shown, root)) = resolved_inside(&p, &mut resolved_ancestors) {
-                skipped = Some(checkout_message(&shown, root));
+                if p.join(&program_name).symlink_metadata().is_ok() {
+                    skipped = Some(checkout_message(&shown, root));
+                }
                 return None;
             }
             if let Err(folder) = trusted_permissions(&p, user) {
@@ -458,19 +468,19 @@ pub(crate) fn bundled_ssh_keygen(repo: &Path, git: &Path) -> Option<TrustedProgr
     } else if !name.eq_ignore_ascii_case("cmd") {
         return None;
     }
-    trusted_program_on_path("ssh-keygen", repo, [root.join("usr/bin")]).ok()
+    trusted_program_on_path("ssh-keygen", repo, [root.join("usr/bin")], false).ok()
 }
 
 /// Git command for object inspection. User/system config and environment overrides
 /// are disabled. Clone config is still read, but readers do not run hooks,
 /// fsmonitor, filters, external diff or signature programs. The safe.directory
 /// setting names only the canonical clone. Permission checks are Unix-only.
-pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
+fn base_read_command(repo: &Path, trusted: &TrustedProgram) -> Command {
     let TrustedProgram {
         executable: git,
         path,
         top,
-    } = trusted_program("git", repo)?;
+    } = trusted;
     let mut command = Command::new(git);
     command
         .current_dir(repo)
@@ -519,6 +529,230 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", root);
+    }
+    command
+}
+
+/// One trusted lookup and filter scan, reused for all reads of a repository.
+#[derive(Clone)]
+pub struct GitReader {
+    repo: PathBuf,
+    trusted: TrustedProgram,
+    filters: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+}
+
+impl GitReader {
+    pub fn open(repo: &Path) -> Result<Self, Error> {
+        let trusted = trusted_program("git", repo)?;
+        let output = base_read_command(repo, &trusted)
+            .args([
+                "config",
+                "--includes",
+                "--null",
+                "--name-only",
+                "--get-regexp",
+                "^filter\\..*\\.(clean|smudge|process|required)$",
+            ])
+            .output()
+            .map_err(|e| filter_error(&e.to_string()))?;
+        if !output.status.success() && output.status.code() != Some(1) {
+            return Err(filter_error(&String::from_utf8_lossy(&output.stderr)));
+        }
+        let mut drivers = std::collections::BTreeSet::new();
+        for name in output.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+            if let Some(dot) = name.iter().rposition(|b| *b == b'.') {
+                drivers.insert(name[..dot].to_vec());
+            }
+        }
+        let mut filters = Vec::new();
+        for driver in drivers {
+            for suffix in ["clean", "smudge", "process", "required"] {
+                let mut key = driver.clone();
+                key.extend_from_slice(format!(".{suffix}").as_bytes());
+                filters.push((
+                    os_string(&key)?,
+                    if suffix == "required" {
+                        "false".into()
+                    } else {
+                        "".into()
+                    },
+                ));
+            }
+        }
+        Ok(Self {
+            repo: repo.to_path_buf(),
+            trusted,
+            filters,
+        })
+    }
+
+    pub fn command(&self) -> Command {
+        let mut command = base_read_command(&self.repo, &self.trusted);
+        append_config(&mut command, &self.filters);
+        command
+    }
+}
+
+fn filter_error(stderr: &str) -> Error {
+    Error::new(
+        format!(
+            "Cannot read the clone's filter settings: {}.",
+            stderr
+                .lines()
+                .next()
+                .unwrap_or("git config failed")
+                .trim_end_matches('.')
+        ),
+        "Repair the git config file named above so that git config --list succeeds, then retry.",
+    )
+}
+
+fn os_string(bytes: &[u8]) -> Result<std::ffi::OsString, Error> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(std::ffi::OsString::from_vec(bytes.to_vec()))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(bytes.to_vec())
+            .map(Into::into)
+            .map_err(|_| {
+                Error::new(
+                    "Cannot read a non-UTF-8 git name.",
+                    "Rename the path or config key to UTF-8, then retry.",
+                )
+            })
+    }
+}
+
+fn append_config(command: &mut Command, entries: &[(std::ffi::OsString, std::ffi::OsString)]) {
+    let count = command
+        .get_envs()
+        .find(|(key, _)| *key == "GIT_CONFIG_COUNT")
+        .and_then(|(_, value)| value)
+        .and_then(|v| v.to_str())
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    for (i, (key, value)) in entries.iter().enumerate() {
+        command
+            .env(format!("GIT_CONFIG_KEY_{}", count + i), key)
+            .env(format!("GIT_CONFIG_VALUE_{}", count + i), value);
+    }
+    command.env("GIT_CONFIG_COUNT", (count + entries.len()).to_string());
+}
+
+/// Read git without clone-supplied programs. Reuse `GitReader` for several reads.
+pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
+    Ok(GitReader::open(repo)?.command())
+}
+
+fn publish_base(repo: &Path) -> Result<Command, Error> {
+    let trusted = trusted_program_on_path(
+        "git",
+        repo,
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        true,
+    )?;
+    let mut command = Command::new(trusted.executable);
+    command
+        .current_dir(repo)
+        .env("PATH", trusted.path)
+        .env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .args([
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "protocol.fd.allow=never",
+            "-c",
+            if cfg!(windows) {
+                "core.hooksPath=NUL"
+            } else {
+                "core.hooksPath=/dev/null"
+            },
+            "-c",
+            "push.gpgSign=false",
+        ]);
+    Ok(command)
+}
+
+fn publication_keys(repo: &Path) -> Result<Vec<String>, Error> {
+    let output = publish_base(repo)?
+        .args([
+            "config",
+            "--includes",
+            "--list",
+            "--show-scope",
+            "--null",
+            "--name-only",
+        ])
+        .output()
+        .map_err(|e| {
+            Error::new(
+                format!("Cannot read publication settings: {e}."),
+                "Repair the git configuration, then retry publication.",
+            )
+        })?;
+    if !output.status.success() {
+        return Err(Error::new(
+            format!(
+                "Cannot read publication settings: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            "Repair the git configuration, then retry publication.",
+        ));
+    }
+    let mut keys = Vec::new();
+    let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
+    for pair in fields.chunks_exact(2) {
+        let key = String::from_utf8_lossy(pair[1]).into_owned();
+        let section = key.split('.').next().unwrap_or("").to_ascii_lowercase();
+        let name = key.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let program = match section.as_str() {
+            "credential" => name == "helper",
+            "core" => {
+                !key[5..].contains('.')
+                    && matches!(name.as_str(), "sshcommand" | "gitproxy" | "askpass")
+            }
+            "remote" => {
+                key.matches('.').count() >= 2
+                    && matches!(name.as_str(), "uploadpack" | "receivepack" | "vcs")
+            }
+            _ => false,
+        };
+        if program && matches!(pair[0], b"local" | b"worktree") {
+            return Err(Error::new(
+                format!(
+                    "Cannot publish: this clone's git config sets {key}, which runs a program."
+                ),
+                format!(
+                    "Move {key} to your global git config (git config --global, optionally under [includeIf \"gitdir:<clone>/\"]) or remove it with `git config --local --unset-all {key}`, then retry."
+                ),
+            ));
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+/// Refuse clone-local program settings before any publication operation.
+pub fn publication_programs(repo: &Path) -> Result<(), Error> {
+    publication_keys(repo).map(|_| ())
+}
+
+/// Publication keeps the person's config and environment, not clone programs.
+pub fn git_publish_command(repo: &Path) -> Result<Command, Error> {
+    let keys = publication_keys(repo)?;
+    let mut command = publish_base(repo)?;
+    if std::env::var_os("GIT_SSH_COMMAND").is_none()
+        && std::env::var_os("GIT_SSH").is_none()
+        && !keys
+            .iter()
+            .any(|key| key.eq_ignore_ascii_case("core.sshCommand"))
+    {
+        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
     Ok(command)
 }

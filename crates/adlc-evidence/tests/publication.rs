@@ -54,6 +54,11 @@ fn publication_ignores_planted_git_and_ssh_on_path() {
         .current_dir(&repo.0)
         .env("ADLC_PUBLICATION_PATH", &repo.0)
         .env("PATH", path)
+        .env(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=1",
+        )
+        .env_remove("GIT_SSH")
         .output()
         .unwrap();
     assert!(
@@ -68,6 +73,15 @@ fn publication_ignores_planted_git_and_ssh_on_path() {
 #[cfg(unix)]
 #[test]
 fn publish_refuses_remote_helper_vcs() {
+    let name = "publish_refuses_remote_helper_vcs";
+    if let Some(top) = std::env::var_os("ADLC_PUBLICATION_VCS") {
+        let top = std::path::Path::new(&top);
+        let error = publish(top, TICKET).unwrap_err();
+        assert!(error.message.contains("remote.origin.vcs"));
+        assert!(error.next.contains("--global"));
+        assert!(!top.join("planted-program-ran").exists());
+        return;
+    }
     let (repo, _) = prepared();
     let marker = repo.0.join("planted-program-ran");
     write_executable(
@@ -76,9 +90,23 @@ fn publish_refuses_remote_helper_vcs() {
         0o755,
     );
     git(&repo.0, &["config", "remote.origin.vcs", "planted"]);
-    let error = publish(&repo.0, TICKET).unwrap_err();
-    assert!(error.message.contains("remote.origin.vcs"));
-    assert!(error.next.contains("--global"));
+    let path = std::env::join_paths(
+        std::iter::once(repo.0.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("ADLC_PUBLICATION_VCS", &repo.0)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!marker.exists());
 }
 

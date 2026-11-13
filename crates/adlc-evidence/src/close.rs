@@ -65,7 +65,7 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
             Some(commit),
             false,
             &e.message,
-            &format!("Fix the remote error, then run `{retry}`."),
+            &format!("{} Then run `{retry}`.", e.next),
         ),
     }
 }

@@ -2,6 +2,7 @@
 mod chain;
 mod close;
 mod evidence;
+mod flagged;
 mod git;
 mod github;
 mod identity;
@@ -21,12 +22,13 @@ pub use chain::{
 };
 pub use close::close_run;
 pub use evidence::{local_refs, publish, push, put_evidence, set_reviewed};
+pub use flagged::{checkout_autocrlf, crlf_checkout, flagged_matches_index};
 pub use git::{subject, untracked};
 pub use github::{GitHub, Secret};
 pub use identity::*;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::reuse_object_reads;
-pub use program::git_read_command;
+pub use program::{GitReader, git_publish_command, git_read_command, publication_programs};
 pub use scrub::scrub;
 pub use settings::{Settings, signing_settings};
 pub use sha::shard;

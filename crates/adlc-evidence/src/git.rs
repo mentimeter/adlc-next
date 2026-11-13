@@ -15,6 +15,11 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
     ) || args.first() == Some(&"-c") && args.contains(&"diff");
     let mut command = if object_read {
         crate::git_read_command(repo)?
+    } else if matches!(
+        args.first().copied(),
+        Some("push" | "ls-remote" | "remote" | "config")
+    ) {
+        crate::git_publish_command(repo)?
     } else {
         Command::new("git")
     };
@@ -28,20 +33,6 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         .stderr(Stdio::piped());
     if matches!(args.first(), Some(&"push" | &"ls-remote")) {
         command.env("GCM_INTERACTIVE", "never");
-    }
-    if matches!(args.first(), Some(&"push" | &"ls-remote"))
-        && std::env::var_os("GIT_SSH_COMMAND").is_none()
-        && std::env::var_os("GIT_SSH").is_none()
-    {
-        let configured = output(repo, &["config", "--get", "core.sshCommand"], &[])?;
-        if configured.status.code() == Some(1) {
-            command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-        } else if !configured.status.success() {
-            return Err(Error::new(
-                "Cannot read core.sshCommand.",
-                "Fix the git configuration, then retry the push.",
-            ));
-        }
     }
     #[cfg(test)]
     SPAWNS.set(SPAWNS.get() + 1);
@@ -164,50 +155,56 @@ pub(crate) fn tree(repo: &Path, entries: &[u8]) -> Result<String, Error> {
 /// Lists untracked changes without clone-local excludes. An untracked ignore
 /// file is itself a change, including when its own rules hide it.
 pub fn untracked(repo: &Path) -> Result<Vec<String>, Error> {
-    let list = |ignored: bool| -> Result<Vec<String>, Error> {
-        let mut command = crate::git_read_command(repo)?;
-        command.args([
-            "-c",
-            if cfg!(windows) {
-                "core.excludesFile=NUL"
-            } else {
-                "core.excludesFile=/dev/null"
-            },
-            "-c",
-            "core.ignoreCase=false",
-            "ls-files",
-            "--others",
-            "-z",
-            "--exclude-per-directory=.gitignore",
-        ]);
-        if ignored {
-            // Git does not read ignore rules inside an ignored directory.
-            // Collapse it instead of walking generated trees for ignore files.
-            command.args(["--ignored", "--directory"]);
-        }
-        let out = command.output().map_err(io_error)?;
-        if !out.status.success() {
-            return Err(Error::new(
-                "Cannot list untracked files.",
-                "Repair the index and ignore files, then retry done.",
-            ));
-        }
-        Ok(out
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|p| !p.is_empty())
-            .map(|p| String::from_utf8_lossy(p).into_owned())
-            .collect())
-    };
-    let mut paths = list(false)?;
-    paths.extend(list(true)?.into_iter().filter(|p| {
-        p.rsplit('/')
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
-    }));
-    paths.sort();
-    paths.dedup();
-    Ok(paths)
+    crate::GitReader::open(repo)?.untracked()
+}
+
+impl crate::GitReader {
+    pub fn untracked(&self) -> Result<Vec<String>, Error> {
+        let list = |ignored: bool| -> Result<Vec<String>, Error> {
+            let mut command = self.command();
+            command.args([
+                "-c",
+                if cfg!(windows) {
+                    "core.excludesFile=NUL"
+                } else {
+                    "core.excludesFile=/dev/null"
+                },
+                "-c",
+                "core.ignoreCase=false",
+                "ls-files",
+                "--others",
+                "-z",
+                "--exclude-per-directory=.gitignore",
+            ]);
+            if ignored {
+                // Git does not read ignore rules inside an ignored directory.
+                // Collapse it instead of walking generated trees for ignore files.
+                command.args(["--ignored", "--directory"]);
+            }
+            let out = command.output().map_err(io_error)?;
+            if !out.status.success() {
+                return Err(Error::new(
+                    "Cannot list untracked files.",
+                    "Repair the index and ignore files, then retry done.",
+                ));
+            }
+            Ok(out
+                .stdout
+                .split(|b| *b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect())
+        };
+        let mut paths = list(false)?;
+        paths.extend(list(true)?.into_iter().filter(|p| {
+            p.rsplit('/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+        }));
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
 }
 
 /// Binds the statement to a commit, its tree and the stable merge-base diff.

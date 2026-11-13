@@ -138,19 +138,56 @@ fn field(text: &str, i: usize, key: &str, header: bool) -> Option<(usize, usize)
         Some(b'=') if !header => {}
         _ => return None,
     }
-    if !header
-        && matches!(
-            (bytes[at], bytes.get(at + 1)),
-            (b'=', Some(b'=' | b'>')) | (b':', Some(b':'))
-        )
-    {
-        return None;
+    let mut start = horizontal(bytes, at + 1);
+    if !header {
+        if bytes[at] == b':' {
+            if bytes.get(at + 1) == Some(&b':') {
+                return None;
+            }
+            if let Some(end) = typed_assignment(bytes, start) {
+                return value(text, end, false);
+            }
+        } else if bytes.get(at + 1) == Some(&b'>') {
+            start = horizontal(bytes, at + 2);
+        } else if bytes.get(at + 1) == Some(&b'=') {
+            let mut end = at + 2;
+            while bytes.get(end) == Some(&b'=') {
+                end += 1;
+            }
+            if bytes.get(end).is_some_and(u8::is_ascii_whitespace) {
+                return None;
+            }
+            start = end;
+        }
     }
-    let start = horizontal(bytes, at + 1);
     if !header && type_annotation(&text[start..]) {
         return None;
     }
     value(text, start, header)
+}
+
+fn typed_assignment(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut at = start;
+    let mut depth = 0usize;
+    while let Some(&byte) = bytes.get(at) {
+        if byte.is_ascii_whitespace() || b"\"'=,;){ }".contains(&byte) {
+            break;
+        }
+        match byte {
+            b'<' => depth += 1,
+            b'>' => depth = depth.checked_sub(1)?,
+            _ => (),
+        }
+        at += 1;
+    }
+    if at == start || depth != 0 {
+        return None;
+    }
+    at = horizontal(bytes, at);
+    if bytes.get(at) != Some(&b'=') || matches!(bytes.get(at + 1), Some(b'=' | b'>')) {
+        return None;
+    }
+    Some(horizontal(bytes, at + 1))
 }
 
 fn type_annotation(text: &str) -> bool {
@@ -209,11 +246,14 @@ fn value(text: &str, mut start: usize, header: bool) -> Option<(usize, usize)> {
         end += 1;
     }
     let candidate = &text[start..end];
-    let secret_shaped = candidate.chars().count() >= 6
+    (end > start && (header || quote.is_some() || secret_shaped(candidate))).then_some((start, end))
+}
+
+fn secret_shaped(candidate: &str) -> bool {
+    candidate.chars().count() >= 6
         || candidate
             .bytes()
-            .any(|b| b.is_ascii_digit() || b"-_./+=~".contains(&b));
-    (end > start && (header || quote.is_some() || secret_shaped)).then_some((start, end))
+            .any(|b| b.is_ascii_digit() || b"-_./+=~".contains(&b))
 }
 
 fn url_credentials(text: &str, i: usize) -> Option<(usize, usize)> {
@@ -233,12 +273,12 @@ fn url_credentials(text: &str, i: usize) -> Option<(usize, usize)> {
         .unwrap_or(authority.len());
     let authority = &authority[..end];
     let at = authority.rfind('@')?;
-    let colon = authority[..at].find(':')?;
-    if colon + 1 == at {
-        return None;
-    }
     let start = i + scheme + 3;
-    Some((start + colon + 1, start + at))
+    match authority[..at].find(':') {
+        Some(colon) if colon + 1 != at => Some((start + colon + 1, start + at)),
+        None if secret_shaped(&authority[..at]) => Some((start, start + at)),
+        _ => None,
+    }
 }
 
 fn jwt(text: &str, i: usize) -> Option<usize> {

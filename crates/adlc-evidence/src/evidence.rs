@@ -143,6 +143,7 @@ pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Er
 
 /// Publishes the run's differing refs once. Local-only repositories need no push.
 pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
+    crate::publication_programs(repo)?;
     if !git::text(repo, &["remote"], &[])?
         .lines()
         .any(|r| r == "origin")
@@ -204,11 +205,13 @@ pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
 }
 
 fn push_specs(repo: &Path, remote: &str, specs: &[String]) -> Result<(), Error> {
+    crate::publication_programs(repo)?;
     let mut args = vec![
         "push",
         "--atomic",
         "--no-follow-tags",
         "--no-verify",
+        "--no-recurse-submodules",
         "--",
         remote,
     ];

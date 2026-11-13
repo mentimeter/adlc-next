@@ -70,6 +70,60 @@ fn flagged_mode_and_type_changes_refuse() {
     std::fs::remove_file(top.join("a.rs")).unwrap();
     std::os::unix::fs::symlink("base\n", top.join("a.rs")).unwrap();
     assert!(read_diff(&top, Some("HEAD")).is_err());
+    std::fs::remove_file(top.join("a.rs")).unwrap();
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    let output = git_command(&top)
+        .args(["rev-parse", "HEAD:a.rs"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let oid = String::from_utf8(output.stdout).unwrap();
+    git(
+        &top,
+        &["update-index", "--cacheinfo", "100755", oid.trim(), "a.rs"],
+    );
+    git(
+        &top,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic executable",
+        ],
+    );
+    git(&top, &["update-index", "--skip-worktree", "a.rs"]);
+    std::fs::set_permissions(top.join("a.rs"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(read_diff(&top, Some("HEAD")).is_err());
+}
+
+#[test]
+fn flagged_link_replaced_by_regular_file_matches_only_on_windows() {
+    let top = repo("flagged-link-type");
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    commit(&top);
+    let output = git_command(&top)
+        .args(["rev-parse", "HEAD:a.rs"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let oid = String::from_utf8(output.stdout).unwrap();
+    git(
+        &top,
+        &["update-index", "--cacheinfo", "120000", oid.trim(), "a.rs"],
+    );
+    git(
+        &top,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic link mode",
+        ],
+    );
+    git(&top, &["update-index", "--skip-worktree", "a.rs"]);
+    assert_eq!(read_diff(&top, Some("HEAD")).is_ok(), cfg!(windows));
 }
 
 #[test]

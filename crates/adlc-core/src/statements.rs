@@ -62,7 +62,69 @@ fn git_with_input(top: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Str
 
 /// Checked and closing statements must describe the committed working tree.
 pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
-    let index = git(&repo.top, &["ls-files", "-v", "-z"])?;
+    let mut hidden = Vec::new();
+    let mut changed = Vec::new();
+    collect(&repo.top, "", 0, step, &mut hidden, &mut changed)?;
+    if !hidden.is_empty() {
+        return Err(Refusal::new(
+            "uncommitted-changes",
+            format!(
+                "Cannot record {step} while index flags hide tracked paths: {}.",
+                list_paths(&hidden.iter().map(String::as_str).collect::<Vec<_>>())
+            ),
+            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then retry done.",
+        ));
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "uncommitted-changes",
+        format!(
+            "Cannot record {step} with uncommitted changes: {}.",
+            list_paths(&changed.iter().map(String::as_str).collect::<Vec<_>>())
+        ),
+        "Commit or remove these changes, then retry done.",
+    ))
+}
+
+fn collect(
+    top: &Path,
+    prefix: &str,
+    depth: usize,
+    step: &str,
+    hidden: &mut Vec<String>,
+    changed: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    if depth > 8 {
+        return Err(Refusal::new(
+            "evidence",
+            format!(
+                "Submodules nest deeper than 8 levels at {}.",
+                prefix.trim_end_matches('/')
+            ),
+            "Flatten the submodules or record the step without them, then retry done.",
+        ));
+    }
+    let reader = adlc_evidence::GitReader::open(top).map_err(failure)?;
+    let read = |args: &[&str]| -> Result<String, Refusal> {
+        let output = reader.command().args(args).output().map_err(|error| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot run git: {error}."),
+                "Install git and put it on PATH, then retry done.",
+            )
+        })?;
+        if !output.status.success() {
+            return Err(Refusal::new(
+                "evidence",
+                String::from_utf8_lossy(&output.stderr).trim(),
+                "Fix the git error, then retry done.",
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim_end().into())
+    };
+    let index = read(&["ls-files", "-v", "-z"])?;
     let flagged: Vec<_> = index
         .split('\0')
         .filter(|entry| {
@@ -73,19 +135,19 @@ pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
         })
         .map(|entry| &entry[2..])
         .collect();
-    let mut hidden = Vec::new();
+    let staged = read(&["ls-files", "-s", "-z"])?;
+    let blobs: std::collections::BTreeMap<_, _> = staged
+        .split('\0')
+        .filter_map(|entry| {
+            let (metadata, path) = entry.split_once('\t')?;
+            let mut fields = metadata.split_whitespace();
+            Some((path, (fields.next()?, fields.next()?)))
+        })
+        .collect();
     if !flagged.is_empty() {
-        let staged = git(&repo.top, &["ls-files", "-s", "-z"])?;
-        let blobs: std::collections::BTreeMap<_, _> = staged
-            .split('\0')
-            .filter_map(|entry| {
-                let (metadata, path) = entry.split_once('\t')?;
-                let mut fields = metadata.split_whitespace();
-                Some((path, (fields.next()?, fields.next()?)))
-            })
-            .collect();
+        let autocrlf = reader.checkout_autocrlf().map_err(failure)?;
         for path in flagged {
-            let metadata = match std::fs::symlink_metadata(repo.top.join(path)) {
+            match std::fs::symlink_metadata(top.join(path)) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
                     return Err(Refusal::new(
@@ -94,78 +156,82 @@ pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
                         "Make the path readable, then retry done.",
                     ));
                 }
-                Ok(metadata) => metadata,
+                Ok(_) => (),
             };
             let Some(&(mode, expected)) = blobs.get(path) else {
-                hidden.push(path);
+                hidden.push(format!("{prefix}{path}"));
                 continue;
             };
-            // Gitlinks are directories, not blobs. Status below inspects them
-            // with ignore settings disabled; other directory replacements differ.
-            if mode == "160000" && metadata.is_dir() {
-                continue;
-            }
-            let actual = if metadata.is_symlink() {
-                let target = std::fs::read_link(repo.top.join(path)).map_err(|error| {
-                    Refusal::new(
-                        "uncommitted-changes",
-                        format!("Cannot read flagged link {path}: {error}."),
-                        "Make the link readable, then retry done.",
-                    )
-                })?;
-                // Hash the link text, not the contents of the file it points to.
-                git_with_input(
-                    &repo.top,
-                    &["hash-object", "--stdin"],
-                    Some(target.as_os_str().as_encoded_bytes()),
-                )?
-            } else if metadata.is_file() {
-                git(&repo.top, &["hash-object", "--", path])?
-            } else {
-                hidden.push(path);
-                continue;
-            };
-            if actual != expected {
-                hidden.push(path);
+            if !reader
+                .flagged_matches_index(top, path.as_bytes(), mode, expected, autocrlf)
+                .map_err(failure)?
+            {
+                hidden.push(format!("{prefix}{path}"));
             }
         }
     }
-    if !hidden.is_empty() {
-        return Err(Refusal::new(
-            "uncommitted-changes",
-            format!(
-                "Cannot record {step} while index flags hide tracked paths: {}.",
-                list_paths(&hidden)
-            ),
-            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then retry done.",
-        ));
+    let status = read(&[
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+        "--ignore-submodules=dirty",
+    ])?;
+    let untracked = reader.untracked().map_err(failure)?;
+    changed.extend(
+        status
+            .lines()
+            .map(|line| &line[3..])
+            .chain(untracked.iter().map(String::as_str))
+            .map(|path| format!("{prefix}{path}")),
+    );
+    for (path, (mode, _)) in blobs {
+        if mode != "160000" {
+            continue;
+        }
+        let disk = top.join(path);
+        let metadata = match std::fs::symlink_metadata(&disk) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other.map_err(|e| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot read submodule {prefix}{path}: {e}."),
+                    "Make the submodule readable, then retry done.",
+                )
+            })?,
+        };
+        if metadata.is_dir() && disk.join(".git").exists() {
+            collect(
+                &disk,
+                &format!("{prefix}{path}/"),
+                depth + 1,
+                step,
+                hidden,
+                changed,
+            )?;
+        } else if !metadata.is_dir()
+            || std::fs::read_dir(&disk)
+                .map_err(|e| {
+                    Refusal::new(
+                        "evidence",
+                        format!("Cannot read submodule {prefix}{path}: {e}."),
+                        "Make the submodule readable, then retry done.",
+                    )
+                })?
+                .next()
+                .is_some()
+        {
+            return Err(Refusal::new(
+                "uncommitted-changes",
+                format!(
+                    "Cannot record {step} with files in uninitialized submodule folders: {prefix}{path}/."
+                ),
+                format!(
+                    "Remove the files, or run git submodule update --init -- {prefix}{path} and commit any changes, then retry done."
+                ),
+            ));
+        }
     }
-    let status = git(
-        &repo.top,
-        &[
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-            "--ignore-submodules=none",
-        ],
-    )?;
-    let untracked = adlc_evidence::untracked(&repo.top).map_err(failure)?;
-    let paths: Vec<_> = status
-        .lines()
-        .map(|line| &line[3..])
-        .chain(untracked.iter().map(String::as_str))
-        .collect();
-    if paths.is_empty() {
-        return Ok(());
-    }
-    Err(Refusal::new(
-        "uncommitted-changes",
-        format!(
-            "Cannot record {step} with uncommitted changes: {}.",
-            list_paths(&paths)
-        ),
-        "Commit or remove these changes, then retry done.",
-    ))
+    Ok(())
 }
 
 fn list_paths(paths: &[&str]) -> String {
@@ -649,6 +715,69 @@ mod tests {
         std::fs::remove_file(repo.top.join("base.txt")).unwrap();
         std::os::unix::fs::symlink("base\n", repo.top.join("base.txt")).unwrap();
         assert!(super::require_clean(&repo, "build").is_err());
+        std::fs::remove_file(repo.top.join("base.txt")).unwrap();
+        std::fs::write(repo.top.join("base.txt"), "base\n").unwrap();
+        let oid = super::git(&repo.top, &["rev-parse", "HEAD:base.txt"]).unwrap();
+        super::git(
+            &repo.top,
+            &["update-index", "--cacheinfo", "100755", &oid, "base.txt"],
+        )
+        .unwrap();
+        super::git(
+            &repo.top,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic executable",
+            ],
+        )
+        .unwrap();
+        super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+        std::fs::set_permissions(
+            repo.top.join("base.txt"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        assert!(super::require_clean(&repo, "build").is_err());
+    }
+
+    #[test]
+    fn flagged_link_replaced_by_regular_file_matches_only_on_windows() {
+        let repo = flagged_repo("flagged-link-type");
+        let oid = super::git(&repo.top, &["rev-parse", "HEAD:base.txt"]).unwrap();
+        super::git(
+            &repo.top,
+            &["update-index", "--cacheinfo", "120000", &oid, "base.txt"],
+        )
+        .unwrap();
+        super::git(
+            &repo.top,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic link mode",
+            ],
+        )
+        .unwrap();
+        super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+        assert_eq!(super::require_clean(&repo, "build").is_ok(), cfg!(windows));
+    }
+
+    #[test]
+    fn submodule_depth_refuses_with_next_action() {
+        let repo = flagged_repo("submodule-depth");
+        let error =
+            super::collect(&repo.top, "sub/", 9, "build", &mut vec![], &mut vec![]).unwrap_err();
+        assert_eq!(error.code, "evidence");
+        assert_eq!(
+            error.message,
+            "Submodules nest deeper than 8 levels at sub."
+        );
+        assert!(error.next.contains("Flatten"));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use crate::{Diff, FileChange, Status};
+use adlc_evidence::crlf_checkout;
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -11,9 +12,10 @@ use std::{
 pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
     let top = absolute_top(top)?;
     let top = top.as_path();
-    fn read(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-        let out = adlc_evidence::git_read_command(top)
-            .map_err(io::Error::other)?
+    let reader = adlc_evidence::GitReader::open(top).map_err(io::Error::other)?;
+    let read = |args: &[&str]| -> io::Result<Vec<u8>> {
+        let out = reader
+            .command()
             // Keep this pure reader's tracing behavior: callers trace the gate
             // and evidence commands, not every blob read used by signal rules.
             .env_remove("GIT_TRACE2_EVENT")
@@ -28,43 +30,34 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
             ));
         }
         Ok(out.stdout)
-    }
-    let base = String::from_utf8(read(
-        top,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{base}^{{commit}}"),
-        ],
-    )?)
+    };
+    let base = String::from_utf8(read(&[
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{base}^{{commit}}"),
+    ])?)
     .map_err(io::Error::other)?;
-    let head = String::from_utf8(read(
-        top,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{head}^{{commit}}"),
-        ],
-    )?)
+    let head = String::from_utf8(read(&[
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{head}^{{commit}}"),
+    ])?)
     .map_err(io::Error::other)?;
-    let raw = read(
-        top,
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--ignore-submodules=none",
-            "--raw",
-            "--no-abbrev",
-            "-z",
-            base.trim(),
-            head.trim(),
-            "--",
-        ],
-    )?;
+    let raw = read(&[
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--raw",
+        "--no-abbrev",
+        "-z",
+        base.trim(),
+        head.trim(),
+        "--",
+    ])?;
     let mut fields = raw.split(|b| *b == 0).filter(|b| !b.is_empty());
     let mut files = vec![];
     while let Some(header) = fields.next() {
@@ -97,7 +90,7 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
             } else if mode == "160000" {
                 Ok(Some(oid.as_bytes().to_vec()))
             } else {
-                Ok(Some(read(top, &["cat-file", "blob", oid])?))
+                Ok(Some(read(&["cat-file", "blob", oid])?))
             }
         };
         let old = blob(before, parts[2])?;
@@ -125,6 +118,7 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
 }
 #[derive(Clone)]
 struct Git {
+    reader: adlc_evidence::GitReader,
     top: PathBuf,
     overrides: Vec<(OsString, OsString)>,
     objects: Option<PathBuf>,
@@ -143,6 +137,7 @@ impl Git {
 
     fn new(top: &Path) -> io::Result<Self> {
         let mut git = Self {
+            reader: adlc_evidence::GitReader::open(top).map_err(io::Error::other)?,
             top: absolute_top(top)?,
             overrides: [
                 ("core.fileMode", "true"),
@@ -169,29 +164,7 @@ impl Git {
             autocrlf: false,
             index: None,
         };
-        // Config inspection cannot run filters. Scan once per repository, and
-        // read names only: commands can contain arbitrary bytes and newlines.
-        let args = [
-            "config",
-            "--null",
-            "--name-only",
-            "--get-regexp",
-            "^filter\\..*\\.(clean|smudge|process)$",
-        ];
-        let filters = git.command(&args)?.output()?;
-        if !filters.status.success() && filters.status.code() != Some(1) {
-            return Err(git.context(&args, &String::from_utf8_lossy(&filters.stderr)));
-        }
-        for name in filters.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
-            let suffix = name.iter().rposition(|b| *b == b'.').ok_or_else(|| {
-                io::Error::other("Invalid filter key; repair the repository config and retry.")
-            })?;
-            let mut required = name[..suffix].to_vec();
-            required.extend_from_slice(b".required");
-            git.overrides.push((os_string(name)?, OsString::new()));
-            git.overrides.push((os_string(&required)?, "false".into()));
-        }
-        git.autocrlf = checkout_autocrlf(&git)?;
+        git.autocrlf = git.reader.checkout_autocrlf().map_err(io::Error::other)?;
         if git.autocrlf {
             git.overrides.push(("core.autocrlf".into(), "true".into()));
         }
@@ -199,9 +172,9 @@ impl Git {
     }
 
     fn command(&self, args: &[&str]) -> io::Result<Command> {
-        let mut command =
-            adlc_evidence::git_read_command(&self.top).map_err(|e| self.context(args, &e))?;
+        let mut command = self.reader.command();
         command
+            .current_dir(&self.top)
             .env_remove("GIT_TRACE2_EVENT")
             .env("GIT_OPTIONAL_LOCKS", "0");
         if let Some(objects) = &self.objects {
@@ -377,6 +350,7 @@ impl CommittedRules {
         };
         let mut rules = Self {
             git: Git {
+                reader: reader.reader.clone(),
                 top: root,
                 overrides: reader.overrides.clone(),
                 objects: None,
@@ -538,38 +512,6 @@ impl CommittedRules {
             .map(|path| path.strip_prefix(b"./").unwrap_or(path).to_vec())
             .collect())
     }
-}
-
-/// Read only this built-in setting from the user's config scopes. Do not carry
-/// their commands, repository selectors or other configuration into the reader.
-fn checkout_autocrlf(reader: &Git) -> io::Result<bool> {
-    let mut value = false;
-    for scope in ["--system", "--global"] {
-        let mut command = adlc_evidence::git_read_command(&reader.top).map_err(io::Error::other)?;
-        command.env("GIT_CONFIG_NOSYSTEM", "0");
-        for key in [
-            "HOME",
-            "USERPROFILE",
-            "XDG_CONFIG_HOME",
-            "GIT_CONFIG_SYSTEM",
-            "GIT_CONFIG_GLOBAL",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
-        let output = command
-            .args(["config", scope, "--includes", "--get", "core.autocrlf"])
-            .output()?;
-        if output.status.success() {
-            let setting = output.stdout.to_ascii_lowercase();
-            value = matches!(
-                setting.as_slice(),
-                b"true\n" | b"yes\n" | b"on\n" | b"1\n" | b"\n"
-            );
-        }
-    }
-    Ok(value)
 }
 
 pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
@@ -926,28 +868,12 @@ fn flagged_matches_index(
     let Some((mode, oid)) = blob else {
         return Ok(false);
     };
-    let disk = checked_join(&reader.top, path)?;
-    let metadata = match std::fs::symlink_metadata(&disk) {
-        Ok(metadata) => metadata,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    // Gitlinks are not blobs; the normal submodule pass checks their contents.
-    if mode == b"160000" && metadata.is_dir() {
-        return Ok(true);
-    }
-    let content = if metadata.is_symlink() {
-        std::fs::read_link(disk)?
-            .as_os_str()
-            .as_encoded_bytes()
-            .to_vec()
-    } else if metadata.is_file() {
-        std::fs::read(disk)?
-    } else {
-        return Ok(false);
-    };
+    let mode = std::str::from_utf8(mode).map_err(io::Error::other)?;
     let oid = std::str::from_utf8(oid).map_err(io::Error::other)?;
-    Ok(content == reader.run(&["cat-file", "blob", oid])?)
+    reader
+        .reader
+        .flagged_matches_index(&reader.top, path, mode, oid, reader.autocrlf)
+        .map_err(io::Error::other)
 }
 
 /// Git's stat cache and built-in attributes can declare raw bytes unchanged.
@@ -1122,17 +1048,6 @@ fn complete_raw_diff(
         }
     }
     Ok(submodule_heads)
-}
-
-fn crlf_checkout(old: &[u8], new: &[u8]) -> bool {
-    !new.contains(&0)
-        && new
-            .iter()
-            .enumerate()
-            .filter_map(|(i, byte)| {
-                (*byte != b'\r' || new.get(i + 1) != Some(&b'\n')).then_some(*byte)
-            })
-            .eq(old.iter().copied())
 }
 
 fn list_plain_files(top: &Path, directory: &Path, paths: &mut Vec<u8>) -> io::Result<()> {
