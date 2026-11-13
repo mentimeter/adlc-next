@@ -51,22 +51,106 @@ fn save(dir: &Path, run: &RunSignals, st: &mut RunState) -> Result<(), Refusal> 
     let temp = dir.join("signals.json.tmp");
     let bytes = serde_json::to_vec_pretty(run).map_err(failure)?;
     std::fs::write(&temp, &bytes).map_err(failure)?;
-    std::fs::rename(temp, dir.join("signals.json")).map_err(failure)?;
+    st.previous_signals_sha256 = match std::fs::read(dir.join("signals.json")) {
+        Ok(previous) => Some(format!("{:x}", Sha256::digest(previous))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(failure(error)),
+    };
     st.signals_sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+    // Persist only the digest transition, not unfinished workflow progress.
+    // A crash before rename accepts the previous file; after rename, the new one.
+    // start() has no saved state yet and publishes its initial state as before.
+    match std::fs::read(dir.join("state.json")) {
+        Ok(bytes) => {
+            let mut saved: RunState = serde_json::from_slice(&bytes).map_err(failure)?;
+            saved.signals_sha256 = st.signals_sha256.clone();
+            saved.previous_signals_sha256 = st.previous_signals_sha256.clone();
+            state::save_atomic(dir, &saved).map_err(failure)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failure(error)),
+    }
+    std::fs::rename(temp, dir.join("signals.json")).map_err(failure)?;
     Ok(())
 }
 
-fn verified(dir: &Path, st: &RunState) -> Result<RunSignals, Refusal> {
+#[derive(Default)]
+struct ChainChecks {
+    tests_required: bool,
+    mutation_recorded: bool,
+    review_recorded: bool,
+}
+fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
+    let ids = adlc_evidence::chain_signals(top, run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    let mut checks = ChainChecks {
+        tests_required: ids.iter().any(|id| id == "behavior-change"),
+        ..Default::default()
+    };
+    // chain_signals validates the chain, including this run's ticket id.
+    for (_, bytes) in adlc_evidence::read_chain(top, run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    {
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&bytes).map_err(failure)?;
+        let predicate = statement.predicate;
+        checks.tests_required |= predicate.step == "test-first";
+        // Unavailable checks have explicit not-run evidence and an owner decision.
+        let recorded = matches!(
+            predicate.result,
+            adlc_evidence::StepResult::Pass | adlc_evidence::StepResult::NotRun { .. }
+        );
+        checks.mutation_recorded |= predicate.step == "mutation" && recorded;
+        checks.review_recorded |= predicate.step == "review" && recorded;
+    }
+    Ok(checks)
+}
+
+fn verified(
+    top: &Path,
+    dir: &Path,
+    st: &RunState,
+    available: &[&str],
+) -> Result<RunSignals, Refusal> {
     let bytes = std::fs::read(dir.join("signals.json")).map_err(failure)?;
     let run = serde_json::from_slice(&bytes).map_err(failure)?;
     checked_base(dir, st, &run)?;
     let digest = format!("{:x}", Sha256::digest(&bytes));
-    if st.signals_sha256.as_deref() != Some(&digest) {
+    if st.signals_sha256.is_none() {
+        return Err(Refusal::new(
+            "signals-state",
+            "This run predates signal digests and must be restarted.",
+            restart_next(dir),
+        ));
+    }
+    if st.signals_sha256.as_deref() != Some(&digest)
+        && st.previous_signals_sha256.as_deref() != Some(&digest)
+    {
         return Err(Refusal::new(
             "signals-state",
             "signals.json differs from the core's saved digest in state.json.",
             restart_next(dir),
         ));
+    }
+    let chain = chain_checks(top, &st.run)?;
+    let remaining = run.derived.steps.get(st.open..).unwrap_or_default();
+    for (step, recorded) in [
+        ("mutation", chain.mutation_recorded),
+        ("review", chain.review_recorded),
+    ] {
+        if chain.tests_required
+            && available.contains(&step)
+            && !recorded
+            && !remaining.iter().any(|id| id == step)
+        {
+            return Err(Refusal::new(
+                "signals-state",
+                format!(
+                    "signals.json omits pending `{step}` required by this run's checked statement chain."
+                ),
+                restart_next(dir),
+            ));
+        }
     }
     Ok(run)
 }
@@ -77,24 +161,15 @@ pub(crate) fn tests_required(top: &Path, run: &str, dir: &Path) -> Result<bool, 
     let repo = crate::git::discover(top)?;
     let st = state::load(&repo.common_dir, run)?;
     let signals = if st.signal_base.is_some() || dir.join("signals.json").exists() {
-        Some(verified(dir, &st)?)
+        // The engine verifies the supported pending schedule before checks run.
+        Some(verified(top, dir, &st, &[])?)
     } else {
         None // Fixed lifecycle fixtures do not run the signal engine.
     };
-    let chain = adlc_evidence::chain_signals(top, run)
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
-    let mut required = signals.is_some_and(|s| s.signals.contains(SignalId::BehaviorChange))
-        || chain.iter().any(|id| id == "behavior-change");
-    // chain_signals validates links, statement digests and this run's ticket id
-    // before the same chain is decoded here. This matches main's chain trust.
-    for (_, bytes) in adlc_evidence::read_chain(top, run)
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
-    {
-        let statement: adlc_evidence::Statement =
-            serde_json::from_slice(&bytes).map_err(failure)?;
-        required |= statement.predicate.step == "test-first";
-    }
-    Ok(required)
+    Ok(
+        signals.is_some_and(|s| s.signals.contains(SignalId::BehaviorChange))
+            || chain_checks(top, run)?.tests_required,
+    )
 }
 fn restart_next(dir: &Path) -> String {
     format!(
@@ -137,9 +212,14 @@ fn checked_base<'a>(
     Ok(base)
 }
 
-pub fn check_state(dir: &Path, st: &RunState, table: &StepTable) -> Result<(), Refusal> {
+pub fn check_state(
+    top: &Path,
+    dir: &Path,
+    st: &RunState,
+    table: &StepTable,
+) -> Result<(), Refusal> {
     if table.signal_driven() {
-        verified(dir, st)?;
+        verified(top, dir, st, &table.ids())?;
     }
     Ok(())
 }
@@ -442,7 +522,7 @@ pub fn after(
         return Ok(());
     };
     if table.signal_driven() {
-        run = verified(&dir, st)?;
+        run = verified(&repo.top, &dir, st, &table.ids())?;
     }
     let base = checked_base(&dir, st, &run)?.base.clone();
     let ctx = CheckCtx {
@@ -672,7 +752,7 @@ pub fn minimal(ctx: &CheckCtx) -> Outcome {
     let result = (|| {
         let bytes = std::fs::read(ctx.state_dir.join("state.json")).map_err(failure)?;
         let st: RunState = serde_json::from_slice(&bytes).map_err(failure)?;
-        let run = verified(ctx.state_dir, &st)?;
+        let run = verified(ctx.top, ctx.state_dir, &st, &[])?;
         let base = checked_base(ctx.state_dir, &st, &run)?;
         let start = base.start_head.as_deref().or(base.base.as_deref());
         adlc_signals::read_diff(ctx.top, start).map_err(diff_failure)

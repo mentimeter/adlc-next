@@ -138,6 +138,11 @@ impl Engine {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
             st = original;
+            // signals::after may already have committed a digest transition.
+            // Roll back workflow progress, not that write-ahead recovery record.
+            let saved = state::load(&repo.common_dir, &st.run)?;
+            st.signals_sha256 = saved.signals_sha256;
+            st.previous_signals_sha256 = saved.previous_signals_sha256;
             adopted = None;
         }
         let reply = result.unwrap_or_else(|refusal| refusal.to_json());
@@ -275,6 +280,7 @@ impl Engine {
             nudges: BTreeMap::new(),
             signal_base: None,
             signals_sha256: None,
+            previous_signals_sha256: None,
             published_refs: vec![],
         };
         if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
@@ -330,7 +336,7 @@ impl Engine {
             }
         }
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        crate::signals::check_state(&dir, st, &self.table)?;
+        crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         let steps = crate::signals::ids(&dir, &self.table)?;
         let open = crate::signals::step_at(&dir, &self.table, st.open).ok_or_else(|| {
             Refusal::new(
@@ -419,7 +425,7 @@ impl Engine {
                 ));
             }
         }
-        crate::signals::check_state(&dir, st, &self.table)?;
+        crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         // Review can finish with an owner question or a stale-snapshot refusal,
         // not just Pass. Record its terminal facts before returning any of them.
         let terminal_review = open.id == "review"

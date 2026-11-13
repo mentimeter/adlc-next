@@ -153,10 +153,13 @@ Rules (**decided**):
   remove an existing signal or a scheduled occurrence of a step. `tests.required` may change from `false` to `true`,
   never from `true` to `false`. A rejected write leaves the ticket unchanged and names the next action. Late signals
   add requirements and may trigger re-approval, but never refresh the frozen planning ticket.
-- The core verifies the exact bytes of `signals.json` against a SHA-256 digest in protected `state.json`, as well as
-  its saved run base and starting HEAD. A missing digest or changed file refuses the run; it is not adopted on retry.
-  Mutation applicability uses these verified signals and the checked statement chain, never unchecked ticket fields.
-  A `behavior-change` signal in either source, or a `test-first` statement for the run, requires mutation.
+- The core checks `signals.json` against the current or previous SHA-256 digest in `state.json`, as well as its saved
+  run base and starting HEAD. The digest detects changes to `signals.json` alone; it is unkeyed and cannot authenticate
+  edits to both files. State files rely on the path rules, which are a guardrail, not a sandbox for code the agent runs.
+  Mutation applicability uses these checked signals and the validated statement chain, never unchecked ticket fields.
+  A `behavior-change` signal in either source, or a `test-first` statement for the run, requires mutation. Independently
+  of the digest, the chain check refuses a schedule that omits pending mutation or review supported by this binary.
+  A completed check or an explicit `not-run` statement retains the normal completion or unavailable-step path.
 - When the classifier is unsure, the signal is added and the case is written as a lesson record.
 - A repository can add a path-based signal, add steps to a signal, or switch a signal off for a directory. An
   organisation's policy can lock a signal.
@@ -1092,9 +1095,16 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
 - `current-approval.json` records the approval request and phase. Its change phase permits the dispatched planner to
   write the draft until the next approval request or terminal approval, but only before the ticket is frozen;
   ordinary approval waiting does not.
-- `state.json` holds `signals_sha256`, the digest of the last core-written `signals.json`, independently of that file.
-  Every signal-driven `done` verifies it before using the schedule. Pack checks derive `tests_required` from verified
-  run signals and the checked statement chain; editing a ticket or signals file cannot remove that requirement.
+- `state.json` holds `signals_sha256` and `previous_signals_sha256`. Before replacing `signals.json`, the core saves
+  its new digest and the digest of the previous file without saving unfinished workflow progress. Either digest is
+  accepted during recovery. A refused operation may roll back workflow progress, but not this digest transition.
+  This keeps the run resumable across a refusal or a crash on either side of the signals-file rename.
+- The unkeyed digest detects edits to `signals.json` alone. The path rules guard `state.json`; they are not a sandbox.
+  The validated statement chain independently keeps supported pending mutation and review checks scheduled, even if
+  both files and their digest are edited. Pack checks derive `tests_required` from checked run signals and that chain.
+- Runs started before signal digests were introduced must be restarted. A missing digest refuses `done`; its next
+  action asks the owner to archive the old run folder and start a new run. Optional legacy base metadata remains
+  readable only when the run has a digest; it is not a migration path for runs without one.
 - Copied to `refs/adlc/runs/<ticket id>` on push.
 - A new session resumes with `/adlc-next` and no other text (**decided**, spike 6).
 - Heavy steps (builds, test suites, mutation) take a machine-wide lock. A waiting run says what it waits for.

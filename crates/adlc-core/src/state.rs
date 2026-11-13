@@ -70,9 +70,12 @@ pub struct RunState {
     /// The signal engine's original diff boundaries, independent of signals.json.
     #[serde(default)]
     pub signal_base: Option<SignalBase>,
-    /// Digest of the exact core-written signals.json bytes. Never supplied by the agent.
+    /// Digest of the exact core-written signals.json bytes; guarded by path rules, not a key.
     #[serde(default)]
     pub signals_sha256: Option<String>,
+    /// Accepted during the state-before-signals rename window.
+    #[serde(default)]
+    pub previous_signals_sha256: Option<String>,
     /// Last successfully published local ref tips. Older runs retry any refs.
     #[serde(default)]
     pub published_refs: Vec<(String, String)>,
@@ -299,6 +302,7 @@ mod tests {
             nudges: BTreeMap::new(),
             signal_base: None,
             signals_sha256: None,
+            previous_signals_sha256: None,
             published_refs: vec![("refs/adlc/cert/synthetic".into(), "a".repeat(40))],
         }
     }

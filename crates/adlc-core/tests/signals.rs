@@ -1271,8 +1271,9 @@ fn legacy_signals_without_base_metadata_still_load_and_run() {
         .join(format!(".git/adlc-next/runs/{id}/signals.json"));
     let bytes = saved.to_string();
     std::fs::write(&path, &bytes).unwrap();
-    // Initialize an authenticated legacy-format fixture, before any checked
-    // step. This tests optional metadata, not acceptance of a tampered digest.
+    // Seed the digest for this legacy-format fixture before any checked step.
+    // Real runs without a digest must restart. This tests optional base metadata,
+    // not migration or acceptance of a tampered digest.
     use sha2::{Digest, Sha256};
     let repo = adlc_core::git::discover(&r.repo).unwrap();
     let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
