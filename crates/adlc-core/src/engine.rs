@@ -414,13 +414,22 @@ impl Engine {
                 Err(self.flail(st, open.id, "not-ready", message, next))
             }
             Outcome::Pass => {
+                let refs_before = adlc_evidence::local_refs(&repo.top, &st.run)
+                    .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
                 if self.table.signal_driven() {
                     crate::statements::record(repo, st, open.id, &self.table)?;
                 }
                 crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
                 st.flail.remove(open.id);
                 let last = st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len();
-                if !last || st.waiting_for == WaitingFor::Owner {
+                let refs_changed = refs_before
+                    != adlc_evidence::local_refs(&repo.top, &st.run)
+                        .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+                if (!last || st.waiting_for == WaitingFor::Owner)
+                    && (crate::statements::checked(open.id)
+                        || refs_changed
+                        || st.waiting_for == WaitingFor::Owner)
+                {
                     adlc_evidence::publish(&repo.top, &st.run)
                         .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
                 }

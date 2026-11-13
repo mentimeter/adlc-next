@@ -130,6 +130,17 @@ pub(crate) fn refs(ticket: &str) -> Result<Vec<String>, Error> {
     .collect()
 }
 
+/// Reads the run's existing publication refs and their local object ids.
+pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
+    let mut local = Vec::new();
+    for reference in refs(ticket)? {
+        if let Some(oid) = git::resolve(repo, &reference)? {
+            local.push((reference, oid));
+        }
+    }
+    Ok(local)
+}
+
 /// Publishes the run's differing refs once. Local-only repositories need no push.
 pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
     if !git::text(repo, &["remote"], &[])?
@@ -138,12 +149,7 @@ pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
     {
         return Ok(());
     }
-    let mut local = Vec::new();
-    for reference in refs(ticket)? {
-        if let Some(oid) = git::resolve(repo, &reference)? {
-            local.push((reference, oid));
-        }
-    }
+    let local = local_refs(repo, ticket)?;
     if local.is_empty() {
         return Ok(());
     }

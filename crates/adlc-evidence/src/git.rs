@@ -150,7 +150,7 @@ pub(crate) fn tree(repo: &Path, entries: &[u8]) -> Result<String, Error> {
 /// Lists untracked changes without clone-local excludes. An untracked ignore
 /// file is itself a change, including when its own rules hide it.
 pub fn untracked(repo: &Path) -> Result<Vec<String>, Error> {
-    let list = |excludes: bool| -> Result<Vec<String>, Error> {
+    let list = |ignored: bool| -> Result<Vec<String>, Error> {
         let mut command = crate::git_read_command(repo)?;
         command.args([
             "-c",
@@ -159,12 +159,17 @@ pub fn untracked(repo: &Path) -> Result<Vec<String>, Error> {
             } else {
                 "core.excludesFile=/dev/null"
             },
+            "-c",
+            "core.ignoreCase=false",
             "ls-files",
             "--others",
             "-z",
+            "--exclude-per-directory=.gitignore",
         ]);
-        if excludes {
-            command.arg("--exclude-per-directory=.gitignore");
+        if ignored {
+            // Git does not read ignore rules inside an ignored directory.
+            // Collapse it instead of walking generated trees for ignore files.
+            command.args(["--ignored", "--directory"]);
         }
         let out = command.output().map_err(io_error)?;
         if !out.status.success() {
@@ -180,12 +185,12 @@ pub fn untracked(repo: &Path) -> Result<Vec<String>, Error> {
             .map(|p| String::from_utf8_lossy(p).into_owned())
             .collect())
     };
-    let mut paths = list(true)?;
-    paths.extend(
-        list(false)?
-            .into_iter()
-            .filter(|p| p.rsplit('/').next() == Some(".gitignore")),
-    );
+    let mut paths = list(false)?;
+    paths.extend(list(true)?.into_iter().filter(|p| {
+        p.rsplit('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+    }));
     paths.sort();
     paths.dedup();
     Ok(paths)

@@ -234,7 +234,7 @@ fn url_credentials(text: &str, i: usize) -> Option<(usize, usize)> {
     let authority = &authority[..end];
     let at = authority.rfind('@')?;
     let colon = authority[..at].find(':')?;
-    if colon == 0 || colon + 1 == at {
+    if colon + 1 == at {
         return None;
     }
     let start = i + scheme + 3;
