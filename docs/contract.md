@@ -419,6 +419,15 @@ processes from earlier steps. This change does not handle those tools or forms.
 - Copy and move commands that keep links, including `cp -l` and `cp --link`, can put an existing link at a new place.
   Hard-link copies always get these carried-link checks, regardless of `-L`, `-H` or `--dereference`; this covers tools
   that keep the symlink and conservatively checks tools that hard-link its target instead.
+  A recursive hard-link copy also gets the folder-transfer checks on each source folder. A write through a new name
+  changes the original file. The core reads a carried source through both the logical and the physical `cd` folder.
+  Only the `cd` folder is folded as text; the source operand is read on disk as written.
+  Only relative operands need the logical `cd` folder. Absolute `cd` folders may spell the repository root through a
+  symlink. The core reads that spelling through its longest existing prefix. If a root alias still cannot be placed
+  inside the root, it denies the call with the next action "Spell the cd folder from the repository root."
+  Other outside `cd` folders keep the physical read and the ordinary path checks. Absolute operands do not depend on
+  the `cd` folder.
+  `mklink` reads `\` in quoted paths as a separator, so a relative symbolic target starts at the link's folder.
   Hard links made with `ln` (without `-s`), `link` or `mklink /H` get the same carried-link checks, regardless of `-L`,
   `-P`, `--logical` or `--physical`. `ln` follows a source link by default on some hosts and not on others.
   A relative target is read again from the new place's folder. With `cp --parents`, the place keeps the source path
@@ -427,7 +436,7 @@ processes from earlier steps. This change does not handle those tools or forms.
   carried-link scans share one budget of 1,024 entries per call, separate from the unknown-command scan above. The core
   checks each carried link like an `ln -s` link made there. A write through that place in the same call is denied with
   the next action "Run the commands separately: copy or move the link in one command, then write through it in the next,
-  so the core can follow the link." Archives stay unknown commands (**decided**, issue #51, issue #69).
+  so the core can follow the link." Archives stay unknown commands (**decided**, issue #51, issue #69, issue #89).
 - `git restore` and `git checkout` may bring back a committed link at each path they name, or below it. A glob pathspec
   counts from its folder before the first glob segment, including backslash escapes (`\`) as well as `*`, `?` and `[`;
   a `..` segment after a glob or leading `:` pathspec magic counts as the whole worktree. `git checkout` with one operand
@@ -455,6 +464,8 @@ processes from earlier steps. This change does not handle those tools or forms.
   command; run the commands separately.
   A file copy or move writes the destination entry. When the destination is a folder on disk, following links, and `-T`
   is not given, it also writes `<destination>/<source name>` for each source, and that path gets the ordinary checks.
+  `install` follows the file rule of `cp`. The core reads whether each source and destination is a folder through both
+  the logical and the physical `cd` folder, keeping the operand itself as written for the disk check.
   A missing destination counts as a possible folder when an earlier command other than `cd` is in the line.
   `cd` does not count for the destination rule, but still counts for the source rule.
   A destination that is a file, or a missing destination in a line with no earlier command, keeps the plain check,
@@ -466,7 +477,7 @@ processes from earlier steps. This change does not handle those tools or forms.
   does not cover every path below it. A single folder source counts as copied to the destination itself and into it.
   A source ending in `/.` or `/`, and `-T`, put the contents in the destination itself. To copy a folder next to frozen
   files, name the new folder in full, such as
-  `cp -r src/a tests/unit/a` (**decided**, issues #55 and #74).
+  `cp -r src/a tests/unit/a` (**decided**, issues #55, #74 and #89).
 - A recursive removal (`rm` with `-r`, `-R` in any short-option cluster, or a prefix of `--recursive`; `git rm -r`)
   removes the folder and everything below it. The core denies it when a frozen pattern could match the folder or a
   path below it, or when `mayWrite` does not cover every path below it. The core reads whether each operand is a folder,
@@ -477,9 +488,14 @@ processes from earlier steps. This change does not handle those tools or forms.
   `git rm` with `--pathspec-from-file` or an unknown long option is an unknown command. `rmdir` removes only empty
   folders and keeps the plain check. A `git checkout` or `git restore` place, and the whole worktree when the #50 bullet
   counts it, may overwrite every path below it. The core denies it when a frozen pattern could match at or below the
-  place. For the whole worktree, it also denies when `mayWrite` does not match every path. Index-only forms (`--staged`,
-  `--cached`) get the same checks. Removal and restore subtree checks ignore redundant frozen ancestors; restores also
-  ignore frozen `.git` paths, without changing plain target checks. Git commands with `GIT_*` assignments, including
+  place. For the whole worktree, it also denies when `mayWrite` does not match every path.
+  A glob place of `git restore` or `git checkout`, and a named place that is a folder on disk, are also denied when
+  `mayWrite` does not cover every path below them. Without a real root, a named place keeps the plain check.
+  A glob restore needs `mayWrite` to cover every path below the folder before its first glob, because git also matches
+  the pathspec as literal text; name the files instead.
+  Index-only forms (`--staged`, `--cached`) get the same checks. Removal and restore subtree checks ignore redundant
+  frozen ancestors; restores also ignore frozen `.git` paths, without changing plain target checks.
+  Git commands with `GIT_*` assignments, including
   through `env` or an earlier export or assignment in the same line, are denied (**decided**, issue #89).
 - On Windows, a name with trailing dots or spaces is the same file as the name without them. On every host, the core
   checks each path part with its trailing dots and spaces removed, as well as the part as written. A frozen pattern or a

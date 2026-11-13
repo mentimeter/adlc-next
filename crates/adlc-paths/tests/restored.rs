@@ -21,6 +21,27 @@ fn context() -> (Scratch, StepContext) {
     (scratch, ctx)
 }
 
+#[cfg(unix)]
+#[test]
+fn restore_globs_also_select_literal_folder_descendants() {
+    let (_scratch, mut ctx) = context();
+    let literal = Path::new(&ctx.root).join("src/*.rs");
+    fs::create_dir_all(&literal).unwrap();
+    fs::write(literal.join("evil.txt"), "").unwrap();
+    ctx.may_write = vec!["src/**/*.rs".into()];
+    ctx.frozen.clear();
+    for command in ["git restore 'src/*.rs'", "git checkout -- 'src/*.rs'"] {
+        let decision = decide(&ctx, "bash", &json!({"command": command}));
+        match decision {
+            Decision::Deny { reason, next } => {
+                assert!(reason.contains("outside step"), "{reason}");
+                assert!(next.contains("restore single paths"), "{next}");
+            }
+            _ => panic!("must deny {command}: {decision:?}"),
+        }
+    }
+}
+
 fn restored_denied(ctx: &StepContext, command: &str) {
     let decision = decide(ctx, "bash", &json!({"command": command}));
     let Decision::Deny { reason, next } = decision else {

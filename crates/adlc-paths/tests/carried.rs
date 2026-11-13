@@ -32,6 +32,41 @@ fn denied(ctx: &StepContext, command: &str) -> (String, String) {
 }
 
 #[test]
+fn carried_sources_are_read_through_the_logical_cd_folder() {
+    let (scratch, ctx) = repo();
+    symlink("a/b", scratch.path.join("repo/src/ab")).unwrap();
+    for command in [
+        "cd src/ab/.. && cp -P a/b/up up && echo hi > up",
+        "cd src/ab/.. && cp -P a/b/up up",
+        "cd src/ab/.. && ln a/b/up up && echo hi > up",
+    ] {
+        let (reason, _) = denied(&ctx, command);
+        assert!(reason.contains("outside"), "{command}: {reason}");
+    }
+}
+
+#[test]
+fn absolute_logical_cd_recognises_both_spellings_of_a_linked_root() {
+    let (scratch, mut ctx) = repo();
+    symlink("a/b", scratch.path.join("repo/src/ab")).unwrap();
+    symlink("repo", scratch.path.join("alias")).unwrap();
+    let real = scratch.path.join("repo").canonicalize().unwrap();
+    let alias = scratch.path.canonicalize().unwrap().join("alias");
+    for (root, cd_root) in [(&real, &alias), (&alias, &real)] {
+        ctx.root = root.to_str().unwrap().into();
+        for suffix in [
+            "cp -P a/b/up up && echo hi > up",
+            "cp -P a/b/up up",
+            "ln a/b/up up && echo hi > up",
+        ] {
+            let command = format!("cd '{}/src/ab/..' && {suffix}", cd_root.display());
+            let (reason, _) = denied(&ctx, &command);
+            assert!(reason.contains("outside"), "{command}: {reason}");
+        }
+    }
+}
+
+#[test]
 fn carried_trailing_dot_place_blocks_its_folded_spelling() {
     let (scratch, mut ctx) = repo();
     ctx.may_write.push("link".into());

@@ -105,6 +105,9 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                 match error {
                     shell::ReadError::Link(why) => return unreadable_link(&why),
                     shell::ReadError::Directory(why) => return uncertain_directory(&why),
+                    shell::ReadError::LogicalDirectory(why) => {
+                        return uncertain_logical_directory(&why);
+                    }
                     shell::ReadError::GitEnvironment => return git_environment_denial(),
                     shell::ReadError::Unknown(_) => {}
                 }
@@ -167,6 +170,9 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                     }
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
                     Err(shell::ReadError::Directory(why)) => return uncertain_directory(&why),
+                    Err(shell::ReadError::LogicalDirectory(why)) => {
+                        return uncertain_logical_directory(&why);
+                    }
                     Err(shell::ReadError::GitEnvironment) => return git_environment_denial(),
                     Err(shell::ReadError::Unknown(why)) => {
                         return decide_unknown(ctx, tool, &why, args);
@@ -217,11 +223,12 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                 }
             }
             if let Some(line) = &line {
-                for subtree in line
-                    .commands
-                    .iter()
-                    .flat_map(|cmd| cmd.subtrees.iter().chain(&cmd.bsd_subtrees))
-                {
+                for subtree in line.commands.iter().flat_map(|cmd| {
+                    cmd.subtrees
+                        .iter()
+                        .chain(&cmd.bsd_subtrees)
+                        .chain(&cmd.hard_link_sources)
+                }) {
                     if let Some(denial) = check_subtree(ctx, subtree, SubtreeAction::Transfer) {
                         return denial;
                     }
@@ -241,6 +248,39 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                             },
                         ) {
                             return denial;
+                        }
+                    }
+                    for restored in &cmd.restored_below {
+                        let paths = match resolve(&ctx.root, restored.cwd.as_deref(), &restored.raw)
+                        {
+                            Ok(paths) => paths,
+                            Err(error) => return resolution_denial(ctx, error),
+                        };
+                        for path in &paths.written {
+                            if !ctx
+                                .may_write
+                                .iter()
+                                .chain(&ctx.harness_owned)
+                                .any(|pattern| glob::covers_below(pattern, path))
+                            {
+                                let place = if path.is_empty() {
+                                    "the whole worktree".into()
+                                } else {
+                                    format!("`{path}`")
+                                };
+                                return deny(
+                                    format!(
+                                        "A checkout or restore of {place} can write paths outside step `{}`, which may write only {}.",
+                                        ctx.step,
+                                        list_or_none(&ctx.may_write)
+                                    ),
+                                    SubtreeAction::Restore {
+                                        whole_worktree: false,
+                                    }
+                                    .next()
+                                    .into(),
+                                );
+                            }
                         }
                     }
                 }
@@ -279,6 +319,13 @@ fn uncertain_directory(why: &str) -> Decision {
     deny(
         format!("Cannot establish the cd folder: {why}."),
         "Write the cd target as ./folder, using the actual folder name, or run the commands separately so the core can check the folder.".into(),
+    )
+}
+
+fn uncertain_logical_directory(why: &str) -> Decision {
+    deny(
+        format!("Cannot establish the cd folder: {why}."),
+        "Spell the cd folder from the repository root.".into(),
     )
 }
 
@@ -321,7 +368,10 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
             for carried in &cmd.carried {
                 match crate::carry::carried_links(&ctx.root, carried, &mut budget) {
                     Ok(found) => links.extend(found.into_iter().map(|link| (command, link))),
-                    Err(why) => return Some(deny(
+                    Err(shell::ReadError::Directory(why)) => return Some(uncertain_directory(&why)),
+                    Err(shell::ReadError::LogicalDirectory(why)) => return Some(uncertain_logical_directory(&why)),
+                    Err(shell::ReadError::GitEnvironment) => return Some(git_environment_denial()),
+                    Err(shell::ReadError::Unknown(why) | shell::ReadError::Link(why)) => return Some(deny(
                         format!("Cannot check the links that `{}` carries: {why}.", carried.source.raw),
                         "Use a smaller source with readable UTF-8 paths and link targets, or run the commands separately so the core can check each path.".into(),
                     )),
@@ -387,7 +437,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
         for place in &cmd.restored {
             let resolved = match resolve(&ctx.root, place.cwd.as_deref(), &place.raw) {
                 Ok(paths) => paths,
-                Err(_) => return Some(unresolved_link_path(&place.raw)),
+                Err(error) => return Some(resolution_denial(ctx, error)),
             };
             for path in resolved.text.into_iter().chain(resolved.written) {
                 new_links.push((None, command, path, Origin::Restored));

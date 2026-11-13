@@ -47,10 +47,14 @@ pub struct CommandWrites {
     pub(crate) redirects: Vec<Target>,
     /// Places where git may restore a committed link, including descendants.
     pub(crate) restored: Vec<Target>,
+    /// Restore places that need permission for every descendant.
+    pub(crate) restored_below: Vec<Target>,
     /// Branch switches and pathspec magic are not narrowed by the working folder.
     pub(crate) restores_worktree: bool,
     /// Operands that may carry a folder's links to another place.
     pub(crate) sources: Vec<Target>,
+    /// Folder sources whose hard-linked contents stay writable at the old name.
+    pub(crate) hard_link_sources: Vec<Target>,
     /// Folders whose descendants may be overwritten or removed.
     pub(crate) subtrees: Vec<Target>,
     /// Possible operands on hosts that stop options at the first file.
@@ -84,6 +88,7 @@ pub(crate) enum ReadError {
     Unknown(String),
     Link(String),
     Directory(String),
+    LogicalDirectory(String),
     GitEnvironment,
 }
 
@@ -751,7 +756,10 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
     read_checked(command, workdir, None).map_err(|error| match error {
-        ReadError::Unknown(why) | ReadError::Link(why) | ReadError::Directory(why) => why,
+        ReadError::Unknown(why)
+        | ReadError::Link(why)
+        | ReadError::Directory(why)
+        | ReadError::LogicalDirectory(why) => why,
         ReadError::GitEnvironment => {
             "git environment assignments may redirect the checked repository".into()
         }
@@ -904,7 +912,7 @@ pub(crate) fn read_checked(
                         raws.extend(transfer.destinations());
                     } else {
                         raws.extend(paths);
-                        if name == "cp"
+                        if matches!(name, "cp" | "install")
                             && !transfer.destination.is_empty()
                             && !transfer.no_directory
                             && !transfer.parents
@@ -938,7 +946,20 @@ pub(crate) fn read_checked(
                 .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
             found
                 .restored
-                .extend(restored.iter().map(|raw| target(raw, cwd)));
+                .extend(restored.iter().map(|place| target(&place.raw, cwd)));
+            for place in &restored {
+                let real_root = root.is_some_and(|root| {
+                    std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir())
+                });
+                if place.glob
+                    || (real_root
+                        && source_is_folder(root, cwd, &place.raw, true, false).unwrap_or(true))
+                {
+                    // Keep unreadable places: ordinary path resolution reports
+                    // the error without calling a restore a link command.
+                    found.restored_below.push(target(&place.raw, cwd));
+                }
+            }
             for operand in &removal.operands {
                 // An unreadable removal operand stays a possible folder. The
                 // path resolver below reports it without calling rm a link command.
@@ -967,13 +988,12 @@ pub(crate) fn read_checked(
                 });
             }
             if let Some(transfer) = &file_transfer {
-                for raw in transfer.write_destinations(
+                for path in transfer.write_destinations(
                     root,
                     cwd,
                     &vec![false; transfer.sources.len()],
                     earlier_destination_command,
                 )? {
-                    let path = target(&raw, cwd);
                     if !found.targets.contains(&path) {
                         found.targets.push(path);
                     }
@@ -991,12 +1011,12 @@ pub(crate) fn read_checked(
                     found
                         .targets
                         .extend(transfer.sources.iter().map(|raw| target(raw, cwd)));
-                    found.targets.extend(
-                        transfer
-                            .write_destinations(root, cwd, &folders, earlier_destination_command)?
-                            .iter()
-                            .map(|raw| target(raw, cwd)),
-                    );
+                    found.targets.extend(transfer.write_destinations(
+                        root,
+                        cwd,
+                        &folders,
+                        earlier_destination_command,
+                    )?);
                 }
             }
             if let Some(transfer) = &backup_transfer
@@ -1033,6 +1053,16 @@ pub(crate) fn read_checked(
                         );
                         if links.iter().any(|link| !link.symbolic) && transfer.keeps_links {
                             found.carried.extend(transfer.carried(cwd));
+                            if transfer.recursive {
+                                found.hard_link_sources.extend(
+                                    transfer
+                                        .sources
+                                        .iter()
+                                        .zip(&folders)
+                                        .filter(|(_, folder)| **folder)
+                                        .map(|(source, _)| target(source, cwd)),
+                                );
+                            }
                         }
                     }
                 } else {
@@ -1164,31 +1194,39 @@ impl TransferOperands {
         cwd: &Option<String>,
         folders: &[bool],
         earlier_command: bool,
-    ) -> Result<Vec<String>, ReadError> {
+    ) -> Result<Vec<Target>, ReadError> {
         let mut paths = Vec::new();
         for (source, folder) in self.sources.iter().zip(folders) {
             if *folder {
                 if self.folder {
-                    paths.extend(self.places(source));
+                    paths.extend(self.places(source).iter().map(|raw| target(raw, cwd)));
                 } else {
-                    paths.push(self.destination.clone());
+                    paths.push(target(&self.destination, cwd));
                 }
             } else if self.no_directory || self.parents {
-                paths.extend(self.places(source));
+                paths.extend(self.places(source).iter().map(|raw| target(raw, cwd)));
             } else {
                 // Unlike a folder transfer, a file writes one concrete entry,
                 // not every path below the destination folder.
-                let into_folder = self.folder
-                    || destination_is_folder(root, cwd, &self.destination, earlier_command)?;
-                if into_folder {
+                let folders = if self.folder {
+                    vec![target(&self.destination, cwd)]
+                } else {
+                    destination_is_folder(root, cwd, &self.destination, earlier_command)?
+                };
+                if !folders.is_empty() {
                     let name = source
                         .trim_end_matches('/')
                         .rsplit('/')
                         .next()
                         .unwrap_or("");
-                    paths.push(format!("{}/{name}", self.destination.trim_end_matches('/')));
+                    for folder in folders {
+                        paths.push(target(
+                            &format!("{}/{name}", folder.raw.trim_end_matches('/')),
+                            &folder.cwd,
+                        ));
+                    }
                 } else {
-                    paths.push(self.destination.clone());
+                    paths.push(target(&self.destination, cwd));
                 }
             }
         }
@@ -1278,45 +1316,164 @@ impl TransferOperands {
     }
 }
 
+/// Fold only the cd text. Recognise absolute root spellings through symlinks
+/// before the operand is joined and read on disk.
+pub(crate) fn logical_cwd(root: &str, cwd: Option<&str>) -> Result<Option<String>, ReadError> {
+    let Some(cwd) = cwd else { return Ok(None) };
+    if let Ok(folder) = crate::normalise::normalise(root, None, cwd) {
+        return Ok(Some(folder));
+    }
+    let cd_path = std::path::Path::new(root).join(cwd);
+    let mut folded = std::path::PathBuf::new();
+    for part in cd_path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                folded.pop();
+            }
+            std::path::Component::CurDir => {}
+            _ => folded.push(part),
+        }
+    }
+    let canonical_root = std::fs::canonicalize(root).ok();
+    if folded.is_absolute()
+        && let Some(canonical_root) = canonical_root.as_ref().and_then(|path| path.to_str())
+    {
+        let mut prefix = folded.as_path();
+        let mut suffix = Vec::new();
+        loop {
+            match std::fs::canonicalize(prefix) {
+                Ok(mut folder) => {
+                    for part in suffix.iter().rev() {
+                        folder.push(part);
+                    }
+                    if let Some(folder) = folder.to_str()
+                        && let Ok(folder) =
+                            crate::normalise::normalise(canonical_root, None, folder)
+                    {
+                        return Ok(Some(folder));
+                    }
+                    break;
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    let (Some(name), Some(parent)) = (prefix.file_name(), prefix.parent()) else {
+                        break;
+                    };
+                    suffix.push(name);
+                    prefix = parent;
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    // An unrelated outside cwd needs no logical candidate. Its relative writes
+    // still get the ordinary outside-root checks. Do not mistake it for a root alias.
+    let root_alias = canonical_root.as_ref().is_some_and(|canonical_root| {
+        let Some(canonical_text) = canonical_root.to_str() else {
+            return false;
+        };
+        let root_is_alias = crate::normalise::normalise(canonical_text, None, root).is_err();
+        cd_path.ancestors().any(|prefix| {
+            std::fs::canonicalize(prefix).is_ok_and(|folder| folder == *canonical_root)
+                && (root_is_alias
+                    || prefix.to_str().is_some_and(|prefix| {
+                        crate::normalise::normalise(canonical_text, None, prefix).is_err()
+                    }))
+        })
+    });
+    if root_alias {
+        return Err(ReadError::LogicalDirectory(format!(
+            "cannot place the logical cd folder `{cwd}` inside `{root}`"
+        )));
+    }
+    Ok(None)
+}
+
 fn destination_is_folder(
     root: Option<&str>,
     cwd: &Option<String>,
     destination: &str,
     earlier_command: bool,
-) -> Result<bool, ReadError> {
-    let Some(root) = root else { return Ok(false) };
+) -> Result<Vec<Target>, ReadError> {
+    let Some(root) = root else {
+        return Ok(Vec::new());
+    };
     match std::fs::metadata(root) {
         Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => return Ok(false),
+        Ok(_) => return Ok(Vec::new()),
         Err(error)
             if matches!(
                 error.kind(),
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
-            return Ok(false);
+            return Ok(Vec::new());
         }
-        Err(_) => return Ok(true),
+        Err(_) => return Ok(vec![target(destination, cwd)]),
     }
-    match std::fs::metadata(
-        std::path::Path::new(root)
-            .join(cwd.as_deref().unwrap_or(""))
-            .join(destination),
-    ) {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            // An earlier command may create this destination as a folder.
-            Ok(earlier_command)
+    let physical = std::path::Path::new(root)
+        .join(cwd.as_deref().unwrap_or(""))
+        .join(destination);
+    // Resolve the cd folder before adding children, so path resolution does not
+    // also put a child below a different spelling that is a file.
+    let physical_cwd = cwd
+        .as_deref()
+        .and_then(|cwd| {
+            let folder = std::fs::canonicalize(std::path::Path::new(root).join(cwd)).ok()?;
+            let canonical_root = std::fs::canonicalize(root).ok()?;
+            Some(
+                folder
+                    .strip_prefix(&canonical_root)
+                    .unwrap_or(&folder)
+                    .to_str()?
+                    .to_string(),
+            )
+        })
+        .or_else(|| cwd.clone());
+    let mut candidates = vec![(physical, target(destination, &physical_cwd))];
+    // cd folds its folder logically; the operand still goes to the kernel as written.
+    let logical = if std::path::Path::new(destination).is_absolute() {
+        None
+    } else {
+        logical_cwd(root, cwd.as_deref())?
+    }
+    .map(|path| {
+        let spelling = std::path::Path::new(&path).join(destination);
+        (
+            std::path::Path::new(root).join(&spelling),
+            target(
+                spelling.to_str().expect("UTF-8 path parts stay UTF-8"),
+                &None,
+            ),
+        )
+    });
+    candidates.extend(logical);
+    let mut folders = Vec::new();
+    for (path, spelling) in candidates {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => folders.push(spelling),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                // An earlier command may create this destination as a folder.
+                if earlier_command {
+                    folders.push(spelling);
+                }
+            }
+            // Keep the possible child target and let path resolution explain the
+            // unreadable path, rather than calling the copy a link command.
+            Err(_) => folders.push(spelling),
         }
-        // Keep the possible child target and let path resolution explain the
-        // unreadable path, rather than calling the copy a link command.
-        Err(_) => Ok(true),
     }
+    Ok(folders)
 }
 
 fn source_is_folder(
@@ -1352,27 +1509,39 @@ fn source_is_folder(
     let path = std::path::Path::new(root)
         .join(cwd.as_deref().unwrap_or(""))
         .join(source);
-    let metadata = if follows_source_links {
-        std::fs::metadata(&path)
+    let logical = if std::path::Path::new(source).is_absolute() {
+        None
     } else {
-        std::fs::symlink_metadata(&path)
-    };
-    match metadata {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            // An earlier command may create this source as a folder before
-            // the transfer runs. A single-command missing source stays a file.
-            Ok(earlier_command)
-        }
-        Err(error) => Err(ReadError::Link(format!(
-            "cannot inspect source `{source}`: {error}; use a readable source"
-        ))),
+        logical_cwd(root, cwd.as_deref())?
     }
+    .map(|path| std::path::Path::new(root).join(path).join(source));
+    let mut folder = false;
+    for path in std::iter::once(path).chain(logical) {
+        let metadata = if follows_source_links {
+            std::fs::metadata(&path)
+        } else {
+            std::fs::symlink_metadata(&path)
+        };
+        match metadata {
+            Ok(metadata) => folder |= metadata.is_dir(),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                // An earlier command may create this source as a folder before
+                // the transfer runs. A single-command missing source stays a file.
+                folder |= earlier_command;
+            }
+            Err(error) => {
+                return Err(ReadError::Link(format!(
+                    "cannot inspect source `{source}`: {error}; use a readable source"
+                )));
+            }
+        }
+    }
+    Ok(folder)
 }
 
 fn sets_cd_search_path(command: &Command) -> bool {
@@ -2012,7 +2181,11 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
                 _ => return Err("a link option with unknown writes; run a plain link command without backup options".into()),
             }
         } else {
-            sources.push(text.to_string());
+            sources.push(if program == "mklink" {
+                text.replace('\\', "/")
+            } else {
+                text.to_string()
+            });
         }
     }
     if matches!(program, "link" | "mklink") {
@@ -2109,6 +2282,301 @@ pub(crate) const DISCARDS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"
 #[cfg(test)]
 mod carry_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn file_children_use_only_the_destination_spellings_that_are_folders() {
+        let mut input = serde_json::json!({
+            "fixture": {
+                "dirs": ["repo/src/a/b", "repo/src/a/dest"],
+                "files": ["repo/src/dest"],
+                "symlinks": [{"path": "repo/src/ab", "target": "a/b"}]
+            }
+        });
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let root = root.to_str().unwrap();
+        let transfer = transfer("cp file dest");
+        let cwd = Some("src/ab/..".into());
+        assert_eq!(
+            transfer
+                .write_destinations(Some(root), &cwd, &[false], false)
+                .unwrap(),
+            vec![target("dest/file", &Some("src/a".into()))],
+        );
+        std::fs::remove_file(std::path::Path::new(root).join("src/dest")).unwrap();
+        std::fs::create_dir(std::path::Path::new(root).join("src/dest")).unwrap();
+        assert_eq!(
+            transfer
+                .write_destinations(Some(root), &cwd, &[false], false)
+                .unwrap(),
+            vec![
+                target("dest/file", &Some("src/a".into())),
+                target("src/dest/file", &None),
+            ],
+        );
+        std::fs::remove_dir(std::path::Path::new(root).join("src/a/dest")).unwrap();
+        std::fs::write(std::path::Path::new(root).join("src/a/dest"), "").unwrap();
+        assert_eq!(
+            transfer
+                .write_destinations(Some(root), &cwd, &[false], false)
+                .unwrap(),
+            vec![target("src/dest/file", &None)],
+        );
+    }
+
+    #[test]
+    fn recursive_hard_link_sources_keep_their_working_folder() {
+        let mut input = serde_json::json!({"fixture": {"dirs": ["repo/work/tests/unit"]}});
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        for command in ["cp -rl tests/unit src/u", "cp --link -R tests/unit src/u"] {
+            let line = read_checked(command, Some("work"), root.to_str()).unwrap();
+            assert_eq!(
+                line.commands[0].hard_link_sources,
+                vec![target("tests/unit", &Some("work".into()))]
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_checks_keep_logical_cd_through_a_root_alias() {
+        let mut input = serde_json::json!({"fixture": {
+            "dirs": ["repo/src/a/b", "repo/src/folder"],
+            "symlinks": [
+                {"path": "repo/src/ab", "target": "a/b"},
+                {"path": "alias", "target": "repo"}
+            ]
+        }});
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let real = fixture.path.canonicalize().unwrap().join("repo");
+        let alias = fixture.path.canonicalize().unwrap().join("alias");
+        for (root, cd_root) in [(&real, &alias), (&alias, &real)] {
+            let cwd = Some(format!("{}/src/ab/..", cd_root.display()));
+            assert!(source_is_folder(root.to_str(), &cwd, "folder", false, false).unwrap());
+            let folders = destination_is_folder(root.to_str(), &cwd, "folder", false).unwrap();
+            assert_eq!(folders, vec![target("src/folder", &None)]);
+            let missing = format!("{}/src/missing", cd_root.display());
+            assert_eq!(
+                logical_cwd(root.to_str().unwrap(), Some(&missing)).unwrap(),
+                Some("src/missing".into())
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unplaced_logical_cd_never_loses_its_candidate_silently() {
+        let mut input = serde_json::json!({"fixture": {
+            "dirs": ["repo/src/a/b"],
+            "symlinks": [{"path": "entry", "target": "repo"}]
+        }});
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let cwd = format!(
+            "{}/entry/..",
+            fixture.path.canonicalize().unwrap().display()
+        );
+        assert!(matches!(
+            logical_cwd(root.to_str().unwrap(), Some(&cwd)),
+            Err(ReadError::LogicalDirectory(_))
+        ));
+        let ctx = crate::decide::StepContext {
+            harness: "opencode".into(),
+            root: root.to_str().unwrap().into(),
+            step: "build".into(),
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        let result = crate::decide::decide(
+            &ctx,
+            "bash",
+            &serde_json::json!({"command": format!("cd '{cwd}' && cp -P a/b/up up")}),
+        );
+        match result {
+            crate::decide::Decision::Deny { reason, next } => {
+                assert!(reason.contains("logical cd folder"), "{reason}");
+                assert!(
+                    !reason.to_ascii_lowercase().contains("spell the cd folder"),
+                    "{reason}"
+                );
+                assert!(
+                    next.contains("Spell the cd folder from the repository root."),
+                    "{next}"
+                );
+            }
+            _ => panic!("must deny unplaced logical folder: {result:?}"),
+        }
+        let result = crate::decide::decide(
+            &ctx,
+            "bash",
+            &serde_json::json!({"command": format!(
+                "cd '{cwd}' && cp -r '{}/src/a' '{}/src/new'", ctx.root, ctx.root
+            )}),
+        );
+        assert_eq!(result, crate::decide::Decision::Allow);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_restore_places_are_not_reported_as_link_commands() {
+        let mut input = serde_json::json!({"fixture": {
+            "dirs": ["repo/src"],
+            "symlinks": [{"path": "repo/src/loop", "target": "loop"}]
+        }});
+        let fixture = adlc_conformance::fixture::materialise_paths(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            &mut input,
+        )
+        .unwrap()
+        .unwrap();
+        let root = fixture.path.canonicalize().unwrap().join("repo");
+        let ctx = crate::decide::StepContext {
+            harness: "opencode".into(),
+            root: root.to_str().unwrap().into(),
+            step: "build".into(),
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        for command in ["git restore src/loop/file", "git checkout -- src/loop/file"] {
+            let result =
+                crate::decide::decide(&ctx, "bash", &serde_json::json!({"command": command}));
+            match result {
+                crate::decide::Decision::Deny { reason, next } => {
+                    assert!(reason.contains("Cannot resolve"), "{reason}");
+                    assert!(!reason.contains("link command"), "{reason}");
+                    assert!(next.contains("fix the symlink"), "{next}");
+                }
+                _ => panic!("must deny {command}: {result:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn uncovered_root_restore_glob_names_the_whole_worktree() {
+        let ctx = crate::decide::StepContext {
+            harness: "opencode".into(),
+            root: "/work/repo".into(),
+            step: "build".into(),
+            may_write: vec!["*.rs".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        let result = crate::decide::decide(
+            &ctx,
+            "bash",
+            &serde_json::json!({"command": "git restore '*.rs'"}),
+        );
+        match result {
+            crate::decide::Decision::Deny { reason, .. } => {
+                assert!(reason.contains("the whole worktree"), "{reason}");
+                assert!(!reason.contains("``"), "{reason}");
+            }
+            _ => panic!("must deny root restore: {result:?}"),
+        }
+    }
+
+    #[test]
+    fn restore_globs_require_coverage_for_literal_folder_descendants_too() {
+        for (pathspec, may_write, allowed) in [
+            ("src/*.rs", "src/**/*.rs", false),
+            ("src/**.rs", "src/**/*.rs", false),
+            ("src/**/*.rs", "src/**/*.rs", false),
+            ("*.rs", "**/*.rs", false),
+            ("src/*.rs", "src/**", true),
+            ("*.rs", "**", true),
+            ("src/*.rs", "src/*.rs", false),
+            ("src/*.rs", "src/**/*.txt", false),
+            ("src/*.rs", "other/**/*.rs", false),
+            ("src/a*.rs", "src/**/*.rs", false),
+            ("src/*/a.rs", "src/**/*.rs", false),
+            ("src/**/a*.rs", "src/**/*.rs", false),
+            ("src/*?.rs", "src/**/*.rs", false),
+        ] {
+            let ctx = crate::decide::StepContext {
+                harness: "opencode".into(),
+                root: "/work/repo".into(),
+                step: "build".into(),
+                may_write: vec![may_write.into()],
+                frozen: vec![],
+                harness_owned: vec![],
+            };
+            let result = crate::decide::decide(
+                &ctx,
+                "bash",
+                &serde_json::json!({"command": format!("git restore '{pathspec}'")}),
+            );
+            assert_eq!(
+                result == crate::decide::Decision::Allow,
+                allowed,
+                "{pathspec}, {may_write}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mklink_backslashes_put_symbolic_targets_beside_the_link() {
+        let line = read(r#"mklink /D "src\l" "..\docs""#, None).unwrap();
+        let place = &line.commands[0].links[0].places[0];
+        assert_eq!(place.path, target("src/l", &None));
+        assert_eq!(place.target, target("../docs", &Some("src".into())));
+        let line = read(r#"mklink /J "src\l" "..\docs""#, None).unwrap();
+        assert_eq!(
+            line.commands[0].links[0].places[0].target,
+            target("../docs", &None)
+        );
+    }
+
+    #[test]
+    fn restore_glob_places_require_full_subtree_coverage() {
+        for command in ["git restore 'src/*.rs'", "git checkout main -- 'src/*.rs'"] {
+            let line = read(command, Some("work")).unwrap();
+            assert_eq!(
+                line.commands[0].restored,
+                vec![target("src", &Some("work".into()))]
+            );
+            let ctx = crate::decide::StepContext {
+                harness: "opencode".into(),
+                root: "/work/repo".into(),
+                step: "build".into(),
+                may_write: vec!["src/*.rs".into()],
+                frozen: vec![],
+                harness_owned: vec![],
+            };
+            let result =
+                crate::decide::decide(&ctx, "bash", &serde_json::json!({"command": command}));
+            match result {
+                crate::decide::Decision::Deny { reason, next } => {
+                    assert!(reason.contains("outside step"), "{reason}");
+                    assert!(next.contains("restore single paths"), "{next}");
+                }
+                _ => panic!("must deny {command}: {result:?}"),
+            }
+        }
+    }
 
     #[test]
     fn recursive_removal_places_keep_options_and_git_pathspecs() {
@@ -3588,14 +4056,16 @@ fn recursive_removal(words: &[Word]) -> Result<Removal, String> {
             removal.operands.push(operand);
         }
     }
-    (removal.places, removal.worktree) = pathspec_places(&pathspecs);
+    let (places, worktree) = pathspec_places(&pathspecs);
+    removal.places = places.into_iter().map(|place| place.raw).collect();
+    removal.worktree = worktree;
     Ok(removal)
 }
 
 #[derive(Default)]
 struct GitRestore {
     targets: Vec<String>,
-    places: Vec<String>,
+    places: Vec<PathspecPlace>,
     worktree: bool,
 }
 
@@ -3773,7 +4243,12 @@ fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
     Ok(restore)
 }
 
-fn pathspec_places(paths: &[String]) -> (Vec<String>, bool) {
+struct PathspecPlace {
+    raw: String,
+    glob: bool,
+}
+
+fn pathspec_places(paths: &[String]) -> (Vec<PathspecPlace>, bool) {
     let mut places = Vec::new();
     let mut worktree = false;
     for path in paths {
@@ -3787,9 +4262,15 @@ fn pathspec_places(paths: &[String]) -> (Vec<String>, bool) {
             let folder = path[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
                 if folder.is_empty() { "/" } else { folder }
             });
-            places.push(folder.into());
+            places.push(PathspecPlace {
+                raw: folder.into(),
+                glob: true,
+            });
         } else {
-            places.push(path.clone());
+            places.push(PathspecPlace {
+                raw: path.clone(),
+                glob: false,
+            });
         }
     }
     (places, worktree)

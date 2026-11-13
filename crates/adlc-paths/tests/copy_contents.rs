@@ -12,6 +12,154 @@ fn materialise_repo(input: &mut Value) -> Scratch {
     fixture
 }
 
+// Verbatim Windows operands with mixed separators retain main's fail-closed disk checks.
+#[cfg(unix)]
+#[test]
+fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
+    let mut input = json!({
+        "id": "absolute-operands-from-outside",
+        "fixture": {"dirs": ["repo/src/x"], "files": ["repo/src/b.rs"]},
+        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["src/**"], "frozen": [], "harnessOwned": []},
+        "request": {"tool": "bash", "args": {"command": ""}}
+    });
+    let fixture = materialise_repo(&mut input);
+    let root = input["context"]["root"].as_str().unwrap().to_string();
+    let mut outside_folders = vec![
+        std::env::temp_dir().canonicalize().unwrap(),
+        fixture.path.canonicalize().unwrap(),
+    ];
+    #[cfg(unix)]
+    outside_folders.push(std::path::PathBuf::from("/tmp"));
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        outside_folders.push(std::path::PathBuf::from(home).canonicalize().unwrap());
+    }
+    for outside in outside_folders {
+        for transfer in [
+            format!("cp -r '{root}/src/x' '{root}/src/y'"),
+            format!("cp '{root}/src/b.rs' '{root}/src/x'"),
+            format!("cp -P '{root}/src/b.rs' '{root}/src/x/c.rs'"),
+            format!("ln '{root}/src/b.rs' '{root}/src/x/c.rs'"),
+        ] {
+            let command = format!("cd '{}' && {transfer}", outside.display());
+            input["request"]["args"]["command"] = json!(command);
+            let result = tool_before_reply(&input);
+            assert_eq!(result["decision"], "allow", "{command}: {result}");
+        }
+        input["request"]["args"]["command"] = json!(format!(
+            "cd '{}' && cp '{root}/src/b.rs' escaped.rs",
+            outside.display()
+        ));
+        let result = tool_before_reply(&input);
+        assert_eq!(result["decision"], "deny", "{result}");
+        assert!(
+            result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("outside the repository"),
+            "{result}"
+        );
+        assert!(
+            !result["next"]
+                .as_str()
+                .unwrap()
+                .contains("Spell the cd folder"),
+            "{result}"
+        );
+    }
+    input["request"]["args"]["command"] = json!("CDPATH=elsewhere cd relative");
+    let result = tool_before_reply(&input);
+    assert_eq!(result["decision"], "deny", "{result}");
+    assert!(
+        result["reason"].as_str().unwrap().contains("CDPATH"),
+        "{result}"
+    );
+    assert!(
+        !result["next"]
+            .as_str()
+            .unwrap()
+            .contains("Spell the cd folder"),
+        "{result}"
+    );
+}
+
+#[test]
+fn hard_link_folder_sources_get_transfer_checks() {
+    for command in ["cp -rl tests/unit src/u", "cp --link -R tests/unit src/u"] {
+        let result = reply(
+            command,
+            &["src/**", "tests/**"],
+            &["tests/unit/fee_test.rs"],
+            &[],
+        );
+        assert_eq!(result["decision"], "deny", "{command}: {result}");
+        assert!(
+            result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("may hold frozen"),
+            "{result}"
+        );
+        assert!(
+            result["next"]
+                .as_str()
+                .unwrap()
+                .contains("copy single files"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn install_files_check_the_entry_inside_a_destination_folder() {
+    for (command, expected) in [
+        ("install src/a/fee_test.rs tests/unit", "deny"),
+        ("install src/a/other.rs tests/unit", "allow"),
+        ("install -d tests/unit", "allow"),
+    ] {
+        let result = reply(
+            command,
+            &["src/**", "tests/**"],
+            &["tests/unit/fee_test.rs"],
+            &[],
+        );
+        assert_eq!(result["decision"], expected, "{command}: {result}");
+        if expected == "deny" {
+            assert!(
+                result["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("tests/unit/fee_test.rs` is frozen"),
+                "{result}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn file_copy_reads_the_destination_through_the_logical_cd_folder() {
+    let mut input = json!({
+        "id": "logical-copy-destination",
+        "fixture": {
+            "dirs": ["repo/src/a", "repo/tests/unit/sub"],
+            "files": ["repo/src/a/fee_test.rs", "repo/tests/unit/fee_test.rs", "repo/tests/tests/unit"],
+            "symlinks": [{"path": "repo/src/l", "target": "../tests/unit/sub"}]
+        },
+        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["src/**", "tests/**"], "frozen": ["tests/unit/fee_test.rs"], "harnessOwned": []},
+        "request": {"tool": "bash", "args": {"command": "cd src/l/.. && cp a/fee_test.rs ../tests/unit"}}
+    });
+    let _fixture = materialise_repo(&mut input);
+    let result = tool_before_reply(&input);
+    assert_eq!(result["decision"], "deny", "{result}");
+    assert!(
+        result["reason"]
+            .as_str()
+            .unwrap()
+            .contains("tests/unit/fee_test.rs` is frozen"),
+        "{result}"
+    );
+}
+
 fn reply(command: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> Value {
     let mut input = json!({
         "id": "copy-contents",
