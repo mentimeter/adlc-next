@@ -156,6 +156,15 @@ fn real_sources_replace_only_chain_provenance() {
         assert_eq!(signals.ids(), ["behavior-change", "future-signal"]);
     }
 }
+
+#[test]
+fn ticket_round_trip_keeps_chain_provenance() {
+    let mut signals = SignalSet::default();
+    signals.merge_chain(["behavior-change".into()]);
+    let original = json!(signals);
+    signals.merge(planner_signals(&original));
+    assert_eq!(json!(signals), original);
+}
 #[test]
 fn long_packets_add_without_a_provider_call() {
     let outcome = request_rules("Improve it", &RepoRules::default());

@@ -561,6 +561,70 @@ mod planted_tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn run_base_ignores_graft_file() {
+        let repo = fixture::Repo::new();
+        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+        let head = repo.commit("branch.md", "Branch change\n");
+        std::fs::write(repo.0.join(".git/info/grafts"), format!("{head}\n")).unwrap();
+        assert_eq!(
+            run_base(&repo.0, &head).unwrap(),
+            (base, "origin/main".into())
+        );
+    }
+
+    fn spawn_error_names_start(name: &str, operation: &str) {
+        if let Some(top) = std::env::var_os("ADLC_UNSPAWNABLE_GIT_REPO") {
+            let top = std::path::PathBuf::from(top);
+            reader(&top).expect("the executable passes the trusted lookup");
+            let error = match operation {
+                "head" => head(&top).unwrap_err(),
+                _ => run_base(&top, "HEAD").unwrap_err(),
+            };
+            assert_eq!(error.code, "signals-diff");
+            assert!(error.next.ends_with("then call start again."), "{error:?}");
+            return;
+        }
+        let repo = fixture::Repo::new();
+        let tools = fixture::Repo::empty();
+        // Lookup accepts the executable; spawn fails because its interpreter is absent.
+        fixture::write_executable(
+            &tools.0.join("git"),
+            &format!("#!{}\n", tools.0.join("missing-interpreter").display()),
+            0o755,
+        );
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(&repo.0)
+            .env("ADLC_UNSPAWNABLE_GIT_REPO", &repo.0)
+            .env("PATH", &tools.0)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn head_spawn_error_names_start() {
+        spawn_error_names_start(
+            "signals::planted_tests::head_spawn_error_names_start",
+            "head",
+        );
+    }
+
+    #[test]
+    fn run_base_refuses_spawn_error() {
+        spawn_error_names_start(
+            "signals::planted_tests::run_base_refuses_spawn_error",
+            "base",
+        );
+    }
+
+    #[test]
     fn base_rules_ignores_replaced_config_blob() {
         let repo = fixture::Repo::new();
         std::fs::create_dir(repo.0.join(".adlc")).unwrap();

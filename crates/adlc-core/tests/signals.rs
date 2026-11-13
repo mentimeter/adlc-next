@@ -1004,6 +1004,10 @@ fn broken_chain_refuses_before_deriving_steps() {
     let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
     let expected =
         adlc_evidence::check_chain(&r.repo, id, &adlc_evidence::Verify::Unsigned).unwrap_err();
+    let path = r
+        .repo
+        .join(format!(".git/adlc-next/runs/{id}/signals.json"));
+    let before = std::fs::read(&path).unwrap();
     let error = adlc_core::signals::after(
         &repo,
         &mut state,
@@ -1014,6 +1018,49 @@ fn broken_chain_refuses_before_deriving_steps() {
     .unwrap_err();
     assert_eq!(error.code, "evidence");
     assert_eq!(error.next, expected.next);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn chain_signal_keeps_provenance_after_plan_round_trip() {
+    if signing_fixture::isolated("chain_signal_keeps_provenance_after_plan_round_trip") {
+        return;
+    }
+    let r = Run::new("signals-chain-ticket");
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    adlc_evidence::not_run(&adlc_evidence::NotRun {
+        repo: &r.repo,
+        ticket: id,
+        step: "review",
+        reason: "Synthetic prior signal.",
+        signals: &["unclear-request".into()],
+        signer: &adlc_evidence::Signer::Unsigned,
+    })
+    .unwrap();
+    std::fs::write(r.repo.join("README.md"), "Own docs change\n").unwrap();
+    r.commit_all();
+    let planned = r.call(&["done"]);
+    assert_eq!(planned["step"], "plan", "{planned}");
+    let original = r.saved(id)["signals"].clone();
+    assert_eq!(original[0]["from"], "chain");
+    for question in planned["questions"].as_array().unwrap() {
+        let id = question["id"].as_str().unwrap();
+        assert!(id.starts_with("not-run-"));
+        assert_eq!(r.call(&["answer", id, "continue"])["ok"], true);
+    }
+    support::planning::write_plan(&r.repo, id);
+    let path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ticket["signals"] = json!([]);
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let questions = r.call(&["done"]);
+    assert_eq!(questions["step"], "questions", "{questions}");
+    let ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(ticket["signals"], original);
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    assert_eq!(r.saved(id)["signals"], original);
 }
 
 #[test]
