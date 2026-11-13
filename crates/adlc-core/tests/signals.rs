@@ -828,8 +828,19 @@ fn agent_edit_refusal_names_the_sealed_copy() {
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
     let next = refused["refusal"]["next"].as_str().unwrap();
-    assert!(
-        next.contains("cp ") && next.contains("ticket-sealed.json") && next.contains(&path),
+    let quoted = |path: &std::path::Path| {
+        format!(
+            "'{}'",
+            user_path(&path.canonicalize().unwrap()).replace('\'', "'\\''")
+        )
+    };
+    assert_eq!(
+        next,
+        format!(
+            "Restore {path} from the core's sealed copy: cp {} {}, then call done again.",
+            quoted(&state.join("ticket-sealed.json")),
+            quoted(&r.repo.join(&path)),
+        ),
         "{refused}"
     );
     assert_eq!(std::fs::read(r.repo.join(&path)).unwrap(), edit.as_bytes());
@@ -841,6 +852,20 @@ fn agent_edit_refusal_names_the_sealed_copy() {
     std::fs::copy(state.join("ticket-sealed.json"), r.repo.join(path)).unwrap();
     adlc_packs::freeze::verify_ticket(&r.repo, id, &state).unwrap();
 }
+fn user_path(p: &std::path::Path) -> String {
+    #[cfg(windows)]
+    {
+        let path = p.to_string_lossy().replace('\\', "/");
+        if let Some(path) = path.strip_prefix("//?/UNC/") {
+            format!("//{path}")
+        } else {
+            path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+        }
+    }
+    #[cfg(not(windows))]
+    p.to_string_lossy().into_owned()
+}
+
 #[test]
 fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     if signing_fixture::isolated(

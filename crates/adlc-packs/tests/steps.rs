@@ -166,12 +166,29 @@ fn prepare_without_test_first_seals_ticket_and_skip_rejects_drift() {
     bytes.push(b'\n');
     std::fs::write(s.top.join(&path), bytes).unwrap();
     let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
-    assert!(
-        next.contains(&format!("Restore {path}"))
-            && next.contains("from the core's sealed copy: cp ")
-            && next.ends_with(", then call done again."),
-        "{next}"
+    let quoted = |path: &std::path::Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
+    assert_eq!(
+        next,
+        format!(
+            "Restore {path} from the core's sealed copy: cp {} {}, then call done again.",
+            quoted(&s.state.join("ticket-sealed.json")),
+            quoted(&s.top.join(&path)),
+        )
     );
+}
+
+fn user_path(p: &std::path::Path) -> String {
+    #[cfg(windows)]
+    {
+        let path = p.to_string_lossy().replace('\\', "/");
+        if let Some(path) = path.strip_prefix("//?/UNC/") {
+            format!("//{path}")
+        } else {
+            path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+        }
+    }
+    #[cfg(not(windows))]
+    p.to_string_lossy().into_owned()
 }
 
 #[test]

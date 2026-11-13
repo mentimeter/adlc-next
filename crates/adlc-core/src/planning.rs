@@ -328,6 +328,31 @@ mod tests {
 
     const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 
+    fn user_path(p: &std::path::Path) -> String {
+        #[cfg(windows)]
+        {
+            let path = p.to_string_lossy().replace('\\', "/");
+            if let Some(path) = path.strip_prefix("//?/UNC/") {
+                format!("//{path}")
+            } else {
+                path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+            }
+        }
+        #[cfg(not(windows))]
+        p.to_string_lossy().into_owned()
+    }
+
+    fn expected_restore_next(top: &std::path::Path, state: &std::path::Path) -> String {
+        let path = format!(".adlc/changes/{RUN}/ticket.json");
+        let quoted =
+            |path: &std::path::Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
+        format!(
+            "Restore {path} from the core's sealed copy: cp {} {}, then call done again.",
+            quoted(&state.join("ticket-sealed.json")),
+            quoted(&top.join(&path)),
+        )
+    }
+
     fn sealed_plan(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let top = crate::testutil::temp_dir(label);
         let change = top.join(format!(".adlc/changes/{RUN}"));
@@ -363,13 +388,7 @@ mod tests {
                 "Sealed ticket `.adlc/changes/{RUN}/ticket.json` changed before the core's rewrite; nothing was written."
             )
         );
-        assert!(refusal.next.contains("from the core's sealed copy: cp "));
-        assert!(refusal.next.contains("ticket-sealed.json"));
-        assert!(
-            refusal
-                .next
-                .contains(&format!(".adlc/changes/{RUN}/ticket.json"))
-        );
+        assert_eq!(refusal.next, expected_restore_next(&top, &state));
     }
 
     #[test]
@@ -415,7 +434,7 @@ mod tests {
             panic!("Expected NotReady, got {outcome:?}");
         };
         assert!(message.contains("changed before the core's rewrite; nothing was written"));
-        assert!(next.contains("ticket-sealed.json"));
+        assert_eq!(next, expected_restore_next(&top, &state));
         assert_eq!(
             std::fs::read(change.join("ticket.json")).unwrap(),
             draft.as_bytes()

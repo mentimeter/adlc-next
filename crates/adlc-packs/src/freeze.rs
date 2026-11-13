@@ -267,7 +267,7 @@ pub fn ticket_restore_next(top: &Path, run_dir: &Path, path: &str) -> String {
             std::path::absolute(top.join(path)),
         )
     {
-        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        let quote = |path: &Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
         format!(
             "Restore {path} from the core's sealed copy: cp {} {}, then call done again.",
             quote(&copy),
@@ -276,6 +276,19 @@ pub fn ticket_restore_next(top: &Path, run_dir: &Path, path: &str) -> String {
     } else {
         "Ask the owner to restore run state or start a new run.".into()
     }
+}
+fn user_path(p: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let path = p.to_string_lossy().replace('\\', "/");
+        if let Some(path) = path.strip_prefix("//?/UNC/") {
+            format!("//{path}")
+        } else {
+            path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+        }
+    }
+    #[cfg(not(windows))]
+    p.to_string_lossy().into_owned()
 }
 pub fn core_run_fields(run_dir: &Path) -> Result<Option<Value>, PackError> {
     Ok(load_ticket_seal(run_dir)?.and_then(|seal| seal.get("runFields").cloned()))

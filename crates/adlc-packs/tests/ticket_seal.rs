@@ -166,8 +166,7 @@ fn copy_failure_does_not_record_the_freeze_boundary() {
 fn restore_is_one_action_with_absolute_shell_quoted_paths() {
     let (top, state, path) = setup("restore paths with 'quotes'");
     let relative = format!(".adlc/changes/{RUN}/ticket.json");
-    let quoted =
-        |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
+    let quoted = |path: &std::path::Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
     let expected = format!(
         "Restore {relative} from the core's sealed copy: cp {} {}, then call done again.",
         quoted(&state.join("ticket-sealed.json")),
@@ -188,6 +187,20 @@ fn restore_is_one_action_with_absolute_shell_quoted_paths() {
         freeze::verify_ticket(&top, RUN, &state).unwrap_err().next,
         expected
     );
+}
+
+fn user_path(p: &std::path::Path) -> String {
+    #[cfg(windows)]
+    {
+        let path = p.to_string_lossy().replace('\\', "/");
+        if let Some(path) = path.strip_prefix("//?/UNC/") {
+            format!("//{path}")
+        } else {
+            path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+        }
+    }
+    #[cfg(not(windows))]
+    p.to_string_lossy().into_owned()
 }
 
 #[test]
