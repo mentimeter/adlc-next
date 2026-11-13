@@ -344,21 +344,31 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
 - **Prefixes and wrappers:** shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p` and zsh's `-`;
   `env`, `command`, `exec`, `sudo`, `nice`, `timeout`, `nohup`, `xargs`, `script`, `stdbuf`, `arch`, `caffeinate` and
   `busybox`. The signing check reads env's attached and grouped `-S` and `-P`, sudo's role, type, timeout and chroot
-  options, xargs' BSD `-J`/`-R`/`-S`, and both readings of script's `-t`. In short-option groups, a valued letter consumes
-  the rest of the word, or the next word when it is last. Script's attached `-c` and `--command=…` supply code. Env's
-  split text is read again as env options and operands. Eval skips a leading `--`. Quoted or escaped `builtin` and
-  `time` still wrap commands; quoted shell keywords such as `if` do not.
+  options, xargs' BSD `-J`/`-R`/`-S`, and both readings of script's `-t`. Wrapper option groups use that wrapper's valued
+  letters: a value consumes the rest of the word, or the next word when its letter is last. Inline runners have
+  separate per-program tables: `-l` takes a following value for lua/luajit, not perl/ruby; Ruby's `-r` takes a value,
+  and Perl's `-M`/`-m` values stay attached. Script's `-c` and `--command` forms supply code even after its output-file
+  operand. Env's split words are prepended to the remaining quoted operands and checked together as env options and
+  a command. Eval skips a leading `--`. Quoted or escaped `builtin` and `time` still wrap commands; quoted shell
+  keywords such as `if` do not.
 - **Code text:** text run by `eval`, a shell's `-c`, here-strings and inline interpreters. Shells and cmd are parsed;
   other interpreters use reserved text markers, including case and simple string joins. PowerShell encoded code is
   denied. The runners include POSIX shells, fish, csh/tcsh, PowerShell, cmd, Python/PyPy, node/nodejs/bun, deno eval,
-  perl, ruby, lua/luajit, osascript, php and awk/gawk/mawk/nawk.
+  perl, ruby, lua/luajit, osascript, php and awk/gawk/mawk/nawk. Shell options can begin with `+` as well as `-`.
+  Windows PowerShell (`powershell`, including its Windows suffixes) defaults to treating the first positional operand
+  onward as command text; explicit `-File` mode and pwsh's default positional operand stay script files.
 - **Variables and pipes:** variables or globs as the program, dynamic approval arguments, git subcommands and ref
   targets. A pipe into a shell or interpreter that reads code from stdin is always denied. A script operand, such as
-  `git diff | python3 fmt.py`, stays allowed. Pipe stdin follows shell `-c`, env split text, subshells and compound
-  bodies, and a non-literal program after a pipe is denied as hidden code. Process substitutions around a code runner
-  get the same check. PowerShell `-Command -` reads stdin. Run `sh file` instead of piping code. Xargs into a code
-  runner is denied. A non-literal program is also denied when the line has reserved markers or sets a variable or
-  positional parameter used by that program word; inherited `$CC $CFLAGS x.c` stays allowed.
+  `git diff | python3 fmt.py`, stays allowed. Pipe stdin follows shell `-c`, env split text and nested compound bodies.
+  Every leading group opener is counted, including after `then`, `do` or another `{`; closers match their group, so
+  a case-pattern `)` cannot discard an enclosing pipe scope. This includes nested if/while, braces, subshells,
+  arithmetic groups and case/esac. Process substitutions supplying a runner's script operand or read redirect, or a
+  source/dot operand, are denied as hidden code; commands inside process substitutions keep their pipe checks too.
+  PowerShell `-Command -` reads stdin. Run `sh file` instead of piping code. Xargs into a code runner is denied.
+  Non-literal programs with reserved markers are denied as hidden code. Otherwise, simple variable program words with
+  known literal assignments on the line are checked using up to 64 possible values, including in a pipe. Unreadable
+  values or loop globs stay allowed unless piped or their arguments signal a protected command. Both inherited
+  `$CC $CFLAGS x.c` and `CC=gcc; $CC -o app main.c` stay allowed.
 - **Git config:** aliases and includes supplied by `-c`, `--config-env`, `GIT_CONFIG_*` or `git config`; config values
   with reserved text or glob refspec destinations. Notes and unknown git subcommands that name `refs/adlc` are denied;
   read-only git commands and ordinary commit messages may name the refs.
@@ -370,7 +380,8 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
   not enumerate LSP tool names, so `lsp*` retains its read classification but still gets command-argument checks in
   every step, including planning.
 
-Code the core cannot read is denied when the same line names a reserved command or sets a variable that the code uses.
+Unreadable eval or inline-code arguments are denied when the same line names a reserved command or sets a variable
+that the code uses. Variable program words follow the separate literal-value and hidden-code rules above.
 Parse errors with reserved markers are denied. Substitution and backtick results stay opaque: eval or an inline-code
 flag consuming one is denied as hidden code, without claiming reserved text was found. Inline flags are read only in
 the runner's own options, before its first operand; flags in script arguments or inside a substitution do not count.
@@ -401,8 +412,13 @@ that happened. `adlc-next doctor` says so too. Tool-call checks cannot close the
 - **L3 — earlier files:** script files (`sh run.sh`, `source x`, `python3 x.py`), git aliases that run scripts, hooks,
   `BASH_ENV`, `ENV` and code in config files written earlier are not read. Vector `tool-before.limit-sign-script-file`
   pins this. A line with reserved markers is denied when a redirect or tee writes the same literal script filename
-  that a runner or source command executes (ignoring a leading `./`). Merely passing a ref or marker to a script, or
-  writing an unrelated file on the line, stays allowed.
+  that a runner or source command executes, including a runner's `<` input file. Script operands use the runner's
+  group-aware option table. Repeated slashes and `.` components are folded before comparing names. Merely passing a
+  ref or marker to a script, or writing an unrelated file on the line, stays allowed. This does not resolve globs,
+  equivalent absolute/relative names, changed working directories or copies through cp/mv/dd; those same-line forms
+  remain limits of the signing check, and other path checks still apply.
+  **Known over-denial:** a heredoc directly into a runner with a script operand, such as `python3 tools/gen.py <<EOF`,
+  is still denied even when the heredoc is only data. Feed the data through a file or through a separate producer.
 - **L4 — earlier state:** aliases, functions, exported variables and rc files may persist if the harness reuses a shell.
   The [OpenCode adapter](../adapters/opencode/index.ts) forwards tool calls; it does not launch their shells or prove
   whether OpenCode reuses them. No shell-persistence guarantee is assumed. Git config written earlier by code the core
@@ -419,6 +435,12 @@ that happened. `adlc-next doctor` says so too. Tool-call checks cannot close the
   `julia`, `irb`, `py` and version-suffixed names such as `bash5`. They remain follow-up work. Vector
   `tool-before.limit-sign-unlisted-wrapper` pins setsid; the `tool-before.limit-sign-unlisted-<name>` vectors pin
   those six interpreters.
+  **External time options:** options beyond `-p` and `--`, such as `\time -o log adlc-next approve`, can hide the
+  wrapped program. Vector `tool-before.limit-sign-time-output-option` pins this limit.
+  **Unmapped inline forms:** fish `-C`/`--init-command`, shell options between `-c` and its code (`bash -c -e …` or
+  `bash -co pipefail …`), and flags between `deno eval` and its code stay outside the flag map. Vectors
+  `tool-before.limit-sign-fish-init-short`, `-fish-init-long`, `-shell-options-after-c`, `-shell-c-valued-option` and
+  `-deno-eval-options` pin these limits (all share the `tool-before.limit-sign` prefix).
 - **L7 — direct key use:** `ssh-keygen -Y sign` or `gpg --detach-sign` can use the key and supply a signature for a
   commit object. Ref-writer checks do not stop the key use itself.
 - **L8 — short Windows names:** 8.3 program names such as `ADLC-N~1.EXE` remain outside name matching (issues #56/#89).

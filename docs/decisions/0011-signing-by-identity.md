@@ -21,8 +21,13 @@ Unknown tools have their command-like arguments checked in every step. Argv arra
 literal is not treated as code; a tool that executes each argv element separately remains a recorded limit.
 The validated review of PR #128 narrows the checks to avoid treating build-script options as inline-code flags, or
 script arguments as code. The write-then-run check requires a redirect or tee to the same literal script filename.
-Pipe stdin follows nested shell text and compound bodies. Wrapper options are read as option groups, not isolated
-words. Quoting does not disable builtin or time wrappers. Hidden code and excessive nesting name a next action rather
+Pipe stdin follows nested shell text and compound bodies, matching every leading group opener with its closer.
+Process-substitution script operands and read redirects remain hidden code. Inline option values belong to each
+program's table, not a whole interpreter family. Script code options can follow its output file, and env split text
+is checked with the remaining operands. The write-then-run check includes a runner's stdin file and folds repeated
+slashes and dot components. Known literal variable programs are checked without blocking ordinary compiler or test
+commands; unreadable program denials use hidden-code advice. Quoting does not disable builtin or time wrappers.
+Hidden code and excessive nesting name a next action rather
 than claiming that reserved signing text was found. LSP-prefixed tools keep their read mapping, but not an exemption
 from command-argument checks, because the adapter does not enumerate their names.
 
@@ -32,6 +37,8 @@ A deny list of process calls is still bypassed by reflection or built names, whi
 The recorded limits also cover inline code that reads stdin, names built by substitution, mirror refspecs configured
 for later fetches, unlisted interpreters and tool argument names outside the command-key map. Their pinning vectors
 and the full list are in [contract section 8](../contract.md#8-the-adapter).
+That section also records the accepted script-heredoc over-denial, external time option gaps, and the remaining fish,
+shell `-c` and deno eval flag gaps. Those low findings are recorded, not changed.
 
 If `.adlc/config.json` cannot be parsed as JSON, `approve`, the run's closing statement and the approval check treat
 signing as `git` mode and warn on stderr, naming the file and error. A parsed but invalid `signing` section is refused.
