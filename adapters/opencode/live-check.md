@@ -379,7 +379,7 @@ After the third refusal the core handed the step to the owner (`handover-pull-re
 
 | What | Where |
 |---|---|
-| The plan brief does not show the ticket or spec shape | #173, fixed in #176 |
+| The plan brief does not show the ticket or spec shape | #173, fixed in #176 (merged as `e7c4742`) |
 | Plan files are never committed, so `test-first` cannot be recorded, and the guard refuses `git add` of them | #174 (open; the fix changes the shell guard) |
 | The dispatch packet names a model and role that OpenCode rejects | #175 (open; needs a contract decision) |
 | The `pull-request` refusal tells the agent to set `GH_TOKEN`, which only the owner can do, and the flail limit hands over after three identical refusals | not filed separately |
