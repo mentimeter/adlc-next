@@ -15,9 +15,14 @@ or outside a run can drive approval through a pty. Only a signing key that requi
 for each signature stops that attack. The host cannot check that property. These rules do not cover every form of
 command indirection or a harness that bypasses its tool hook.
 
-Tools outside the known shell/read/write mappings are a known gap to file as a follow-up. Other deferred forms are
-`eval`, piping into `sh`, `python -c`, `$VAR` indirection, `git notes --ref`, `hash-object -w`, direct `.git/refs` writes,
-and background processes from earlier steps. This change does not attempt those forms or unknown-tool handling.
+Issue #48 closes the forms that one tool call shows: eval, inline code, pipes into code runners, variables, program
+name variants, git ref writers, config indirection and missed wrapper options. Planning steps allow only known tools.
+Unknown tools have their command-like arguments checked in every step. Argv arrays stay one command so a printed
+literal is not treated as code; a tool that executes each argv element separately remains a recorded limit.
+
+`hash-object -w` is denied for commit or tag objects (and `--literally`), not ordinary blobs: a loose blob cannot publish
+a certificate, and ref writers are checked separately. Inline interpreter code is checked for reserved text, not parsed.
+A deny list of process calls is still bypassed by reflection or built names, while it denies ordinary one-liners.
 
 If `.adlc/config.json` cannot be parsed as JSON, `approve`, the run's closing statement and the approval check treat
 signing as `git` mode and warn on stderr, naming the file and error. A parsed but invalid `signing` section is refused.
@@ -30,3 +35,7 @@ warn; enforce exits one unless certified. Errors that prevent a report exit one 
 Use the system `curl` for the GitHub HTTPS boundary. Pass authorization on stdin, capture its output, and never include
 response bodies in errors. This avoids adding a TLS dependency tree for one read-only API request.
 Curl is found through the trusted-program lookup, outside the checkout and, on Unix, with ownership and write-access checks.
+
+The limits that need runtime knowledge — earlier processes, open ptys and multiplexer sessions, files and configuration
+written earlier — are listed in [contract section 8](../contract.md#8-the-adapter). A signing key that needs a touch or a
+passphrase for each signature is the only close for them.

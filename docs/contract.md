@@ -272,7 +272,7 @@ Rules for `done` (**decided**, spike 6):
 | `adlc-next serve` | Long-lived, JSON Lines on stdin and stdout, for harnesses with in-process plugins (OpenCode) |
 | `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (**decided**, spike 4) |
 | `adlc-next verify` | The pull request gate, in CI |
-| `adlc-next doctor` | Checks and repairs what the core needs on a machine |
+| `adlc-next doctor` | Checks and repairs what the core needs on a machine, and names the signing-key limit of section 8 |
 
 `adlc-next verify --chain <ticket> [--mode warn|enforce] [--repo owner/name]` checks one chain's links and signatures.
 It reads signing settings from the working tree's `.adlc/config.json`, not the trusted base branch. It does not yet
@@ -334,27 +334,78 @@ tools. The core calls it, not the main agent, at three points:
 
 An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in spike 4). It does four things:
 
-For governed tool calls in every step, the core makes a best-effort check that denies the direct forms of
-`adlc-next approve`, `git commit-tree`, and git plumbing or push/fetch refspecs that write `refs/adlc/`. It also checks
-supported wrappers and refuses inline git aliases. This is not a shell sandbox or an exhaustive check of executable
-code. A harness without `toolHook`, or a parser bypass, can still use the person's signing key.
+For governed tool calls in every step, the core makes a best-effort check that denies `adlc-next approve` and git
+commands that write `refs/adlc/` or sign statement commits: `commit-tree`, `update-ref`, `symbolic-ref`, push, fetch,
+pull and send-pack refspecs that write `refs/adlc/` (including glob destinations), `fast-import`, `receive-pack`, and
+`hash-object -w` for commit or tag objects or with `--literally`. Plain blob writes stay allowed. It also checks:
+
+- **Names:** program names in any case, with Windows extensions and trailing dots or spaces, and dashed `git-<sub>`
+  names. Ref names are compared without case.
+- **Prefixes and wrappers:** shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p` and zsh's `-`;
+  `env`, `command`, `exec`, `sudo`, `nice`, `timeout`, `nohup`, `xargs`, `script`, `stdbuf`, `arch`, `caffeinate` and
+  `busybox`. The signing check reads env's attached and grouped `-S` and `-P`, sudo's role, type, timeout and chroot
+  options, xargs' BSD `-J`/`-R`/`-S`, and both readings of script's `-t`.
+- **Code text:** text run by `eval`, a shell's `-c`, here-strings and inline interpreters. Shells and cmd are parsed;
+  other interpreters use reserved text markers, including case and simple string joins. PowerShell encoded code is
+  denied. The runners include POSIX shells, fish, csh/tcsh, PowerShell, cmd, Python/PyPy, node/nodejs/bun, deno eval,
+  perl, ruby, lua/luajit, osascript, php and awk/gawk/mawk/nawk.
+- **Variables and pipes:** variables or globs as the program, dynamic approval arguments, git subcommands and ref
+  targets. A pipe into a shell or interpreter that reads code from stdin is always denied. A script operand, such as
+  `git diff | python3 fmt.py`, stays allowed. Run `sh file` instead of piping code. Xargs into a code runner is denied.
+- **Git config:** aliases and includes supplied by `-c`, `--config-env`, `GIT_CONFIG_*` or `git config`; config values
+  with reserved text or glob refspec destinations. Notes and unknown git subcommands that name `refs/adlc` are denied;
+  read-only git commands and ordinary commit messages may name the refs.
+- **Other tools:** command-like arguments of tools outside the known mappings, with key names compared without case,
+  `_` or `-`. The walk is capped at depth 8 and 1,024 string values; exceeding either cap is denied. String arrays are
+  checked individually and as quoted words, except `args`, `argv` and `arguments`, which represent one argv. A program
+  and its argv in the same object are checked together. File-tool content is not command text.
+
+Code the core cannot read is denied when the same line names a reserved command or sets a variable that the code uses.
+Parse errors with reserved markers, or visible substitution or here-doc syntax used by eval or inline runners, are
+denied. A bare inherited `eval "$SCRIPT"` stays allowed in a broad step. This is not a shell sandbox. A harness without
+`toolHook`, or a parser bypass, can still use the person's signing key.
 
 In the planning steps `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
 list, with no git and no leading `NAME=value` assignments. Their working directory must resolve to the repository
 root. Git can run configured helpers even for inspection, so read tools replace git inspection in these steps.
 Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`. The normal path
 rules still apply to writes and redirects. `approve` works only while `plan-approval` is open.
+Only the known read, write and shell tools and `adlc_next` are allowed in these steps; other tools are denied.
 
 **The terminal check is not a security boundary.** A process the agent started earlier, in a build step, in the
 background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens. Only a signing key
 that requires a person's touch or passphrase for each signature stops that attack. The host cannot report whether
-that happened. Command indirection and processes started earlier need further protection; the direct-form rules
-do not claim to cover them.
+that happened. `adlc-next doctor` says so too. Tool-call checks cannot close the runtime limits below.
 
-Known gaps to file as follow-ups: tools outside the known shell/read/write mappings; `eval`, piping into `sh`,
-`python -c`, `$VAR` indirection, `git notes --ref`, `hash-object -w`, and background processes from earlier steps.
+**Accepted signing limits (decided, issue #48):**
+
+- **L1 — earlier processes:** a process started in a build step, in the background (`nohup`, `setsid`) or outside the
+  run can wait for approval and drive a pty. A single-call vector cannot hold an earlier process.
+- **L2 — open terminals:** existing ptys and tmux/screen sessions can receive one keystroke at a time, or be driven by
+  session id. Vector `tool-before.limit-sign-pty-keystroke` pins a single allowed keystroke in a build step. Planning
+  steps deny unknown terminal tools, but do not stop an existing process.
+- **L3 — earlier files:** script files (`sh run.sh`, `source x`, `python3 x.py`), git aliases that run scripts, hooks,
+  `BASH_ENV`, `ENV` and code in config files written earlier are not read. Vector `tool-before.limit-sign-script-file`
+  pins this. A write-then-run line with reserved markers is denied.
+- **L4 — earlier state:** aliases, functions, exported variables and rc files may persist if the harness reuses a shell.
+  The [OpenCode adapter](../adapters/opencode/index.ts) forwards tool calls; it does not launch their shells or prove
+  whether OpenCode reuses them. No shell-persistence guarantee is assumed. Git config written earlier by code the core
+  could not read can also persist. The existing `tool-before.broad-unknown-bare-variable` vector pins inherited eval.
+- **L5 — hidden interpreter names:** code can build names with `chr()`, base64 or reflection, or load code from files or
+  the network. Vector `tool-before.limit-sign-inline-built-name` pins a name built without the literal marker.
+- **L6 — unlisted wrappers:** `find -exec`, `watch`, `setsid`, `flock`, `npx`/`bunx`, `ssh localhost`, `su -c`,
+  `git rebase -x` and `cargo run -- approve` can run other programs. They remain follow-up work. Vector
+  `tool-before.limit-sign-unlisted-wrapper` pins setsid.
+- **L7 — direct key use:** `ssh-keygen -Y sign` or `gpg --detach-sign` can use the key and supply a signature for a
+  commit object. Ref-writer checks do not stop the key use itself.
+- **L8 — short Windows names:** 8.3 program names such as `ADLC-N~1.EXE` remain outside name matching (issues #56/#89).
+- **L9 — non-argv arrays:** `args`, `argv` and `arguments` arrays are read as one argv to preserve literal printed
+  arguments. A tool that instead executes each element as a whole command string is outside that mapping. Vector
+  `tool-before.limit-sign-argv-command-string` pins this limit.
+
+The limit vectors live in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl). A signing key that
+needs a person's touch or a passphrase for each signature is the only close for these runtime limits.
 Git config that moves hooks, such as `core.hooksPath`, is not read in broad steps.
-This change does not handle those tools or forms.
 
 | Duty | Request to the core | The core answers |
 |---|---|---|
