@@ -26,6 +26,8 @@ fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
         std::env::temp_dir().canonicalize().unwrap(),
         fixture.path.canonicalize().unwrap(),
     ];
+    #[cfg(unix)]
+    outside_folders.push(std::path::PathBuf::from("/tmp"));
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         outside_folders.push(std::path::PathBuf::from(home).canonicalize().unwrap());
     }

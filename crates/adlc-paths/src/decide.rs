@@ -105,6 +105,9 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                 match error {
                     shell::ReadError::Link(why) => return unreadable_link(&why),
                     shell::ReadError::Directory(why) => return uncertain_directory(&why),
+                    shell::ReadError::LogicalDirectory(why) => {
+                        return uncertain_logical_directory(&why);
+                    }
                     shell::ReadError::GitEnvironment => return git_environment_denial(),
                     shell::ReadError::Unknown(_) => {}
                 }
@@ -167,6 +170,9 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                     }
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
                     Err(shell::ReadError::Directory(why)) => return uncertain_directory(&why),
+                    Err(shell::ReadError::LogicalDirectory(why)) => {
+                        return uncertain_logical_directory(&why);
+                    }
                     Err(shell::ReadError::GitEnvironment) => return git_environment_denial(),
                     Err(shell::ReadError::Unknown(why)) => {
                         return decide_unknown(ctx, tool, &why, args);
@@ -245,11 +251,8 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                         }
                     }
                     for restored in &cmd.restored_below {
-                        let paths = match resolve(
-                            &ctx.root,
-                            restored.path.cwd.as_deref(),
-                            &restored.path.raw,
-                        ) {
+                        let paths = match resolve(&ctx.root, restored.cwd.as_deref(), &restored.raw)
+                        {
                             Ok(paths) => paths,
                             Err(error) => return resolution_denial(ctx, error),
                         };
@@ -258,17 +261,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                                 .may_write
                                 .iter()
                                 .chain(&ctx.harness_owned)
-                                .any(|pattern| {
-                                    glob::covers_below(pattern, path)
-                                        || restored.tail.as_ref().is_some_and(|tail| {
-                                            let covered = if path.is_empty() {
-                                                format!("**/{tail}")
-                                            } else {
-                                                format!("{path}/**/{tail}")
-                                            };
-                                            pattern == &covered
-                                        })
-                                })
+                                .any(|pattern| glob::covers_below(pattern, path))
                             {
                                 let place = if path.is_empty() {
                                     "the whole worktree".into()
@@ -325,7 +318,14 @@ fn restored_link_denial(path: &str, place: &str) -> Decision {
 fn uncertain_directory(why: &str) -> Decision {
     deny(
         format!("Cannot establish the cd folder: {why}."),
-        "Spell the cd folder from the repository root. Write the cd target as ./folder, using the actual folder name, or run the commands separately so the core can check the folder.".into(),
+        "Write the cd target as ./folder, using the actual folder name, or run the commands separately so the core can check the folder.".into(),
+    )
+}
+
+fn uncertain_logical_directory(why: &str) -> Decision {
+    deny(
+        format!("Cannot establish the cd folder: {why}."),
+        "Spell the cd folder from the repository root.".into(),
     )
 }
 
@@ -369,6 +369,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                 match crate::carry::carried_links(&ctx.root, carried, &mut budget) {
                     Ok(found) => links.extend(found.into_iter().map(|link| (command, link))),
                     Err(shell::ReadError::Directory(why)) => return Some(uncertain_directory(&why)),
+                    Err(shell::ReadError::LogicalDirectory(why)) => return Some(uncertain_logical_directory(&why)),
                     Err(shell::ReadError::GitEnvironment) => return Some(git_environment_denial()),
                     Err(shell::ReadError::Unknown(why) | shell::ReadError::Link(why)) => return Some(deny(
                         format!("Cannot check the links that `{}` carries: {why}.", carried.source.raw),

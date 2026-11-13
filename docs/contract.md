@@ -422,9 +422,11 @@ processes from earlier steps. This change does not handle those tools or forms.
   A recursive hard-link copy also gets the folder-transfer checks on each source folder. A write through a new name
   changes the original file. The core reads a carried source through both the logical and the physical `cd` folder.
   Only the `cd` folder is folded as text; the source operand is read on disk as written.
-  Absolute `cd` folders may spell the repository root through a symlink. The core reads that spelling through its
-  longest existing prefix. If it cannot place the logical folder inside the root, it denies the call with the next
-  action "Spell the cd folder from the repository root."
+  Only relative operands need the logical `cd` folder. Absolute `cd` folders may spell the repository root through a
+  symlink. The core reads that spelling through its longest existing prefix. If a root alias still cannot be placed
+  inside the root, it denies the call with the next action "Spell the cd folder from the repository root."
+  Other outside `cd` folders keep the physical read and the ordinary path checks. Absolute operands do not depend on
+  the `cd` folder.
   `mklink` reads `\` in quoted paths as a separator, so a relative symbolic target starts at the link's folder.
   Hard links made with `ln` (without `-s`), `link` or `mklink /H` get the same carried-link checks, regardless of `-L`,
   `-P`, `--logical` or `--physical`. `ln` follows a source link by default on some hosts and not on others.
@@ -489,10 +491,8 @@ processes from earlier steps. This change does not handle those tools or forms.
   place. For the whole worktree, it also denies when `mayWrite` does not match every path.
   A glob place of `git restore` or `git checkout`, and a named place that is a folder on disk, are also denied when
   `mayWrite` does not cover every path below them. Without a real root, a named place keeps the plain check.
-  Git's plain `*` pathspec can match `/`. A leading-star filename tail, with no other glob, also stays allowed when
-  `mayWrite` has the same tail under `**/` at that place: `src/*.rs` is covered by `src/**/*.rs`, not by `src/*.rs`.
-  A `**` filename prefix counts as `*`, and intervening `**/` segments keep this rule. Other glob forms keep the
-  folder-coverage check. Frozen checks do not change.
+  A glob restore needs `mayWrite` to cover every path below the folder before its first glob, because git also matches
+  the pathspec as literal text; name the files instead.
   Index-only forms (`--staged`, `--cached`) get the same checks. Removal and restore subtree checks ignore redundant
   frozen ancestors; restores also ignore frozen `.git` paths, without changing plain target checks.
   Git commands with `GIT_*` assignments, including

@@ -48,7 +48,7 @@ pub struct CommandWrites {
     /// Places where git may restore a committed link, including descendants.
     pub(crate) restored: Vec<Target>,
     /// Restore places that need permission for every descendant.
-    pub(crate) restored_below: Vec<RestoredBelow>,
+    pub(crate) restored_below: Vec<Target>,
     /// Branch switches and pathspec magic are not narrowed by the working folder.
     pub(crate) restores_worktree: bool,
     /// Operands that may carry a folder's links to another place.
@@ -63,13 +63,6 @@ pub struct CommandWrites {
     pub(crate) removed: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
-}
-
-#[derive(Debug)]
-pub(crate) struct RestoredBelow {
-    pub path: Target,
-    /// A leading-star filename pattern that git matches across separators.
-    pub tail: Option<String>,
 }
 
 #[derive(Debug)]
@@ -95,6 +88,7 @@ pub(crate) enum ReadError {
     Unknown(String),
     Link(String),
     Directory(String),
+    LogicalDirectory(String),
     GitEnvironment,
 }
 
@@ -762,7 +756,10 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
     read_checked(command, workdir, None).map_err(|error| match error {
-        ReadError::Unknown(why) | ReadError::Link(why) | ReadError::Directory(why) => why,
+        ReadError::Unknown(why)
+        | ReadError::Link(why)
+        | ReadError::Directory(why)
+        | ReadError::LogicalDirectory(why) => why,
         ReadError::GitEnvironment => {
             "git environment assignments may redirect the checked repository".into()
         }
@@ -960,10 +957,7 @@ pub(crate) fn read_checked(
                 {
                     // Keep unreadable places: ordinary path resolution reports
                     // the error without calling a restore a link command.
-                    found.restored_below.push(RestoredBelow {
-                        path: target(&place.raw, cwd),
-                        tail: place.tail.clone(),
-                    });
+                    found.restored_below.push(target(&place.raw, cwd));
                 }
             }
             for operand in &removal.operands {
@@ -1329,8 +1323,9 @@ pub(crate) fn logical_cwd(root: &str, cwd: Option<&str>) -> Result<Option<String
     if let Ok(folder) = crate::normalise::normalise(root, None, cwd) {
         return Ok(Some(folder));
     }
+    let cd_path = std::path::Path::new(root).join(cwd);
     let mut folded = std::path::PathBuf::new();
-    for part in std::path::Path::new(cwd).components() {
+    for part in cd_path.components() {
         match part {
             std::path::Component::ParentDir => {
                 folded.pop();
@@ -1339,9 +1334,9 @@ pub(crate) fn logical_cwd(root: &str, cwd: Option<&str>) -> Result<Option<String
             _ => folded.push(part),
         }
     }
+    let canonical_root = std::fs::canonicalize(root).ok();
     if folded.is_absolute()
-        && let Ok(canonical_root) = std::fs::canonicalize(root)
-        && let Some(canonical_root) = canonical_root.to_str()
+        && let Some(canonical_root) = canonical_root.as_ref().and_then(|path| path.to_str())
     {
         let mut prefix = folded.as_path();
         let mut suffix = Vec::new();
@@ -1375,9 +1370,27 @@ pub(crate) fn logical_cwd(root: &str, cwd: Option<&str>) -> Result<Option<String
             }
         }
     }
-    Err(ReadError::Directory(format!(
-        "cannot place the logical cd folder `{cwd}` inside `{root}`; spell the cd folder from the repository root"
-    )))
+    // An unrelated outside cwd needs no logical candidate. Its relative writes
+    // still get the ordinary outside-root checks. Do not mistake it for a root alias.
+    let root_alias = canonical_root.as_ref().is_some_and(|canonical_root| {
+        let Some(canonical_text) = canonical_root.to_str() else {
+            return false;
+        };
+        let root_is_alias = crate::normalise::normalise(canonical_text, None, root).is_err();
+        cd_path.ancestors().any(|prefix| {
+            std::fs::canonicalize(prefix).is_ok_and(|folder| folder == *canonical_root)
+                && (root_is_alias
+                    || prefix.to_str().is_some_and(|prefix| {
+                        crate::normalise::normalise(canonical_text, None, prefix).is_err()
+                    }))
+        })
+    });
+    if root_alias {
+        return Err(ReadError::LogicalDirectory(format!(
+            "cannot place the logical cd folder `{cwd}` inside `{root}`"
+        )));
+    }
+    Ok(None)
 }
 
 fn destination_is_folder(
@@ -1423,7 +1436,12 @@ fn destination_is_folder(
         .or_else(|| cwd.clone());
     let mut candidates = vec![(physical, target(destination, &physical_cwd))];
     // cd folds its folder logically; the operand still goes to the kernel as written.
-    let logical = logical_cwd(root, cwd.as_deref())?.map(|path| {
+    let logical = if std::path::Path::new(destination).is_absolute() {
+        None
+    } else {
+        logical_cwd(root, cwd.as_deref())?
+    }
+    .map(|path| {
         let spelling = std::path::Path::new(&path).join(destination);
         (
             std::path::Path::new(root).join(&spelling),
@@ -1491,8 +1509,12 @@ fn source_is_folder(
     let path = std::path::Path::new(root)
         .join(cwd.as_deref().unwrap_or(""))
         .join(source);
-    let logical = logical_cwd(root, cwd.as_deref())?
-        .map(|path| std::path::Path::new(root).join(path).join(source));
+    let logical = if std::path::Path::new(source).is_absolute() {
+        None
+    } else {
+        logical_cwd(root, cwd.as_deref())?
+    }
+    .map(|path| std::path::Path::new(root).join(path).join(source));
     let mut folder = false;
     for path in std::iter::once(path).chain(logical) {
         let metadata = if follows_source_links {
@@ -2378,7 +2400,7 @@ mod carry_tests {
         );
         assert!(matches!(
             logical_cwd(root.to_str().unwrap(), Some(&cwd)),
-            Err(ReadError::Directory(_))
+            Err(ReadError::LogicalDirectory(_))
         ));
         let ctx = crate::decide::StepContext {
             harness: "opencode".into(),
@@ -2407,6 +2429,14 @@ mod carry_tests {
             }
             _ => panic!("must deny unplaced logical folder: {result:?}"),
         }
+        let result = crate::decide::decide(
+            &ctx,
+            "bash",
+            &serde_json::json!({"command": format!(
+                "cd '{cwd}' && cp -r '{}/src/a' '{}/src/new'", ctx.root, ctx.root
+            )}),
+        );
+        assert_eq!(result, crate::decide::Decision::Allow);
     }
 
     #[cfg(unix)]
@@ -4216,7 +4246,6 @@ fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
 struct PathspecPlace {
     raw: String,
     glob: bool,
-    tail: Option<String>,
 }
 
 fn pathspec_places(paths: &[String]) -> (Vec<PathspecPlace>, bool) {
@@ -4233,28 +4262,14 @@ fn pathspec_places(paths: &[String]) -> (Vec<PathspecPlace>, bool) {
             let folder = path[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
                 if folder.is_empty() { "/" } else { folder }
             });
-            let filename = path
-                .rsplit_once('/')
-                .map_or(path.as_str(), |(_, tail)| tail);
-            let prefix = &path[..path.len() - filename.len()];
-            // Only recursive ** segments may precede the leading-star tail.
-            let glob_prefix = &prefix[path[..glob].rfind('/').map_or(0, |at| at + 1)..];
-            let recursive = glob_prefix.split('/').all(|part| matches!(part, "" | "**"));
-            let tail = filename
-                .strip_prefix("**")
-                .or_else(|| filename.strip_prefix('*'))
-                .filter(|tail| recursive && !tail.contains(['*', '?', '[', '\\', '/']))
-                .map(|tail| format!("*{tail}"));
             places.push(PathspecPlace {
                 raw: folder.into(),
                 glob: true,
-                tail,
             });
         } else {
             places.push(PathspecPlace {
                 raw: path.clone(),
                 glob: false,
-                tail: None,
             });
         }
     }

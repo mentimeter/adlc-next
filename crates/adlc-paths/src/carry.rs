@@ -16,7 +16,12 @@ pub(crate) fn carried_links(
         .join(carried.source.cwd.as_deref().unwrap_or(""))
         .join(&carried.source.raw);
     let mut sources = vec![source];
-    if let Some(logical) = logical_cwd(root, carried.source.cwd.as_deref())? {
+    let logical = if Path::new(&carried.source.raw).is_absolute() {
+        None
+    } else {
+        logical_cwd(root, carried.source.cwd.as_deref())?
+    };
+    if let Some(logical) = logical {
         let logical = Path::new(root).join(logical).join(&carried.source.raw);
         if !sources.contains(&logical) {
             sources.push(logical);
