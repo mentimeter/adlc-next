@@ -123,11 +123,13 @@ pub(crate) fn why(
             ),
         ));
     }
-    let failure = |message| {
+    let failure = |message: String| {
         Refusal::new(
             "review-state",
-            message,
-            "Restore the saved review state or fix the named config, then retry why.",
+            message
+                .replace("retry done", "retry why")
+                .replace("call done", "call why"),
+            "Follow the named recovery action, then retry why.",
         )
     };
     let (choices, selected) = match adlc_review::state::load(dir).map_err(failure)? {
@@ -148,18 +150,26 @@ pub(crate) fn why(
             (choices, "chosen")
         }
         None => {
-            let signals = crate::signals::load(dir)?;
+            let Some(signals) = crate::signals::load(dir)? else {
+                return Ok(
+                    serde_json::json!({"ok":true,"reviewer":id,"state":"not-chosen","reasons":[]}),
+                );
+            };
+            if !signals.derived.steps.iter().any(|step| step == "review") {
+                return Ok(
+                    serde_json::json!({"ok":true,"reviewer":id,"state":"not-chosen","reasons":[]}),
+                );
+            }
             let base = signals
-                .as_ref()
-                .and_then(|s| s.base.clone())
+                .base
+                .clone()
                 .map(Ok)
                 .unwrap_or_else(|| adlc_packs::changes::base(dir).map_err(|e| e.to_string()))
                 .map_err(failure)?;
-            let listed = signals
-                .as_ref()
-                .map(|s| adlc_review::reviewers::select(&s.signals))
-                .unwrap_or_else(adlc_review::reviewers::by_signal);
-            let ids = signals.map_or_else(Vec::new, |s| s.signals.ids());
+            let listed = adlc_review::reviewers::select(&signals.signals);
+            let ids = signals.signals.ids();
+            // Preview builds Git objects with a temporary index so it uses the
+            // same snapshot as review. The worktree and real index stay unchanged.
             let tree = adlc_review::snapshot::tree(top).map_err(failure)?;
             (
                 adlc_review::choose::choose(top, &base, &tree, &listed, &ids).map_err(failure)?,

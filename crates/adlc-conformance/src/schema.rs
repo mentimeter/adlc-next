@@ -82,16 +82,49 @@ pub const SPECS: &[Spec] = &[
             req("paths", Ty::StrList),
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
-            opt("baseConfigUnreadable", Ty::Bool),
             req("expect", Ty::Obj),
         ],
         check: |v| {
             check_signal_ids(&v["signals"])?;
             check_fields(
                 &v["expect"],
-                &[opt("reviewers", Ty::StrList), opt("error", Ty::NonEmptyStr)],
+                &[
+                    opt("reviewers", Ty::StrList),
+                    opt("error", Ty::NonEmptyStr),
+                    opt("reasons", Ty::Obj),
+                ],
                 "expect",
-            )
+            )?;
+            if v["expect"].get("reviewers").is_none() && v["expect"].get("error").is_none() {
+                return Err("expect needs reviewers or error".into());
+            }
+            for reasons in v["expect"]["reasons"]
+                .as_object()
+                .into_iter()
+                .flat_map(|r| r.values())
+            {
+                check_type(reasons, Ty::List)?;
+                for reason in reasons.as_array().unwrap() {
+                    let mut fields =
+                        vec![req("by", Ty::OneOf(&["signal", "listed", "path", "size"]))];
+                    match reason["by"].as_str() {
+                        Some("signal") => fields.push(req("signal", Ty::OneOf(SIGNAL_IDS))),
+                        Some("path") => fields.extend([
+                            req("rule", Ty::NonEmptyStr),
+                            req("source", Ty::OneOf(&["built-in", "base", "working"])),
+                            req("path", Ty::NonEmptyStr),
+                        ]),
+                        Some("size") => fields.extend([
+                            req("rule", Ty::OneOf(&["files", "modules"])),
+                            req("count", Ty::Count),
+                            req("source", Ty::OneOf(&["built-in", "base", "working"])),
+                        ]),
+                        _ => {}
+                    }
+                    check_fields(reason, &fields, "expect.reasons[]")?;
+                }
+            }
+            Ok(())
         },
     },
     Spec {
@@ -834,6 +867,28 @@ fn check_serve(v: &Value) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reviewer_vectors_require_an_outcome_and_typed_reasons() {
+        let spec = spec_for("review/reviewers.jsonl").unwrap();
+        let mut vector =
+            json!({"id":"reviewers.schema", "section":"5", "signals":[], "paths":[], "expect":{}});
+        assert!(
+            check_vector(spec, &vector)
+                .unwrap_err()
+                .contains("reviewers or error")
+        );
+        vector["expect"] = json!({"reviewers":[]});
+        check_vector(spec, &vector).unwrap();
+        vector["expect"]["reasons"] = json!({"contract":[{"by":"path","rule":"**/*.proto","source":"built-in","path":"schema.proto"}]});
+        check_vector(spec, &vector).unwrap();
+        vector["expect"]["reasons"]["contract"][0]["source"] = json!("unknown");
+        assert!(check_vector(spec, &vector).is_err());
+        vector["expect"] = json!({"error":"config-invalid"});
+        check_vector(spec, &vector).unwrap();
+        vector["baseConfigUnreadable"] = json!(true);
+        assert!(check_vector(spec, &vector).is_err());
+    }
 
     fn glob_spec() -> &'static Spec {
         spec_for("path-rules/glob.jsonl").unwrap()

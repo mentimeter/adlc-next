@@ -47,7 +47,19 @@ fn reviewer_choice_vectors_pass() {
         let v: Value = serde_json::from_str(line).unwrap();
         let reply = adlc_review::choose::reply(&v);
         for (key, expected) in v["expect"].as_object().unwrap() {
-            assert_eq!(&reply[key], expected, "{}: {key}", v["id"]);
+            if key == "reasons" {
+                for (reviewer, reasons) in expected.as_object().unwrap() {
+                    let choice = reply["choices"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|c| c["reviewer"] == *reviewer)
+                        .unwrap();
+                    assert_eq!(&choice["reasons"], reasons, "{}: {reviewer}", v["id"]);
+                }
+            } else {
+                assert_eq!(&reply[key], expected, "{}: {key}", v["id"]);
+            }
         }
     }
 }
@@ -112,13 +124,31 @@ fn confirmed_accessibility_finding_on_tsx_is_fixed_and_rereviewed_by_accessibili
     let repo = Repo::default();
     repo.write("src/view.tsx", "<button />\n");
     repo.write("src/a.rs", "other change\n");
-    let finding = support::FixedReply(
-        json!({"findings":[{"severity":"medium","path":"src/view.tsx","line":1,"text":"Button needs an accessible name"}]}),
+    struct AccessibilityFinding(StandIn);
+    impl Provider for AccessibilityFinding {
+        fn send(
+            &self,
+            request: &adlc_models::ModelRequest,
+        ) -> Result<adlc_models::ModelReply, adlc_models::ProviderError> {
+            let mut reply = self.0.send(request)?;
+            if request.system.contains("reviewer.accessibility") {
+                reply.answer = json!({"findings":[{"severity":"medium","path":"src/view.tsx","line":1,"text":"Button needs an accessible name"}]});
+            }
+            Ok(reply)
+        }
+    }
+    let finding = AccessibilityFinding(StandIn::default());
+    assert_eq!(
+        advance(&repo, &finding, &["correctness", "tests"]),
+        Action::Continue
     );
-    // Only the rule selects the accessibility reviewer.
-    assert_eq!(advance(&repo, &finding, &[]), Action::Continue);
+    assert_eq!(ids(&repo), ["accessibility", "correctness", "tests"]);
+    assert_eq!(finding.0.requests.lock().unwrap().len(), 3);
     support::confirm(&repo, "confirmed");
-    assert_eq!(advance(&repo, &finding, &[]), Action::Continue);
+    assert_eq!(
+        advance(&repo, &finding, &["correctness", "tests"]),
+        Action::Continue
+    );
     assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
     repo.write("src/view.tsx", "<button>Save</button>\n");
     let clean = StandIn::default();
@@ -129,11 +159,21 @@ fn confirmed_accessibility_finding_on_tsx_is_fixed_and_rereviewed_by_accessibili
     assert_eq!(ids(&repo), ["accessibility"]);
     let requests = clean.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
+    assert!(requests[0].system.contains("reviewer.accessibility"));
     let packet: Value =
         serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
     assert_eq!(packet["files"].as_array().unwrap().len(), 1);
     assert_eq!(packet["files"][0]["path"], "src/view.tsx");
     assert!(!requests[0].packet.contains("other change"));
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(
+        terminal
+            .reviewers
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        ["accessibility", "correctness", "tests"]
+    );
 }
 #[test]
 fn six_reviewers_give_six_statement_entries_and_only_accessibility_gets_the_pack() {
@@ -157,7 +197,9 @@ fn six_reviewers_give_six_statement_entries_and_only_accessibility_gets_the_pack
 #[test]
 fn every_reviewer_obeys_the_family_rule() {
     let one_family = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}}}"#)).unwrap();
-    for (config, expected_same_family) in [(ModelsConfig::builtin(), false), (one_family, true)] {
+    for (config, expected_same_family) in
+        [(ModelsConfig::builtin(), false), (one_family.clone(), true)]
+    {
         let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
         for spec in adlc_review::reviewers::all() {
             let reviewer = adlc_models::resolve_reviewer(
@@ -172,6 +214,35 @@ fn every_reviewer_obeys_the_family_rule() {
             assert_eq!(reviewer.same_family, expected_same_family, "{}", spec.id);
         }
     }
+    let repo = Repo::default();
+    repo.write("src/view.tsx", "<button>Save</button>\n");
+    let provider = StandIn::default();
+    assert_eq!(
+        step::advance(&Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            base: &repo.base,
+            reviewers: vec![],
+            may_write: vec![],
+            frozen: vec![],
+            signals: vec![],
+            config: &one_family,
+            provider: Some(&provider),
+        })
+        .unwrap(),
+        Action::Pass
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.results.len(), 1);
+    assert_eq!(state.results[0].id, "accessibility");
+    assert!(state.results[0].same_family);
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert!(
+        terminal
+            .missing_capabilities
+            .contains(&"reviewer-other-family".into())
+    );
 }
 #[test]
 fn old_review_state_without_chosen_still_loads() {
@@ -248,6 +319,14 @@ fn invalid_base_settings_refuse_before_any_provider_call() {
     })
     .unwrap_err();
     assert!(error.contains("review.reviewers.contract.files"), "{error}");
+    assert!(
+        error.contains(&format!("base {}", &repo.base[..8])),
+        "{error}"
+    );
+    assert!(
+        error.contains("fix it on the base branch and start a new run"),
+        "{error}"
+    );
     assert!(provider.requests.lock().unwrap().is_empty());
     assert!(adlc_review::state::load(&repo.dir).unwrap().is_none());
 }
@@ -255,8 +334,11 @@ fn invalid_base_settings_refuse_before_any_provider_call() {
 #[test]
 fn unreadable_base_and_non_directory_config_parent_do_not_use_defaults() {
     let repo = Repo::default();
-    let error = adlc_review::config::at_tree(&repo.top, &"0".repeat(40)).unwrap_err();
-    assert!(error.contains("retry"), "{error}");
+    let error = adlc_review::config::at_tree(&repo.top, &"0".repeat(40), "base").unwrap_err();
+    assert!(
+        error.contains("base 00000000") && error.contains("start a new run"),
+        "{error}"
+    );
     repo.write("link-text", "outside\n");
     let blob = support::git(&repo.top, &["hash-object", "-w", "link-text"]);
     support::git(&repo.top, &["read-tree", "--empty"]);
@@ -272,9 +354,53 @@ fn unreadable_base_and_non_directory_config_parent_do_not_use_defaults() {
         ],
     );
     let tree = support::git(&repo.top, &["write-tree"]);
-    let error = adlc_review::config::at_tree(&repo.top, &tree).unwrap_err();
+    let error = adlc_review::config::at_tree(&repo.top, &tree, "base").unwrap_err();
     assert!(
         error.contains("Restore .adlc as a regular directory"),
+        "{error}"
+    );
+    support::git(&repo.top, &["read-tree", "--empty"]);
+    support::git(
+        &repo.top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "120000",
+            &blob,
+            ".adlc/config.json",
+        ],
+    );
+    let tree = support::git(&repo.top, &["write-tree"]);
+    let error = adlc_review::config::at_tree(&repo.top, &tree, "base").unwrap_err();
+    assert!(
+        error.contains("regular file")
+            && error.contains("base ")
+            && error.contains("start a new run"),
+        "{error}"
+    );
+    let error = adlc_review::config::at_tree(&repo.top, &tree, "working tree").unwrap_err();
+    assert!(
+        error.contains("regular file") && error.contains("working tree") && error.contains("retry"),
+        "{error}"
+    );
+    repo.write("invalid-config", "{");
+    let blob = support::git(&repo.top, &["hash-object", "-w", "invalid-config"]);
+    support::git(
+        &repo.top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "100644",
+            &blob,
+            ".adlc/config.json",
+        ],
+    );
+    let tree = support::git(&repo.top, &["write-tree"]);
+    let error = adlc_review::config::at_tree(&repo.top, &tree, "base").unwrap_err();
+    assert!(
+        error.contains("JSON") && error.contains("base ") && error.contains("start a new run"),
         "{error}"
     );
 }

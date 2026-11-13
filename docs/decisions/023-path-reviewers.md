@@ -11,7 +11,7 @@ from base and working settings. A missing setting uses its built-in limit. Refus
 This prevents the change from removing its own review coverage.
 
 Use 20 files and 3 top-level modules, with strict greater-than comparisons. Root files share one module.
-Deleted and renamed-away paths count. Ignore `.adlc/changes/` run data. Built-in paths ignore ASCII case;
+Deleted and renamed-away paths count. Apply the run-data exemption from contract section 5. Built-in paths ignore ASCII case;
 repository paths keep case. Test UI files also select accessibility.
 
 Ship the accessibility pack as prose in system instructions. No automated checks, packet fields or pack tiers change.

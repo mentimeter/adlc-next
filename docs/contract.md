@@ -103,7 +103,8 @@ already scheduled review step. `contract` matches `**/migrations/**`, `**/migrat
 `**/*.tsx`, plus repository UI paths. Built-in patterns ignore ASCII case; repository patterns keep case.
 `spec-diff` runs above 20 changed files or 3 top-level modules, unless repository limits select it sooner. A module is
 the first directory segment; root files share one module. Count distinct paths, including deletions and renamed-away
-paths, but not `.adlc/changes/` run data. The vectors in `conformance/vectors/review/reviewers.jsonl` pin these rules.
+paths. Only run data exempted by the signal rules below is skipped; other files under `.adlc/changes/` count normally.
+The vectors in `conformance/vectors/review/reviewers.jsonl` pin these rules.
 The `reviewer_choice_vectors_pass` library test runs them. A binary conformance area can follow.
 
 Identifiers of the starting list (**decided**):
@@ -223,7 +224,8 @@ Local git-mode approval checks only signature shape; only the host check counts 
 ### 7.2 For the agent
 
 **Proposed (#23).** `why reviewer.<id>` returns `ok`, `reviewer`, `state` and `reasons`. State is `chosen` or
-`not-chosen` after review starts, and `would-run` or `not-chosen` before it starts. Read saved choices after start;
+`not-chosen` after review starts, and `would-run` or `not-chosen` before it starts. Before review, missing saved signals
+or a schedule without `review` returns `not-chosen` with no reasons. Read saved choices after start;
 do not re-evaluate rules. Reasons use `by`: `signal` (with `signal`), `listed`, `path` (with `rule`, `source`, `path`),
 or `size` (with `rule`, `count`, `source`). Sources are `built-in`, `base` or `working`. Record the first matching
 path per rule. Unknown ids refuse `unknown-reviewer` and list known ids. Old state without choices remains readable.

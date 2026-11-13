@@ -402,7 +402,8 @@ fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
 fn why_reviewer_contract_names_the_path_rule() {
     let repo = Repo::default();
     let engine = engine(&repo);
-    start(&repo, &engine);
+    let run = start(&repo, &engine);
+    review_signals(&repo, &run, &["review"]);
     repo.write(
         "db/migrations/001.sql",
         "create table sample (id integer);\n",
@@ -428,4 +429,89 @@ fn why_reviewer_contract_names_the_path_rule() {
     let unknown =
         engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.unknown"}));
     assert_eq!(unknown["refusal"]["code"], "unknown-reviewer");
+}
+
+fn review_signals(repo: &Repo, run: &str, steps: &[&str]) {
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::write(dir.join("signals.json"), json!({
+        "base":repo.base,
+        "signals":[{"id":"behavior-change","from":"request","reason":"Synthetic review signal"}],
+        "steps":steps, "notRun":[], "reviewers":["correctness","tests"], "size":"standard"
+    }).to_string()).unwrap();
+}
+
+#[test]
+fn why_reviewer_is_not_chosen_when_review_is_not_scheduled() {
+    let repo = Repo::default();
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![
+            Step {
+                id: "build",
+                instruction: "Synthetic build",
+                may_write: &["**"],
+                why: "Synthetic build",
+                check,
+                dispatch: None,
+            },
+            adlc_core::review_step::step(),
+        ])
+        .unwrap(),
+    );
+    let run = start(&repo, &engine);
+    repo.write("db/migrations/001.sql", "new migration\n");
+    let why = || {
+        engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.contract"}))
+    };
+    let expected = json!({"ok":true,"reviewer":"contract","state":"not-chosen","reasons":[]});
+    assert_eq!(
+        why(),
+        expected,
+        "missing saved signals do not schedule review"
+    );
+    review_signals(&repo, &run, &["build"]);
+    assert_eq!(why(), expected, "path rules cannot schedule review");
+}
+
+#[test]
+fn why_reviewer_errors_name_why_as_the_retry_action() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    review_signals(&repo, &run, &["review"]);
+    repo.write(".adlc/config.json", "{");
+    let reply =
+        engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.contract"}));
+    assert_eq!(reply["refusal"]["code"], "review-state", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("working tree"),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("retry why"),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains("done"), "{reply}");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let mut signals: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("signals.json")).unwrap()).unwrap();
+    signals["base"] = json!("0".repeat(40));
+    std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
+    let reply =
+        engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.contract"}));
+    assert_eq!(reply["refusal"]["code"], "review-state", "{reply}");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("retry why"),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains("done"), "{reply}");
 }

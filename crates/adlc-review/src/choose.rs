@@ -47,7 +47,7 @@ pub fn by_rules(
     }
     let paths = paths
         .iter()
-        .filter(|p| !p.starts_with(".adlc/changes/"))
+        .filter(|p| !adlc_signals::ignored(p))
         .collect::<BTreeSet<_>>();
     let modules = paths
         .iter()
@@ -143,16 +143,13 @@ pub fn choose(
     listed: &[String],
     signals: &[String],
 ) -> Result<Vec<Choice>> {
-    let base_config = config::parse(&config::at_tree(top, base)?)?;
-    let working_config = config::parse(&config::at_tree(top, tree)?)?;
+    let base_config = config::at_tree(top, base, "base")?;
+    let working_config = config::at_tree(top, tree, "working tree")?;
     let paths = crate::snapshot::paths(top, base, tree)?;
     by_rules(&paths, listed, signals, &base_config, &working_config)
 }
 
 pub fn reply(v: &Value) -> Value {
-    if v["baseConfigUnreadable"] == true {
-        return json!({"id":v["id"],"error":"base-config-unreadable"});
-    }
     let strings = |key: &str| -> Vec<String> {
         v[key]
             .as_array()
@@ -175,7 +172,7 @@ pub fn reply(v: &Value) -> Value {
     })();
     match result {
         Ok(choices) => {
-            json!({"id":v["id"],"reviewers":choices.iter().map(|c| &c.reviewer).collect::<Vec<_>>()})
+            json!({"id":v["id"],"reviewers":choices.iter().map(|c| &c.reviewer).collect::<Vec<_>>(),"choices":choices})
         }
         Err(_) => json!({"id":v["id"],"error":"config-invalid"}),
     }

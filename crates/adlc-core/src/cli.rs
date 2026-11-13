@@ -1,6 +1,6 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [step] | serve | conformance <area>`.
+//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | serve | conformance <area>`.
 //! `adlc-next -V | --version` prints the version.
 
 use crate::engine::Engine;

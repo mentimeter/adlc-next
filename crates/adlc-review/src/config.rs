@@ -103,32 +103,39 @@ pub fn rounds(top: &Path) -> Result<u8> {
     Ok(parse(&value)?.rounds)
 }
 
-/// Read the exact snapshot. Missing and unreadable base settings are distinct.
-pub fn at_tree(top: &Path, tree: &str) -> Result<Value> {
-    crate::snapshot::object(tree)?;
-    let directory = crate::snapshot::text(top, &["ls-tree", tree, "--", ".adlc"])?;
+/// Read the exact snapshot and name the place where settings must be repaired.
+pub fn at_tree(top: &Path, tree: &str, place: &str) -> Result<Settings> {
+    tree_value(top, tree).and_then(|value| parse(&value)).map_err(|error| {
+        let detail = error.trim_end_matches(" in .adlc/config.json and retry.");
+        let short = tree.chars().take(8).collect::<String>();
+        if place == "base" {
+            format!("{detail} (base {short}). Read .adlc/config.json at that base, fix it on the base branch and start a new run.")
+        } else {
+            format!("{detail} ({place} {short}). Fix .adlc/config.json in the {place} and retry.")
+        }
+    })
+}
+fn tree_value(top: &Path, tree: &str) -> Result<Value> {
+    crate::snapshot::object(tree).map_err(|_| "Invalid review tree id".to_string())?;
+    let directory = crate::snapshot::text(top, &["ls-tree", tree, "--", ".adlc"])
+        .map_err(|_| "Cannot read the config directory objects".to_string())?;
     if directory.is_empty() {
         return Ok(serde_json::json!({}));
     }
     let parts = directory.split_whitespace().collect::<Vec<_>>();
     if parts.len() != 4 || parts[0] != "040000" || parts[1] != "tree" {
-        return Err(invalid(
-            "review settings",
-            "Restore .adlc as a regular directory at the review base",
-        ));
+        return Err("Restore .adlc as a regular directory".into());
     }
-    let entry = crate::snapshot::text(top, &["ls-tree", parts[2], "--", "config.json"])?;
+    let entry = crate::snapshot::text(top, &["ls-tree", parts[2], "--", "config.json"])
+        .map_err(|_| "Cannot read the config entry objects".to_string())?;
     if entry.is_empty() {
         return Ok(serde_json::json!({}));
     }
     let parts = entry.split_whitespace().collect::<Vec<_>>();
     if parts.len() != 4 || !["100644", "100755"].contains(&parts[0]) || parts[1] != "blob" {
-        return Err(invalid(
-            "review settings",
-            "Restore the config as a regular file at the review base",
-        ));
+        return Err("Restore .adlc/config.json as a regular file".into());
     }
-    let text = crate::snapshot::text(top, &["cat-file", "blob", parts[2]])?;
-    serde_json::from_str(&text)
-        .map_err(|_| invalid("review settings", "Fix the JSON at the review base"))
+    let text = crate::snapshot::text(top, &["cat-file", "blob", parts[2]])
+        .map_err(|_| "Cannot read the config blob".to_string())?;
+    serde_json::from_str(&text).map_err(|_| "Invalid JSON in .adlc/config.json".into())
 }
