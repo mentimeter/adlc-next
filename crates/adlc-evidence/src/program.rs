@@ -59,7 +59,7 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
             let link_error = |why| {
                 Error::new(
                     format!("Cannot follow the git link at {}: {why}.", link.display()),
-                    "Run git worktree repair from the main checkout, or remove the stale .git file, then retry.",
+                    "Repair the link (git worktree repair from the main checkout for a worktree, git submodule update --init for a submodule), or remove the stale .git file, then retry.",
                 )
             };
             let has_link = match link.symlink_metadata() {
@@ -70,19 +70,22 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
             if has_link || top.join("HEAD").is_file() && top.join("objects").is_dir() {
                 roots.push(top.to_path_buf());
             }
-            if !has_link || link.is_dir() {
+            if !has_link {
                 continue;
             }
-            let text = std::fs::read_to_string(&link).map_err(|e| link_error(e.to_string()))?;
-            let target = text
-                .trim_end_matches(['\r', '\n'])
-                .strip_prefix("gitdir: ")
-                .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
-                .ok_or_else(|| link_error("expected gitdir: <path>".into()))?;
-            let gitdir = top
-                .join(target)
-                .canonicalize()
-                .map_err(|e| link_error(e.to_string()))?;
+            let gitdir = if link.is_dir() {
+                link.canonicalize().map_err(|e| link_error(e.to_string()))?
+            } else {
+                let text = std::fs::read_to_string(&link).map_err(|e| link_error(e.to_string()))?;
+                let target = text
+                    .trim_end_matches(['\r', '\n'])
+                    .strip_prefix("gitdir: ")
+                    .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
+                    .ok_or_else(|| link_error("expected gitdir: <path>".into()))?;
+                top.join(target)
+                    .canonicalize()
+                    .map_err(|e| link_error(e.to_string()))?
+            };
             if !gitdir.is_dir() {
                 return Err(link_error("the git folder is not a directory".into()));
             }
@@ -299,6 +302,20 @@ fn trusted_program_on_path(
     let top = repository_top(&repo, "repository directory", repo_next)?;
     repository_top(&cwd, "working directory", cwd_next)?;
     let excluded = |p: &Path| roots.iter().find(|root| inside(p, root));
+    // Resolve each ancestor, so a link inside a checkout is caught however PATH spells it.
+    let resolved_inside = |p: &Path| {
+        p.ancestors().find_map(|a| {
+            let resolved = a.canonicalize().ok()?;
+            let root = roots.iter().find(|root| inside(&resolved, root))?;
+            let rest = p.strip_prefix(a).ok()?;
+            let shown = if rest.as_os_str().is_empty() {
+                resolved
+            } else {
+                resolved.join(rest)
+            };
+            Some((shown, root))
+        })
+    };
     let checkout_message = |folder: &Path, root: &Path| {
         format!(
             "Skipped {name} in {}: it is inside the checkout at {}.",
@@ -326,9 +343,9 @@ fn trusted_program_on_path(
         .into_iter()
         .filter(|p| p.is_absolute())
         .filter_map(|p| {
-            if let Some(root) = excluded(&p) {
+            if let Some((shown, root)) = resolved_inside(&p) {
                 if p.join(&program_name).symlink_metadata().is_ok() {
-                    skipped = Some(checkout_message(&p, root));
+                    skipped = Some(checkout_message(&shown, root));
                 }
                 return None;
             }

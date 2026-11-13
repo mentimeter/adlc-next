@@ -149,10 +149,11 @@ fn start_read_failure(error: impl std::fmt::Display) -> Refusal {
 fn git_stderr(command: &str, stderr: &[u8]) -> String {
     let line: String = String::from_utf8_lossy(stderr)
         .lines()
-        .next()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
         .unwrap_or("")
-        .trim()
         .chars()
+        .filter(|c| !c.is_control())
         .take(300)
         .collect();
     format!("git {command} said: {line}")
@@ -245,7 +246,7 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
         return Err(Refusal::new(
             "signals-diff",
             format!("The run base {base} is a {kind}, not a commit."),
-            "Point refs/remotes/origin/HEAD at a branch (git remote set-head origin --auto), then call start again.",
+            "Start a new run with start, then retry.",
         ));
     }
     let directory = read(&["ls-tree", "-z", base, "--", ".adlc"])?;
