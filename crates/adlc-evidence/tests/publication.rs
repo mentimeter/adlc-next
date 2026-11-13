@@ -15,6 +15,21 @@ fn prepared() -> (Repo, std::path::PathBuf) {
     (repo, remote)
 }
 
+#[test]
+fn close_preserves_commit_and_program_key_action() {
+    let (repo, remote) = prepared();
+    git(&repo.0, &["config", "credential.helper", "! : > planted-program-ran"]);
+    let report = close_run(&CloseRun { repo: &repo.0, ticket: TICKET, branch: None, signals: &[], signer: &Signer::Unsigned });
+    assert!(!repo.0.join("planted-program-ran").exists());
+    assert_eq!(report.event, "certificate", "{report:?}");
+    assert_eq!(report.commit.as_deref(), Some(git(&repo.0, &["rev-parse", &format!("refs/adlc/cert/{TICKET}")]).as_str()));
+    assert!(!report.pushed);
+    assert!(report.message.contains("credential.helper"));
+    assert!(report.next.contains("--global"));
+    assert!(report.next.contains("Then run `git push origin"));
+    assert!(git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn local_destination_hooks_do_not_run() {
