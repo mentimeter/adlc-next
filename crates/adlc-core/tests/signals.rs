@@ -1026,11 +1026,36 @@ fn run_base_ignores_replace_graft() {
     }
     let r = Run::new("signals-replace-graft");
     let (base, head) = branch_before_start(&r, "refs/remotes/origin/main");
-    // Make the remote base appear to descend from the branch tip.
-    signing_fixture::git(&r.repo, &["replace", "--graft", &base, &head]);
+    let side = signing_fixture::git(
+        &r.repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            &format!("{base}^{{tree}}"),
+            "-p",
+            &base,
+            "-m",
+            "Remote side",
+        ],
+    );
+    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", &side]);
+    // Make the remote tip appear to descend from the branch tip, without a cycle.
+    signing_fixture::git(&r.repo, &["replace", "--graft", &side, &head]);
     assert_eq!(
         signing_fixture::git(&r.repo, &["merge-base", "origin/main", "HEAD"]),
         head
+    );
+    assert_eq!(
+        signing_fixture::git(
+            &r.repo,
+            &["--no-replace-objects", "merge-base", "origin/main", "HEAD"]
+        ),
+        base
     );
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
