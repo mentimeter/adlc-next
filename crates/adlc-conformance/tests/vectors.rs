@@ -2,7 +2,7 @@
 //! with or without the binary.
 
 use adlc_conformance::vectors::{self, Case};
-use adlc_conformance::{core, glob, schema};
+use adlc_conformance::{TEST_REPO_PACKS, core, glob, schema};
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -31,12 +31,21 @@ fn every_vector_file_has_a_schema() {
     );
     let missing: Vec<_> = schema::SPECS
         .iter()
-        .map(|s| s.file)
-        .filter(|f| !files.iter().any(|g| g == f))
+        .filter(|spec| !files.iter().any(|file| spec.matches_file(file)))
+        .map(|spec| spec.file)
         .collect();
     assert!(
         missing.is_empty(),
         "schema.rs names vector files that do not exist: {missing:?}"
+    );
+    let missing_packs: Vec<_> = TEST_REPO_PACKS
+        .iter()
+        .map(|pack| format!("mutator/{pack}-test-repo.jsonl"))
+        .filter(|file| !files.contains(file))
+        .collect();
+    assert!(
+        missing_packs.is_empty(),
+        "listed packs have no test-repo vectors: {missing_packs:?}"
     );
 }
 
@@ -44,8 +53,7 @@ fn every_vector_file_has_a_schema() {
 fn every_vector_matches_its_schema() {
     let mut errors = Vec::new();
     for case in all_cases() {
-        let spec = schema::spec_for(&case.file).expect("checked by every_vector_file_has_a_schema");
-        if let Err(e) = schema::check_vector(spec, &case.value) {
+        if let Err(e) = schema::check_vector(&case.file, &case.value) {
             errors.push(format!("{}: {e}", case.at()));
         }
     }
@@ -134,11 +142,19 @@ fn tool_before_vectors_cover_issue_3() {
 fn test_repo_vectors_name_real_files_and_lines() {
     let root = vectors::repo_root();
     let mut errors = Vec::new();
-    for case in cases("mutator/rust-test-repo.jsonl") {
+    for case in TEST_REPO_PACKS
+        .iter()
+        .flat_map(|pack| cases(&format!("mutator/{pack}-test-repo.jsonl")))
+    {
         let repo = root.join(case.str("repo"));
-        if !repo.join("Cargo.toml").is_file() {
+        let manifest = if case.id().starts_with("typescript-") {
+            "package.json"
+        } else {
+            "Cargo.toml"
+        };
+        if !repo.join(manifest).is_file() {
             errors.push(format!(
-                "{}: {} has no Cargo.toml",
+                "{}: {} has no {manifest}",
                 case.at(),
                 repo.display()
             ));

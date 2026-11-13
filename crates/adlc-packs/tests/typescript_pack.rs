@@ -22,7 +22,12 @@ fn typescript_pack_loads_and_owns_source_and_test_globs() {
     assert!(!pack.owns("src/lib.rs"));
     assert!(!pack.is_test("src/index.ts"));
     assert!(pack.test.command.is_none() && pack.test.results.is_none());
-    assert!(pack.grammars.is_empty() && pack.rules.is_none());
+    assert_eq!(pack.grammars.len(), 2);
+    assert_eq!(pack.grammars[0].files, ["**/*.tsx"]);
+    assert_eq!(pack.grammars[0].wasm, "tsx.wasm");
+    assert_eq!(pack.grammars[1].files, ["**/*.ts"]);
+    assert_eq!(pack.grammars[1].wasm, "typescript.wasm");
+    assert_eq!(pack.rules.as_deref(), Some("rules.json"));
     assert_eq!(
         pack.syntax_check.as_deref(),
         Some("node node_modules/typescript/bin/tsc --noEmit --noCheck")
@@ -194,7 +199,18 @@ fn core_has_no_typescript_specific_code() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names, ["LICENSE", "README.md", "pack.json"]);
+    assert_eq!(
+        names,
+        [
+            "LICENSE",
+            "README.md",
+            "grammars.sha256",
+            "pack.json",
+            "rules.json",
+            "tsx.wasm",
+            "typescript.wasm"
+        ]
+    );
 }
 
 #[test]

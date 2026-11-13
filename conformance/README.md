@@ -10,13 +10,14 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/signals/`](vectors/signals) | Four add-only signals and their steps (contract 5 and 6, issue #5) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
+| [`vectors/mutator/typescript-test-repo.jsonl`](vectors/mutator/typescript-test-repo.jsonl) | Hollow and strong mutation runs, changed lines and comment-only changes (contract 11.1 and 6, issue #22) |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, and person approval (contract 9.3 and 12, issue #11) |
 | [`vectors/signing/local-signature.jsonl`](vectors/signing/local-signature.jsonl) | Local approval signature shape, not signature verification (contract 9.3, issue #49) |
 | [`vectors/evidence/statements.jsonl`](vectors/evidence/statements.jsonl) | Statement shape, exact bytes, subject binding and chain links (contract 9.2, issue #38) |
 | [`vectors/evidence/scrub.jsonl`](vectors/evidence/scrub.jsonl) | Repeatable redaction before storing raw evidence (contract 9.4, issue #38); string parts join at run time |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's test repository: a failing, a passing, a hollow and a strong test (contract 11.1) |
-| [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript fixture; pack scenarios in [`adlc-packs/tests`](../crates/adlc-packs/tests) check the steps, command overrides and literal `{files}` arguments (contract 6 and 11.1) |
+| [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript fixture; pack scenarios in [`adlc-packs/tests`](../crates/adlc-packs/tests) check mutation outcomes, steps, command overrides and literal `{files}` arguments (contract 6 and 11.1) |
 
 ## Run it
 
@@ -54,7 +55,7 @@ Tests never install tools: missing Node or fixture dependencies print a named sk
 - `adlc-next conformance <area>`, for `glob`, `tool-before`, `signing`, `local-signature`, `signals`, `statements`, `scrub`, `substitute`, `run-tests` and `mutate`. JSON Lines on
   stdin; one reply line per input line, in order, each with the input's `id`. An input is the vector without `section`,
   `issue`, `note` and its expected answer. For `run-tests` and `mutate`, `repo` is an absolute path to a fresh copy of
-  the test repository, and `mutate` also gets `"pack": "rust"`.
+  the test repository, and `mutate` also gets `"pack": "rust"` or `"pack": "typescript"`.
 - `adlc-next serve` (contract 7.3), in a new git repository with no run, one request and one reply at a time. Requests
   are `{ "id", "session", "op", … }`, as in the adapter spike.
 
@@ -69,6 +70,10 @@ The expected reply fields are in the checks in [`tests/core.rs`](../crates/adlc-
 
 A vector states the contract, so never change an expected answer to make a build pass. If a vector is wrong, say so in
 the pull request.
+
+Test-repo packs are listed in [`test-repo-packs.txt`](../crates/adlc-conformance/test-repo-packs.txt).
+The schema and both binary runners use its shared constant. Every listed pack must have its vector file;
+unlisted pack files are rejected.
 
 ### Path fixtures
 

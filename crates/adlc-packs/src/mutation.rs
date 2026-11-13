@@ -82,11 +82,12 @@ pub fn builtin(id: &str) -> Result<Mutator, PackError> {
         .iter()
         .find(|p| p.id == id)
         .ok_or_else(|| error(format!("Unknown built-in pack `{id}`.")))?;
-    load(pack, |name| {
-        manifest::builtin_file(id, name)
-            .map(Vec::from)
-            .ok_or_else(|| error(format!("Pack `{id}` has no embedded `{name}`.")))
-    })
+    load(pack, |name| builtin_asset(pack, name))
+}
+fn builtin_asset(pack: &Pack, name: &str) -> Result<Vec<u8>, PackError> {
+    manifest::builtin_file(&pack.id, name)
+        .map(Vec::from)
+        .ok_or_else(|| error(format!("Pack `{}` has no embedded `{name}`.", pack.id)))
 }
 struct CommandRunner<'a> {
     top: &'a Path,
@@ -356,7 +357,17 @@ pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf
     Some((text, file))
 }
 pub fn check(ctx: &Ctx) -> Verdict {
-    check_inner(ctx).map_or_else(Verdict::from, |()| Verdict::Pass)
+    match manifest::builtin() {
+        Ok(packs) => check_with_packs(ctx, packs, builtin_asset),
+        Err(error) => Verdict::from(error),
+    }
+}
+pub(crate) fn check_with_packs(
+    ctx: &Ctx,
+    packs: &[Pack],
+    mut read: impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
+) -> Verdict {
+    check_inner(ctx, packs, &mut read).map_or_else(Verdict::from, |()| Verdict::Pass)
 }
 fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
     let state = ctx.run_dir.join("mutation");
@@ -371,7 +382,11 @@ fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
     eprintln!("{message}");
     Ok(())
 }
-fn check_inner(ctx: &Ctx) -> Result<(), PackError> {
+fn check_inner(
+    ctx: &Ctx,
+    packs: &[Pack],
+    read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
+) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
     if !ctx.tests_required {
@@ -386,7 +401,6 @@ fn check_inner(ctx: &Ctx) -> Result<(), PackError> {
     let built = changes::load_built(ctx.run_dir)?;
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let notes = format!(".adlc/changes/{}/mutation.json", ctx.run);
-    let packs = manifest::builtin()?;
     let base = changes::base(ctx.run_dir)?;
     for file in changes::differ(&built, &before) {
         let existed = built["files"]
@@ -423,8 +437,7 @@ fn check_inner(ctx: &Ctx) -> Result<(), PackError> {
                 .map(String::as_str)
                 .chain(pack.grammars.iter().map(|g| g.wasm.as_str())),
         ) {
-            let bytes = manifest::builtin_file(&pack.id, name)
-                .ok_or_else(|| error(format!("Missing embedded file `{name}`.")))?;
+            let bytes = read(pack, name)?;
             hash.update(Sha256::digest(bytes));
         }
     }
@@ -470,7 +483,9 @@ fn check_inner(ctx: &Ctx) -> Result<(), PackError> {
             if inputs.is_empty() {
                 continue;
             }
-            let out = builtin(&pack.id)?.generate(inputs).map_err(engine_error)?;
+            let out = load(pack, |name| read(pack, name))?
+                .generate(inputs)
+                .map_err(engine_error)?;
             generated.mutants.extend(out.mutants);
             generated.skipped.extend(out.skipped);
             generated.unmatched.extend(out.unmatched);

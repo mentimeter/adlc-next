@@ -1,0 +1,186 @@
+use crate::{
+    changes, freeze, manifest,
+    mutation::check_with_packs,
+    steps::{Ctx, Verdict},
+};
+use adlc_conformance::fixture::{self, Scratch};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+const RUN: &str = "T-00000000000000000000000000";
+const PLAIN: &str = r#"{"schema":"adlc.pack/1","id":"plain","files":["**/*.unit"],"testFiles":["tests/**"],"test":{"command":null,"results":null},"staticChecks":[],"grammars":[{"files":["**/*.other"],"wasm":"syntax.wasm"}],"rules":"rules.json"}"#;
+
+struct Scenario {
+    scratch: Scratch,
+    state: PathBuf,
+}
+impl Scenario {
+    fn new(mixed: bool) -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let scratch = Scratch::new(&root.join("target/tmp"), "pack-step-unmatched").unwrap();
+        let top = &scratch.path;
+        fixture::copy_tree(&root.join("conformance/packs/rust/test-repo"), top).unwrap();
+        for args in [
+            vec!["init", "--quiet"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "fixture",
+            ],
+        ] {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(top)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let state = top.join(".git/run");
+        fs::create_dir_all(&state).unwrap();
+        changes::record_base(top, &state).unwrap();
+        let dir = top.join(".adlc/changes").join(RUN);
+        fs::create_dir_all(&dir).unwrap();
+        let mut ticket: Value = serde_json::from_str(include_str!(
+            "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(RUN);
+        ticket["tests"] = json!({"required":true,"skipReason":""});
+        fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+        fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":"git diff --no-index --quiet -- .git/green .git/green"}})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(dir.join("spec.md"), "# Change\n\n## Intent\nReport unmatched source.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+        fs::write(top.join("tests/new.rs"), "// Synthetic red-test marker.\n").unwrap();
+        let scenario = Self { scratch, state };
+        freeze::accept_planner_ticket(&scenario.scratch.path, RUN, &scenario.state).unwrap();
+        assert_eq!(crate::steps::test_first(&scenario.ctx()), Verdict::Pass);
+        let top = &scenario.scratch.path;
+        fs::write(top.join(".git/green"), "pass").unwrap();
+        fs::write(top.join("src/value.unit"), "unparsed source\n").unwrap();
+        if mixed {
+            let file = top.join("src/lib.rs");
+            let source = fs::read_to_string(&file).unwrap();
+            fs::write(file, source.replace("return 9900;", "return 9901;")).unwrap();
+        }
+        assert_eq!(crate::steps::build(&scenario.ctx()), Verdict::Pass);
+        scenario
+    }
+    fn ctx(&self) -> Ctx<'_> {
+        Ctx {
+            top: &self.scratch.path,
+            run: RUN,
+            run_dir: &self.state,
+            deadline: Instant::now() + crate::steps::STEP_BUDGET,
+            tests_required: true,
+        }
+    }
+    fn check(&self, mixed: bool) -> Verdict {
+        let mut packs = vec![manifest::parse("plain", PLAIN).unwrap()];
+        if mixed {
+            packs.push(
+                manifest::builtin()
+                    .unwrap()
+                    .iter()
+                    .find(|pack| pack.id == "rust")
+                    .unwrap()
+                    .clone(),
+            );
+        }
+        check_with_packs(&self.ctx(), &packs, |pack, name| {
+            if pack.id != "plain" {
+                return Ok(manifest::builtin_file(&pack.id, name)
+                    .expect("embedded fixture asset")
+                    .to_vec());
+            }
+            Ok(match name {
+                "pack.json" => PLAIN.as_bytes().to_vec(),
+                "rules.json" => br#"{"schema":"adlc.rules/1","rules":[]}"#.to_vec(),
+                "syntax.wasm" => manifest::builtin_file("rust", "rust.wasm")
+                    .unwrap()
+                    .to_vec(),
+                _ => panic!("unexpected synthetic asset {name}"),
+            })
+        })
+    }
+    fn report(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.state.join("mutation/result.json")).unwrap()).unwrap()
+    }
+    fn assert_summary_names_unmatched(&self) {
+        let summary: Value =
+            serde_json::from_slice(&fs::read(self.state.join("mutation/summary.json")).unwrap())
+                .unwrap();
+        assert!(
+            summary["message"]
+                .as_str()
+                .unwrap()
+                .contains("src/value.unit"),
+            "{summary}"
+        );
+    }
+}
+
+#[test]
+fn mutation_step_reports_unmatched_source_in_result_and_summary() {
+    let scenario = Scenario::new(false);
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    let report = scenario.report();
+    assert_eq!(report["unmatched"], json!(["src/value.unit"]));
+    assert_eq!(report["mutants"], json!([]));
+    scenario.assert_summary_names_unmatched();
+}
+
+#[test]
+fn mixed_step_reports_unmatched_source_and_requires_supported_survivor_notes() {
+    let scenario = Scenario::new(true);
+    let Verdict::NotReady { message, .. } = scenario.check(true) else {
+        panic!("supported mutants still require tests or explanations");
+    };
+    assert!(message.contains("Surviving mutants"), "{message}");
+    let report = scenario.report();
+    assert_eq!(report["unmatched"], json!(["src/value.unit"]));
+    let mutants = report["mutants"].as_array().unwrap();
+    assert!(!mutants.is_empty());
+    assert!(
+        mutants
+            .iter()
+            .all(|m| m["file"] == "src/lib.rs" && m["outcome"] == "survived")
+    );
+    let notes = json!({"schema":"adlc.mutation-notes/1","explanations":mutants.iter().map(|m|json!({"mutant":m["id"],"reason":"Synthetic baseline accepts each supported mutant."})).collect::<Vec<_>>()});
+    fs::write(
+        scenario
+            .scratch
+            .path
+            .join(".adlc/changes")
+            .join(RUN)
+            .join("mutation.json"),
+        notes.to_string(),
+    )
+    .unwrap();
+    assert_eq!(scenario.check(true), Verdict::Pass);
+    assert_eq!(
+        scenario.report(),
+        report,
+        "notes reuse the supported outcomes"
+    );
+    scenario.assert_summary_names_unmatched();
+}
