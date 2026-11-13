@@ -805,3 +805,18 @@ fn signing_checks_extended_tool_keys_and_lsp_prefixes() {
         deny(decide(&step, name, &json!({"command":"adlc-next approve"})));
     }
 }
+
+#[test]
+fn unreadable_program_values_get_hidden_code_advice() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for command in [
+        "read X; $X approve",
+        "X='adlc-next approve'; $X",
+        "{adlc-next,approve}",
+    ] {
+        let (reason, next) = deny(decide(&step, "bash", &json!({"command":command})));
+        assert!(reason.contains("read"), "{reason}");
+        assert!(!reason.contains("reserved for the core"), "{reason}");
+        assert!(!next.contains("owner"), "{next}");
+    }
+}
