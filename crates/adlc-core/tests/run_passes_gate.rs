@@ -77,8 +77,8 @@ impl Run {
                 "usage":{"prompt_tokens":1,"completion_tokens":1}
             }),
         )];
-        // Both initial and late behavior changes run correctness and tests review.
-        replies.extend((0..2).map(|_| {
+        // Both initial and late behavior changes run correctness and tests review, then second-opinion.
+        replies.extend((0..3).map(|_| {
             Response::json(
                 200,
                 json!({
@@ -609,19 +609,19 @@ fn late_signal_does_not_dirty_committed_ticket_and_run_passes_verify() {
         "execution must not refresh the committed ticket"
     );
     assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
-    for question in late["questions"].as_array().unwrap() {
-        assert_eq!(
-            run.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
-            true
-        );
-    }
-    // The builtin has no provider-backed second-opinion yet. Supply a signed
-    // synthetic result so verify exercises the chain rather than missing providers.
-    let mut opinion = run.chain().last().unwrap().1.clone();
-    opinion.predicate.step = "second-opinion".into();
-    opinion.predicate.result = StepResult::Pass;
-    opinion.subject[0].digest =
-        adlc_evidence::subject(&run.repo.0, "HEAD", Some(&run.base)).unwrap();
+    assert!(late["questions"].is_null(), "{late}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "second-opinion", "{packet}");
+    let packet = run.call(&["done"]);
+    let opinion = run
+        .chain()
+        .into_iter()
+        .find(|(_, st)| st.predicate.step == "second-opinion")
+        .unwrap()
+        .1;
+    assert_eq!(opinion.predicate.result, StepResult::Pass);
+    assert_eq!(opinion.predicate.reviewers.len(), 1);
+    assert_eq!(opinion.predicate.reviewers[0].id, "second-opinion");
     assert!(
         opinion
             .predicate
@@ -629,8 +629,6 @@ fn late_signal_does_not_dirty_committed_ticket_and_run_passes_verify() {
             .iter()
             .any(|signal| signal == "trust-root-change")
     );
-    adlc_evidence::append(&run.repo.0, &run.id, opinion, &adlc_evidence::Signer::Git).unwrap();
-    let packet = run.call(&["done"]);
     assert_eq!(packet["ok"], true, "{packet}");
     assert!(packet["step"].is_null(), "{packet}");
     assert_eq!(std::fs::read(&ticket).unwrap(), original);

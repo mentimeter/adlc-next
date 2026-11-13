@@ -19,14 +19,35 @@ pub enum Kind {
     Review,
     SecondOpinion,
 }
-pub fn advance_kind(ctx: &Context, _kind: Kind) -> Result<Action> {
-    advance(ctx)
+impl Kind {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::SecondOpinion => "second-opinion",
+        }
+    }
+    pub fn file(self, suffix: &str) -> String {
+        format!("{}{suffix}", self.id())
+    }
+    pub fn for_step(id: &str) -> Self {
+        if id == "second-opinion" {
+            Self::SecondOpinion
+        } else {
+            Self::Review
+        }
+    }
 }
-pub fn dispatch_kind(dir: &Path, _kind: Kind) -> Result<Option<Handoff>> {
-    dispatch(dir)
+// Keep the review-only entry points source-compatible. Both runners use this
+// context internally, so file names and handoffs always follow the same kind.
+struct StepContext<'a, 'b> {
+    inputs: &'a Context<'b>,
+    kind: Kind,
 }
-pub fn terminal_kind(dir: &Path, _kind: Kind) -> Result<Option<Terminal>> {
-    terminal(dir)
+impl<'b> std::ops::Deref for StepContext<'_, 'b> {
+    type Target = Context<'b>;
+    fn deref(&self) -> &Self::Target {
+        self.inputs
+    }
 }
 
 pub struct Context<'a> {
@@ -63,7 +84,10 @@ pub struct Handoff {
     pub brief: String,
 }
 pub fn dispatch(dir: &Path) -> Result<Option<Handoff>> {
-    let Some(state) = state::load(dir)? else {
+    dispatch_kind(dir, Kind::Review)
+}
+pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
+    let Some(state) = state::load_kind(dir, kind)? else {
         return Ok(None);
     };
     let (role, brief) = match state.phase {
@@ -71,34 +95,56 @@ pub fn dispatch(dir: &Path) -> Result<Option<Handoff>> {
         Phase::Fixing => ("fixer", crate::fix::BRIEF),
         _ => return Ok(None),
     };
+    let brief = brief
+        .replace("review-findings.json", &kind.file("-findings.json"))
+        .replace("review-verdicts.json", &kind.file("-verdicts.json"));
     Ok(Some(Handoff {
         role,
         brief: format!(
-            "{brief}\nRead findings from `{}`. Write verifier output to `.adlc/changes/{{run}}/review-verdicts.json`, not the core state folder.",
-            dir.join("review-findings.json").display()
+            "{brief}\nRead findings from `{}`. Write verifier output to `.adlc/changes/{{run}}/{}`, not the core state folder.",
+            dir.join(kind.file("-findings.json")).display(),
+            kind.file("-verdicts.json")
         ),
     }))
 }
 pub fn may_write(dir: &Path, run: &str) -> Result<Vec<String>> {
-    Ok(match state::load(dir)? {
+    may_write_kind(dir, run, Kind::Review)
+}
+pub fn may_write_kind(dir: &Path, run: &str, kind: Kind) -> Result<Vec<String>> {
+    Ok(match state::load_kind(dir, kind)? {
         Some(state) if state.phase == Phase::Fixing => state.may_write,
         Some(state) if state.phase == Phase::Verifying => {
-            vec![format!(".adlc/changes/{run}/review-verdicts.json")]
+            vec![format!(
+                ".adlc/changes/{run}/{}",
+                kind.file("-verdicts.json")
+            )]
         }
         _ => vec![],
     })
 }
-fn verdict_file(ctx: &Context) -> PathBuf {
-    ctx.top
-        .join(format!(".adlc/changes/{}/review-verdicts.json", ctx.run))
+fn verdict_file(ctx: &StepContext) -> PathBuf {
+    ctx.top.join(format!(
+        ".adlc/changes/{}/{}",
+        ctx.run,
+        ctx.kind.file("-verdicts.json")
+    ))
 }
 pub fn advance(ctx: &Context) -> Result<Action> {
-    let mut state = match state::load(ctx.run_dir)? {
+    advance_kind(ctx, Kind::Review)
+}
+pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
+    advance_inner(&StepContext { inputs: ctx, kind })
+}
+fn advance_inner(ctx: &StepContext) -> Result<Action> {
+    let mut state = match state::load_kind(ctx.run_dir, ctx.kind)? {
         Some(state) => state,
         None => {
             let tree = crate::snapshot::tree(ctx.top)?;
-            let chosen =
-                crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?;
+            let chosen = if ctx.kind == Kind::Review {
+                crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?
+            } else {
+                vec![]
+            };
             State {
                 schema: "adlc.review/1".into(),
                 round: 1,
@@ -108,7 +154,11 @@ pub fn advance(ctx: &Context) -> Result<Action> {
                 to: tree.clone(),
                 documents_from: tree,
                 snapshot_commit: None,
-                reviewers: chosen.iter().map(|c| c.reviewer.clone()).collect(),
+                reviewers: if ctx.kind == Kind::SecondOpinion {
+                    vec!["second-opinion".into()]
+                } else {
+                    chosen.iter().map(|c| c.reviewer.clone()).collect()
+                },
                 chosen,
                 may_write: ctx.may_write.clone(),
                 frozen: ctx.frozen.clone(),
@@ -120,6 +170,7 @@ pub fn advance(ctx: &Context) -> Result<Action> {
                 evidence: vec![],
                 statement_written: false,
                 owner_reason: None,
+                not_run_reason: None,
             }
         }
     };
@@ -147,20 +198,28 @@ pub fn advance(ctx: &Context) -> Result<Action> {
         Phase::Verifying => verify(ctx, &mut state)?,
         Phase::Fixing => fix(ctx, &mut state)?,
     };
-    state::write(ctx.run_dir, "review-follow-ups.json", &state.follow_ups)?;
+    state::write(
+        ctx.run_dir,
+        &ctx.kind.file("-follow-ups.json"),
+        &state.follow_ups,
+    )?;
     // Reviewer threads never write state: one update after all joins and checks.
-    state::save(ctx.run_dir, &state)?;
+    state::save_kind(ctx.run_dir, &state, ctx.kind)?;
     Ok(action)
 }
-fn review(ctx: &Context, state: &mut State) -> Result<Action> {
+fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let Some(provider) = ctx.provider else {
         state.phase = Phase::NotRun;
+        state.not_run_reason = Some(format!(
+            "No {} provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one.",
+            ctx.kind.id()
+        ));
         return Ok(Action::NotRun);
     };
     if crate::snapshot::tree(ctx.top)? != state.to {
         return Err("The change moved during review. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.".into());
     }
-    let packet = Packet::between(
+    let mut packet = Packet::between(
         ctx.top,
         ctx.base,
         &state.from,
@@ -169,6 +228,74 @@ fn review(ctx: &Context, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
+    let resolution = if ctx.kind == Kind::SecondOpinion {
+        let review = state::load(ctx.run_dir)?;
+        if state.round == 1 {
+            packet.review_findings = review.as_ref().map_or_else(Vec::new, |s| {
+                s.history
+                    .iter()
+                    .chain(&s.results)
+                    .flat_map(|r| &r.findings)
+                    .filter(|f| {
+                        s.verdicts
+                            .iter()
+                            .any(|v| v.id == f.id && v.verdict == Verdict::Confirmed)
+                    })
+                    .cloned()
+                    .collect()
+            });
+            for finding in &mut packet.review_findings {
+                finding.text = crate::scrub::evidence_text(&crate::scrub::scrub(&finding.text));
+            }
+        }
+        let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
+        let mut families = review.as_ref().map_or_else(Vec::new, |s| {
+            s.history
+                .iter()
+                .chain(&s.results)
+                .filter_map(|r| {
+                    r.model
+                        .split_once('/')
+                        .map(|(family, _)| family.to_string())
+                })
+                .collect::<Vec<_>>()
+        });
+        if families.is_empty() {
+            // Even without a scheduled/available review, distinguish the normal
+            // reviewer family from a genuinely independent third family.
+            let ids = review
+                .as_ref()
+                .map(|s| s.reviewers.clone())
+                .filter(|ids| !ids.is_empty())
+                .unwrap_or_else(|| ctx.reviewers.clone());
+            let ids = if ids.is_empty() {
+                crate::reviewers::by_signal()
+            } else {
+                ids
+            };
+            families = ids
+                .iter()
+                .map(|id| {
+                    adlc_models::resolve_reviewer(
+                        ctx.config,
+                        &adlc_models::Role::Reviewer(id.clone()),
+                        &builder,
+                    )
+                    .family
+                })
+                .collect();
+        }
+        match adlc_models::resolve_second_opinion(ctx.config, &builder, &families) {
+            Ok(resolution) => Some((resolution, families)),
+            Err(reason) => {
+                state.phase = Phase::NotRun;
+                state.not_run_reason = Some(reason);
+                return Ok(Action::NotRun);
+            }
+        }
+    } else {
+        None
+    };
     // Oversized packets are a preparation error, not a reviewer to retry.
     let manifest = packet.manifest()?;
     pin_snapshot(ctx, state, &packet.to)?;
@@ -193,7 +320,21 @@ fn review(ctx: &Context, state: &mut State) -> Result<Action> {
         })
         .cloned()
         .collect::<Vec<_>>();
-    let results = run::run_reviewers(provider, ctx.config, &packet, &ids, ctx.run_dir)?;
+    let results = if let Some((resolution, families)) = resolution {
+        if ids.is_empty() {
+            vec![]
+        } else {
+            vec![run::run_second_opinion(
+                provider,
+                &resolution,
+                &families,
+                &packet,
+                ctx.run_dir,
+            )?]
+        }
+    } else {
+        run::run_reviewers(provider, ctx.config, &packet, &ids, ctx.run_dir)?
+    };
     for result in results {
         state.results.retain(|r| r.id != result.id);
         state.results.push(result);
@@ -246,7 +387,7 @@ fn review(ctx: &Context, state: &mut State) -> Result<Action> {
         state.phase = Phase::Passed;
         return Ok(Action::Pass);
     }
-    state::write(ctx.run_dir, "review-findings.json", &findings)?;
+    state::write(ctx.run_dir, &ctx.kind.file("-findings.json"), &findings)?;
     // A verdict reply may already be committed. Leave it untouched: strict
     // round-scoped finding ids reject stale verdicts until the verifier replaces
     // and commits its reply. Checks must never dirty the worktree themselves.
@@ -254,17 +395,34 @@ fn review(ctx: &Context, state: &mut State) -> Result<Action> {
     state.phase = Phase::Verifying;
     Ok(Action::Continue)
 }
-fn verify(ctx: &Context, state: &mut State) -> Result<Action> {
+fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let after = crate::snapshot::tree(ctx.top)?;
-    let response_path = format!(".adlc/changes/{}/review-verdicts.json", ctx.run);
+    let response_path = format!(
+        ".adlc/changes/{}/{}",
+        ctx.run,
+        ctx.kind.file("-verdicts.json")
+    );
     if crate::snapshot::paths(ctx.top, &state.to, &after)?
         .iter()
         .any(|path| path != &response_path)
     {
-        return Err("Verifier changed files outside its reply. Restore the code and write only review-verdicts.json, then call done.".into());
+        return Err(format!(
+            "Verifier changed files outside its reply. Restore the code and write only {}, then call done.",
+            ctx.kind.file("-verdicts.json")
+        ));
     }
-    let bytes = std::fs::read(verdict_file(ctx)).map_err(|_| "Verifier output is missing. Dispatch the verifier to write review-verdicts.json, then call done.".to_string())?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid verifier JSON. Rewrite review-verdicts.json with strict verdicts and retry done.".to_string())?;
+    let bytes = std::fs::read(verdict_file(ctx)).map_err(|_| {
+        format!(
+            "Verifier output is missing. Dispatch the verifier to write {}, then call done.",
+            ctx.kind.file("-verdicts.json")
+        )
+    })?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        format!(
+            "Invalid verifier JSON. Rewrite {} with strict verdicts and retry done.",
+            ctx.kind.file("-verdicts.json")
+        )
+    })?;
     let findings: Vec<Finding> = state
         .results
         .iter()
@@ -272,7 +430,8 @@ fn verify(ctx: &Context, state: &mut State) -> Result<Action> {
         .filter(|f| f.severity >= Severity::Medium)
         .cloned()
         .collect();
-    let mut decisions = verify::parse_verdicts(&value, &findings)?;
+    let mut decisions = verify::parse_verdicts(&value, &findings)
+        .map_err(|error| error.replace("review-verdicts.json", &ctx.kind.file("-verdicts.json")))?;
     for decision in &mut decisions {
         decision.reason = crate::scrub::evidence_text(&decision.reason);
     }
@@ -317,14 +476,18 @@ fn verify(ctx: &Context, state: &mut State) -> Result<Action> {
         pin_snapshot(ctx, state, &after)?;
         return Ok(Action::Pass);
     }
-    state::write(ctx.run_dir, "review-findings.json", &state.confirmed)?;
+    state::write(
+        ctx.run_dir,
+        &ctx.kind.file("-findings.json"),
+        &state.confirmed,
+    )?;
     state.to = after;
     let tree = state.to.clone();
     pin_snapshot(ctx, state, &tree)?;
     state.phase = Phase::Fixing;
     Ok(Action::Continue)
 }
-fn fix(ctx: &Context, state: &mut State) -> Result<Action> {
+fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     // Saved permissions cannot widen when the repository changes during a fix.
     let after = crate::fix::check_fix(ctx.top, &state.to, &state.may_write, &state.frozen)?;
     if after == state.to {
@@ -355,7 +518,7 @@ fn fix(ctx: &Context, state: &mut State) -> Result<Action> {
     state.phase = Phase::Reviewing;
     review(ctx, state)
 }
-fn owner(ctx: &Context, state: &mut State, reason: &str) -> Result<Action> {
+fn owner(ctx: &StepContext, state: &mut State, reason: &str) -> Result<Action> {
     state.phase = Phase::Owner;
     state.owner_reason = Some(reason.into());
     let tree = state.to.clone();
@@ -368,13 +531,16 @@ fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
     }
 }
 pub fn terminal(run_dir: &Path) -> Result<Option<Terminal>> {
-    let Some(state) = state::load(run_dir)? else {
+    terminal_kind(run_dir, Kind::Review)
+}
+pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
+    let Some(state) = state::load_kind(run_dir, kind)? else {
         return Ok(None);
     };
     let result = match state.phase {
         Phase::Passed => adlc_evidence::StepResult::Pass,
         Phase::Owner => adlc_evidence::StepResult::NeedsAttention,
-        Phase::NotRun => adlc_evidence::StepResult::NotRun { reason: "No reviewer provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one.".into() },
+        Phase::NotRun => adlc_evidence::StepResult::NotRun { reason: state.not_run_reason.clone().unwrap_or_else(|| "No reviewer provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one.".into()) },
         _ => return Ok(None),
     };
     let all = state
@@ -421,7 +587,14 @@ pub fn terminal(run_dir: &Path) -> Result<Option<Terminal>> {
         })
         .collect();
     let missing_capabilities = if all.iter().any(|r| r.same_family) {
-        vec!["reviewer-other-family".into()]
+        vec![
+            if kind == Kind::SecondOpinion {
+                "second-opinion-third-family"
+            } else {
+                "reviewer-other-family"
+            }
+            .into(),
+        ]
     } else {
         vec![]
     };
@@ -438,7 +611,7 @@ pub fn terminal(run_dir: &Path) -> Result<Option<Terminal>> {
 /// Keep packet trees and fixer baselines reachable after garbage collection.
 /// A local retention ref keeps the chain even when closing a run moves the
 /// reviewed ref to the branch head. Evidence still contains no diff.
-fn pin_snapshot(ctx: &Context, state: &mut State, tree: &str) -> Result<String> {
+fn pin_snapshot(ctx: &StepContext, state: &mut State, tree: &str) -> Result<String> {
     if ctx.run.is_empty()
         || !ctx
             .run
@@ -477,7 +650,7 @@ fn pin_snapshot(ctx: &Context, state: &mut State, tree: &str) -> Result<String> 
     // Publication of this local retention ref is not implicit.
     crate::snapshot::output(crate::snapshot::command(ctx.top).args([
         "update-ref",
-        &format!("refs/adlc/review-snapshots/{}", ctx.run),
+        &format!("refs/adlc/{}-snapshots/{}", ctx.kind.id(), ctx.run),
         &commit,
     ]))?;
     state.snapshot_commit = Some(commit.clone());

@@ -58,7 +58,11 @@ fn done(engine: &Engine) -> Value {
 }
 fn statement(repo: &Repo, run: &str) -> adlc_evidence::Statement {
     let chain = adlc_evidence::read_chain(&repo.top, run).unwrap();
-    serde_json::from_slice(&chain.last().expect("second-opinion statement").1).unwrap()
+    chain
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(bytes).unwrap())
+        .find(|statement| statement.predicate.step == "second-opinion")
+        .expect("second-opinion statement")
 }
 
 #[test]

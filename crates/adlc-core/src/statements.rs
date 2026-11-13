@@ -240,11 +240,15 @@ pub fn record(
         ));
     }
     let digest = adlc_evidence::subject(&repo.top, &head, base.as_deref()).map_err(failure)?;
-    let review = if step == "review" {
+    let review = if crate::second_opinion_step::review_like(step) {
         Some(
-            adlc_review::step::terminal(&state::run_dir(&repo.common_dir, &st.run))
+            crate::second_opinion_step::terminal(&state::run_dir(&repo.common_dir, &st.run), step)
                 .map_err(|message| {
-                    Refusal::new("evidence", message, "Restore review.json and retry done.")
+                    Refusal::new(
+                        "evidence",
+                        message,
+                        format!("Restore {step}.json and retry done."),
+                    )
                 })?
                 .ok_or_else(|| {
                     Refusal::new(

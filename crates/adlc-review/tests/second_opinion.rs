@@ -48,6 +48,16 @@ fn confirmed_second_opinion_dispatches_fixer_and_rereviews_only_fix_diff() {
         json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
     );
     assert_eq!(advance(&repo, &finding), Action::Continue);
+    let handoff = step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    assert!(handoff.brief.contains("second-opinion-findings.json"));
+    assert!(handoff.brief.contains("second-opinion-verdicts.json"));
+    assert!(!handoff.brief.contains(" review-verdicts.json"));
+    assert_eq!(
+        step::may_write_kind(&repo.dir, RUN, Kind::SecondOpinion).unwrap(),
+        vec![format!(".adlc/changes/{RUN}/second-opinion-verdicts.json")]
+    );
     assert_eq!(
         step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
             .unwrap()
@@ -121,8 +131,14 @@ fn round_one_includes_reviews_confirmed_findings_and_fallback_is_reported() {
     support::confirm(&repo, "confirmed");
     assert_eq!(step::advance(&context).unwrap(), Action::Continue);
     let review = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    let review_ref = format!("refs/adlc/review-snapshots/{RUN}");
+    let retained = support::git(&repo.top, &["rev-parse", &review_ref]);
     let clean = StandIn::default();
     assert_eq!(advance(&repo, &clean), Action::Pass);
+    assert_eq!(
+        support::git(&repo.top, &["rev-parse", &review_ref]),
+        retained
+    );
     let requests = clean.requests.lock().unwrap();
     let packet: Value =
         serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
@@ -140,4 +156,37 @@ fn round_one_includes_reviews_confirmed_findings_and_fallback_is_reported() {
             .missing_capabilities
             .contains(&"second-opinion-third-family".into())
     );
+}
+
+#[test]
+fn single_family_is_not_run_with_saved_reason_and_no_provider_call() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "change\n");
+    let config = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}}}"#)).unwrap();
+    let provider = StandIn::default();
+    let context = Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into()],
+        may_write: vec!["src/**".into()],
+        frozen: vec![],
+        signals: vec![],
+        config: &config,
+        provider: Some(&provider),
+    };
+    assert_eq!(
+        step::advance_kind(&context, Kind::SecondOpinion).unwrap(),
+        Action::NotRun
+    );
+    let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    let adlc_evidence::StepResult::NotRun { reason } = terminal.result else {
+        panic!("expected not-run")
+    };
+    assert!(reason.contains("Add another family"), "{reason}");
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert!(adlc_review::state::load(&repo.dir).unwrap().is_none());
 }

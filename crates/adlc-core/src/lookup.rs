@@ -86,12 +86,15 @@ impl RunLookup for StoreLookup<'_> {
         let mut frozen =
             adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
                 .unwrap_or_else(|_| vec!["**".into()]);
-        if step.id == "review" {
+        if crate::second_opinion_step::review_like(step.id) {
             frozen.extend(crate::review_step::frozen_paths(&run.run));
             frozen.extend(
-                adlc_review::state::load(&state::run_dir(&self.repo.common_dir, &run.run))
-                    .map(|state| state.map_or_else(Vec::new, |state| state.frozen))
-                    .unwrap_or_else(|_| vec!["**".into()]),
+                crate::second_opinion_step::load(
+                    &state::run_dir(&self.repo.common_dir, &run.run),
+                    step.id,
+                )
+                .map(|state| state.map_or_else(Vec::new, |state| state.frozen))
+                .unwrap_or_else(|_| vec!["**".into()]),
             );
         }
         let state_dir = state::run_dir(&self.repo.common_dir, &run.run);
@@ -141,10 +144,11 @@ impl RunLookup for StoreLookup<'_> {
             harness: HARNESS.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
-            may_write: if step.id == "review" {
-                adlc_review::step::may_write(
+            may_write: if crate::second_opinion_step::review_like(step.id) {
+                adlc_review::step::may_write_kind(
                     &state::run_dir(&self.repo.common_dir, &run.run),
                     &run.run,
+                    adlc_review::step::Kind::for_step(step.id),
                 )
                 .unwrap_or_default()
             } else {

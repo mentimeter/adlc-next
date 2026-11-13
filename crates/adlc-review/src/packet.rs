@@ -30,6 +30,8 @@ pub struct Packet {
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_findings: Vec<crate::findings::Finding>,
 }
 pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
@@ -126,6 +128,7 @@ impl Packet {
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides,
+            review_findings: vec![],
         })
     }
     pub fn render(&self) -> Result<String> {

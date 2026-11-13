@@ -115,8 +115,48 @@ impl Resolution {
 
 pub fn resolve_second_opinion(
     cfg: &ModelsConfig,
-    _builder: &Resolution,
-    _reviewer_families: &[String],
+    builder: &Resolution,
+    reviewer_families: &[String],
 ) -> Result<Resolution, String> {
-    Ok(resolve(cfg, &Role::SecondOpinion))
+    let preferred = resolve(cfg, &Role::SecondOpinion);
+    let mut candidates = vec![preferred.clone()];
+    for strength in [Strength::Frontier, Strength::Mid, Strength::Cheap] {
+        for model in &cfg.strengths[&strength] {
+            let mut candidate = preferred.clone();
+            candidate.model = model.clone();
+            candidate.family = model.family().into();
+            candidate.strength = Some(strength);
+            candidate.timeout = strength.timeout();
+            candidate.effort = if preferred.strength == Some(strength) {
+                preferred.effort.clone()
+            } else {
+                cfg.effort.get(&strength).cloned()
+            };
+            candidates.push(candidate);
+        }
+    }
+    for setting in cfg.roles.values() {
+        if let Choice::Model(model) = &setting.choice {
+            let mut candidate = preferred.clone();
+            candidate.model = model.clone();
+            candidate.family = model.family().into();
+            candidate.strength = None;
+            candidate.effort = setting.effort.clone();
+            candidates.push(candidate);
+        }
+    }
+    let other_family = |candidate: &&Resolution| candidate.family != builder.family;
+    if let Some(candidate) = candidates
+        .iter()
+        .filter(other_family)
+        .find(|candidate| !reviewer_families.contains(&candidate.family))
+    {
+        return Ok(candidate.clone());
+    }
+    if let Some(candidate) = candidates.iter().find(other_family) {
+        let mut candidate = candidate.clone();
+        candidate.note = Some("No third family is configured; second-opinion uses the reviewers' family. Add a third family to models.strengths or a pinned role in .adlc/config.json.".into());
+        return Ok(candidate);
+    }
+    Err("Second-opinion cannot review the builder's family. Add another family to models.strengths or a pinned role in .adlc/config.json, then ask the owner to start a new run.".into())
 }
