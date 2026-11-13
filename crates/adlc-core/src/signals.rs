@@ -1036,10 +1036,7 @@ mod planted_tests {
             error.message,
             format!("The run base {base} is a {kind}, not a commit.")
         );
-        assert_eq!(
-            error.next,
-            "Point refs/remotes/origin/HEAD at a branch (git remote set-head origin --auto), then call start again."
-        );
+        assert_eq!(error.next, "Start a new run with start, then retry.");
     }
 
     #[test]
@@ -1060,10 +1057,11 @@ mod planted_tests {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let first: String = stderr
             .lines()
-            .next()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
             .unwrap()
-            .trim()
             .chars()
+            .filter(|c| !c.is_control())
             .take(300)
             .collect();
         assert!(
@@ -1073,6 +1071,14 @@ mod planted_tests {
             "{error:?}"
         );
         assert_eq!(error.code, "base-config-unreadable");
+    }
+
+    #[test]
+    fn git_stderr_skips_blank_lines_and_control_characters() {
+        assert_eq!(
+            git_stderr("x", b"\n  \x1b[1mfatal: bad\n"),
+            "git x said: [1mfatal: bad"
+        );
     }
 
     #[test]

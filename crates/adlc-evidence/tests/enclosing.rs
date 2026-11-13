@@ -22,7 +22,7 @@ fn child(name: &str) -> bool {
             );
             assert_eq!(
                 error.next,
-                "Run git worktree repair from the main checkout, or remove the stale .git file, then retry."
+                "Repair the link (git worktree repair from the main checkout for a worktree, git submodule update --init for a submodule), or remove the stale .git file, then retry."
             );
         }
         "missing_commondir_target_refuses" => {
@@ -53,7 +53,9 @@ fn child(name: &str) -> bool {
             assert!(error.next.contains("write permission"));
             assert!(error.next.contains("A PATH folder inside the clone, an enclosing clone or the main worktree never counts."));
         }
-        "separate_git_dir_main_checkout_is_a_known_limit" => {
+        "separate_git_dir_main_checkout_is_a_known_limit"
+        | "sibling_worktree_is_a_known_limit"
+        | "new_workdir_main_checkout_is_a_known_limit" => {
             // Pin location only. Never execute the planted program, even on Unix.
             assert!(
                 Path::new(result.unwrap().get_program())
@@ -177,6 +179,8 @@ fn linked(name: &str, bare: bool, relative: bool, missing: bool, separate: bool)
     }
     let main = Repo::new();
     let scratch = Repo::empty();
+    // A plain folder, so only the shared-folder rule can exclude the planted program.
+    std::fs::remove_dir_all(scratch.0.join(".git")).unwrap();
     let common = scratch.0.join("common.git");
     let source = if bare {
         git(
@@ -324,4 +328,132 @@ fn other_case_path_entry_counts_as_inside() {
         return;
     }
     check(name, &repo.0, &repo.0, &changed, &repo.0, false);
+}
+
+#[test]
+fn bare_layout_ancestor_is_skipped() {
+    let name = "bare_layout_ancestor_is_skipped";
+    if child(name) {
+        return;
+    }
+    let source = Repo::new();
+    let holder = Repo::empty();
+    std::fs::remove_dir_all(holder.0.join(".git")).unwrap();
+    let outer = holder.0.join("outer.git");
+    git(
+        &holder.0,
+        &[
+            "clone",
+            "--bare",
+            source.0.to_str().unwrap(),
+            outer.to_str().unwrap(),
+        ],
+    );
+    let inner = outer.join("inner");
+    git(
+        &holder.0,
+        &["clone", source.0.to_str().unwrap(), inner.to_str().unwrap()],
+    );
+    check(name, &inner, &inner, &outer.join("bin"), &outer, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_path_folder_inside_clone_is_skipped() {
+    let name = "symlinked_path_folder_inside_clone_is_skipped";
+    if child(name) {
+        return;
+    }
+    let repo = Repo::new();
+    let tools = Repo::empty();
+    std::fs::remove_dir_all(tools.0.join(".git")).unwrap();
+    let bin = repo.0.join("bin");
+    // Keep the fixture's PATH spelling, including /var on macOS.
+    std::os::unix::fs::symlink(&tools.0, &bin).unwrap();
+    check(name, &repo.0, &repo.0, &bin, &repo.0, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn git_folder_link_to_worktree_metadata_is_followed() {
+    let name = "git_folder_link_to_worktree_metadata_is_followed";
+    if child(name) {
+        return;
+    }
+    let main = Repo::new();
+    let scratch = Repo::empty();
+    std::fs::remove_dir_all(scratch.0.join(".git")).unwrap();
+    let work = scratch.0.join("linked");
+    git(
+        &main.0,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            work.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let gitdir = PathBuf::from(git(&work, &["rev-parse", "--absolute-git-dir"]))
+        .canonicalize()
+        .unwrap();
+    std::fs::remove_file(work.join(".git")).unwrap();
+    std::os::unix::fs::symlink(gitdir, work.join(".git")).unwrap();
+    check(name, &work, &work, &main.0.join("bin"), &main.0, false);
+}
+
+#[test]
+fn sibling_worktree_is_a_known_limit() {
+    let name = "sibling_worktree_is_a_known_limit";
+    if child(name) {
+        return;
+    }
+    let main = Repo::new();
+    let scratch = Repo::empty();
+    std::fs::remove_dir_all(scratch.0.join(".git")).unwrap();
+    let first = scratch.0.join("first");
+    let second = scratch.0.join("second");
+    for work in [&first, &second] {
+        git(
+            &main.0,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                work.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+    }
+    check(name, &first, &first, &second.join("bin"), &main.0, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn new_workdir_main_checkout_is_a_known_limit() {
+    let name = "new_workdir_main_checkout_is_a_known_limit";
+    if child(name) {
+        return;
+    }
+    let main = Repo::new();
+    let scratch = Repo::empty();
+    std::fs::remove_dir_all(scratch.0.join(".git")).unwrap();
+    let work = scratch.0.join("new-workdir");
+    git(
+        &main.0,
+        &["clone", main.0.to_str().unwrap(), work.to_str().unwrap()],
+    );
+    // git-new-workdir shares these entries without a commondir file.
+    for entry in ["objects", "refs"] {
+        std::fs::remove_dir_all(work.join(".git").join(entry)).unwrap();
+        std::os::unix::fs::symlink(
+            main.0.join(".git").join(entry),
+            work.join(".git").join(entry),
+        )
+        .unwrap();
+    }
+    std::fs::remove_file(work.join(".git/config")).unwrap();
+    std::os::unix::fs::symlink(main.0.join(".git/config"), work.join(".git/config")).unwrap();
+    assert!(!work.join(".git/commondir").exists());
+    check(name, &work, &work, &main.0.join("bin"), &main.0, false);
 }

@@ -140,6 +140,32 @@ fn inside(path: &Path, root: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
+mod inside_tests {
+    use super::*;
+
+    #[test]
+    fn inside_checks_whole_path_components() {
+        let root = Path::new(if cfg!(windows) { "C:/a/b" } else { "/a/b" });
+        let child = Path::new(if cfg!(windows) { "C:/a/b/c" } else { "/a/b/c" });
+        let sibling = Path::new(if cfg!(windows) { "C:/a/bc" } else { "/a/bc" });
+        let parent = Path::new(if cfg!(windows) { "C:/a" } else { "/a" });
+        assert!(inside(child, root));
+        assert!(!inside(sibling, root));
+        assert!(!inside(parent, root));
+    }
+
+    #[test]
+    fn inside_uses_platform_case_rules() {
+        let root = Path::new(if cfg!(windows) { "C:/a/b" } else { "/a/b" });
+        let other_case = Path::new(if cfg!(windows) { "C:/A/B/c" } else { "/A/B/c" });
+        assert_eq!(
+            inside(other_case, root),
+            cfg!(any(target_os = "macos", windows))
+        );
+    }
+}
+
 #[cfg(unix)]
 fn current_uid() -> Result<u32, Error> {
     use std::{
