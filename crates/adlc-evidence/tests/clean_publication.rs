@@ -57,8 +57,7 @@ fn approve_retry_reuses_local_approval() {
         return;
     };
     let remote = repo.bare();
-    let hook = remote.join("hooks/pre-receive");
-    write_executable(&hook, "#!/bin/sh\nexit 1\n", 0o755);
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
     let mut approval = statement(&repo.0, "plan-approval");
     approval.predicate.evidence.push(EvidenceRef {
         name: "approved-plan".into(),
@@ -67,7 +66,7 @@ fn approve_retry_reuses_local_approval() {
     assert!(append_person(&repo.0, TICKET, approval.clone(), &signer).is_err());
     let entries = read_chain(&repo.0, TICKET).unwrap();
     assert_eq!(entries.len(), 1);
-    std::fs::remove_file(hook).unwrap();
+    git(&remote, &["config", "--unset", "receive.hideRefs"]);
     // A retry may have a fresh timestamp, but covers the same plan and subject.
     approval.predicate.time = "2026-01-02T00:00:00Z".into();
     let retry = append_person(&repo.0, TICKET, approval, &signer).unwrap();
@@ -148,10 +147,9 @@ fn push_is_atomic() {
     let remote = repo.bare();
     push(&repo.0, "origin", TICKET).unwrap();
     let before = git(&remote, &["for-each-ref", "refs/adlc/"]);
-    write_executable(
-        &remote.join("hooks/update"),
-        "#!/bin/sh\ncase \"$1\" in refs/adlc/evidence/*) exit 1;; esac\nexit 0\n",
-        0o755,
+    git(
+        &remote,
+        &["config", "receive.hideRefs", "refs/adlc/evidence/"],
     );
     // Prepare the next local batch without publishing the new statement alone.
     git(&repo.0, &["remote", "remove", "origin"]);
@@ -176,13 +174,11 @@ fn push_is_atomic() {
 #[cfg(unix)]
 #[test]
 fn not_run_pushes_once() {
+    if trace_publication("not_run_pushes_once") {
+        return;
+    }
     let repo = Repo::new();
-    let remote = repo.bare();
-    write_executable(
-        &remote.join("hooks/pre-receive"),
-        "#!/bin/sh\necho push >> pushes\ncat >/dev/null\n",
-        0o755,
-    );
+    repo.bare();
     let record = || {
         for step in ["review", "second-opinion"] {
             not_run(&NotRun {
@@ -198,22 +194,10 @@ fn not_run_pushes_once() {
     };
     record();
     publish(&repo.0, TICKET).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(remote.join("pushes"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    assert_eq!(publication_push_count(), 1);
     let entries = read_chain(&repo.0, TICKET).unwrap();
     record();
     publish(&repo.0, TICKET).unwrap();
     assert_eq!(read_chain(&repo.0, TICKET).unwrap(), entries);
-    assert_eq!(
-        std::fs::read_to_string(remote.join("pushes"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    assert_eq!(publication_push_count(), 1);
 }

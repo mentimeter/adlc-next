@@ -1161,16 +1161,16 @@ fn missing_origin_head_refuses_done_with_recovery() {
 #[cfg(unix)]
 #[test]
 fn certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs() {
-    use std::os::unix::fs::PermissionsExt;
     if fixture::isolated("certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs")
     {
         return;
     }
     let run = Run::build_open();
     assert_eq!(run.call(&["done"])["step"], "static-checks");
-    let hook = run.remote.join("hooks/pre-receive");
-    std::fs::write(&hook, "#!/bin/sh\nwhile read old new ref; do\n  case \"$ref\" in\n    refs/adlc/cert/*)\n      if git show \"$new:statement.json\" | grep -q '\"step\":\"certificate\"'; then\n        echo 'Synthetic certificate push rejection' >&2\n        exit 1\n      fi\n      ;;\n  esac\ndone\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &run.remote,
+        &["config", "receive.hideRefs", "refs/adlc/cert/"],
+    );
     for _ in 0..2 {
         let reply = run.call(&["done"]);
         assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
@@ -1187,7 +1187,7 @@ fn certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs() {
         ),
         *tip
     );
-    std::fs::remove_file(hook).unwrap();
+    git(&run.remote, &["config", "--unset", "receive.hideRefs"]);
     let reply = run.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");

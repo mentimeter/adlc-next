@@ -215,3 +215,39 @@ pub fn git(repo: &Path, args: &[&str]) -> String {
         .trim()
         .to_string()
 }
+
+// Client tracing counts even redundant pushes without executing destination hooks.
+pub fn trace_publication(name: &str) -> bool {
+    if std::env::var_os("ADLC_PUSH_TRACE").is_some() {
+        return false;
+    }
+    let scratch = Repo::empty();
+    let trace = scratch.0.join("publication.jsonl");
+    let output = run_command(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("ADLC_PUSH_TRACE", &trace)
+            .env("GIT_TRACE2_EVENT", &trace),
+        &[],
+        command::ISOLATED_TIMEOUT,
+    )
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
+pub fn publication_push_count() -> usize {
+    std::fs::read_to_string(std::env::var_os("ADLC_PUSH_TRACE").unwrap())
+        .unwrap()
+        .lines()
+        .filter(|line| {
+            let event: serde_json::Value = serde_json::from_str(line).unwrap();
+            event["event"] == "cmd_name" && event["name"] == "push"
+        })
+        .count()
+}
