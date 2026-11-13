@@ -85,6 +85,12 @@ fn flagged_mode_and_type_changes_refuse() {
     git(
         &top,
         &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
             "commit",
             "--quiet",
             "--no-gpg-sign",
@@ -115,6 +121,12 @@ fn flagged_link_replaced_by_regular_file_matches_only_on_windows() {
     git(
         &top,
         &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
             "commit",
             "--quiet",
             "--no-gpg-sign",

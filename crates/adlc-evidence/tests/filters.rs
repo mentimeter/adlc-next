@@ -44,7 +44,9 @@ fn read_command_blanks_every_clone_filter() {
         if source == "required" {
             git(&repo.0, &["config", "filter.planted.required", "true"]);
         }
-        std::fs::File::open(repo.0.join("base.txt"))
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(repo.0.join("base.txt"))
             .unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
             .unwrap();

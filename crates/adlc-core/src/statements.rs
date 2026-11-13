@@ -107,14 +107,27 @@ fn collect(
         ));
     }
     let reader = adlc_evidence::GitReader::open(top).map_err(failure)?;
+    let autocrlf = reader.checkout_autocrlf().map_err(failure)?;
     let read = |args: &[&str]| -> Result<String, Refusal> {
-        let output = reader.command().args(args).output().map_err(|error| {
-            Refusal::new(
-                "evidence",
-                format!("Cannot run git: {error}."),
-                "Install git and put it on PATH, then retry done.",
-            )
-        })?;
+        let output = reader
+            .command()
+            .args([
+                "-c",
+                if autocrlf {
+                    "core.autocrlf=true"
+                } else {
+                    "core.autocrlf=false"
+                },
+            ])
+            .args(args)
+            .output()
+            .map_err(|error| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot run git: {error}."),
+                    "Install git and put it on PATH, then retry done.",
+                )
+            })?;
         if !output.status.success() {
             return Err(Refusal::new(
                 "evidence",
@@ -145,7 +158,6 @@ fn collect(
         })
         .collect();
     if !flagged.is_empty() {
-        let autocrlf = reader.checkout_autocrlf().map_err(failure)?;
         for path in flagged {
             match std::fs::symlink_metadata(top.join(path)) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -177,13 +189,22 @@ fn collect(
         "--ignore-submodules=dirty",
     ])?;
     let untracked = reader.untracked().map_err(failure)?;
-    changed.extend(
-        status
-            .lines()
-            .map(|line| &line[3..])
-            .chain(untracked.iter().map(String::as_str))
-            .map(|path| format!("{prefix}{path}")),
-    );
+    for line in status.lines() {
+        let path = &line[3..];
+        // Status can report a size-only CRLF change even when diff is empty.
+        // Never dismiss staged changes or differences beyond checkout bytes.
+        if autocrlf
+            && line.starts_with(" M ")
+            && let Some(&(mode, oid)) = blobs.get(path)
+            && reader
+                .flagged_matches_index(top, path.as_bytes(), mode, oid, autocrlf)
+                .map_err(failure)?
+        {
+            continue;
+        }
+        changed.push(format!("{prefix}{path}"));
+    }
+    changed.extend(untracked.iter().map(|path| format!("{prefix}{path}")));
     for (path, (mode, _)) in blobs {
         if mode != "160000" {
             continue;
@@ -470,22 +491,42 @@ mod tests {
         if let Some(top) = std::env::var_os("ADLC_STATUS_REPO") {
             let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
             let accepts = std::env::var("ADLC_STATUS_ACCEPTS").unwrap() == "true";
-            assert_eq!(super::require_clean(&repo, "build").is_ok(), accepts);
+            let result = super::require_clean(&repo, "build");
+            assert_eq!(result.is_ok(), accepts, "{result:?}");
             return;
         }
         let repo = flagged_repo("status-crlf");
         let config = repo.top.join(".git/person-config");
         for setting in ["true", "false"] {
-            super::git(&repo.top, &["config", "--file", config.to_str().unwrap(), "core.autocrlf", setting]).unwrap();
+            super::git(
+                &repo.top,
+                &[
+                    "config",
+                    "--file",
+                    config.to_str().unwrap(),
+                    "core.autocrlf",
+                    setting,
+                ],
+            )
+            .unwrap();
             std::fs::write(repo.top.join("base.txt"), "base\r\n").unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", name, "--nocapture"])
                 .env("ADLC_STATUS_REPO", &repo.top)
                 .env("ADLC_STATUS_ACCEPTS", setting)
                 .env("GIT_CONFIG_GLOBAL", &config)
-                .env("GIT_CONFIG_SYSTEM", if cfg!(windows) { "NUL" } else { "/dev/null" })
-                .output().unwrap();
-            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+                .env(
+                    "GIT_CONFIG_SYSTEM",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
     }
 
@@ -506,7 +547,9 @@ mod tests {
                 &["config", "filter.planted.clean", ": > planted-filter-ran"],
             )
             .unwrap();
-            std::fs::File::open(repo.top.join("base.txt"))
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(repo.top.join("base.txt"))
                 .unwrap()
                 .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
                 .unwrap();
@@ -524,6 +567,8 @@ mod tests {
             .args([
                 "-c",
                 "protocol.file.allow=always",
+                "-c",
+                "core.autocrlf=false",
                 "submodule",
                 "add",
                 source.top.to_str().unwrap(),
@@ -619,7 +664,9 @@ mod tests {
             &["config", "filter.planted.clean", ": > planted-filter-ran"],
         )
         .unwrap();
-        std::fs::File::open(sub.join("base.txt"))
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(sub.join("base.txt"))
             .unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
             .unwrap();
