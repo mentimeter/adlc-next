@@ -13,12 +13,13 @@ const count = chunk => chunk.toString().split("\n").length - 1;
 const waiting = delta => { pending = Math.max(0, pending + delta); budget?.(); };
 const spawn = childProcess.spawn;
 childProcess.spawn = (bin, args, opts) => {
-  let child;
   if (options.core) {
-    child = spawn(process.execPath, [fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), options.core], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
+    const child = spawn(process.execPath, [fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), options.core], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
     coreReady = new Promise(resolve => child.once("message", resolve));
     slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
-  } else child = spawn(bin, args, opts);
+    return child;
+  }
+  const child = spawn(bin, args, opts);
   const write = child.stdin.write;
   child.stdin.write = function(chunk, ...args) { waiting(count(chunk)); return write.call(this, chunk, ...args); };
   child.stdout.on("data", chunk => waiting(-count(chunk)));
@@ -43,7 +44,7 @@ try {
     try {
       const value = action.kind === "clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : await Promise.race([
         fake.drive(action), new Promise((_, reject) => {
-          // The limit counts the shim's own time, not time waiting on the core.
+          // Pause the limit only for time waiting on the real core.
           budget = () => {
             clearTimeout(deadline); if (started !== undefined) remaining -= nativeNow() - started; started = undefined;
             if (!pending) { started = nativeNow(); deadline = nativeTimeout(() => reject(new Error("test deadline: shim did not finish the action")), remaining); }
