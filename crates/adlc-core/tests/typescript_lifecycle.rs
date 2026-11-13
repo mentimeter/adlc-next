@@ -71,6 +71,17 @@ fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
     ));
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap().to_owned();
+    // Like support::scenario, this fixed table has no live signal classifier.
+    // Seed the test requirement as verified evidence, not mutable ticket data.
+    adlc_evidence::not_run(&adlc_evidence::NotRun {
+        repo: &model.repo,
+        ticket: &run,
+        step: "test-first",
+        reason: "Synthetic fixed-table fixture requires tests",
+        signals: &["behavior-change".into()],
+        signer: &adlc_evidence::Signer::Unsigned,
+    })
+    .unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
         "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))

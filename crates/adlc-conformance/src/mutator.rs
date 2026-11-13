@@ -41,14 +41,18 @@ pub fn run_substitute_vectors(bin: &Path) {
     }
 }
 pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
-    if pack == "typescript" && !needs_node("typescript mutator vectors") {
-        return;
-    }
     let cases = vectors::load(&format!("mutator/{pack}-test-repo.jsonl"))
         .unwrap()
         .into_iter()
         .filter(|c| c.str("op") == op)
         .collect::<Vec<_>>();
+    if cases
+        .iter()
+        .any(|case| case.str("testCommand").starts_with("node "))
+        && !needs_node("mutator vectors")
+    {
+        return;
+    }
     let start = Instant::now();
     std::thread::scope(|scope| {
         // Each worker owns one fixture copy. The two whole-file cases run together.

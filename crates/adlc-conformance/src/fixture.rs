@@ -168,14 +168,14 @@ fn check_link_on_disk(root: &Path, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies the folder `from` into `to`, leaving out build output and installed tools.
+/// Copies the folder `from` into `to`, leaving out `target/` build output.
 /// Each name must be one plain path component, so a copy never leaves `to`.
 pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == "target" || name == "node_modules" {
+        if name == "target" {
             continue;
         }
         let mut parts = Path::new(&name).components();

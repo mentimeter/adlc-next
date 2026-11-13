@@ -8,5 +8,10 @@
     { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit" },
     { "id": "security-lint", "command": "node node_modules/oxlint/bin/oxlint -A all -D no-eval -D no-new-func -- {files}" }
   ],
-  "syntaxCheck": "node node_modules/typescript/bin/tsc --noEmit --noCheck"
+  "syntaxCheck": "node node_modules/typescript/bin/tsc --noEmit --noCheck",
+  "grammars": [
+    { "files": ["**/*.tsx"], "wasm": "tsx.wasm" },
+    { "files": ["**/*.ts"], "wasm": "typescript.wasm" }
+  ],
+  "rules": "rules.json"
 }

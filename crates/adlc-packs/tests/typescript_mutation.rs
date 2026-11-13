@@ -118,7 +118,7 @@ fn fixture_ids_are_pinned_and_identical_with_lf_and_crlf() {
 fn ts_and_tsx_use_their_own_grammar_and_first_match_wins() {
     let rules = r#"{"schema":"adlc.rules/1","rules":[{"name":"jsx","grammars":["tsx.wasm"],"query":"(jsx_element) @target","replacement":"null"},{"name":"assertion","grammars":["typescript.wasm"],"query":"(type_assertion) @target","replacement":"null"}]}"#;
     let mut data = grammars();
-    // Both match .ts: the first entry must win, not the last.
+    // Both match .tsx: the first entry must win, not the last.
     data[1].files.push("**/*.tsx".into());
     let mut engine = Mutator::load(data, rules).unwrap();
     let out = engine
@@ -181,6 +181,20 @@ fn decimal_integer_guard_skips_floats_hex_and_bigint() {
     assert!(ints.iter().all(|m| m.original == "12"));
     assert!(ints.iter().any(|m| m.replacement == "13"));
     assert!(ints.iter().any(|m| m.replacement == "11"));
+}
+
+#[test]
+fn comments_inside_returns_are_not_mutation_targets() {
+    let out = mutation::builtin("typescript")
+        .unwrap()
+        .generate(vec![Input {
+            file: "comments.ts".into(),
+            bytes: b"function value() { return /* note */ result; }".to_vec(),
+            lines: None,
+        }])
+        .unwrap();
+    assert!(!out.mutants.is_empty());
+    assert!(out.mutants.iter().all(|m| m.original == "result"));
 }
 
 #[test]

@@ -353,18 +353,8 @@ pub const SPECS: &[Spec] = &[
         ],
         check: check_test_repo,
     },
-    Spec {
-        file: "mutator/typescript-test-repo.jsonl",
-        id_prefix: "typescript-test-repo.",
-        fields: &[
-            req("repo", Ty::NonEmptyStr),
-            req("op", Ty::OneOf(&["run-tests", "mutate"])),
-            req("testCommand", Ty::NonEmptyStr),
-            opt("changed", Ty::List),
-            req("expect", Ty::Obj),
-        ],
-        check: check_test_repo,
-    },
+    // Pack-specific vector metadata is test data, not runtime language logic.
+    include!("../pack-vector-spec.rs"),
     Spec {
         file: "mutator/rust-fixture-mutants.jsonl",
         id_prefix: "rust-fixture-mutant.",
