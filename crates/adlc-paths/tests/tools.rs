@@ -615,3 +615,71 @@ fn decisions_have_a_json_form() {
         json!({"decision": "deny", "reason": "r", "next": "n"})
     );
 }
+
+#[test]
+fn unknown_tool_walk_reads_normalised_keys_and_preserves_argv() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for args in [
+        json!({"COMMAND_LINE": "adlc-next approve"}),
+        json!({"options": {"Cmd": "adlc-next approve"}}),
+        json!({"argv": ["sh", "-c", "adlc-next approve"]}),
+        json!({"executable": "sh", "arguments": ["-c", "adlc-next approve"]}),
+        json!({"command": "adlc-next", "args": ["approve"]}),
+        json!({"keys": ["adlc-next approve", "Enter"]}),
+    ] {
+        deny(decide(&step, "custom_run", &args));
+    }
+    assert_eq!(
+        decide(
+            &step,
+            "custom_run",
+            &json!({"argv": ["printf", "adlc-next approve"]})
+        ),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide(
+            &step,
+            "write",
+            &json!({"filePath": "x", "content": "adlc-next approve"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn unknown_tool_walk_denies_past_depth_and_value_caps() {
+    let step = ctx("build", &["**"], &[], &[]);
+    let mut nested = json!({"command": "echo ok"});
+    for _ in 0..9 {
+        nested = json!({"options": nested});
+    }
+    let (reason, next) = deny(decide(&step, "custom_run", &nested));
+    assert!(reason.contains("Cannot read"), "{reason}");
+    assert!(!next.is_empty());
+    let (reason, _) = deny(decide(
+        &step,
+        "custom_run",
+        &json!({"args": vec!["ok"; 1025]}),
+    ));
+    assert!(reason.contains("Cannot read"), "{reason}");
+    assert_eq!(
+        decide(&step, "custom_run", &json!({"args": vec!["ok"; 1024]})),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn planning_allows_known_tools_but_not_unknown_tools() {
+    for step in ["questions", "plan-approval"] {
+        let step = ctx(step, &["**"], &[], &[]);
+        for tool in ["pty_spawn", "custom_reader"] {
+            let (reason, next) = deny(decide(&step, tool, &json!({})));
+            assert!(reason.contains("allows only"), "{reason}");
+            assert!(next.contains("adlc_next"), "{next}");
+        }
+        for tool in ["adlc_next", "read", "question", "lsp_hover"] {
+            assert_eq!(decide(&step, tool, &json!({})), Decision::Allow);
+        }
+    }
+}

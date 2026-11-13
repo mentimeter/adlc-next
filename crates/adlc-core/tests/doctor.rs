@@ -22,6 +22,20 @@ fn binary_dir() -> &'static Path {
     Path::new(BIN).parent().unwrap()
 }
 
+#[test]
+fn doctor_names_the_signing_key_limit() {
+    let root = scratch_repo("doctor-signing-limit");
+    let output = doctor(&root, true, binary_dir());
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let note = text.lines().find(|line| line.starts_with("signing: note:"));
+    assert!(note.is_some(), "{text}");
+    let note = note.unwrap();
+    for word in ["approve", "touch", "passphrase"] {
+        assert!(note.contains(word), "{note}");
+    }
+}
+
 #[cfg(unix)]
 fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
     use std::os::unix::fs::PermissionsExt;
