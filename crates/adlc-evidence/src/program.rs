@@ -761,11 +761,20 @@ fn publication_keys(repo: &Path) -> Result<Vec<String>, Error> {
             }
             _ => false,
         };
-        if program && matches!(pair[0], b"local" | b"worktree") {
+        let transport = (section == "http"
+            && matches!(
+                name.as_str(),
+                "sslverify" | "sslcainfo" | "sslcapath" | "proxy" | "curloptresolve"
+            ))
+            || (section == "remote" && key.matches('.').count() >= 2 && name == "proxy");
+        if (program || transport) && matches!(pair[0], b"local" | b"worktree") {
+            let reason = if transport {
+                "changes TLS or proxy handling for your credentials"
+            } else {
+                "runs a program"
+            };
             return Err(Error::new(
-                format!(
-                    "Cannot publish: this clone's git config sets {key}, which runs a program."
-                ),
+                format!("Cannot publish: this clone's git config sets {key}, which {reason}."),
                 format!(
                     "Move {key} to your global git config (git config --global, optionally under [includeIf \"gitdir:<clone>/\"]) or remove it with `git config --local --unset-all {key}`, then retry."
                 ),

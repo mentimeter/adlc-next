@@ -935,6 +935,10 @@ writing a statement, even when the check itself reports failure. Planning checks
   A build runs project code that can write `.git/config`, so clone-local config counts as the change's.
   `url.*.insteadOf` and `pushInsteadOf` count like `remote.origin.url` and remain allowed; the protocol allow-list
   stops program transports reached through them.
+- Also refuse clone-local/worktree `http.sslVerify`, `http.sslCAInfo`, `http.sslCAPath`, `http.proxy`,
+  `http.curloptResolve`, their `http.<url>.<key>` forms and `remote.<name>.proxy`, including through includes.
+  These change TLS or proxy handling for credentials; use the same move-to-global or removal action.
+  `http.<url>.extraHeader` remains allowed for CI checkouts.
 - On the developer's machine, git-mode approval checks only signature shape, not the signature: exactly one `gpgsig`
   header (`gpgsig-sha256` in a SHA-256 repository), in the commit's header block, starting with a PGP or SSH signature
   armor line. It does not run a local signature verifier or load keys. Only the host check counts for certification.
