@@ -168,9 +168,8 @@ fn prepare_without_test_first_seals_ticket_and_skip_rejects_drift() {
     let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
     assert!(
         next.contains(&format!("Restore {path}"))
-            && next.contains(
-                "the whole ticket is frozen after test-first, including core and planner writes"
-            ),
+            && next.contains("from the core's sealed copy: cp ")
+            && next.ends_with(", then call done again."),
         "{next}"
     );
 }
