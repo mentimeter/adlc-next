@@ -8,17 +8,25 @@ const nativeTimeout = setTimeout, nativeNow = Date.now;
 const actions = [];
 for await (const line of createInterface({ input: process.stdin })) actions.push(JSON.parse(line));
 const options = actions[0]?.harness ?? {}, timers = [];
-let coreReady = Promise.resolve(), slowDone;
-if (options.core) {
-  const spawn = childProcess.spawn;
-  childProcess.spawn = (_bin, _args, opts) => {
+let coreReady = Promise.resolve(), slowDone, pending = 0, budget;
+const count = chunk => chunk.toString().split("\n").length - 1;
+const waiting = delta => { pending = Math.max(0, pending + delta); budget?.(); };
+const spawn = childProcess.spawn;
+childProcess.spawn = (bin, args, opts) => {
+  if (options.core) {
     const child = spawn(process.execPath, [fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), options.core], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
     coreReady = new Promise(resolve => child.once("message", resolve));
     slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
     return child;
-  };
-  syncBuiltinESMExports();
-}
+  }
+  const child = spawn(bin, args, opts);
+  const write = child.stdin.write;
+  child.stdin.write = function(chunk, ...args) { waiting(count(chunk)); return write.call(this, chunk, ...args); };
+  child.stdout.on("data", chunk => waiting(-count(chunk)));
+  child.once("exit", () => waiting(-pending)); child.once("error", () => waiting(-pending));
+  return child;
+};
+syncBuiltinESMExports();
 const scale = options.clockScale ?? 1, epoch = nativeNow();
 const real = new Set(options.realTimeouts ?? []);
 Date.now = () => epoch + (nativeNow() - epoch) / scale;
@@ -32,14 +40,21 @@ await coreReady;
 await fake.installLaterHook();
 try {
   for (const action of actions) {
-    let deadline;
+    let deadline, remaining = action.deadline ?? 2000, started;
     try {
       const value = action.kind === "clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : await Promise.race([
-        fake.drive(action), new Promise((_, reject) => { deadline = nativeTimeout(() => reject(new Error("test deadline: shim did not finish the action")), action.deadline ?? 2000); }),
+        fake.drive(action), new Promise((_, reject) => {
+          // Pause the limit only for time waiting on the real core.
+          budget = () => {
+            clearTimeout(deadline); if (started !== undefined) remaining -= nativeNow() - started; started = undefined;
+            if (!pending) { started = nativeNow(); deadline = nativeTimeout(() => reject(new Error("test deadline: shim did not finish the action")), remaining); }
+          };
+          budget();
+        }),
       ]);
       console.log(JSON.stringify({ id: action.id, value }));
     }
     catch (error) { console.log(JSON.stringify({ id: action.id, value: { decision: "deny", message: error.message } })); }
-    finally { clearTimeout(deadline); }
+    finally { budget = undefined; clearTimeout(deadline); }
   }
 } finally { fake.stop(); await cleanup?.(); }
