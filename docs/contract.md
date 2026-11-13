@@ -104,6 +104,7 @@ already scheduled review step. `contract` matches `**/migrations/**`, `**/migrat
 `spec-diff` runs above 20 changed files or 3 top-level modules, unless repository limits select it sooner. A module is
 the first directory segment; root files share one module. Count distinct paths, including deletions and renamed-away
 paths, but not `.adlc/changes/` run data. The vectors in `conformance/vectors/review/reviewers.jsonl` pin these rules.
+The `reviewer_choice_vectors_pass` library test runs them. A binary conformance area can follow.
 
 Identifiers of the starting list (**decided**):
 

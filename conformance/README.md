@@ -6,7 +6,7 @@ written before the core, so a core change can be checked against it from the fir
 
 | Folder | What it holds |
 |---|---|
-| [`vectors/review/reviewers.jsonl`](vectors/review/reviewers.jsonl) | Path and size reviewer choice, base settings and validation (contract 5 and 12, issue #23); `conformance reviewers` |
+| [`vectors/review/reviewers.jsonl`](vectors/review/reviewers.jsonl) | Path and size reviewer choice, base settings and validation (contract 5 and 12, issue #23); checked by the `reviewer_choice_vectors_pass` library test |
 | [`vectors/signals/`](vectors/signals) | Four add-only signals and their steps (contract 5 and 6, issue #5) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
@@ -38,6 +38,9 @@ The binary-missing adapter check always runs against the [OpenCode shim](../adap
 plugin context and a binary path that does not exist. It does not use `ADLC_NEXT_BIN`. Node is required for shim tests:
 without it, local tests print `skipped: node not found (<test>)`; when `CI` is set, missing Node fails the test.
 The core's adapter integration tests use Cargo's built binary and run with `ADLC_NEXT_BIN` unset.
+
+Reviewer-choice vectors run through `cargo test -p adlc-review --test choice reviewer_choice_vectors_pass`.
+They use the library runner, not a binary conformance area. A binary area can follow.
 
 TypeScript pack scenarios run with `cargo test -p adlc-packs`. Install Node 24 and run
 `npm ci --ignore-scripts --no-audit --no-fund` in `packs/typescript/test-repo` (relative to this folder).

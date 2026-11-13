@@ -27,7 +27,7 @@ Verbs:
   verify --base REF --head REF --pr N [--repo owner/name]
          [--mode off|warn|enforce] [--remote origin]
                           check the pull request with trusted-base policy
-  conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub or reviewers checks
+  conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements or scrub checks
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
   doctor                  install or update the user-level OpenCode plugin
 

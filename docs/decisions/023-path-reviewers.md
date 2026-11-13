@@ -16,3 +16,6 @@ repository paths keep case. Test UI files also select accessibility.
 
 Ship the accessibility pack as prose in system instructions. No automated checks, packet fields or pack tiers change.
 The cost is up to three more provider calls in a first round. Existing family, verifier and stop rules still apply.
+
+Run the reviewer-choice vectors through the `reviewer_choice_vectors_pass` library test. Keep the binary's
+conformance area list unchanged for this change. A binary area can follow separately.
