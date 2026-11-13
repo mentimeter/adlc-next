@@ -11,6 +11,9 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 pub fn rules_reply(v: &Value) -> Value {
+    if v["baseConfigUnreadable"] == true {
+        return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"base-config-unreadable"});
+    }
     let config = |key| RepoRules::from_config_json(v.get(key).map(Value::to_string).as_deref());
     let repo = match config("baseConfig")
         .and_then(|base| config("config").map(|current| base.union(current)))

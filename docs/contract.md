@@ -284,6 +284,24 @@ names the next action. It never turns a failed verification request into a certi
 The trusted-program lookup checks write access and ownership only on Unix. Off Unix, it checks program location,
 and `verify` prints a note on stderr that the write-access check is Unix-only. Both warn and enforce remain available.
 
+Inspection programs must come from an absolute PATH folder outside every checkout enclosing the canonical repository
+path or working folder. Every ancestor with a `.git` entry (including a broken link), or with a bare layout (`HEAD`
+file and `objects/` folder), counts. The PATH folder and resolved executable are checked before and after resolving
+links. Path comparisons ignore case on macOS and Windows.
+
+For each enclosing `.git` file, the lookup reads its `gitdir:` target and optional `commondir` file without running git.
+The linked worktree's git folder, shared git folder and enclosing checkouts of the shared folder also count, including
+the main worktree and a submodule's superproject. An unreadable or malformed git link or missing target refuses and
+names `git worktree repair`; a broken shared-folder link also names `git worktree prune`. At `start`, lookup failures
+refuse `trusted-git`, preserving the lookup's message and next action. An excluded PATH folder is skipped, not a reason
+to refuse if another trusted program is available. When no trusted program is found, an excluded folder holding the
+program is named with its checkout root. The `done` diff-reader refusal remains `signals-diff`.
+
+Known limits: a main checkout using `--separate-git-dir` or `core.worktree` cannot be found from a linked worktree
+through these links alone. Finding it would require parsing repository config or scanning disk; refusing that layout
+would also refuse worktrees of bare clones. Unrelated clones elsewhere on disk still count as possible PATH folders.
+Windows checks location only, not who can write to the executable.
+
 Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
 For an unknown or missing `op`, the refusal's `next` lists every op, including `command` and `turn-ended`.
 
@@ -931,6 +949,13 @@ A named set of checks and prose that a directory can turn on, such as accessibil
 **Proposed (#5).** `.adlc/config.json` may hold `"signals": {"sensitive-code": {"paths": []},
 "trust-root-change": {"paths": []}}`. Patterns use the path globs. Listed paths only add; built-in
 trust roots cannot be removed. The core uses both the config at the run's base and the working tree.
+
+The run base must be a commit. Another object type refuses `signals-diff` and names
+`git remote set-head origin --auto` to point `refs/remotes/origin/HEAD` at a branch before starting again.
+When the base commit or its config objects cannot be read, `start` refuses `base-config-unreadable`, names a fetch
+(`git fetch --refetch --no-filter origin`) and never falls back to default rules. Read failures include the git command
+and its first stderr line, trimmed and limited to 300 characters. Missing config uses defaults only after a successful
+tree read confirms its absence. Trusted-program lookup failures refuse `trusted-git` with the lookup's recovery action.
 
 Three levels (**decided**). A lower level cannot change what a higher level locks.
 

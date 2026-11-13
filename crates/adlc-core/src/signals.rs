@@ -137,8 +137,7 @@ fn config_error(error: impl std::fmt::Display) -> Refusal {
     )
 }
 fn reader(top: &Path) -> Result<Command, Refusal> {
-    adlc_evidence::git_read_command(top)
-        .map_err(|e| Refusal::new("signals-diff", e.message, e.next))
+    adlc_evidence::git_read_command(top).map_err(|e| Refusal::new("trusted-git", e.message, e.next))
 }
 fn start_read_failure(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
@@ -146,6 +145,17 @@ fn start_read_failure(error: impl std::fmt::Display) -> Refusal {
         format!("Cannot read the run's starting commit or base: {error}."),
         "Check git, the repository path and the run base, then call start again.",
     )
+}
+fn git_stderr(command: &str, stderr: &[u8]) -> String {
+    let line: String = String::from_utf8_lossy(stderr)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(300)
+        .collect();
+    format!("git {command} said: {line}")
 }
 fn head(top: &Path) -> Result<Option<String>, Refusal> {
     let out = reader(top)?
@@ -184,8 +194,9 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
             return Err(Refusal::new(
                 "signals-diff",
                 format!(
-                    "Cannot find the run's merge base with {reference}: git merge-base exited with {}.",
-                    base.status
+                    "Cannot find the run's merge base with {reference}: git merge-base exited with {}. {}",
+                    base.status,
+                    git_stderr("merge-base", &base.stderr)
                 ),
                 "Fetch the base history (for example `git fetch --unshallow` in a shallow clone), then call start again.",
             ));
@@ -220,12 +231,23 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
         })?;
         if !output.status.success() {
             return Err(unreadable(format!(
-                "Cannot read the base commit's .adlc/config.json with git {}.",
-                args[0]
+                "Cannot read the base commit's .adlc/config.json with git {}. {}",
+                args[0],
+                git_stderr(args[0], &output.stderr)
             )));
         }
         Ok(output.stdout)
     };
+    let kind = read(&["cat-file", "-t", base])?;
+    let kind = String::from_utf8_lossy(&kind);
+    let kind = kind.trim();
+    if kind != "commit" {
+        return Err(Refusal::new(
+            "signals-diff",
+            format!("The run base {base} is a {kind}, not a commit."),
+            "Point refs/remotes/origin/HEAD at a branch (git remote set-head origin --auto), then call start again.",
+        ));
+    }
     let directory = read(&["ls-tree", "-z", base, "--", ".adlc"])?;
     if directory.is_empty() {
         return Ok(RepoRules::default());
