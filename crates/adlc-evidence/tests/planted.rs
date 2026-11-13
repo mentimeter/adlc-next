@@ -107,6 +107,44 @@ fn verify_ignores_clone_gpg_ssh_program() {
 }
 
 #[test]
+fn only_signature_verification_receives_temporary_directories() {
+    let name = "only_signature_verification_receives_temporary_directories";
+    if let Some(top) = child(name) {
+        check_chain(
+            &top,
+            TICKET,
+            &Verify::AllowedSigners(top.join("allowed signers")),
+        )
+        .unwrap();
+        assert!(top.join("verify-temp-used").exists());
+        return;
+    }
+    let repo = Repo::new();
+    let Some((signer, _)) = key(&repo.0) else {
+        return;
+    };
+    append(&repo.0, TICKET, statement(&repo.0, "build"), &signer).unwrap();
+    let tools = Repo::empty();
+    let command = git_read_command(&repo.0).unwrap();
+    let quote = |path: &Path| format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"));
+    let temp = quote(&std::env::temp_dir());
+    script(
+        &tools.0.join("git"),
+        &format!(
+            "case \" $* \" in\n *\" verify-commit \"*)\n [ \"$TMPDIR\" = {temp} ] && [ \"$TEMP\" = {temp} ] && [ \"$TMP\" = {temp} ] || exit 86\n : > {}\n ;;\n *)\n [ -z \"${{TMPDIR+x}}${{TEMP+x}}${{TMP+x}}\" ] || exit 87\n ;;\nesac\nexec {} \"$@\"",
+            quote(&repo.0.join("verify-temp-used")),
+            quote(Path::new(command.get_program())),
+        ),
+    );
+    let path = std::env::join_paths(
+        std::iter::once(tools.0.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    reexec(name, &repo.0, &repo.0, &path);
+}
+
+#[test]
 fn verify_never_runs_clone_gpg_program_for_pgp_header() {
     let repo = Repo::new();
     let commit = append(

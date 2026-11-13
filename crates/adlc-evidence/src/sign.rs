@@ -133,7 +133,12 @@ pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), E
             ));
         }
         let program = crate::program::trusted_program("ssh-keygen", repo)?;
+        let temp = std::env::temp_dir();
         let output = crate::git_read_command(repo)?
+            // Git writes the SSH signature to a temporary file before checking it.
+            .env("TMPDIR", &temp)
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
             .args([
                 "-c",
                 "gpg.format=ssh",
