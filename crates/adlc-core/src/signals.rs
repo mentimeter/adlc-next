@@ -11,6 +11,7 @@ use adlc_signals::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{io, path::Path, process::Command};
 
 #[derive(Serialize, Deserialize)]
@@ -46,10 +47,54 @@ pub fn load(dir: &Path) -> Result<Option<RunSignals>, Refusal> {
         Err(e) => Err(failure(e)),
     }
 }
-fn save(dir: &Path, run: &RunSignals) -> Result<(), Refusal> {
+fn save(dir: &Path, run: &RunSignals, st: &mut RunState) -> Result<(), Refusal> {
     let temp = dir.join("signals.json.tmp");
-    std::fs::write(&temp, serde_json::to_vec_pretty(run).map_err(failure)?).map_err(failure)?;
-    std::fs::rename(temp, dir.join("signals.json")).map_err(failure)
+    let bytes = serde_json::to_vec_pretty(run).map_err(failure)?;
+    std::fs::write(&temp, &bytes).map_err(failure)?;
+    std::fs::rename(temp, dir.join("signals.json")).map_err(failure)?;
+    st.signals_sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+    Ok(())
+}
+
+fn verified(dir: &Path, st: &RunState) -> Result<RunSignals, Refusal> {
+    let bytes = std::fs::read(dir.join("signals.json")).map_err(failure)?;
+    let run = serde_json::from_slice(&bytes).map_err(failure)?;
+    checked_base(dir, st, &run)?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if st.signals_sha256.as_deref() != Some(&digest) {
+        return Err(Refusal::new(
+            "signals-state",
+            "signals.json differs from the core's saved digest in state.json.",
+            restart_next(dir),
+        ));
+    }
+    Ok(run)
+}
+
+/// Applicability comes from protected run state and a validated statement chain,
+/// not the planning ticket. Test-first evidence also retains the requirement.
+pub(crate) fn tests_required(top: &Path, run: &str, dir: &Path) -> Result<bool, Refusal> {
+    let repo = crate::git::discover(top)?;
+    let st = state::load(&repo.common_dir, run)?;
+    let signals = if st.signal_base.is_some() || dir.join("signals.json").exists() {
+        Some(verified(dir, &st)?)
+    } else {
+        None // Fixed lifecycle fixtures do not run the signal engine.
+    };
+    let chain = adlc_evidence::chain_signals(top, run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    let mut required = signals.is_some_and(|s| s.signals.contains(SignalId::BehaviorChange))
+        || chain.iter().any(|id| id == "behavior-change");
+    // chain_signals validates links, statement digests and this run's ticket id
+    // before the same chain is decoded here. This matches main's chain trust.
+    for (_, bytes) in adlc_evidence::read_chain(top, run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    {
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&bytes).map_err(failure)?;
+        required |= statement.predicate.step == "test-first";
+    }
+    Ok(required)
 }
 fn restart_next(dir: &Path) -> String {
     format!(
@@ -93,10 +138,8 @@ fn checked_base<'a>(
 }
 
 pub fn check_state(dir: &Path, st: &RunState, table: &StepTable) -> Result<(), Refusal> {
-    if table.signal_driven()
-        && let Some(run) = load_for_table(dir, table)?
-    {
-        checked_base(dir, st, &run)?;
+    if table.signal_driven() {
+        verified(dir, st)?;
     }
     Ok(())
 }
@@ -346,7 +389,7 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
         signals,
         derived,
     };
-    save(&dir, &run)?;
+    save(&dir, &run, st)?;
     missing(repo, st, &run, true)?;
     crate::publication::publish(repo, st)?;
     Ok(())
@@ -398,6 +441,9 @@ pub fn after(
     let Some(mut run) = load_for_table(&dir, table)? else {
         return Ok(());
     };
+    if table.signal_driven() {
+        run = verified(&dir, st)?;
+    }
     let base = checked_base(&dir, st, &run)?.base.clone();
     let ctx = CheckCtx {
         top: &repo.top,
@@ -540,7 +586,6 @@ pub fn after(
                 .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         }
     }
-    save(&dir, &run)?;
     if !run.signals.contains(SignalId::BehaviorChange)
         && !run
             .derived
@@ -575,6 +620,7 @@ pub fn after(
             }
         }
     }
+    save(&dir, &run, st)?;
     let planning = ["plan", "questions"].contains(&step)
         && run
             .derived
@@ -626,13 +672,7 @@ pub fn minimal(ctx: &CheckCtx) -> Outcome {
     let result = (|| {
         let bytes = std::fs::read(ctx.state_dir.join("state.json")).map_err(failure)?;
         let st: RunState = serde_json::from_slice(&bytes).map_err(failure)?;
-        let run = load(ctx.state_dir)?.ok_or_else(|| {
-            Refusal::new(
-                "signals-state",
-                "The run's signals.json is missing.",
-                restart_next(ctx.state_dir),
-            )
-        })?;
+        let run = verified(ctx.state_dir, &st)?;
         let base = checked_base(ctx.state_dir, &st, &run)?;
         let start = base.start_head.as_deref().or(base.base.as_deref());
         adlc_signals::read_diff(ctx.top, start).map_err(diff_failure)
@@ -673,6 +713,37 @@ mod planted_tests {
     use super::planted_fixture as fixture;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn applicability_keeps_chain_behavior_and_test_first_without_live_signals() {
+        for (step, signals) in [
+            ("build", vec!["behavior-change".to_string()]),
+            ("test-first", vec![]),
+        ] {
+            let repo = fixture::Repo::new();
+            let engine = crate::engine::Engine::new(repo.0.clone(), crate::steps::stubs());
+            let started = engine.handle(
+                &json!({"session":"applicability", "op":"start", "request":"Synthetic change"}),
+            );
+            let run = started["run"].as_str().unwrap();
+            let discovered = crate::git::discover(&repo.0).unwrap();
+            let dir = state::run_dir(&discovered.common_dir, run);
+            assert!(!tests_required(&repo.0, run, &dir).unwrap());
+            adlc_evidence::not_run(&adlc_evidence::NotRun {
+                repo: &repo.0,
+                ticket: run,
+                step,
+                reason: "Synthetic chain evidence",
+                signals: &signals,
+                signer: &adlc_evidence::Signer::Unsigned,
+            })
+            .unwrap();
+            assert!(
+                tests_required(&repo.0, run, &dir).unwrap(),
+                "chain {step} must retain the requirement"
+            );
+        }
+    }
 
     fn assert_base_history_refusal(error: Refusal) {
         assert_eq!(error.code, "signals-diff");

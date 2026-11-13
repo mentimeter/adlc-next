@@ -8,7 +8,6 @@ use crate::{
     steps::{Ctx, Verdict},
 };
 use adlc_mutator::{Generated, Grammar, Input, Mutator, MutatorError, RunResult, Runner};
-use adlc_ticket::ticket;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -375,22 +374,11 @@ fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
 fn check_inner(ctx: &Ctx) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
-    let ticket = ticket::load(
-        &ctx.top
-            .join(format!(".adlc/changes/{}/ticket.json", ctx.run)),
-        ctx.run,
-    )
-    .map_err(|problems| {
-        error(
-            problems
-                .iter()
-                .map(|p| p.message.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    })?;
-    if ticket["tests"]["required"] == false {
-        return summary(ctx, "Mutation skipped: ticket.tests.required is false.");
+    if !ctx.tests_required {
+        return summary(
+            ctx,
+            "Mutation skipped: verified run evidence does not require tests.",
+        );
     }
     let state = ctx.run_dir.join("mutation");
     // Recover before comparing snapshots: an interrupted mutant is not an agent edit.

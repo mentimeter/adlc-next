@@ -168,7 +168,9 @@ fn prepare_without_test_first_seals_ticket_and_skip_rejects_drift() {
     let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
     assert!(
         next.contains(&format!("Restore {path}"))
-            && next.contains("only the core may change it after test-first"),
+            && next.contains(
+                "the whole ticket is frozen after test-first, including core and planner writes"
+            ),
         "{next}"
     );
 }
@@ -239,6 +241,26 @@ fn deleting_both_ticket_seal_and_freeze_cannot_create_an_unfrozen_seal() {
     assert!(adlc_packs::freeze::seal_ticket(&s.top, RUN, &s.state, &written).is_err());
     assert!(!s.state.join("frozen.json").exists());
     assert!(!s.state.join("ticket-seal.json").exists());
+}
+
+#[test]
+fn frozen_ticket_rejects_planner_and_core_resealing() {
+    let s = Scenario::new("immutable-ticket", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let frozen = std::fs::read(s.state.join("frozen.json")).unwrap();
+    let seal = std::fs::read(s.state.join("ticket-seal.json")).unwrap();
+    assert!(adlc_packs::freeze::accept_planner_ticket(&s.top, RUN, &s.state).is_err());
+    let path = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
+    let written = adlc_ticket::ticket::record_answer(&path, "D2", "Change the frozen plan?", "No")
+        .unwrap()
+        .unwrap();
+    assert!(adlc_packs::freeze::seal_ticket(&s.top, RUN, &s.state, &written).is_err());
+    assert_eq!(std::fs::read(s.state.join("frozen.json")).unwrap(), frozen);
+    assert_eq!(
+        std::fs::read(s.state.join("ticket-seal.json")).unwrap(),
+        seal
+    );
+    refusal(steps::mutation(&s.ctx()), "Frozen ticket");
 }
 
 #[test]

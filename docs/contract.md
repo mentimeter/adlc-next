@@ -88,12 +88,13 @@ closes that change-writing permission. Invalid drafts get normal schema or plann
 restart the run. No other step may change the ticket directly.
 
 After `test-first` accepts the run, the ticket is also in the whole-file freeze with the tests and repository config.
-Skip preparation freezes it too, including a run that goes to `build` without `test-first`. A planner-writing exception
-does not unfreeze tests or config, and never makes the draft's proposed run fields authoritative.
+Skip preparation freezes it too, including a run that goes to `build` without `test-first`. After that boundary,
+neither the core nor a planner may rewrite the ticket. Later requirements live in run signals and statements.
 
-The core records a ticket digest in run state after each of its own writes, including owner-answer recording and
-run-field updates. Outside an authorized planner-writing phase, a core rewrite verifies the previous seal. After a successful rewrite it re-seals the
-whole ticket with the new digest. A core rewrite never blesses an intervening agent edit (**decided**, re-seal policy).
+During planning, the core records a ticket digest after each accepted draft and each of its own writes, including
+owner-answer recording and run-field updates. A core write verifies the previous seal unless accepting an authorized
+planner draft. It seals the whole result and never blesses an intervening edit outside that writing phase. Run-field
+updates occur only in `plan`, `questions`, and the initial `plan-approval`, before any checked step.
 
 ## 4. The spec
 
@@ -145,14 +146,17 @@ Rules (**decided**):
 - Signals are computed from the request at the start, from the diff after the build, and by CI on the trusted base.
   During a run a signal can be added, never dropped.
   Signals from the checked statement chain are merged into the run before its steps are derived.
-- Core ticket rewrites compare against the last **core-owned** run fields: the signals and derived steps in run state,
+- Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
   Against the core-owned baseline, rewrites may add signal ids and scheduled steps, including repeat checks, but cannot
   remove an existing signal or a scheduled occurrence of a step. `tests.required` may change from `false` to `true`,
-  never from `true` to `false`. A rejected rewrite leaves the ticket unchanged and names the next action. Late signals
-  can therefore add requirements and trigger re-approval without invalidating the ticket freeze: the core verifies
-  the old seal and records the new one, as described in [section 3](#3-the-ticket).
+  never from `true` to `false`. A rejected write leaves the ticket unchanged and names the next action. Late signals
+  add requirements and may trigger re-approval, but never refresh the frozen planning ticket.
+- The core verifies the exact bytes of `signals.json` against a SHA-256 digest in protected `state.json`, as well as
+  its saved run base and starting HEAD. A missing digest or changed file refuses the run; it is not adopted on retry.
+  Mutation applicability uses these verified signals and the checked statement chain, never unchecked ticket fields.
+  A `behavior-change` signal in either source, or a `test-first` statement for the run, requires mutation.
 - When the classifier is unsure, the signal is added and the case is written as a lesson record.
 - A repository can add a path-based signal, add steps to a signal, or switch a signal off for a directory. An
   organisation's policy can lock a signal.
@@ -218,6 +222,10 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | The pull request exists; the tool never merges unless a setting allows it | Unless the owner holds it |
+
+`test-first` freezes the whole ticket, tests and repository config. Build preparation without `test-first` freezes the
+ticket and config too. Mutation reads the core's verified `tests_required` context, not the ticket's planning-time
+`tests.required`. A late test requirement still runs mutation when the frozen planning ticket records a skip.
 
 The mutation step's batch budget is a soft deadline. A call with pending mutants runs its first pending mutant with
 the **full per-mutant timeout**, even if the batch deadline has already expired, and then stops when the budget is
@@ -1080,9 +1088,13 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
   state after that point refuses the check and requires restoring run state or starting a new run; deleting both
   `frozen.json` and `ticket-seal.json` cannot create a new unfrozen seal. Before that boundary, an authorized planning
   step may initialize a seal; a non-planning step with an unsealed ticket must first finish planning and approval.
-  Core writes re-seal only the ticket, leaving frozen tests and config unchanged.
+  No core or planner write may re-seal the ticket after this boundary.
 - `current-approval.json` records the approval request and phase. Its change phase permits the dispatched planner to
-  write the draft until the next approval request or terminal approval; ordinary approval waiting does not.
+  write the draft until the next approval request or terminal approval, but only before the ticket is frozen;
+  ordinary approval waiting does not.
+- `state.json` holds `signals_sha256`, the digest of the last core-written `signals.json`, independently of that file.
+  Every signal-driven `done` verifies it before using the schedule. Pack checks derive `tests_required` from verified
+  run signals and the checked statement chain; editing a ticket or signals file cannot remove that requirement.
 - Copied to `refs/adlc/runs/<ticket id>` on push.
 - A new session resumes with `/adlc-next` and no other text (**decided**, spike 6).
 - Heavy steps (builds, test suites, mutation) take a machine-wide lock. A waiting run says what it waits for.

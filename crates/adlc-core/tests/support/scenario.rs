@@ -90,6 +90,19 @@ impl Scenario {
         scenario.spec("cargo test --offline", &super::file_check("NOTES.md"));
         adlc_packs::freeze::accept_planner_ticket(&scenario.top, &scenario.run, &scenario.state())
             .unwrap();
+        // A fixed table has no live signal engine. Seed its test requirement as
+        // validated chain evidence, never by reading the mutable ticket.
+        if required {
+            adlc_evidence::not_run(&adlc_evidence::NotRun {
+                repo: &scenario.top,
+                ticket: &scenario.run,
+                step: "test-first",
+                reason: "Synthetic fixed-table fixture requires tests",
+                signals: &["behavior-change".into()],
+                signer: &adlc_evidence::Signer::Unsigned,
+            })
+            .unwrap();
+        }
         scenario
     }
     pub fn ask(&mut self, op: &str, extra: Value) -> Value {

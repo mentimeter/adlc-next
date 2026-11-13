@@ -125,15 +125,17 @@ impl Run {
         ticket["id"] = json!(id);
         ticket["decisions"] = json!([]);
         ticket["signals"] = json!([]);
-        std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-        std::fs::write(
-            dir.join("spec.md"),
-            include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
-        )
-        .unwrap();
         for _ in 0..30 {
             if packet["step"].is_null() {
                 return;
+            }
+            if packet["step"] == "plan" && !dir.join("ticket.json").exists() {
+                std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+                std::fs::write(
+                    dir.join("spec.md"),
+                    include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+                )
+                .unwrap();
             }
             if let Some(q) = packet["questions"].as_array().and_then(|q| q.first()) {
                 let choice = if q["id"].as_str().unwrap().starts_with("not-run-") {
@@ -297,8 +299,19 @@ fn dropped_signal_stays_in_certificate() {
         return;
     }
     let r = Run::new("signals-dropped");
-    let p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let mut p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = p["run"].as_str().unwrap().to_owned();
+    for question in p["questions"].as_array().into_iter().flatten() {
+        assert_eq!(
+            r.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
+            true
+        );
+    }
+    p = r.call(&["next"]);
+    let path = r
+        .repo
+        .join(format!(".git/adlc-next/runs/{id}/signals.json"));
+    let original = std::fs::read(&path).unwrap();
     let mut saved = r.saved(&id);
     saved["signals"]
         .as_array_mut()
@@ -310,6 +323,11 @@ fn dropped_signal_stays_in_certificate() {
         saved.to_string(),
     )
     .unwrap();
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "signals-state", "{refused}");
+    // A changed signal record now refuses instead of being adopted. Restore
+    // exactly the accepted bytes before checking certificate/provenance retention.
+    std::fs::write(path, original).unwrap();
     std::fs::write(r.repo.join("README.md"), "Docs\n").unwrap();
     r.finish(p);
     let chain = r.chain(&id);
@@ -379,6 +397,39 @@ fn legacy_run_without_signal_base_refuses_done_with_restart_instructions() {
     assert!(r.chain(id).is_empty());
     let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(saved.get("signal_base").is_none_or(Value::is_null));
+}
+
+#[test]
+fn run_without_signal_digest_cannot_adopt_mutable_signals() {
+    if signing_fixture::isolated("run_without_signal_digest_cannot_adopt_mutable_signals") {
+        return;
+    }
+    let r = Run::new("signals-missing-digest");
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, id);
+    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    state.signals_sha256 = None;
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    std::fs::write(r.repo.join("README.md"), "Synthetic change\n").unwrap();
+    r.commit_all();
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "signals-state", "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("digest"),
+        "{refused}"
+    );
+    assert!(r.chain(id).is_empty());
+    assert!(
+        adlc_core::state::load(&repo.common_dir, id)
+            .unwrap()
+            .signals_sha256
+            .is_none()
+    );
 }
 
 #[test]
@@ -1081,6 +1132,8 @@ fn chain_signal_keeps_provenance_after_plan_round_trip() {
         false,
     )
     .unwrap();
+    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&repo.common_dir, id), &state)
+        .unwrap();
     assert_eq!(r.saved(id)["signals"], original);
     let approval = r.call(&["done"]);
     assert_eq!(approval["step"], "plan-approval", "{approval}");
@@ -1160,7 +1213,16 @@ fn legacy_signals_without_base_metadata_still_load_and_run() {
     let path = r
         .repo
         .join(format!(".git/adlc-next/runs/{id}/signals.json"));
-    std::fs::write(path, saved.to_string()).unwrap();
+    let bytes = saved.to_string();
+    std::fs::write(&path, &bytes).unwrap();
+    // Initialize an authenticated legacy-format fixture, before any checked
+    // step. This tests optional metadata, not acceptance of a tampered digest.
+    use sha2::{Digest, Sha256};
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    state.signals_sha256 = Some(format!("{:x}", Sha256::digest(bytes.as_bytes())));
+    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&repo.common_dir, id), &state)
+        .unwrap();
     assert_eq!(r.call(&["done"])["refusal"]["code"], "not-ready");
     std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
     r.commit_all();
@@ -1268,7 +1330,7 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
     ]);
     let test_first = r.call(&["done"]);
     assert_eq!(test_first["step"], "test-first", "{test_first}");
-    for question in test_first["questions"].as_array().unwrap() {
+    for question in test_first["questions"].as_array().into_iter().flatten() {
         assert!(question["id"].as_str().unwrap().starts_with("not-run-"));
         r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
     }
@@ -1629,7 +1691,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
         std::fs::read_to_string(&marker).unwrap(),
         "export const value = 1;\n"
     );
-    for question in escalated["questions"].as_array().unwrap() {
+    for question in escalated["questions"].as_array().into_iter().flatten() {
         r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
     }
     support::planning::write_plan(&r.repo, id);
@@ -1878,7 +1940,9 @@ fn assert_ticket_edit_refused(r: &Run, id: &str) {
         "{reply}"
     );
     assert!(
-        next.contains("only the core may change it after test-first"),
+        next.contains(
+            "the whole ticket is frozen after test-first, including core and planner writes"
+        ),
         "{reply}"
     );
     assert_eq!(
@@ -1962,7 +2026,7 @@ fn scope_edit_after_approval_is_refused_before_test_first_can_freeze_it() {
     ]);
     let opened = r.call(&["done"]);
     assert_eq!(opened["step"], "test-first", "{opened}");
-    for q in opened["questions"].as_array().unwrap() {
+    for q in opened["questions"].as_array().into_iter().flatten() {
         r.call(&["answer", q["id"].as_str().unwrap(), "continue"]);
     }
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
@@ -1975,6 +2039,7 @@ fn scope_edit_after_approval_is_refused_before_test_first_can_freeze_it() {
     let mut draft: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     draft["scope"] = json!(["unapproved/**"]);
     std::fs::write(path, draft.to_string()).unwrap();
+    r.commit_all();
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
     assert!(

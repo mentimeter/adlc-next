@@ -11,6 +11,7 @@ use adlc_core::{
 use adlc_evidence::{Statement, StepResult};
 use review_fixture::{Repo, StandIn, git};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 fn clean(ctx: &CheckCtx) -> Outcome {
     adlc_core::review_step::check_with_provider(ctx, Some(&StandIn::default()))
@@ -144,6 +145,7 @@ impl Run {
             id,
             base,
         };
+        adlc_packs::freeze::accept_planner_ticket(&run.repo.top, &run.id, &run.dir()).unwrap();
         run.commit();
         run
     }
@@ -211,7 +213,7 @@ impl Run {
             "minimal".to_string(),
             "static-checks".to_string(),
         ];
-        adlc_ticket::set_run_fields(
+        let written = adlc_ticket::set_run_fields(
             &self
                 .repo
                 .top
@@ -220,8 +222,13 @@ impl Run {
             &steps,
             "small",
             false,
+            None,
         )
         .unwrap();
+        if let Some(written) = written {
+            adlc_packs::freeze::seal_ticket(&self.repo.top, &self.id, &self.dir(), &written)
+                .unwrap();
+        }
         self.commit();
     }
     fn use_builtin(&mut self) {
@@ -235,11 +242,13 @@ impl Run {
             base: Some(self.base.clone()),
             start_head: Some(self.base.clone()),
         });
-        adlc_core::state::save_atomic(&dir, &state).unwrap();
         let table = adlc_core::steps::builtin();
         table.bind(&dir).unwrap();
         self.engine = Engine::new(self.repo.top.clone(), table);
-        std::fs::write(dir.join("signals.json"), json!({"base":self.base,"startHead":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"small"}).to_string()).unwrap();
+        let bytes = json!({"base":self.base,"startHead":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"small"}).to_string();
+        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(bytes.as_bytes())));
+        std::fs::write(dir.join("signals.json"), bytes).unwrap();
+        adlc_core::state::save_atomic(&dir, &state).unwrap();
     }
     fn stage_builtin_review(&mut self) {
         self.prepare_builtin_ticket();

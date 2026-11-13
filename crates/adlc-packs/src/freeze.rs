@@ -43,9 +43,6 @@ pub fn freeze(top: &Path, paths: &[String]) -> Result<Frozen, PackError> {
 }
 impl Frozen {
     pub fn save(&self, run_dir: &Path) -> Result<(), PackError> {
-        self.save_with_fields(run_dir, None)
-    }
-    fn save_with_fields(&self, run_dir: &Path, fields: Option<&Value>) -> Result<(), PackError> {
         let value = json!({"files":self.files.iter().map(|f| json!({"path":f.path,"sha256":f.sha256})).collect::<Vec<_>>()});
         let temp = run_dir.join("frozen.json.tmp");
         std::fs::write(&temp, format!("{value}\n"))
@@ -53,7 +50,7 @@ impl Frozen {
             .map_err(|e| error(format!("Cannot save frozen.json: {e}.")))?;
         for file in &self.files {
             if is_ticket(&file.path) {
-                save_ticket_seal(run_dir, &file.path, &file.sha256, true, fields)?;
+                save_ticket_seal(run_dir, &file.path, &file.sha256, true, None)?;
             }
         }
         Ok(())
@@ -153,7 +150,7 @@ fn ticket_changed(path: &str) -> PackError {
     PackError::new(
         format!("Frozen ticket `{path}` changed after test-first."),
         format!(
-            "Restore {path}; only the core may change it after test-first outside an authorized planner-writing step. Then call done again."
+            "Restore {path}; the whole ticket is frozen after test-first, including core and planner writes. Then call done again."
         ),
     )
 }
@@ -210,7 +207,7 @@ fn ticket_locked(run_dir: &Path, path: &str) -> Result<bool, PackError> {
     Ok(true)
 }
 /// The planner may change the draft only in explicitly selected writing steps.
-pub fn verify_planning_ticket(_top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
+pub fn verify_planning_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
     let path = ticket_path(run);
     let locked = ticket_locked(run_dir, &path)?;
     if let Some(file) = Frozen::load(run_dir)?
@@ -218,7 +215,8 @@ pub fn verify_planning_ticket(_top: &Path, run: &str, run_dir: &Path) -> Result<
         .flat_map(|f| f.files)
         .find(|f| f.path == path)
     {
-        verify_seal_state(run_dir, &file)?;
+        verify_ticket_file(top, run_dir, &file)?;
+        return Err(ticket_changed(&path));
     } else if locked || load_ticket_seal(run_dir)?.is_some_and(|seal| seal["frozen"] == true) {
         return Err(error("Frozen ticket seal state is missing."));
     }
@@ -232,12 +230,6 @@ pub fn accept_planner_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<()
         return Ok(());
     }
     let digest = hash(top, &path)?;
-    if let Some(mut frozen) = Frozen::load(run_dir)?
-        && let Some(file) = frozen.files.iter_mut().find(|f| f.path == path)
-    {
-        file.sha256 = digest;
-        return frozen.save(run_dir);
-    }
     save_ticket_seal(run_dir, &path, &digest, false, None)
 }
 pub fn core_run_fields(run_dir: &Path) -> Result<Option<Value>, PackError> {
@@ -317,7 +309,7 @@ fn save_ticket_seal(
         .map_err(|e| error(format!("Cannot record the core's ticket digest: {e}.")))
 }
 /// Call only after a trusted write, with the old seal verified before that write.
-/// The digest is recorded even during planning; a frozen ticket is re-sealed too.
+/// Only planning writes may receive a new seal; a frozen ticket stays immutable.
 pub fn seal_ticket(
     top: &Path,
     run: &str,
@@ -329,15 +321,10 @@ pub fn seal_ticket(
     if !hash(top, &path).is_ok_and(|digest| digest == written.sha256()) {
         return Err(ticket_changed(&path));
     }
-    if let Some(mut frozen) = Frozen::load(run_dir)?
-        && let Some(file) = frozen.files.iter_mut().find(|file| file.path == path)
+    if Frozen::load(run_dir)?
+        .is_some_and(|frozen| frozen.files.iter().any(|file| file.path == path))
     {
-        verify_seal_state(run_dir, file)?;
-        if file.sha256 != written.previous_sha256() {
-            return Err(ticket_changed(&path));
-        }
-        file.sha256 = written.sha256().into();
-        return frozen.save_with_fields(run_dir, written.run_fields());
+        return Err(ticket_changed(&path));
     }
     let previous = load_ticket_seal(run_dir)?;
     if locked || previous.as_ref().is_some_and(|seal| seal["frozen"] == true) {

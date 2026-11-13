@@ -98,12 +98,8 @@ fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
         };
     }
     let mut pack = pack_context(ctx);
-    pack.tests_required = match crate::signals::load(ctx.state_dir) {
-        Ok(signals) => signals.is_some_and(|state| {
-            state
-                .signals
-                .contains(adlc_signals::SignalId::BehaviorChange)
-        }),
+    pack.tests_required = match crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir) {
+        Ok(required) => required,
         Err(refusal) => {
             return Outcome::NotReady {
                 message: refusal.message,
@@ -133,13 +129,24 @@ mod tests {
     #[test]
     fn prepare_without_test_first_cannot_override_a_behavior_signal() {
         let top = crate::testutil::temp_repo("signals-prepare-required");
-        let dir = top.join("run-state");
-        std::fs::create_dir_all(&dir).unwrap();
-        let run = "T-0000000000000000000000000A";
-        std::fs::write(dir.join("signals.json"), json!({
+        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let started = engine.handle(&json!({"session":"prepare-required", "op":"start", "request":"Synthetic behavior change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let bytes = json!({
             "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"changes behavior"}],
             "steps":["plan","test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
-        }).to_string()).unwrap();
+        }).to_string();
+        std::fs::write(dir.join("signals.json"), &bytes).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: None,
+            start_head: None,
+        });
+        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(bytes.as_bytes())));
+        crate::state::save_atomic(&dir, &state).unwrap();
         let changes = top.join(format!(".adlc/changes/{run}"));
         std::fs::create_dir_all(&changes).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
@@ -150,6 +157,7 @@ mod tests {
         ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
         let edited = ticket.to_string();
         std::fs::write(changes.join("ticket.json"), &edited).unwrap();
+        adlc_packs::freeze::accept_planner_ticket(&top, run, &dir).unwrap();
         let ctx = CheckCtx {
             top: &top,
             run,
