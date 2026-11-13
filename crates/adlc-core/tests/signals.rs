@@ -911,6 +911,112 @@ fn branch_before_start(r: &Run, reference: &str) -> (String, String) {
 }
 
 #[test]
+fn run_base_ignores_replace_graft() {
+    if signing_fixture::isolated("run_base_ignores_replace_graft") {
+        return;
+    }
+    let r = Run::new("signals-replace-graft");
+    let (base, head) = branch_before_start(&r, "refs/remotes/origin/main");
+    // Make the remote base appear to descend from the branch tip.
+    signing_fixture::git(&r.repo, &["replace", "--graft", &base, &head]);
+    assert_eq!(
+        signing_fixture::git(&r.repo, &["merge-base", "origin/main", "HEAD"]),
+        head
+    );
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    std::fs::write(r.repo.join("README.md"), "Own docs change\n").unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(
+        r.saved(id)["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "trust-root-change")
+    );
+    assert_eq!(r.saved(id)["base"], base);
+}
+
+#[test]
+fn chain_signal_schedules_its_steps() {
+    if signing_fixture::isolated("chain_signal_schedules_its_steps") {
+        return;
+    }
+    let r = Run::new("signals-chain-steps");
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    adlc_evidence::not_run(&adlc_evidence::NotRun {
+        repo: &r.repo,
+        ticket: id,
+        step: "review",
+        reason: "Synthetic prior signal.",
+        signals: &["behavior-change".into(), "future-signal".into()],
+        signer: &adlc_evidence::Signer::Unsigned,
+    })
+    .unwrap();
+    std::fs::write(r.repo.join("README.md"), "Own docs change\n").unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    let saved = r.saved(id);
+    for id in ["behavior-change", "future-signal"] {
+        assert!(
+            saved["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == id && s["from"] == "chain"),
+            "{saved}"
+        );
+    }
+    let mut set = adlc_signals::SignalSet::default();
+    set.merge([adlc_signals::Signal {
+        id: adlc_signals::SignalId::BehaviorChange,
+        from: adlc_signals::Source::Request,
+        reason: "expected".into(),
+    }]);
+    let table = adlc_core::steps::signals_fixture();
+    let expected = adlc_signals::steps::derive(&set, &table.ids());
+    let expected = adlc_signals::steps::reschedule(&["minimal".into()], 0, &expected.steps);
+    assert_eq!(saved["steps"], json!(expected));
+    assert!(
+        adlc_core::signals::signal_ids(&r.repo.join(format!(".git/adlc-next/runs/{id}")), &table)
+            .unwrap()
+            .contains(&"future-signal".into())
+    );
+}
+
+#[test]
+fn broken_chain_refuses_before_deriving_steps() {
+    if signing_fixture::isolated("broken_chain_refuses_before_deriving_steps") {
+        return;
+    }
+    let r = Run::new("signals-broken-chain");
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    signing_fixture::git(
+        &r.repo,
+        &["update-ref", &format!("refs/adlc/cert/{id}"), "HEAD"],
+    );
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    let expected =
+        adlc_evidence::check_chain(&r.repo, id, &adlc_evidence::Verify::Unsigned).unwrap_err();
+    let error = adlc_core::signals::after(
+        &repo,
+        &mut state,
+        &adlc_core::steps::signals_fixture(),
+        "minimal",
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "evidence");
+    assert_eq!(error.next, expected.next);
+}
+
+#[test]
 fn remote_main_and_master_fallbacks_record_start_head_and_classify_branch() {
     if signing_fixture::isolated(
         "remote_main_and_master_fallbacks_record_start_head_and_classify_branch",

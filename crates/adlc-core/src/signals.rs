@@ -554,6 +554,69 @@ mod planted_tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn base_rules_ignores_replaced_config_blob() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        repo.commit(
+            ".adlc/config.json",
+            r#"{"signals":{"sensitive-code":{"paths":["protected/**"]}}}"#,
+        );
+        let original = fixture::git(&repo.0, &["rev-parse", "HEAD:.adlc/config.json"]);
+        let replacement = String::from_utf8(fixture::git_bytes(
+            &repo.0,
+            &["hash-object", "-w", "--stdin"],
+            b"{}",
+        ))
+        .unwrap();
+        fixture::git(&repo.0, &["replace", &original, replacement.trim()]);
+        assert_eq!(
+            base_rules(&repo.0, Some("HEAD")).unwrap().sensitive,
+            ["protected/**"]
+        );
+    }
+
+    #[test]
+    fn head_and_run_base_skip_planted_git() {
+        let name = "signals::planted_tests::head_and_run_base_skip_planted_git";
+        if let Some(top) = std::env::var_os("ADLC_BASE_READ_REPO") {
+            let top = std::path::PathBuf::from(top);
+            let head = head(&top);
+            let _ = run_base(&top, "HEAD");
+            assert!(!top.join("planted-used").exists());
+            assert!(!format!("{head:?}").contains("planted"));
+            return;
+        }
+        let repo = fixture::Repo::new();
+        let bin = repo.0.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        fixture::write_executable(
+            &bin.join("git"),
+            &format!(
+                "#!/bin/sh\n: > '{}'\nprintf planted\n",
+                repo.0.join("planted-used").display()
+            ),
+            0o755,
+        );
+        let path = std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(&repo.0)
+            .env("ADLC_BASE_READ_REPO", &repo.0)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
     fn base_rules_refuses_unreadable_base_config() {
         let repo = fixture::Repo::new();
         std::fs::create_dir(repo.0.join(".adlc")).unwrap();
