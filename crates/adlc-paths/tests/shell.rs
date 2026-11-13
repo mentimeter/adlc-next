@@ -946,3 +946,46 @@ fn signing_review_keeps_option_values_and_pipe_scopes_separate() {
         assert!(adlc_paths::shell::reserved_signing(command), "{command}");
     }
 }
+
+#[test]
+fn signing_rereview_uses_program_specific_options_and_nested_scopes() {
+    for command in [
+        "perl -Ilib -e 'system(\"adlc-next approve\")'",
+        "perl -MFile::Spec -e 'system(\"adlc-next approve\")'",
+        "perl -mFile::Spec -e 'system(\"adlc-next approve\")'",
+        "perl -0777 -ne 'system(\"adlc-next approve\")' f",
+        "ruby -rjson -le 'system(\"adlc-next approve\")'",
+        "ruby -l -e 'system(\"adlc-next approve\")'",
+        "lua -lsocket -e 'adlc-next approve'",
+        "luajit -lsocket -e 'adlc-next approve'",
+        "cat p | if true; then { cat; }; sh; fi",
+        "cat p | while :; do { true; }; sh; break; done",
+        "cat p | { case x in x) true;; esac; sh; }",
+        "cat p | ( ( cat ); sh )",
+        "script -q out.log -qc'adlc-next approve'",
+        "bash +O extglob -c 'adlc-next approve'",
+        "echo 'adlc-next approve' > ./x.sh; bash -xopipefail .//x.sh",
+        "IFS=,; X='adlc-next,approve'; $X",
+        "CC=gcc; read CC; $CC approve",
+        "S=sh; cat p | $S",
+        "env -S git update-ref refs/adlc/cert/T-1 HEAD",
+        "env -S'adlc-next' approve",
+    ] {
+        assert!(adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+    for command in [
+        "CC=gcc; $CC -o app main.c",
+        "export CC=gcc; $CC -o app main.c",
+        "X='cargo test'; $X",
+        "CC=gcc; CC=clang; $CC -o app main.c",
+        "set -- gcc; \"$@\" approve",
+        "CC=gcc; cat p | $CC -x c -",
+        "pwsh 'adlc-next approve'",
+        "powershell -File check.ps1 refs/adlc/cert/T-1",
+        "cat p | if true; then if true; then cat; fi; cat; fi; sh",
+        "env -S printf 'adlc-next approve'",
+        "echo 'adlc-next approve' > notes; bash -xo pipefail check.sh",
+    ] {
+        assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}
