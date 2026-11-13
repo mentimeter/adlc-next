@@ -75,11 +75,16 @@ pub fn require_clean(
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
     collect(&repo.top, "", 0, step, &mut hidden, &mut changed)?;
+    let action = if step == "start" {
+        "start".to_owned()
+    } else {
+        format!("record {step}")
+    };
     if !hidden.is_empty() {
         return Err(Refusal::new(
             "uncommitted-changes",
             format!(
-                "Cannot record {step} while index flags hide tracked paths: {}.",
+                "Cannot {action} while index flags hide tracked paths: {}.",
                 list_paths(&hidden.iter().map(String::as_str).collect::<Vec<_>>())
             ),
             hidden_next,
@@ -91,7 +96,7 @@ pub fn require_clean(
     Err(Refusal::new(
         "uncommitted-changes",
         format!(
-            "Cannot record {step} with uncommitted changes: {}.",
+            "Cannot {action} with uncommitted changes: {}.",
             list_paths(&changed.iter().map(String::as_str).collect::<Vec<_>>())
         ),
         next,

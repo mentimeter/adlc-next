@@ -269,8 +269,8 @@ impl Engine {
                 repo,
                 "start",
                 (
-                    "Commit or stash these changes, then call start again.",
-                    "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or stash the changes, then call start again.",
+                    "Commit these changes, then call start again.",
+                    "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again.",
                 ),
             )?;
         }

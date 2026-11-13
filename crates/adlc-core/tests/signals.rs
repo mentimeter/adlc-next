@@ -173,14 +173,51 @@ fn signal_start_refuses_dirty_work_before_creating_a_run() {
             "{started}"
         );
         let message = started["refusal"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("Cannot start with uncommitted changes: "),
+            "{started}"
+        );
         assert!(message.contains("README.md"), "{started}");
         assert!(message.contains("extra.md"), "{started}");
         assert_eq!(
             started["refusal"]["next"],
-            "Commit or stash these changes, then call start again."
+            "Commit these changes, then call start again."
         );
         assert!(!r.repo.join(".git/adlc-next/runs").exists());
         assert!(r.stub.requests().is_empty());
+    }
+}
+
+#[test]
+fn signal_start_refuses_hidden_index_changes_before_creating_a_run() {
+    if signing_fixture::isolated("signal_start_refuses_hidden_index_changes_before_creating_a_run")
+    {
+        return;
+    }
+    for table in ["builtin", "signals-fixture"] {
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            let mut r = Run::new("signals-hidden-start");
+            r.table = table;
+            std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
+            r.commit_all();
+            signing_fixture::git(&r.repo, &["update-index", flag, "README.md"]);
+            std::fs::write(r.repo.join("README.md"), "Pre-start docs\n").unwrap();
+            let started = r.call(&["start", "Edit README.md"]);
+            assert_eq!(
+                started["refusal"]["code"], "uncommitted-changes",
+                "{started}"
+            );
+            assert_eq!(
+                started["refusal"]["message"],
+                "Cannot start while index flags hide tracked paths: README.md."
+            );
+            assert_eq!(
+                started["refusal"]["next"],
+                "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again."
+            );
+            assert!(!r.repo.join(".git/adlc-next/runs").exists());
+            assert!(r.stub.requests().is_empty());
+        }
     }
 }
 
