@@ -62,110 +62,285 @@ fn git_with_input(top: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Str
 
 /// Checked and closing statements must describe the committed working tree.
 pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
-    let index = git(&repo.top, &["ls-files", "-v", "-z"])?;
-    let flagged: Vec<_> = index
-        .split('\0')
-        .filter(|entry| {
-            entry
-                .as_bytes()
-                .first()
-                .is_some_and(|tag| *tag == b'S' || tag.is_ascii_lowercase())
-        })
-        .map(|entry| &entry[2..])
-        .collect();
     let mut hidden = Vec::new();
-    if !flagged.is_empty() {
-        let staged = git(&repo.top, &["ls-files", "-s", "-z"])?;
-        let blobs: std::collections::BTreeMap<_, _> = staged
-            .split('\0')
-            .filter_map(|entry| {
-                let (metadata, path) = entry.split_once('\t')?;
-                let mut fields = metadata.split_whitespace();
-                Some((path, (fields.next()?, fields.next()?)))
-            })
-            .collect();
-        for path in flagged {
-            let metadata = match std::fs::symlink_metadata(repo.top.join(path)) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    return Err(Refusal::new(
-                        "uncommitted-changes",
-                        format!("Cannot read flagged path {path}: {error}."),
-                        "Make the path readable, then retry done.",
-                    ));
-                }
-                Ok(metadata) => metadata,
-            };
-            let Some(&(mode, expected)) = blobs.get(path) else {
-                hidden.push(path);
-                continue;
-            };
-            // Gitlinks are directories, not blobs. Status below inspects them
-            // with ignore settings disabled; other directory replacements differ.
-            if mode == "160000" && metadata.is_dir() {
-                continue;
-            }
-            let actual = if metadata.is_symlink() {
-                let target = std::fs::read_link(repo.top.join(path)).map_err(|error| {
-                    Refusal::new(
-                        "uncommitted-changes",
-                        format!("Cannot read flagged link {path}: {error}."),
-                        "Make the link readable, then retry done.",
-                    )
-                })?;
-                // Hash the link text, not the contents of the file it points to.
-                git_with_input(
-                    &repo.top,
-                    &["hash-object", "--stdin"],
-                    Some(target.as_os_str().as_encoded_bytes()),
-                )?
-            } else if metadata.is_file() {
-                git(&repo.top, &["hash-object", "--", path])?
-            } else {
-                hidden.push(path);
-                continue;
-            };
-            if actual != expected {
-                hidden.push(path);
-            }
-        }
-    }
+    let mut changed = Vec::new();
+    collect(&repo.top, "", 0, step, &mut hidden, &mut changed)?;
     if !hidden.is_empty() {
         return Err(Refusal::new(
             "uncommitted-changes",
             format!(
                 "Cannot record {step} while index flags hide tracked paths: {}.",
-                list_paths(&hidden)
+                list_paths(&hidden.iter().map(String::as_str).collect::<Vec<_>>())
             ),
             "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then retry done.",
         ));
     }
-    let status = git(
-        &repo.top,
-        &[
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-            "--ignore-submodules=none",
-        ],
-    )?;
-    let untracked = adlc_evidence::untracked(&repo.top).map_err(failure)?;
-    let paths: Vec<_> = status
-        .lines()
-        .map(|line| &line[3..])
-        .chain(untracked.iter().map(String::as_str))
-        .collect();
-    if paths.is_empty() {
+    if changed.is_empty() {
         return Ok(());
     }
     Err(Refusal::new(
         "uncommitted-changes",
         format!(
             "Cannot record {step} with uncommitted changes: {}.",
-            list_paths(&paths)
+            list_paths(&changed.iter().map(String::as_str).collect::<Vec<_>>())
         ),
         "Commit or remove these changes, then retry done.",
     ))
+}
+
+fn collect(
+    top: &Path,
+    prefix: &str,
+    depth: usize,
+    step: &str,
+    hidden: &mut Vec<String>,
+    changed: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    if depth > 8 {
+        return Err(Refusal::new(
+            "evidence",
+            format!(
+                "Submodules nest deeper than 8 levels at {}.",
+                prefix.trim_end_matches('/')
+            ),
+            "Flatten the submodules or record the step without them, then retry done.",
+        ));
+    }
+    let reader = adlc_evidence::GitReader::open(top).map_err(failure)?;
+    let autocrlf = reader.checkout_autocrlf().map_err(failure)?;
+    let command = || {
+        let mut command = reader.command();
+        command.args([
+            "-c",
+            "core.checkStat=default",
+            "-c",
+            "core.trustctime=true",
+            "-c",
+            "core.ignoreStat=false",
+            "-c",
+            if autocrlf {
+                "core.autocrlf=true"
+            } else {
+                "core.autocrlf=false"
+            },
+        ]);
+        #[cfg(unix)]
+        command.args(["-c", "core.fileMode=true", "-c", "core.symlinks=true"]);
+        command
+    };
+    let read_bytes = |args: &[&str]| -> Result<Vec<u8>, Refusal> {
+        let output = command().args(args).output().map_err(|error| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot run git: {error}."),
+                "Install git and put it on PATH, then retry done.",
+            )
+        })?;
+        if !output.status.success() {
+            return Err(Refusal::new(
+                "evidence",
+                String::from_utf8_lossy(&output.stderr).trim(),
+                "Fix the git error, then retry done.",
+            ));
+        }
+        Ok(output.stdout)
+    };
+    let worktree = command()
+        .args(["config", "--get", "core.worktree"])
+        .output()
+        .map_err(|e| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot read core.worktree: {e}."),
+                "Repair the git config, then retry done.",
+            )
+        })?;
+    if worktree.status.success() {
+        let gitdir = read_bytes(&["rev-parse", "--absolute-git-dir"])?;
+        let gitdir = byte_path(Path::new(""), gitdir.strip_suffix(b"\n").unwrap_or(&gitdir))?;
+        let module = gitdir.ancestors().any(|folder| {
+            folder.file_name().is_some_and(|name| name == "modules")
+                && folder.parent().is_some_and(|parent| {
+                    parent.join("HEAD").is_file() && parent.join("objects").is_dir()
+                })
+        });
+        let actual = read_bytes(&["rev-parse", "--show-toplevel"])?;
+        let actual = byte_path(Path::new(""), actual.strip_suffix(b"\n").unwrap_or(&actual))?;
+        if (depth == 0 && !module) || actual.canonicalize().ok() != top.canonicalize().ok() {
+            return Err(Refusal::new(
+                "evidence",
+                "This clone's git config sets core.worktree.",
+                "Remove it with git config --unset core.worktree, then retry done.",
+            ));
+        }
+    } else if worktree.status.code() != Some(1) {
+        return Err(Refusal::new(
+            "evidence",
+            String::from_utf8_lossy(&worktree.stderr).trim(),
+            "Repair the git config, then retry done.",
+        ));
+    }
+    let index = read_bytes(&["ls-files", "-v", "-z"])?;
+    let flagged: Vec<_> = index
+        .split(|byte| *byte == 0)
+        .filter(|entry| {
+            entry
+                .first()
+                .is_some_and(|tag| *tag == b'S' || tag.is_ascii_lowercase())
+        })
+        .map(|entry| (entry[0], &entry[2..]))
+        .collect();
+    let staged = read_bytes(&["ls-files", "-s", "-z"])?;
+    let blobs: std::collections::BTreeMap<_, _> = staged
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            let metadata = std::str::from_utf8(&entry[..tab]).ok()?;
+            let path = &entry[tab + 1..];
+            let mut fields = metadata.split_whitespace();
+            Some((path, (fields.next()?, fields.next()?)))
+        })
+        .collect();
+    if !flagged.is_empty() {
+        let sparse = command()
+            .args(["config", "--bool", "core.sparseCheckout"])
+            .output()
+            .map_err(|e| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot read sparse checkout settings: {e}."),
+                    "Repair the git config, then retry done.",
+                )
+            })?;
+        let sparse = sparse.status.success() && sparse.stdout == b"true\n";
+        for (tag, path) in flagged {
+            let name = String::from_utf8_lossy(path);
+            match std::fs::symlink_metadata(byte_path(top, path)?) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if tag != b'S' || !sparse {
+                        hidden.push(format!("{prefix}{name}"));
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    return Err(Refusal::new(
+                        "uncommitted-changes",
+                        format!("Cannot read flagged path {name}: {error}."),
+                        "Make the path readable, then retry done.",
+                    ));
+                }
+                Ok(_) => (),
+            };
+            let Some(&(mode, expected)) = blobs.get(path) else {
+                hidden.push(format!("{prefix}{name}"));
+                continue;
+            };
+            if !reader
+                .flagged_matches_index(top, path, mode, expected, autocrlf)
+                .map_err(failure)?
+            {
+                hidden.push(format!("{prefix}{name}"));
+            }
+        }
+    }
+    let status = read_bytes(&[
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=no",
+        "--ignore-submodules=dirty",
+    ])?;
+    let untracked = reader.untracked().map_err(failure)?;
+    let mut entries = status
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.len() >= 3);
+    while let Some(line) = entries.next() {
+        let path = &line[3..];
+        byte_path(top, path)?;
+        if line[..2].contains(&b'R') || line[..2].contains(&b'C') {
+            entries.next();
+        }
+        // Status can report a size-only CRLF change even when diff is empty.
+        // Never dismiss staged changes or differences beyond checkout bytes.
+        if autocrlf
+            && line.starts_with(b" M ")
+            && let Some(&(mode, oid)) = blobs.get(path)
+            && matches!(mode, "100644" | "100755")
+            && reader
+                .flagged_matches_index(top, path, mode, oid, autocrlf)
+                .map_err(failure)?
+        {
+            continue;
+        }
+        changed.push(format!("{prefix}{}", String::from_utf8_lossy(path)));
+    }
+    changed.extend(untracked.iter().map(|path| format!("{prefix}{path}")));
+    for (bytes, (mode, _)) in blobs {
+        if mode != "160000" {
+            continue;
+        }
+        let disk = byte_path(top, bytes)?;
+        let path = String::from_utf8_lossy(bytes);
+        let metadata = match std::fs::symlink_metadata(&disk) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other.map_err(|e| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot read submodule {prefix}{path}: {e}."),
+                    "Make the submodule readable, then retry done.",
+                )
+            })?,
+        };
+        if metadata.is_dir() && disk.join(".git").exists() {
+            collect(
+                &disk,
+                &format!("{prefix}{path}/"),
+                depth + 1,
+                step,
+                hidden,
+                changed,
+            )?;
+        } else if !metadata.is_dir()
+            || std::fs::read_dir(&disk)
+                .map_err(|e| {
+                    Refusal::new(
+                        "evidence",
+                        format!("Cannot read submodule {prefix}{path}: {e}."),
+                        "Make the submodule readable, then retry done.",
+                    )
+                })?
+                .next()
+                .is_some()
+        {
+            return Err(Refusal::new(
+                "uncommitted-changes",
+                format!(
+                    "Cannot record {step} with files in uninitialized submodule folders: {prefix}{path}/."
+                ),
+                format!(
+                    "Remove the files, or run git submodule update --init -- {prefix}{path} and commit any changes, then retry done."
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn byte_path(top: &Path, bytes: &[u8]) -> Result<std::path::PathBuf, Refusal> {
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(bytes)
+    };
+    #[cfg(not(unix))]
+    let name = std::ffi::OsStr::new(std::str::from_utf8(bytes).map_err(|_| {
+        Refusal::new(
+            "evidence",
+            "Cannot read a non-UTF-8 path.",
+            "Rename the path to UTF-8, then retry done.",
+        )
+    })?);
+    Ok(top.join(name))
 }
 
 fn list_paths(paths: &[&str]) -> String {
@@ -399,6 +574,669 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn missing_flagged_paths_require_sparse_checkout() {
+        let mut missed = vec![];
+        for (flag, sparse, accepts) in [
+            ("--assume-unchanged", false, false),
+            ("--skip-worktree", false, false),
+            ("--skip-worktree", true, true),
+        ] {
+            let repo = flagged_repo("missing-flagged");
+            super::git(
+                &repo.top,
+                &[
+                    "config",
+                    "core.sparseCheckout",
+                    if sparse { "true" } else { "false" },
+                ],
+            )
+            .unwrap();
+            super::git(&repo.top, &["update-index", flag, "base.txt"]).unwrap();
+            std::fs::remove_file(repo.top.join("base.txt")).unwrap();
+            let result = super::require_clean(&repo, "build");
+            if result.is_ok() != accepts {
+                missed.push((flag, sparse, result));
+            }
+        }
+        assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn byte_paths_do_not_hide_flagged_edits_or_dirty_gitlinks() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"byte-\xff");
+        for submodule in [false, true] {
+            let repo = if submodule {
+                submodule_repo()
+            } else {
+                flagged_repo("byte-flagged")
+            };
+            let source = if submodule { "sub" } else { "base.txt" };
+            let output = adlc_evidence::git_read_command(&repo.top)
+                .unwrap()
+                .args([
+                    std::ffi::OsStr::new("mv"),
+                    std::ffi::OsStr::new(source),
+                    name,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            super::git(
+                &repo.top,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-am",
+                    "Synthetic byte path",
+                ],
+            )
+            .unwrap();
+            if submodule {
+                std::fs::write(repo.top.join(name).join("base.txt"), "edit\n").unwrap();
+            } else {
+                let output = adlc_evidence::git_read_command(&repo.top)
+                    .unwrap()
+                    .args([
+                        std::ffi::OsStr::new("update-index"),
+                        std::ffi::OsStr::new("--assume-unchanged"),
+                        name,
+                    ])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                std::fs::write(repo.top.join(name), "edit\n").unwrap();
+            }
+            let error = super::require_clean(&repo, "build").unwrap_err();
+            assert_eq!(error.code, "uncommitted-changes", "{error:?}");
+        }
+    }
+
+    #[test]
+    fn clean_refuses_worktree_redirects() {
+        for nested in [false, true] {
+            let repo = if nested {
+                submodule_repo()
+            } else {
+                flagged_repo("worktree-redirect")
+            };
+            let top = if nested {
+                repo.top.join("sub")
+            } else {
+                repo.top.clone()
+            };
+            let decoy = flagged_repo("worktree-decoy");
+            let gitdir = super::git(&top, &["rev-parse", "--absolute-git-dir"]).unwrap();
+            std::fs::remove_dir_all(decoy.top.join(".git")).unwrap();
+            std::fs::write(decoy.top.join(".git"), format!("gitdir: {gitdir}\n")).unwrap();
+            super::git(
+                &top,
+                &["config", "core.worktree", decoy.top.to_str().unwrap()],
+            )
+            .unwrap();
+            let error = super::require_clean(&repo, "build").unwrap_err();
+            assert_eq!(error.code, "evidence", "nested={nested}: {error:?}");
+            assert_eq!(error.message, "This clone's git config sets core.worktree.");
+            assert!(error.next.contains("git config --unset core.worktree"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_pins_stat_mode_and_link_checks() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut missed = vec![];
+        for case in ["stat", "mode", "link"] {
+            let repo = flagged_repo("clean-stat-pins");
+            let path = repo.top.join("base.txt");
+            match case {
+                "stat" => {
+                    super::git(&repo.top, &["config", "core.checkStat", "minimal"]).unwrap();
+                    super::git(&repo.top, &["config", "core.trustctime", "false"]).unwrap();
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_modified(
+                            std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+                        )
+                        .unwrap();
+                    super::git(&repo.top, &["status", "--porcelain"]).unwrap();
+                    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+                    // Some git builds compare ctime only to whole seconds.
+                    std::thread::sleep(std::time::Duration::from_millis(1100));
+                    std::fs::write(&path, "edit\n").unwrap();
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_modified(mtime)
+                        .unwrap();
+                }
+                "mode" => {
+                    super::git(&repo.top, &["config", "core.fileMode", "false"]).unwrap();
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                        .unwrap();
+                }
+                _ => {
+                    std::fs::remove_file(&path).unwrap();
+                    std::os::unix::fs::symlink("base\n", &path).unwrap();
+                    super::git(&repo.top, &["add", "base.txt"]).unwrap();
+                    super::git(
+                        &repo.top,
+                        &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic link"],
+                    )
+                    .unwrap();
+                    super::git(&repo.top, &["config", "core.symlinks", "false"]).unwrap();
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::write(&path, "base\n").unwrap();
+                }
+            }
+            if super::require_clean(&repo, "build").is_ok() {
+                missed.push(case);
+            }
+        }
+        assert!(missed.is_empty(), "missed {missed:?}");
+    }
+
+    #[test]
+    fn status_crlf_checkout_matches_person_autocrlf() {
+        let name = "statements::tests::status_crlf_checkout_matches_person_autocrlf";
+        if let Some(top) = std::env::var_os("ADLC_STATUS_REPO") {
+            let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
+            let accepts = std::env::var("ADLC_STATUS_ACCEPTS").unwrap() == "true";
+            let result = super::require_clean(&repo, "build");
+            assert_eq!(result.is_ok(), accepts, "{result:?}");
+            return;
+        }
+        let repo = flagged_repo("status-crlf");
+        let config = repo.top.join(".git/person-config");
+        for setting in ["true", "false"] {
+            super::git(
+                &repo.top,
+                &[
+                    "config",
+                    "--file",
+                    config.to_str().unwrap(),
+                    "core.autocrlf",
+                    setting,
+                ],
+            )
+            .unwrap();
+            std::fs::write(repo.top.join("base.txt"), "base\r\n").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env("ADLC_STATUS_REPO", &repo.top)
+                .env("ADLC_STATUS_ACCEPTS", setting)
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .env(
+                    "GIT_CONFIG_SYSTEM",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn require_clean_does_not_run_clone_filters() {
+        for flagged in [false, true] {
+            let repo = flagged_repo("clean-filters");
+            if flagged {
+                super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+            }
+            std::fs::write(
+                repo.top.join(".git/info/attributes"),
+                "base.txt filter=planted\n",
+            )
+            .unwrap();
+            super::git(
+                &repo.top,
+                &["config", "filter.planted.clean", ": > planted-filter-ran"],
+            )
+            .unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(repo.top.join("base.txt"))
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+                .unwrap();
+            let result = super::require_clean(&repo, "build");
+            assert!(!repo.top.join("planted-filter-ran").exists());
+            result.unwrap();
+        }
+    }
+
+    fn config_hooks_supported(top: &std::path::Path) -> bool {
+        let output = std::process::Command::new("git")
+            .current_dir(top)
+            .args([
+                "-c",
+                "hook.probe.command=true",
+                "-c",
+                "hook.probe.event=pre-commit",
+                "hook",
+                "list",
+                "pre-commit",
+            ])
+            .output()
+            .unwrap();
+        let supported =
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
+        if !supported {
+            eprintln!("Skipping config hook test: git does not support config-defined hooks.");
+        }
+        supported
+    }
+
+    #[test]
+    fn require_clean_does_not_run_config_hooks() {
+        let repo = flagged_repo("clean-config-hooks");
+        if !config_hooks_supported(&repo.top) {
+            return;
+        }
+        let marker = repo.top.join(".git/planted-hook-ran");
+        for hook in ["planted.one", "planted=one"] {
+            for (suffix, value) in [
+                ("command", format!(": > '{}'", marker.display())),
+                ("event", "post-index-change".into()),
+            ] {
+                super::git(
+                    &repo.top,
+                    &["config", &format!("hook.{hook}.{suffix}"), &value],
+                )
+                .unwrap();
+            }
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(repo.top.join("base.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        super::require_clean(&repo, "build").unwrap();
+        assert!(!marker.exists(), "config-defined reader hook ran");
+    }
+
+    fn submodule_repo() -> crate::git::Repo {
+        let repo = flagged_repo("clean-submodule");
+        let source = flagged_repo("submodule-source");
+        let output = std::process::Command::new("git")
+            .current_dir(&repo.top)
+            .args([
+                "-c",
+                "protocol.file.allow=always",
+                "-c",
+                "core.autocrlf=false",
+                "submodule",
+                "add",
+                source.top.to_str().unwrap(),
+                "sub",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        super::git(
+            &repo.top,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-am",
+                "Synthetic submodule",
+            ],
+        )
+        .unwrap();
+        for (key, value) in [
+            ("user.name", "Test Author"),
+            ("user.email", "author@example.org"),
+        ] {
+            super::git(&repo.top.join("sub"), &["config", key, value]).unwrap();
+        }
+        repo
+    }
+
+    #[test]
+    fn submodule_local_ignores_do_not_hide_untracked() {
+        let repo = submodule_repo();
+        let sub = repo.top.join("sub");
+        let gitdir = super::git(&sub, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        for source in ["info", "config", "untracked"] {
+            match source {
+                "info" => std::fs::write(
+                    std::path::Path::new(&gitdir).join("info/exclude"),
+                    "hidden.rs\n",
+                )
+                .unwrap(),
+                "config" => {
+                    let ignore = std::path::Path::new(&gitdir).join("local-ignore");
+                    std::fs::write(&ignore, "hidden.rs\n").unwrap();
+                    super::git(
+                        &sub,
+                        &["config", "core.excludesFile", ignore.to_str().unwrap()],
+                    )
+                    .unwrap();
+                }
+                _ => std::fs::write(sub.join(".gitignore"), "*\n").unwrap(),
+            }
+            std::fs::write(sub.join("hidden.rs"), "synthetic\n").unwrap();
+            let error = super::require_clean(&repo, "build").unwrap_err();
+            assert_eq!(error.code, "uncommitted-changes");
+            assert!(
+                error.message.contains(if source == "untracked" {
+                    "sub/.gitignore"
+                } else {
+                    "sub/hidden.rs"
+                }),
+                "{error:?}"
+            );
+            std::fs::remove_file(sub.join("hidden.rs")).unwrap();
+        }
+    }
+
+    #[test]
+    fn submodule_index_flags_do_not_hide_edits() {
+        let repo = submodule_repo();
+        let sub = repo.top.join("sub");
+        super::git(&sub, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+        std::fs::write(sub.join("base.txt"), "edit\n").unwrap();
+        let error = super::require_clean(&repo, "build").unwrap_err();
+        assert!(error.message.contains("sub/base.txt"));
+    }
+
+    #[test]
+    fn submodule_filters_do_not_run() {
+        let repo = submodule_repo();
+        let sub = repo.top.join("sub");
+        let gitdir = super::git(&sub, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        std::fs::write(
+            std::path::Path::new(&gitdir).join("info/attributes"),
+            "base.txt filter=planted\n",
+        )
+        .unwrap();
+        super::git(
+            &sub,
+            &["config", "filter.planted.clean", ": > planted-filter-ran"],
+        )
+        .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(sub.join("base.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        let result = super::require_clean(&repo, "build");
+        assert!(!sub.join("planted-filter-ran").exists());
+        result.unwrap();
+    }
+
+    #[test]
+    fn uninitialized_submodule_folder_refuses_files() {
+        let repo = submodule_repo();
+        super::git(&repo.top, &["submodule", "deinit", "--force", "sub"]).unwrap();
+        super::require_clean(&repo, "build").unwrap();
+        std::fs::write(repo.top.join("sub/planted.rs"), "synthetic\n").unwrap();
+        let error = super::require_clean(&repo, "build").unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(
+            error
+                .message
+                .contains("uninitialized submodule folders: sub/")
+        );
+    }
+
+    #[test]
+    fn clean_submodule_passes_and_moved_head_refuses() {
+        let repo = submodule_repo();
+        super::require_clean(&repo, "build").unwrap();
+        super::git(
+            &repo.top.join("sub"),
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                "Moved head",
+            ],
+        )
+        .unwrap();
+        assert!(
+            super::require_clean(&repo, "build")
+                .unwrap_err()
+                .message
+                .contains("sub")
+        );
+    }
+
+    #[test]
+    fn moved_submodule_head_refuses_with_person_autocrlf() {
+        let name = "statements::tests::moved_submodule_head_refuses_with_person_autocrlf";
+        if let Some(top) = std::env::var_os("ADLC_MOVED_SUBMODULE_REPO") {
+            let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
+            assert!(
+                super::require_clean(&repo, "build")
+                    .unwrap_err()
+                    .message
+                    .contains("sub")
+            );
+            return;
+        }
+        let repo = submodule_repo();
+        super::git(
+            &repo.top.join("sub"),
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                "Moved head",
+            ],
+        )
+        .unwrap();
+        let config = repo.top.join(".git/person-config");
+        std::fs::write(&config, "[core]\n\tautocrlf = true\n").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("ADLC_MOVED_SUBMODULE_REPO", &repo.top)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env(
+                "GIT_CONFIG_SYSTEM",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn flagged_submodule_with_moved_head_refuses() {
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            let repo = submodule_repo();
+            super::git(&repo.top, &["update-index", flag, "sub"]).unwrap();
+            super::require_clean(&repo, "build").unwrap();
+            super::git(
+                &repo.top.join("sub"),
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "--allow-empty",
+                    "-m",
+                    "Moved head",
+                ],
+            )
+            .unwrap();
+            assert!(
+                super::require_clean(&repo, "build")
+                    .unwrap_err()
+                    .message
+                    .contains("sub")
+            );
+        }
+    }
+
+    #[test]
+    fn flagged_crlf_checkout_matches_person_autocrlf() {
+        let name = "statements::tests::flagged_crlf_checkout_matches_person_autocrlf";
+        if let Some(top) = std::env::var_os("ADLC_FLAGGED_REPO") {
+            let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
+            let accepts = std::env::var("ADLC_FLAGGED_ACCEPTS").unwrap() == "true";
+            assert_eq!(super::require_clean(&repo, "build").is_ok(), accepts);
+            return;
+        }
+        let repo = flagged_repo("flagged-crlf");
+        super::git(
+            &repo.top,
+            &["update-index", "--assume-unchanged", "base.txt"],
+        )
+        .unwrap();
+        let config = repo.top.join(".git/person-config");
+        for setting in ["true", "false"] {
+            super::git(
+                &repo.top,
+                &[
+                    "config",
+                    "--file",
+                    config.to_str().unwrap(),
+                    "core.autocrlf",
+                    setting,
+                ],
+            )
+            .unwrap();
+            for edited in [false, true] {
+                std::fs::write(
+                    repo.top.join("base.txt"),
+                    if edited { "edit\r\n" } else { "base\r\n" },
+                )
+                .unwrap();
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", name, "--nocapture"])
+                    .env("ADLC_FLAGGED_REPO", &repo.top)
+                    .env(
+                        "ADLC_FLAGGED_ACCEPTS",
+                        (setting == "true" && !edited).to_string(),
+                    )
+                    .env("GIT_CONFIG_GLOBAL", &config)
+                    .env(
+                        "GIT_CONFIG_SYSTEM",
+                        if cfg!(windows) { "NUL" } else { "/dev/null" },
+                    )
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn flagged_mode_and_type_changes_refuse() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = flagged_repo("flagged-mode-type");
+        super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+        std::fs::set_permissions(
+            repo.top.join("base.txt"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(super::require_clean(&repo, "build").is_err());
+        std::fs::remove_file(repo.top.join("base.txt")).unwrap();
+        std::os::unix::fs::symlink("base\n", repo.top.join("base.txt")).unwrap();
+        assert!(super::require_clean(&repo, "build").is_err());
+        std::fs::remove_file(repo.top.join("base.txt")).unwrap();
+        std::fs::write(repo.top.join("base.txt"), "base\n").unwrap();
+        let oid = super::git(&repo.top, &["rev-parse", "HEAD:base.txt"]).unwrap();
+        super::git(
+            &repo.top,
+            &["update-index", "--cacheinfo", "100755", &oid, "base.txt"],
+        )
+        .unwrap();
+        super::git(
+            &repo.top,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic executable",
+            ],
+        )
+        .unwrap();
+        super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+        std::fs::set_permissions(
+            repo.top.join("base.txt"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        assert!(super::require_clean(&repo, "build").is_err());
+    }
+
+    #[test]
+    fn flagged_link_replaced_by_regular_file_matches_only_on_windows() {
+        let repo = flagged_repo("flagged-link-type");
+        let oid = super::git(&repo.top, &["rev-parse", "HEAD:base.txt"]).unwrap();
+        super::git(
+            &repo.top,
+            &["update-index", "--cacheinfo", "120000", &oid, "base.txt"],
+        )
+        .unwrap();
+        super::git(
+            &repo.top,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic link mode",
+            ],
+        )
+        .unwrap();
+        super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+        assert_eq!(super::require_clean(&repo, "build").is_ok(), cfg!(windows));
+    }
+
+    #[test]
+    fn submodule_depth_refuses_with_next_action() {
+        let repo = flagged_repo("submodule-depth");
+        let error =
+            super::collect(&repo.top, "sub/", 9, "build", &mut vec![], &mut vec![]).unwrap_err();
+        assert_eq!(error.code, "evidence");
+        assert_eq!(
+            error.message,
+            "Submodules nest deeper than 8 levels at sub."
+        );
+        assert!(error.next.contains("Flatten"));
+    }
+
+    #[test]
     fn clone_local_ignores_do_not_hide_untracked() {
         let mut missed = vec![];
         for source in [
@@ -535,6 +1373,7 @@ mod tests {
         }
         super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
         std::fs::remove_file(repo.top.join("base.txt")).unwrap();
+        super::git(&repo.top, &["config", "core.sparseCheckout", "true"]).unwrap();
         super::require_clean(&repo, "build").unwrap();
         std::fs::write(repo.top.join("base.txt"), "Changed sparse entry\n").unwrap();
         let refusal = super::require_clean(&repo, "build").unwrap_err();

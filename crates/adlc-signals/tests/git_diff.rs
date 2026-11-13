@@ -3,6 +3,193 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::{path::Path, process::Command};
 static N: AtomicU32 = AtomicU32::new(0);
 
+fn config_hooks_supported(top: &Path) -> bool {
+    let output = git_command(top)
+        .args([
+            "-c",
+            "hook.probe.command=true",
+            "-c",
+            "hook.probe.event=pre-commit",
+            "hook",
+            "list",
+            "pre-commit",
+        ])
+        .output()
+        .unwrap();
+    let supported =
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
+    if !supported {
+        eprintln!("Skipping config hook test: git does not support config-defined hooks.");
+    }
+    supported
+}
+
+#[test]
+fn working_tree_diff_does_not_run_config_hooks() {
+    let top = repo("diff-config-hooks");
+    if !config_hooks_supported(&top) {
+        return;
+    }
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    commit(&top);
+    let marker = top.join(".git/planted-hook-ran");
+    git(
+        &top,
+        &[
+            "config",
+            "hook.planted.one.command",
+            &format!(": > '{}'", marker.display()),
+        ],
+    );
+    git(
+        &top,
+        &["config", "hook.planted.one.event", "post-index-change"],
+    );
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(top.join("a.rs"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+    assert!(!marker.exists(), "config-defined diff hook ran");
+}
+
+#[test]
+fn flagged_crlf_checkout_matches_person_autocrlf() {
+    let name = "flagged_crlf_checkout_matches_person_autocrlf";
+    if let Some(top) = std::env::var_os("ADLC_FLAGGED_REPO") {
+        let accepts = std::env::var("ADLC_FLAGGED_ACCEPTS").unwrap() == "true";
+        assert_eq!(read_diff(Path::new(&top), Some("HEAD")).is_ok(), accepts);
+        return;
+    }
+    let top = repo("flagged-crlf");
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    commit(&top);
+    git(&top, &["update-index", "--assume-unchanged", "a.rs"]);
+    let config = top.join(".git/person-config");
+    for setting in ["true", "false"] {
+        git(
+            &top,
+            &[
+                "config",
+                "--file",
+                config.to_str().unwrap(),
+                "core.autocrlf",
+                setting,
+            ],
+        );
+        for edited in [false, true] {
+            std::fs::write(
+                top.join("a.rs"),
+                if edited { "edit\r\n" } else { "base\r\n" },
+            )
+            .unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env("ADLC_FLAGGED_REPO", &top)
+                .env(
+                    "ADLC_FLAGGED_ACCEPTS",
+                    (setting == "true" && !edited).to_string(),
+                )
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .env(
+                    "GIT_CONFIG_SYSTEM",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn flagged_mode_and_type_changes_refuse() {
+    use std::os::unix::fs::PermissionsExt;
+    let top = repo("flagged-mode-type");
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    commit(&top);
+    git(&top, &["update-index", "--skip-worktree", "a.rs"]);
+    std::fs::set_permissions(top.join("a.rs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(read_diff(&top, Some("HEAD")).is_err());
+    std::fs::remove_file(top.join("a.rs")).unwrap();
+    std::os::unix::fs::symlink("base\n", top.join("a.rs")).unwrap();
+    assert!(read_diff(&top, Some("HEAD")).is_err());
+    std::fs::remove_file(top.join("a.rs")).unwrap();
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    let output = git_command(&top)
+        .args(["rev-parse", "HEAD:a.rs"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let oid = String::from_utf8(output.stdout).unwrap();
+    git(
+        &top,
+        &["update-index", "--cacheinfo", "100755", oid.trim(), "a.rs"],
+    );
+    git(
+        &top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic executable",
+        ],
+    );
+    git(&top, &["update-index", "--skip-worktree", "a.rs"]);
+    std::fs::set_permissions(top.join("a.rs"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(read_diff(&top, Some("HEAD")).is_err());
+}
+
+#[test]
+fn flagged_link_replaced_by_regular_file_matches_only_on_windows() {
+    let top = repo("flagged-link-type");
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    commit(&top);
+    let output = git_command(&top)
+        .args(["rev-parse", "HEAD:a.rs"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let oid = String::from_utf8(output.stdout).unwrap();
+    git(
+        &top,
+        &["update-index", "--cacheinfo", "120000", oid.trim(), "a.rs"],
+    );
+    git(
+        &top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic link mode",
+        ],
+    );
+    git(&top, &["update-index", "--skip-worktree", "a.rs"]);
+    assert_eq!(read_diff(&top, Some("HEAD")).is_ok(), cfg!(windows));
+}
+
 #[test]
 fn diff_ignores_replaced_base_tree() {
     let top = repo("signals-replaced-tree");
@@ -129,6 +316,37 @@ fn malformed_tree_paths_are_refused_before_reading_the_worktree() {
         let error = read_diff(&top, Some(tree.trim())).unwrap_err().to_string();
         assert!(error.contains("read-tree"), "{path}: {error}");
         assert!(error.contains("invalid path"), "{path}: {error}");
+    }
+}
+
+#[test]
+fn flagged_submodule_with_moved_head_refuses() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let source = repo("signals-flagged-module-source");
+        commit(&source);
+        let top = repo("signals-flagged-module");
+        git(
+            &top,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                source.to_str().unwrap(),
+                "module",
+            ],
+        );
+        commit(&top);
+        git(&top, &["update-index", flag, "module"]);
+        read_diff(&top, Some("HEAD")).unwrap();
+        std::fs::write(top.join("module/change.rs"), "fn changed() {}\n").unwrap();
+        commit(&top.join("module"));
+        let error = read_diff(&top, Some("HEAD")).unwrap_err().to_string();
+        assert!(error.contains("module"), "{flag}: {error}");
+        assert!(
+            error.contains("git update-index --no-assume-unchanged --no-skip-worktree"),
+            "{flag}: {error}"
+        );
     }
 }
 

@@ -185,13 +185,13 @@ fn unchecked_done_retries_a_local_approval_after_failed_publication() {
     // publish it once origin is configured, even though this done adds no refs.
     let commit = approve(&discovered, &run, &mut Yes).unwrap();
     let remote = approval_remote(&repo);
-    let hook = remote.join("hooks/pre-receive");
-    signing_fixture::write_executable(&hook, "#!/bin/sh\nexit 1\n", 0o755);
+    // Reject at the ref policy: local destination hooks are deliberately disabled.
+    git_cmd(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
     let failed = ask(&engine, "done", json!({}));
     assert_eq!(failed["refusal"]["code"], "evidence", "{failed}");
     assert_eq!(ask(&engine, "next", json!({}))["step"], "plan-approval");
     assert!(local_refs(&remote, &run).unwrap().is_empty());
-    std::fs::remove_file(hook).unwrap();
+    git_cmd(&remote, &["config", "--unset", "receive.hideRefs"]);
     let retry = ask(&engine, "done", json!({}));
     assert_eq!(retry["step"], "handoff", "{retry}");
     assert_eq!(
@@ -212,12 +212,11 @@ fn approve_retry_publishes_all_refs_without_another_approval() {
     let (_, repo, run, _) = signed_unchecked_approval();
     let discovered = git::discover(&repo).unwrap();
     let remote = approval_remote(&repo);
-    let hook = remote.join("hooks/pre-receive");
-    signing_fixture::write_executable(&hook, "#!/bin/sh\nexit 1\n", 0o755);
+    git_cmd(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
     assert!(approve(&discovered, &run, &mut Yes).is_err());
     let before = read_chain(&repo, &run).unwrap();
     assert_eq!(before.len(), 1);
-    std::fs::remove_file(hook).unwrap();
+    git_cmd(&remote, &["config", "--unset", "receive.hideRefs"]);
     let commit = approve(&discovered, &run, &mut Yes).unwrap();
     assert_eq!(before, read_chain(&repo, &run).unwrap());
     assert_eq!(commit, before[0].0);

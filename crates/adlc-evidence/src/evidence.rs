@@ -143,10 +143,16 @@ pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Er
 
 /// Publishes the run's differing refs once. Local-only repositories need no push.
 pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
-    if !git::text(repo, &["remote"], &[])?
-        .lines()
-        .any(|r| r == "origin")
-    {
+    let publisher = crate::program::Publisher::new(repo)?;
+    publish_with(repo, ticket, &publisher)
+}
+
+pub(crate) fn publish_with(
+    repo: &Path,
+    ticket: &str,
+    publisher: &crate::program::Publisher,
+) -> Result<(), Error> {
+    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
         return Ok(());
     }
     let local = local_refs(repo, ticket)?;
@@ -154,16 +160,24 @@ pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
         return Ok(());
     }
     // ls-remote origin reads the fetch URL, which may not be the push target.
-    let destinations = git::text(
-        repo,
-        &["remote", "get-url", "--push", "--all", "origin"],
-        &[],
-    )?;
+    let (destinations, _) = push_destinations(publisher, "origin")?;
     let mut differing = std::collections::BTreeSet::new();
     for destination in destinations.lines() {
-        let mut args = vec!["ls-remote", "--refs", "--", destination];
+        let upload_pack = if crate::program::local_url(destination) {
+            Some(format!(
+                "--upload-pack={}",
+                publisher.pack("upload-pack", destination)?
+            ))
+        } else {
+            None
+        };
+        let mut args = vec!["ls-remote"];
+        if let Some(upload_pack) = &upload_pack {
+            args.push(upload_pack);
+        }
+        args.extend(["--refs", "--", destination]);
         args.extend(local.iter().map(|(reference, _)| reference.as_str()));
-        let remote = git::text(repo, &args, &[])?;
+        let remote = publisher.text(&args)?;
         let remote: BTreeMap<_, _> = remote
             .lines()
             .filter_map(|line| line.split_once('\t'))
@@ -181,7 +195,7 @@ pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
         .map(|(reference, _)| format!("{reference}:{reference}"))
         .collect();
     if !specs.is_empty() {
-        push_specs(repo, "origin", &specs)?;
+        push_specs(publisher, "origin", &specs)?;
     }
     Ok(())
 }
@@ -200,19 +214,56 @@ pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
             "Write the certificate first, then push it.",
         ));
     }
-    push_specs(repo, remote, &specs)
+    push_specs(&crate::program::Publisher::new(repo)?, remote, &specs)
 }
 
-fn push_specs(repo: &Path, remote: &str, specs: &[String]) -> Result<(), Error> {
+fn push_specs(
+    publisher: &crate::program::Publisher,
+    remote: &str,
+    specs: &[String],
+) -> Result<(), Error> {
+    let (destinations, local) = push_destinations(publisher, remote)?;
+    let receive_pack = if local {
+        Some(format!(
+            "--receive-pack={}",
+            publisher.pack("receive-pack", &destinations)?
+        ))
+    } else {
+        None
+    };
     let mut args = vec![
         "push",
         "--atomic",
         "--no-follow-tags",
         "--no-verify",
-        "--",
-        remote,
+        "--no-recurse-submodules",
     ];
+    if let Some(receive_pack) = &receive_pack {
+        args.push(receive_pack);
+    }
+    args.extend(["--", remote]);
     args.extend(specs.iter().map(String::as_str));
-    git::run(repo, &args, &[])?;
+    publisher.text(&args)?;
     Ok(())
+}
+
+fn push_destinations(
+    publisher: &crate::program::Publisher,
+    remote: &str,
+) -> Result<(String, bool), Error> {
+    let destinations = publisher
+        .text(&["remote", "get-url", "--push", "--all", remote])
+        .unwrap_or_else(|_| remote.to_owned());
+    let local = destinations.lines().any(crate::program::local_url);
+    if local
+        && destinations
+            .lines()
+            .any(|url| !crate::program::local_url(url))
+    {
+        return Err(Error::new(
+            format!("Cannot publish: {remote} mixes local and network push URLs."),
+            format!("Use one kind of push URL for {remote}, then retry."),
+        ));
+    }
+    Ok((destinations, local))
 }

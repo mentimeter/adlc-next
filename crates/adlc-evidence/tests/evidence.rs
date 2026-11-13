@@ -370,3 +370,40 @@ fn close_pushes_without_running_pre_push_hook() {
         report.commit.unwrap()
     );
 }
+#[test]
+fn url_token_user_leaves_no_fragment() {
+    let user = ["synthetic", "user", "123"].join("-");
+    let text = format!("https://{user}@example.org/path");
+    let first = adlc_evidence::scrub(&text, &[]);
+    assert_eq!(first, "https://[redacted]@example.org/path");
+    assert_eq!(adlc_evidence::scrub(&first, &[]), first);
+}
+
+#[test]
+fn scrub_assignment_gaps() {
+    for (input, expected) in [
+        (
+            ["password", "=>", "'two words'"].concat(),
+            "password=>'[redacted]'",
+        ),
+        (
+            ["'password'", " => ", "'two words'"].concat(),
+            "'password' => '[redacted]'",
+        ),
+        (
+            ["password", "==", "synthetic-value"].concat(),
+            "password==[redacted]",
+        ),
+        (
+            ["let password: String = ", "\"two words\""].concat(),
+            "let password: String = \"[redacted]\"",
+        ),
+        (
+            ["secret: Option<String> = ", "\"two words\""].concat(),
+            "secret: Option<String> = \"[redacted]\"",
+        ),
+    ] {
+        assert_eq!(adlc_evidence::scrub(&input, &[]), expected);
+        assert_eq!(adlc_evidence::scrub(expected, &[]), expected);
+    }
+}

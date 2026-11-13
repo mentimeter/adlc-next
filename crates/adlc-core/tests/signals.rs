@@ -181,6 +181,9 @@ fn done_publishes_new_not_run_steps_in_one_push() {
     if signing_fixture::isolated("done_publishes_new_not_run_steps_in_one_push") {
         return;
     }
+    if signing_fixture::trace_publication("done_publishes_new_not_run_steps_in_one_push") {
+        return;
+    }
     let r = Run::new("signals-batched-publication");
     let started = r.call(&["start", "Edit README.md"]);
     assert_eq!(started["step"], "minimal", "{started}");
@@ -193,24 +196,13 @@ fn done_publishes_new_not_run_steps_in_one_push() {
         &r.repo,
         &["remote", "add", "origin", remote.to_str().unwrap()],
     );
-    signing_fixture::write_executable(
-        &remote.join("hooks/pre-receive"),
-        "#!/bin/sh\necho push >> pushes\ncat >/dev/null\n",
-        0o755,
-    );
     std::fs::write(r.repo.join("new.rs"), "fn new() {}\n").unwrap();
     r.commit_all();
     let done = r.call(&["done"]);
     assert_eq!(done["ok"], true, "{done}");
     let id = started["run"].as_str().unwrap();
     assert!(r.chain(id).len() > 1, "exercise multiple missing checks");
-    assert_eq!(
-        std::fs::read_to_string(remote.join("pushes"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    assert_eq!(signing_fixture::publication_push_count(), 1);
     assert_eq!(
         signing_fixture::git(&remote, &["rev-parse", &format!("refs/adlc/cert/{id}")]),
         signing_fixture::git(&r.repo, &["rev-parse", &format!("refs/adlc/cert/{id}")])

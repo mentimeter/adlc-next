@@ -354,6 +354,14 @@ path or working folder. Every ancestor with a `.git` entry of any kind, or with 
 The PATH folder counts as inside a checkout when any of its ancestors, after resolving links, is inside one.
 The resolved executable is checked again after resolving links. Path comparisons ignore case on macOS and Windows.
 
+The core's clean check, signal diff and evidence readers blank every filter driver named by clone config, including included files
+and worktree config: `clean`, `smudge` and `process` become empty, and `required` becomes false. Scan the names once
+per working-tree reader and reuse its commands. The scan itself uses trusted git and runs no clone program.
+Working-tree readers also disable config-defined hooks (`hook.<name>`).
+A failed config scan refuses with a config repair action. Object and ref reads run no filter programs, so they do
+not scan. Constructing their command never executes git; spawn errors surface when the caller runs the command.
+Publication also uses the trusted git and its filtered PATH; its separate rules keep the person's credentials (§9.3).
+
 For each enclosing `.git` file, the lookup reads its `gitdir:` target. For a `.git` folder or link, the folder itself
 is the git folder. In both cases it reads the git folder's optional `commondir` file, without running git.
 For a real `.git` folder, not a link, a missing or permission-denied `commondir` read or folder canonicalisation
@@ -380,6 +388,10 @@ Known limits:
   folder (`~/.local/bin`, `~/.cargo/bin`, `~/.nix-profile/bin`) or a Homebrew tap under `/opt/homebrew`.
   This fails closed; the refusal names the folder and checkout.
 - Windows checks location only, not who can write to the executable.
+- Review snapshots (`adlc-review`) and change packs (`adlc-packs`) still read the working tree with PATH git and
+  clone config. Repository discovery in `adlc-core/src/git.rs` also uses PATH git and follows `core.worktree`.
+  The clean check refuses a redirect itself, but a run started at the top of a submodule checkout trusts that
+  submodule's `core.worktree`. Follow-up #137 covers these readers and discovery.
 
 Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
 For an unknown or missing `op`, the refusal's `next` lists every op, including `command` and `turn-ended`.
@@ -867,14 +879,28 @@ committed `.gitignore` files in the superproject exempt ignored files from chang
 `core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt changes. An untracked
 `.gitignore` in a non-ignored directory is itself a change, even when it ignores itself. Names are matched
 case-insensitively; an untracked ignore file under any case is a change. Ignore files inside ignored
-directories are not read. These ignore rules cover the superproject only; submodule excludes remain a follow-up.
+directories are not read. Apply these rules inside each initialized submodule too, using its own trusted reader and
+filter blanks. Superproject status uses `--ignore-submodules=dirty`, so git never starts a child inside a submodule;
+the core checks each indexed gitlink itself. A missing folder is a status change. An empty uninitialized folder passes;
+a nonempty folder without `.git`, or a non-directory at a gitlink, refuses `uncommitted-changes` and names removal or
+`git submodule update --init -- <path>`. Prefix nested paths with their submodule path. Nesting beyond eight levels
+refuses `evidence` and names flattening the submodules.
 Run state under `.git/adlc-next` does not count. Files under `.adlc/changes/<run>/` are not exempt.
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
-For skip-worktree or assume-unchanged paths present in the working tree, the core compares the file's content hash
-with the indexed blob and refuses a mismatch, even when git status hides it. Matching content and absent sparse
-entries pass this clean-tree check.
-The signal diff also compares present flagged paths with their indexed blob and refuses only mismatched content;
-matching flags alone do not prevent reading the diff. Absent sparse-checkout entries retain their indexed content.
+Every clean-check read pins `core.checkStat=default`, `core.trustctime=true` and `core.ignoreStat=false`; Unix also
+pins `core.fileMode=true` and `core.symlinks=true`. Read the person's `core.autocrlf` once per level and pin it on reads.
+At top level, refuse `core.worktree` with an unset action, except for git directories under another git directory's `modules`
+folder. In a recursive submodule check, its resolved top-level folder must still equal the submodule folder.
+For skip-worktree or assume-unchanged paths present in the working tree, the core and signal diff share a comparison
+of type, mode and raw bytes with the indexed blob, without clone conversion. Modes `100644` and `100755` require a
+regular file and, on Unix, the matching owner execute bit. Mode `120000` requires a link whose text equals the blob;
+on Windows a regular file with those bytes also matches. Mode `160000` requires a directory whose HEAD equals the
+indexed commit, checked recursively. An uninitialized folder is checked as described above.
+When the person's system or global `core.autocrlf` is true, LF-to-CRLF checkout bytes without NUL also match for regular
+files. A mismatch refuses even when git status hides it. Matching flags alone do not prevent reading the diff.
+Absent skip-worktree entries pass only with `core.sparseCheckout` enabled; other absent flagged paths refuse.
+Absent sparse-checkout entries retain their indexed diff content. Index and gitlink paths keep their bytes on Unix;
+Windows refuses non-UTF-8 paths and names renaming them to UTF-8 before retrying done.
 Submodule changes count regardless of configured ignore settings. Before running a checked-step or minimal check,
 the core requires a clean tree and records HEAD. After the check, it refuses a changed HEAD or dirty tree before
 writing a statement, even when the check itself reports failure. Planning checks retain their exemptions.
@@ -898,6 +924,29 @@ writing a statement, even when the check itself reports failure. Planning checks
   A checked step's retry still attempts publication. Unchanged refs need no push. This lets
   the host see each statement commit and record its verification before certification.
 - The first supported host is GitHub. Another host needs its own verification adapter.
+- Publication's remote queries, config preflight, `ls-remote` and push use trusted git with its filtered PATH, not git
+  from the clone. Keep the person's environment and system/global config. Pin `GIT_ALLOW_PROTOCOL=file:git:http:https:ssh`,
+  `protocol.ext.allow=never`, `protocol.fd.allow=never`, `core.hooksPath` to the null device and `push.gpgSign=false`.
+  Push uses `--no-recurse-submodules`, `--no-verify` and the existing atomic ref list. Keep `GIT_TERMINAL_PROMPT=0`
+  and `GCM_INTERACTIVE=never`.
+  Publication also disables config-defined hooks (`hook.<name>`) from every config scope.
+- Local push and ref-query destinations use the trusted git's `receive-pack` and `upload-pack`, with hooks disabled,
+  `core.alternateRefsCommand` empty, `receive.denyCurrentBranch=refuse` and `receive.autogc=false`. Resolve all push
+  URLs first; a remote mixing local and network URLs refuses and names using one kind of push URL before retrying.
+  Local destinations also disable their config-defined hooks (`hook.<name>`).
+- Before publication, refuse clone-local or worktree program keys, including included config files:
+  `credential.helper`, `credential.<url>.helper`, `core.sshCommand`, `core.gitProxy`, `core.askPass`,
+  `remote.<name>.uploadpack`, `remote.<name>.receivepack` and `remote.<name>.vcs`. Compare section and key without case,
+  but keep the subsection as written. The error names the key and moving it to global config, optionally under
+  `[includeIf "gitdir:<clone>/"]`, or removing it with `git config --local --unset-all <key>`.
+  These keys remain usable from global/system config. `GIT_SSH_COMMAND` and `GIT_SSH` are the person's settings.
+  A build runs project code that can write `.git/config`, so clone-local config counts as the change's.
+  `url.*.insteadOf` and `pushInsteadOf` count like `remote.origin.url` and remain allowed; the protocol allow-list
+  stops program transports reached through them.
+- Also refuse clone-local/worktree `http.sslVerify`, `http.sslCAInfo`, `http.sslCAPath`, `http.proxy`,
+  `http.curloptResolve`, their `http.<url>.<key>` forms and `remote.<name>.proxy`, including through includes.
+  These change TLS or proxy handling for credentials; use the same move-to-global or removal action.
+  `http.<url>.extraHeader` remains allowed for CI checkouts.
 - On the developer's machine, git-mode approval checks only signature shape, not the signature: exactly one `gpgsig`
   header (`gpgsig-sha256` in a SHA-256 repository), in the commit's header block, starting with a PGP or SSH signature
   armor line. It does not run a local signature verifier or load keys. Only the host check counts for certification.
@@ -931,9 +980,16 @@ writing a statement, even when the check itself reports failure. Planning checks
   `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-` or `xoxs-` with a value. It redacts quoted or unquoted values after `token`,
   `secret`, `password`, `api_key` or `apikey` in `key=value` or `key: value` forms. An underscore before a key name
   also starts a match, so names such as `OPENAI_API_KEY`, `client_secret`, `GITHUB_TOKEN` and `DB_PASSWORD` count.
-  Key forms do not match `==`, `=>`, `::` or type annotations (`&str`, `String`, `Option<…>`). An unquoted key or
+  `=>`, `:=`, `?=` and `+=` also separate a key and value. `==` and `===` count as comparisons only when whitespace follows them;
+  unspaced values redact under the usual value rules. `::` and type annotations without assignment do not match.
+  Typed assignments (`key: Type = value`) match a type run without whitespace, quotes, `=`, `,`, `;`, `)`, `{` or `}`,
+  with balanced angle brackets, followed by a single `=` with whitespace before and whitespace or a quote after it,
+  or a quote directly after `=`. If the typed value does not match, apply the ordinary field rule. An unquoted key or
   `Bearer` value must have at least six characters, a digit, or one of `-_./+=~`; quoted values always count.
+  Unquoted values end at whitespace, a comma, semicolon, `}`, `]`, `)`, or either quote; the terminator stays.
   URL credentials in `scheme://[user]:value@host`, where the user may be empty, replace `value` with `[redacted]`.
+  In `scheme://user@host`, redact the entire user only when it has at least 16 characters; shorter service users stay.
+  Prefixed tokens still redact under their own rules.
   JWTs (three non-empty base64url segments, with the header starting `eyJ`) are redacted too.
   Header names, `Bearer` and these key names are case-insensitive. Bare token prefixes and longer, unrelated key
   names without a matching underscore-separated suffix are not secrets.
@@ -943,6 +999,35 @@ writing a statement, even when the check itself reports failure. Planning checks
   never the original text. Existing `[redacted]` markers stay unchanged.
 - Repeatable means that the same text and known values produce the same scrubbed bytes, and scrubbing those bytes
   again with the same known values leaves them unchanged (**decided**).
+
+Limits of clean readers, publication and scrub (issue #126):
+
+- Global/system config and the environment are the person's. This is not a sandbox.
+- Clone-local program keys refuse even when the person set them; git keeps no record of who set a key.
+- Remote helpers outside `file:git:http:https:ssh` refuse.
+- A flagged filtered path, including Git LFS, refuses. Stale stat information can report a filtered file as changed
+  until the person's git refreshes the index.
+- The person's `autocrlf` permits LF-to-CRLF-only flagged differences even under `-text`; readers do not load clone
+  attributes for this comparison.
+- Unix filesystems without an execute bit make a flagged `100644` path refuse.
+- Config changed between the scan and command is not caught.
+- Submodules deeper than eight levels refuse.
+- Review snapshots (`adlc-review`) and change packs (`adlc-packs`) still use PATH git and clone config. Discovery in
+  `adlc-core/src/git.rs` follows `core.worktree` with PATH git. The clean check refuses redirects itself, but a run
+  started at the top of a submodule checkout trusts that submodule's `core.worktree`. Follow-up #137 covers both.
+- Windows git has no stat-cache change time. An edit keeping size and restoring mtime is not seen. There is no
+  execute bit or link type to check, so `core.fileMode` and `core.symlinks` stay as the clone sets them.
+- Some Unix git builds compare change time only to whole seconds. A same-size edit with restored mtime within
+  that second can also escape the stat cache.
+- Absent skip-worktree entries pass when the clone enables `core.sparseCheckout`, which the clone controls; the
+  committed tree still holds the file.
+- Publication PATH keeps only trusted-permission folders. Bare-name credential helpers in group-writable folders
+  (for example a group-writable `/usr/local/bin`) are not found; configure them by absolute path.
+- Scrub does not recognise call-wrapped values such as `Some("…")` or types containing quotes.
+- Scrub misses unspaced typed assignments such as `password:string=value`; telling a type from a padded value
+  needs language knowledge.
+- Local evidence writes in `git.rs` and `sign.rs` (`update-ref`, `mktree`, `hash-object -w`, commit) still use git from
+  PATH with clone hooks. Follow-up #134 covers those writes without changing the person's signing setup.
 
 ### 9.5 Protection
 
