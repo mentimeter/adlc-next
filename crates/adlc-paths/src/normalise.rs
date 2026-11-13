@@ -15,6 +15,8 @@ pub enum PathError {
     Home { raw: String },
     /// A part consists only of dots and spaces, but is not `.` or `..`.
     DotsOnly { raw: String },
+    /// A Windows drive's current folder is not known.
+    DriveRelative { raw: String },
 }
 
 impl fmt::Display for PathError {
@@ -28,6 +30,12 @@ impl fmt::Display for PathError {
             }
             PathError::DotsOnly { raw } => {
                 write!(f, "`{raw}` has a part made only of dots and spaces")
+            }
+            PathError::DriveRelative { raw } => {
+                write!(
+                    f,
+                    "`{raw}` is drive-relative, and the drive's current folder is not known"
+                )
             }
         }
     }
@@ -73,6 +81,13 @@ pub fn normalise(root: &str, cwd: Option<&str>, raw: &str) -> Result<String, Pat
         }
     };
 
+    if windows {
+        for path in std::iter::once(raw).chain(cwd) {
+            if has_drive(path) && !matches!(path.as_bytes().get(2), Some(b'/' | b'\\')) {
+                return Err(PathError::DriveRelative { raw: path.into() });
+            }
+        }
+    }
     let own = unify(raw);
     let joined = match cwd.filter(|c| !c.is_empty()) {
         Some(cwd) if !is_absolute(&own) && !own.starts_with('~') => {
@@ -122,7 +137,10 @@ fn looks_like_windows(root: &str) -> bool {
 /// True when the text starts with a drive letter and a colon, as in `C:`.
 fn has_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2) != Some(&b':')
 }
 
 /// True for `/…` and for `C:` followed by `/` or the end.
@@ -140,5 +158,41 @@ fn fold_drive(text: &str, windows: bool) -> String {
         out
     } else {
         text.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalise;
+
+    #[test]
+    fn review_double_colons_are_not_drive_prefixes() {
+        for raw in ["a::b", "x::y"] {
+            assert_eq!(normalise(r"C:\work\repo", None, raw).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn windows_drive_relative_paths_and_folders_are_unknown() {
+        for root in [r"C:\work\repo", "C:/work/repo", r"\\server\share"] {
+            for raw in ["C:tests", r"C:..\x", "C:../x", "D:x", "C:"] {
+                let error = normalise(root, None, raw).expect_err(raw);
+                assert!(
+                    error.to_string().contains("drive-relative"),
+                    "{raw}: {error}"
+                );
+                let error = normalise(root, Some(raw), "src/x").expect_err(raw);
+                assert!(
+                    error.to_string().contains("drive-relative"),
+                    "{raw}: {error}"
+                );
+            }
+        }
+        assert_eq!(normalise("/work/repo", None, "D:x").unwrap(), "D:x");
+        assert_eq!(normalise("/work/repo", Some("D:x"), "a").unwrap(), "D:x/a");
+        assert_eq!(
+            normalise("C:/work/repo", None, "C:/work/repo/x").unwrap(),
+            "x"
+        );
     }
 }

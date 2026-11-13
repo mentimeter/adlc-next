@@ -351,8 +351,9 @@ that happened. Command indirection and processes started earlier need further pr
 do not claim to cover them.
 
 Known gaps to file as follow-ups: tools outside the known shell/read/write mappings; `eval`, piping into `sh`,
-`python -c`, `$VAR` indirection, `git notes --ref`, `hash-object -w`, direct writes to `.git/refs`, and background
-processes from earlier steps. This change does not handle those tools or forms.
+`python -c`, `$VAR` indirection, `git notes --ref`, `hash-object -w`, and background processes from earlier steps.
+Git config that moves hooks, such as `core.hooksPath`, is not read in broad steps.
+This change does not handle those tools or forms.
 
 | Duty | Request to the core | The core answers |
 |---|---|---|
@@ -365,7 +366,7 @@ processes from earlier steps. This change does not handle those tools or forms.
   spike 4: a content match gave a false block). Shell commands and patches are parsed by the core.
 - A broad step has a `mayWrite` pattern that matches every path and no frozen files. It may write only inside the
   worktree; writes outside the repository never pass. Unknown shell commands stay allowed in a broad step unless their
-  text, including quoted text, contains a link command (`ln`, `link`, `mklink`, `cp -s`/`-l`, or a visible symlink call),
+  text, including quoted text, contains a link command (`ln`, `link`, `mklink`, `ditto`, `cp -s`/`-l`, or a visible symlink call),
   a `..` path segment, an absolute path outside the worktree, a path that starts with `~`, `$HOME`, or a variable followed
   by a `/`, or a path whose literal or glob-matched segments follow an existing link outside the worktree.
   `${HOME}` also starts a home path. Other named variables (`$NAME` or `${NAME…}`, including parameter operators) start
@@ -376,19 +377,32 @@ processes from earlier steps. This change does not handle those tools or forms.
   word segments are checked joined too. Words made only of `/` characters and `~` followed by a digit are not home or
   absolute path risks; ordinary disk checks still apply to paths starting with `~` and a digit.
   The scan follows literal `cd` and `pushd` targets and keeps earlier folders as possible working directories. After a
-  non-literal directory change, relative paths with a separator are denied. Glob scans conservatively match intermediate
-  path segments on disk; a final glob segment is not expanded. Recursive `**` segments walk directories without following
+  non-literal directory change, relative paths with a separator are denied. A `cd` with no folder, or only options, goes
+  to the home folder and is denied, including through `builtin` or with redirects. Redirect targets and descriptor
+  numbers or `{name}` descriptors do not supply a folder. `>&`, `&>` and `&>>` stay part of redirects, not command
+  boundaries. `cd -` and an empty folder name are denied as unknown folders.
+  Glob scans conservatively match intermediate path segments on disk; a final glob
+  segment is not expanded. Recursive `**` segments walk directories without following
   links and check every link they find. Missing folders need no walk. Scans share a limit of 1,024 directory entries and
   expansion candidates per call; calls over that limit or with more than 32 possible working directories are denied.
+  `?` is widened to `*`. From the first `[` to the end of a path segment, the whole suffix is widened to `*`, so a leading
+  `]` or a POSIX class cannot hide a match.
   Unreadable paths are denied too.
-  `link` is a command only in command position, including after command wrappers or at the start of a quoted `-c` string;
-  shell control words, negation, `timeout` with a duration, and `nice` keep command position. Plain arguments such as
+  `link` and `ditto` are commands only in command position, including after command wrappers or at the start of a quoted
+  `-c` string; shell control words, negation, `timeout` with a duration, and `nice` keep command position. Plain arguments such as
   `make link` stay allowed. Copy link-option checks stop at the next command separator.
   A workdir outside the worktree is also denied. Only `/dev/null`, `/dev/stdout` and `/dev/stderr` are exempt from the
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
-  unknown non-shell tools keep their existing rules (**decided**, issue #54).
-- A known runner (`cargo` except `install`, `npm`/`pnpm`/`yarn` `test` or `run`, `go test`, `pytest`) writes through its
+  unknown non-shell tools keep their existing rules (**decided**, issues #54 and #89).
+- `.git` at the root and every path below it are frozen in every step. Runner words and broad-scan words that name a
+  path there are denied. An unquoted, unescaped glob in the root path segment that can match `.git` is denied too,
+  without needing it on disk. Such globs normally need a leading dot. Broad scans deny a line containing `dotglob` or
+  assigning or exporting `GLOBIGNORE`, because these can make `*` include `.git`.
+  `?` and bracket suffixes are conservatively widened as in disk scans.
+  Case and trailing-dot or space spellings get the same check. This does not make a broad step
+  narrow. Git still writes there through its own commands (**decided**, issue #89).
+- A known runner (`cargo`, `npm`/`pnpm`/`yarn` `test` or `run`, `go test`, `pytest`) writes through its
   own code, so the core finds no targets for it. In every step, each word of the runner command gets the path checks
   of the broad-step bullet above: `..` segments, absolute paths outside the worktree, `~`, `$HOME` or variable paths,
   glued, `=` and `:` values, braces, and existing links on disk. This includes leading `NAME=value` words and words
@@ -396,14 +410,21 @@ processes from earlier steps. This change does not handle those tools or forms.
   split on whitespace and quotes; glued short-option values in each piece get checked too. Other words stay whole.
   Quote-stripped, backslash-removed, and `$'…'`/`$"…"` spellings are checked too. A backslash inside a Cargo `--config`
   value or an ANSI-C `$'…'` segment is denied rather than decoded.
+  A named variable anywhere in a runner word or leading assignment value is denied (`$TMPDIR`, `${TMPDIR:-/x}`).
+  Every `${…}` expression is denied except plain `${digits}` and `${?}`. `$1` and `$?` stay allowed.
+  A final glob segment in a runner word is matched on disk too. Only unquoted, unescaped wildcard characters expand
+  in runner disk scans and the `.git` glob check. Quoted or escaped patterns keep their literal path checks.
+  `cargo` with `install`, `binstall`, `uninstall`, `login`, `logout`, `publish`, `owner` or `yank` is not a runner. The subcommand is
+  the first word after `+toolchain` and the leading options. `-C`, `-Z`, `--config` and `--color` take the next word.
   All runners and their possible folders share one scan budget per call.
-  Each folder the runner may run from, after a literal `cd`, must be inside the worktree. Link-command
+  Each folder the runner may run from, after a literal `cd`, must be inside the worktree and outside `.git`. Link-command
   names and `CDPATH` words are not checked in runner words, so `cargo test symlink` stays allowed. Visible program
   arguments count too: `cargo run -- ../x` is denied. In Go runner words, a segment spelled exactly `...` is a package
   wildcard exempt only from the dots-only check; every other path and disk check still applies to the word.
   The next action is "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
+  For a variable denial, it is "Write the variable's value out in the command, such as `--target-dir target/other`."
   Config-file options, inherited environment values, and encoded separators such as `CARGO_ENCODED_RUSTFLAGS`'s
-  0x1F remain known gaps (**decided**, issue #58).
+  0x1F remain known gaps (**decided**, issues #58 and #89).
 - A redirect on `cd` is checked from the folder the shell was in before the change, because the shell opens the
   redirect first (**decided**, issue #52).
 - `CDPATH` can move a relative `cd`. When a line assigns `CDPATH`, including through `printf -v CDPATH` or
@@ -506,10 +527,22 @@ processes from earlier steps. This change does not handle those tools or forms.
   A written path part made only of dots and spaces, other than `.` and `..`, is denied. A frozen pattern with such a part
   keeps its spelling as written. This can deny a Unix name such as `a.` next to a frozen `a`. The fold is text-only: the
   extra spelling is checked against frozen patterns and links made in the same call, not against existing links on disk.
+  With a Windows root, a drive-relative path (`C:tests`, `C:..\x`, `D:x`) is denied in every check, because the core does
+  not know each drive's current folder. A second colon after `X:` makes it ordinary text, so `cargo test a::b` stays allowed.
   On a Windows host, the core does not follow existing links on disk at all; this is a known gap. Short 8.3 names and
-  alternate data streams (`name::$DATA`) are known gaps too (**decided**, issue #56).
+  alternate data streams (`name::$DATA`) are known gaps too (**decided**, issues #56 and #89).
 - Path rules are a guardrail against mistakes, not a sandbox. They do not inspect code run by a command or infer paths
-  returned by command substitution (`$(...)`) or `mktemp`. A bare `cd` with its implicit home target is also a known gap.
+  returned by command substitution (`$(...)`) or `mktemp`.
+  Accepted limits (**decided**, issue #89):
+  - A recursive delete that does not name `.git`, such as `find . -delete`, is not seen by a scan.
+  - Runner and broad-scan words that only name `.git`, such as `--exclude=.git` or `--ignore=.git`, are denied too;
+    leave them out.
+  - Runner variables that are not paths (`PATH=$PATH:…`, `--features $F`) and single-quoted variables are denied too.
+  - A folder copy into the worktree root is denied in a broad step, because the root holds `.git`.
+  - Other cargo plugins are runners.
+  - Broad disk scans still check quoted patterns. For example, a quoted `src/**/*.ts` is denied when a matching folder
+    holds an outside link. This keeps the existing broad-scan rule; runner scans do not expand quoted patterns.
+
   Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per step. On resume the core adopts the new
   session.

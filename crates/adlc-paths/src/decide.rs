@@ -147,21 +147,24 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                                     )
                                 } else {
                                     crate::broad::runner_risk_with_budget(
-                                        &runner.program,
-                                        &runner.words,
-                                        runner.program_word,
+                                        runner,
                                         folder.as_deref(),
                                         &ctx.root,
                                         &mut disk_work,
                                     )
                                 };
                                 if let Some(risk) = risk {
+                                    let next = if risk.starts_with("contains a named variable") {
+                                        "Write the variable's value out in the command, such as `--target-dir target/other`."
+                                    } else {
+                                        "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
+                                    };
                                     return deny(
                                         format!(
                                             "`{}` {risk}; step `{}` may write only inside the worktree.",
                                             runner.program, ctx.step
                                         ),
-                                        "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`.".into(),
+                                        next.into(),
                                     );
                                 }
                             }
@@ -605,8 +608,11 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
     check_target_kind(ctx, target, false)
 }
 
-fn frozen_spellings(ctx: &StepContext) -> Vec<String> {
+fn frozen_spellings(ctx: &StepContext, include_git: bool) -> Vec<String> {
     let mut patterns = ctx.frozen.clone();
+    if include_git {
+        patterns.extend([".git".into(), ".git/**".into()]);
+    }
     for pattern in &ctx.frozen {
         if let Ok(Some(folded)) = fold_windows_names(pattern) {
             patterns.push(folded);
@@ -620,9 +626,9 @@ fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Opt
         Ok(paths) => paths,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
-    let frozen = frozen_spellings(ctx);
+    let frozen = frozen_spellings(ctx, true);
     for path in paths.text.iter().chain(&paths.written) {
-        if !glob::any_match(&frozen, path) {
+        if !glob::any_match(&frozen, path) && !crate::broad::is_git_dir(path) {
             continue;
         }
         let allowed = if ctx.may_write.is_empty() {
@@ -673,6 +679,13 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
         ResolveError::Path(error @ PathError::DotsOnly { .. }) => deny(
             format!("{error}."),
             "Name the path without a part made only of dots and spaces.".into(),
+        ),
+        ResolveError::Path(error @ PathError::DriveRelative { .. }) => deny(
+            format!("{error}."),
+            format!(
+                "Use an absolute path inside {}, or a path without a drive prefix.",
+                ctx.root
+            ),
         ),
         #[cfg(unix)]
         ResolveError::Disk(reason) | ResolveError::NotDirectory(reason) => deny(
@@ -740,7 +753,9 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
         Err(ResolveError::NotDirectory(_)) => return None,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
-    let frozen = frozen_spellings(ctx);
+    // Restores ignore metadata. Keep their declared-frozen ancestor rules too:
+    // implicit metadata must not make a caller's frozen root redundant.
+    let frozen = frozen_spellings(ctx, !matches!(action, SubtreeAction::Restore { .. }));
     for path in paths.text.iter().chain(&paths.written) {
         if let Some(pattern) = frozen.iter().find(|pattern| {
             subtree_frozen_pattern(pattern, &frozen, action) && glob::may_match_below(pattern, path)
@@ -757,7 +772,12 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
             };
             let reason = match action {
                 SubtreeAction::Transfer => format!(
-                    "`{path}` may hold frozen `{pattern}`; a folder copy or move there can overwrite or remove it."
+                    "{} may hold frozen `{pattern}`; a folder copy or move there can overwrite or remove it.",
+                    if path.is_empty() {
+                        "the worktree root".into()
+                    } else {
+                        format!("`{path}`")
+                    }
                 ),
                 SubtreeAction::Remove => format!(
                     "{place} may hold frozen {frozen_place}; a recursive removal can remove it."

@@ -69,6 +69,8 @@ pub struct CommandWrites {
 pub(crate) struct Runner {
     pub program: String,
     pub words: Vec<String>,
+    /// The same words, with quoted and escaped wildcards kept literal.
+    pub glob_words: Vec<String>,
     /// The executable is not a written path; leading assignments still are checked.
     pub program_word: usize,
     /// An ANSI-C quoted segment contains an escape the path scanner cannot decode.
@@ -771,6 +773,11 @@ pub(crate) fn read_checked(
     workdir: Option<&str>,
     root: Option<&str>,
 ) -> Result<Line, ReadError> {
+    if crate::broad::has_glob_markers(command) {
+        return Err(
+            "unsupported control characters in shell words; write the command without them".into(),
+        );
+    }
     let commands = tokenise(command).and_then(split_commands).map_err(|why| {
         if crate::broad::dynamic_printf_variable(command) {
             ReadError::Directory(format!(
@@ -787,6 +794,8 @@ pub(crate) fn read_checked(
         return Err("backup naming depends on an environment assignment; use explicit simple backup options in a separate command".into());
     }
     let cdpath = commands.iter().any(sets_cd_search_path);
+    let glob_commands =
+        tokenise(&crate::broad::mask_quoted_globs(command)).and_then(split_commands)?;
     // An unknown program must not hide a malformed link elsewhere in the line.
     for cmd in &commands {
         let words = skip_assignments(&cmd.words);
@@ -803,7 +812,7 @@ pub(crate) fn read_checked(
     let mut unknown = None;
     let mut destination_may_have_changed = false;
 
-    for cmd in &commands {
+    for (cmd, glob_cmd) in commands.iter().zip(&glob_commands) {
         if cmd.before != Some(Sep::And) {
             union(&mut now, &fallback);
             fallback.clear();
@@ -881,6 +890,11 @@ pub(crate) fn read_checked(
                     found.runner = Some(Runner {
                         program: name.into(),
                         words: cmd.words.iter().map(|word| word.text.clone()).collect(),
+                        glob_words: glob_cmd
+                            .words
+                            .iter()
+                            .map(|word| word.text.clone())
+                            .collect(),
                         program_word: cmd.words.len() - words.len(),
                         ansi_escape: cmd.words.iter().any(|word| word.ansi_escape),
                         folders: before.clone(),
@@ -3558,7 +3572,10 @@ fn earlier_mkdir_created(
 
 pub(crate) fn has_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2) != Some(&b':')
 }
 
 /// Programs that only read.
@@ -3571,9 +3588,56 @@ fn is_runner(program: &str) -> bool {
     matches!(program, "cargo" | "npm" | "pnpm" | "yarn" | "go" | "pytest")
 }
 
+/// Cargo's global options precede its subcommand, and some consume a value.
+fn cargo_subcommand(args: &[Word]) -> Option<&str> {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if text == "--" {
+            return words.next().map(|word| word.text.as_str());
+        }
+        if matches!(text, "-C" | "-Z" | "--config" | "--color") {
+            words.next();
+        } else if !text.starts_with(['+', '-']) {
+            return Some(text);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod runner_tests {
     use super::read_checked;
+
+    #[test]
+    fn cargo_subcommands_follow_toolchains_and_leading_option_values() {
+        for command in [
+            "cargo login",
+            "cargo logout",
+            "cargo uninstall ripgrep",
+            "cargo publish",
+            "cargo owner",
+            "cargo yank",
+            "cargo --locked install ripgrep",
+            "cargo +stable --color auto install ripgrep",
+            "cargo -C src -Z unstable-options --config mode=fast --locked publish",
+            "cargo --config=mode=fast --color=auto uninstall ripgrep",
+            "cargo -- login",
+        ] {
+            assert!(read_checked(command, None, None).is_err(), "{command}");
+        }
+        for command in [
+            "cargo +stable --locked build",
+            "cargo --color auto test",
+            "cargo --config install test",
+            "cargo -C install -Z publish build",
+            "cargo test install",
+            "cargo --color=auto build",
+        ] {
+            let line = read_checked(command, None, None).unwrap();
+            assert!(line.commands[0].runner.is_some(), "{command}");
+        }
+    }
 
     #[test]
     fn runner_commands_record_words_and_folders() {
@@ -3686,14 +3750,13 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
                 Ok(Vec::new())
             }
         }
-        "cargo" => {
-            let subcommand = args.iter().find(|a| !a.text.starts_with('+'));
-            if subcommand.is_some_and(|a| a.text == "install") {
-                Err("cargo install".into())
-            } else {
-                Ok(Vec::new())
-            }
-        }
+        "cargo" => match cargo_subcommand(args) {
+            Some(
+                sub @ ("install" | "binstall" | "uninstall" | "login" | "logout" | "publish"
+                | "owner" | "yank"),
+            ) => Err(format!("cargo {sub}")),
+            _ => Ok(Vec::new()),
+        },
         "npm" | "pnpm" | "yarn" => match args.first() {
             Some(a) if a.text == "test" || a.text == "run" => Ok(Vec::new()),
             _ => Err(format!("{program} with a command that is not test or run")),
