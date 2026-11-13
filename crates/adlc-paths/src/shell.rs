@@ -5271,6 +5271,61 @@ const GIT_READ_ONLY: &[&str] = &[
     "rev-parse",
 ];
 
+#[cfg(test)]
+mod gh_tests {
+    use super::*;
+
+    #[test]
+    fn pull_request_commands_have_no_local_targets() {
+        for command in [
+            "create", "edit", "view", "list", "status", "diff", "checks", "ready", "reopen",
+            "comment",
+        ] {
+            let shell = format!("gh pr {command}");
+            assert_eq!(
+                targets(&shell, None),
+                ShellTargets::Known(vec![]),
+                "{shell}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_gh_commands_have_unknown_writes() {
+        for shell in [
+            "gh",
+            "gh pr",
+            "gh pr merge 7",
+            "gh pr checkout 7",
+            "gh api -X PUT repos/x/y/merge",
+            "gh repo delete x",
+            "gh pr close 7",
+            "gh --repo x/y pr create",
+            "gh --hostname github.com pr view 7",
+            "gh pr --help create",
+            "gh prs create",
+            "gh pr $ACTION 7",
+            "gh $RESOURCE create",
+        ] {
+            assert!(
+                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
+                "{shell}"
+            );
+        }
+    }
+
+    #[test]
+    fn pull_request_redirects_still_have_local_targets() {
+        assert!(
+            matches!(targets("gh pr view 7 > x.md", None), ShellTargets::Known(paths) if !paths.is_empty())
+        );
+        assert!(matches!(
+            targets("gh pr view 7 && gh pr merge 7", None),
+            ShellTargets::Unknown { .. }
+        ));
+    }
+}
+
 /// What the program of a simple command writes, by its arguments.
 fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
     let program = program_name(&words[0])?;

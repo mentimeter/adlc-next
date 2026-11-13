@@ -219,6 +219,8 @@ fn scenario(pack: &str, held: bool) {
         assert!(reviewed["step"].is_null(), "{reviewed}");
     } else {
         assert_eq!(reviewed["step"], "pull-request", "{reviewed}");
+        let allowed = serve.ask(&json!({"id":"pr-create-hook","session":"lifecycle","op":"tool-before","tool":"bash","args":{"command":format!("gh pr create --head change --body-file .adlc/changes/{run}/pr.md")}}).to_string(), Duration::from_secs(30)).unwrap();
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
         assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
         server.open(&git(&repo.0, &["rev-parse", "HEAD"]));
         let passed = ask(&mut serve, "done");
