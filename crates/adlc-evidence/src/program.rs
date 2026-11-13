@@ -744,7 +744,7 @@ fn local_path(url: &str) -> Result<std::ffi::OsString, Error> {
     let Some(rest) = url.strip_prefix("file://") else {
         return Ok(url.into());
     };
-    // Git ignores the file URL's host and decodes percent escapes in the path.
+    // On Unix, Git ignores the file URL's host. It decodes percent escapes in the path.
     let path = rest.find('/').map_or("", |start| &rest[start..]);
     let mut decoded = Vec::new();
     let mut bytes = path.as_bytes().iter().copied();
@@ -764,10 +764,32 @@ fn local_path(url: &str) -> Result<std::ffi::OsString, Error> {
         decoded.push(byte);
     }
     #[cfg(windows)]
+    {
+        let host = rest.split('/').next().unwrap_or("");
+        if !host.is_empty() {
+            let mut unc = format!("//{host}").into_bytes();
+            unc.extend_from_slice(&decoded);
+            return os_string(&unc);
+        }
+    }
+    #[cfg(windows)]
     if decoded.first() == Some(&b'/') && decoded.get(2) == Some(&b':') {
         decoded.remove(0);
     }
     os_string(&decoded)
+}
+
+#[cfg(all(windows, test))]
+mod local_path_tests {
+    use super::*;
+
+    #[test]
+    fn file_url_host_preserves_unc_destination() {
+        assert_eq!(
+            local_path("file://localhost/C:/second%20destination.git").unwrap(),
+            std::ffi::OsString::from("//localhost/C:/second destination.git")
+        );
+    }
 }
 
 fn publication_keys(repo: &Path, trusted: &TrustedProgram) -> Result<Vec<String>, Error> {

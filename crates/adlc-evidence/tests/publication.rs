@@ -132,7 +132,8 @@ fn publication_disables_hooks_at_every_local_push_url() {
     if !path.starts_with('/') {
         path.insert(0, '/');
     }
-    let second_url = format!("file://localhost{path}").replace(' ', "%20");
+    let host = if cfg!(windows) { "" } else { "localhost" };
+    let second_url = format!("file://{host}{path}").replace(' ', "%20");
     git(
         &repo.0,
         &[
