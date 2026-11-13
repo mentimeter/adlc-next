@@ -172,3 +172,57 @@ fn core_rewrite_can_add_requirements_and_preserves_planning_prose() {
         assert_eq!(after[field], value[field]);
     }
 }
+
+#[test]
+fn core_rewrite_refuses_bytes_that_differ_from_the_expected_digest() {
+    use sha2::{Digest, Sha256};
+    let path = ticket();
+    let before = std::fs::read(&path).unwrap();
+    let expected = format!("{:x}", Sha256::digest(&before));
+    // A malformed edit must be refused before even trying to parse it.
+    let edit = b"unsealed edit";
+    std::fs::write(&path, edit).unwrap();
+    let error = adlc_ticket::set_run_fields(
+        &path,
+        &json!([]),
+        &[],
+        "small",
+        false,
+        None,
+        Some(&expected),
+    )
+    .unwrap_err();
+    let changed = error
+        .get_ref()
+        .unwrap()
+        .downcast_ref::<adlc_ticket::Changed>()
+        .unwrap();
+    assert_eq!(changed.expected, expected);
+    assert_eq!(changed.actual, format!("{:x}", Sha256::digest(edit)));
+    assert_eq!(std::fs::read(path).unwrap(), edit);
+}
+
+#[test]
+fn record_answer_refuses_an_edit_after_the_check() {
+    use sha2::{Digest, Sha256};
+    let path = ticket();
+    let expected = format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()));
+    let edit = b"unsealed answer edit";
+    std::fs::write(&path, edit).unwrap();
+    let error = adlc_ticket::ticket::record_answer(
+        &path,
+        "D2",
+        "Keep the boundary?",
+        "Yes",
+        Some(&expected),
+    )
+    .unwrap_err();
+    let changed = error
+        .get_ref()
+        .unwrap()
+        .downcast_ref::<adlc_ticket::Changed>()
+        .unwrap();
+    assert_eq!(changed.expected, expected);
+    assert_eq!(changed.actual, format!("{:x}", Sha256::digest(edit)));
+    assert_eq!(std::fs::read(path).unwrap(), edit);
+}
