@@ -446,10 +446,13 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                         | "until"
                         | "timeout"
                         | "nice"
+                        | "xcrun"
                 ) || word.starts_with('-')
                     || word.contains('=')
                     || (previous == "timeout" && word.starts_with(|c: char| c.is_ascii_digit()));
             }
+            // find runs the word after these as a command.
+            command_position |= matches!(word, "-exec" | "-execdir" | "-ok" | "-okdir");
             previous = word;
         }
         if directory_next {
@@ -489,7 +492,43 @@ fn path_pieces(word: &str) -> Vec<&str> {
     if start != 0 {
         result.push(&word[start..]);
     }
+    result.extend(parameter_defaults(word));
     result
+}
+
+/// The word after `-`, `=`, `+` or `?` (with or without `:`) in each `${NAME…}`
+/// or `${N…}`, which the shell may use in place of the variable.
+fn parameter_defaults(word: &str) -> Vec<&str> {
+    let mut defaults = Vec::new();
+    let mut rest = word;
+    while let Some(at) = rest.find("${") {
+        rest = &rest[at + 2..];
+        let name = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len())
+            .max(usize::from(
+                rest.starts_with(['@', '*', '#', '?', '$', '!', '-']),
+            ));
+        let after = &rest[name..];
+        let after = after.strip_prefix(':').unwrap_or(after);
+        let Some(value) = after.strip_prefix(['-', '=', '+', '?']) else {
+            continue;
+        };
+        let mut depth = 1_usize;
+        let end = value
+            .char_indices()
+            .find(|&(_, c)| {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map_or(value.len(), |(end, _)| end);
+        defaults.push(&value[..end]);
+    }
+    defaults
 }
 
 fn path_risk(

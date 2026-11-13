@@ -447,6 +447,8 @@ struct Word {
     tilde: bool,
     /// A backslash inside an unquoted `$'…'` segment.
     ansi_escape: bool,
+    /// An unquoted `\` escape, which cmd reads as a folder separator.
+    backslash: bool,
 }
 
 impl Word {
@@ -541,6 +543,7 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                 Some(escaped) => {
                     let w = word.get_or_insert_with(Word::new);
                     w.plain = false;
+                    w.backslash = true;
                     w.text.push(escaped);
                 }
             },
@@ -753,6 +756,15 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
             into.push(dir.clone());
         }
     }
+}
+
+/// True when a word has an unquoted `\` escape, which bash and cmd read differently.
+pub(crate) fn has_unquoted_backslash(command: &str) -> bool {
+    tokenise(command).is_ok_and(|tokens| {
+        tokens
+            .iter()
+            .any(|token| matches!(token, Token::Word(word) if word.backslash))
+    })
 }
 
 /// Read a line without running it. Unknown shell forms return a reason.

@@ -371,6 +371,8 @@ This change does not handle those tools or forms.
   by a `/`, or a path whose literal or glob-matched segments follow an existing link outside the worktree.
   `${HOME}` also starts a home path. Other named variables (`$NAME` or `${NAME…}`, including parameter operators) start
   a path when immediately followed by `/` or `\`; a bare variable argument, such as `eval "$SCRIPT"`, stays allowed.
+  The word after a parameter operator (`-`, `=`, `+`, `?`, with or without `:`) in `${NAME…}` or `${N…}` gets the same
+  path checks, so `${1:-/tmp/x}` is denied.
   Glued short-option values and values after `=` or `:` get the same path checks, except that `://` stays part of a URL.
   Comma-separated brace alternatives are expanded within the shared scan budget and each result gets the same path and
   disk checks. Braces do not hide command separators or quoted code. Lone `{` and `}` separate commands. Adjacent quoted
@@ -389,7 +391,8 @@ This change does not handle those tools or forms.
   `]` or a POSIX class cannot hide a match.
   Unreadable paths are denied too.
   `link` and `ditto` are commands only in command position, including after command wrappers or at the start of a quoted
-  `-c` string; shell control words, negation, `timeout` with a duration, and `nice` keep command position. Plain arguments such as
+  `-c` string; shell control words, negation, `timeout` with a duration, and `nice` keep command position. So do `xcrun` and
+  the word after `find`'s `-exec`, `-execdir`, `-ok` and `-okdir`. Plain arguments such as
   `make link` stay allowed. Copy link-option checks stop at the next command separator.
   A workdir outside the worktree is also denied. Only `/dev/null`, `/dev/stdout` and `/dev/stderr` are exempt from the
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
@@ -529,6 +532,9 @@ This change does not handle those tools or forms.
   extra spelling is checked against frozen patterns and links made in the same call, not against existing links on disk.
   With a Windows root, a drive-relative path (`C:tests`, `C:..\x`, `D:x`) is denied in every check, because the core does
   not know each drive's current folder. A second colon after `X:` makes it ordinary text, so `cargo test a::b` stays allowed.
+  With a Windows root, frozen patterns match a path in any ASCII case; `mayWrite` keeps its case. A shell command that
+  is not a read and has an unquoted `\` is denied, because bash reads it as an escape and cmd reads it as a folder
+  separator. Quoted `\` paths and line continuations stay allowed.
   On a Windows host, the core does not follow existing links on disk at all; this is a known gap. Short 8.3 names and
   alternate data streams (`name::$DATA`) are known gaps too (**decided**, issues #56 and #89).
 - Path rules are a guardrail against mistakes, not a sandbox. They do not inspect code run by a command or infer paths
@@ -542,6 +548,22 @@ This change does not handle those tools or forms.
   - Other cargo plugins are runners.
   - Broad disk scans still check quoted patterns. For example, a quoted `src/**/*.ts` is denied when a matching folder
     holds an outside link. This keeps the existing broad-scan rule; runner scans do not expand quoted patterns.
+  - A copy source counts as a written path, so `cp -r src dest` with `mayWrite: src/**, dest/**` is denied.
+  - A frozen `dir/**` does not match `dir` itself. Real runs also freeze the folders of frozen files.
+  - A copy destination that is a file keeps the plain check, even when an earlier command could replace it with a folder.
+  - Runner options that name a folder holding frozen files, such as `pytest --basetemp=tests`, are not read. The freeze
+    check reports a changed frozen file when the step is done.
+  - Broad scans do not expand a final glob segment, such as `python3 gen.py o*`.
+  - Runner and broad-scan words are not compared with places that a `git restore` or `git checkout` in the same line may
+    bring back as a link.
+  - A named restore place that is missing on disk keeps the plain `mayWrite` check, even when git brings back a folder there.
+  - Links inside a hard-link source folder get carried-link checks, not hard-link source checks. Real runs deny `cp -rlL`
+    into frozen folders.
+  - Broad scans do not see links carried by `rsync`, `tar` or other archive tools in the same call.
+  - Apart from unquoted `\`, the core reads cmd and PowerShell syntax (`%VAR%`, `^`) as bash.
+  - Shell reads share the write classification with no targets, so the Windows unquoted `\` rule also denies
+    `cat src\a.rs`. Quote the path or use `/`.
+  - Unix roots compare frozen paths in the case written; disk roots canonicalize existing paths.
 
   Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per step. On resume the core adopts the new
