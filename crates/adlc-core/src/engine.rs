@@ -40,6 +40,11 @@ pub struct Engine {
     table: StepTable,
 }
 
+fn closes_before_tail(steps: &[String], open: usize) -> bool {
+    let left = steps.get(open + 1..).unwrap_or_default();
+    left.is_empty() || left == ["pull-request"]
+}
+
 impl Engine {
     pub fn new(cwd: PathBuf, table: StepTable) -> Self {
         Self { cwd, table }
@@ -409,6 +414,9 @@ impl Engine {
         } else {
             None
         };
+        if self.table.signal_driven() {
+            crate::settings::Settings::load()?;
+        }
         let ctx = CheckCtx {
             top: &repo.top,
             run: &st.run,
@@ -478,6 +486,13 @@ impl Engine {
                 Err(self.flail(st, open.id, "not-ready", message, next))
             }
             Outcome::Pass => {
+                if open.id == "pull-request" {
+                    st.flail.remove(open.id);
+                    st.status = RunStatus::Finished;
+                    st.waiting_for = WaitingFor::Owner;
+                    st.open += 1;
+                    return self.packet(st, repo);
+                }
                 let refs_before = adlc_evidence::local_refs(&repo.top, &st.run)
                     .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
                 if review_record.review_pending {
@@ -500,7 +515,8 @@ impl Engine {
                 } else {
                     None
                 };
-                crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
+                let closing = closes_before_tail(&steps, st.open);
+                crate::signals::after(repo, st, &self.table, open.id, closing)?;
                 let packet = |st: &RunState| -> Result<Value, Refusal> {
                     let mut packet = self.packet(st, repo)?;
                     if let Some(notice) = &notice {
@@ -509,7 +525,8 @@ impl Engine {
                     Ok(packet)
                 };
                 st.flail.remove(open.id);
-                let last = st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len();
+                let remaining = crate::signals::ids(&dir, &self.table)?;
+                let last = closes_before_tail(&remaining, st.open);
                 let refs_after = adlc_evidence::local_refs(&repo.top, &st.run)
                     .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
                 let refs_changed = refs_before != refs_after;
@@ -522,12 +539,10 @@ impl Engine {
                 {
                     crate::publication::publish(repo, st)?;
                 }
-                if st.waiting_for == WaitingFor::Owner
-                    && st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len()
-                {
+                if st.waiting_for == WaitingFor::Owner && last {
                     return packet(st);
                 }
-                if st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len() {
+                if last {
                     if self.table.signal_driven() {
                         crate::statements::require_clean(
                             repo,
@@ -558,11 +573,13 @@ impl Engine {
                             format!("{} Then retry done.", report.next),
                         ));
                     }
-                    st.status = RunStatus::Finished;
+                    if st.open + 1 >= remaining.len() {
+                        st.status = RunStatus::Finished;
+                        st.waiting_for = WaitingFor::Owner;
+                    }
                     if report.pushed {
                         crate::publication::remember(repo, st)?;
                     }
-                    st.waiting_for = WaitingFor::Owner;
                 }
                 st.open += 1;
                 self.probe(st, repo);
@@ -661,7 +678,7 @@ impl Engine {
                 _ => {}
             }
         }
-        if id.starts_with("not-run-") && choice == "stop" {
+        if (id.starts_with("not-run-") || id == "pull-request-merged") && choice == "stop" {
             st.status = RunStatus::Stopped;
         }
         if st.status == RunStatus::Open && st.questions.is_empty() {

@@ -8,6 +8,7 @@ written before the core, so a core change can be checked against it from the fir
 |---|---|
 | [`vectors/review/reviewers.jsonl`](vectors/review/reviewers.jsonl) | Path and size reviewer choice, base settings and validation (contract 5 and 12, issue #23); checked by the `reviewer_choice_vectors_pass` library test |
 | [`vectors/signals/`](vectors/signals) | Four add-only signals and their steps (contract 5 and 6, issue #5) |
+| [`vectors/signals/steps.jsonl`](vectors/signals/steps.jsonl) | Optional pull-request tail order and silent absence (contract 6, issue #15) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
 | [`vectors/mutator/typescript-test-repo.jsonl`](vectors/mutator/typescript-test-repo.jsonl) | Hollow and strong mutation runs, changed lines and comment-only changes (contract 11.1 and 6, issue #22) |

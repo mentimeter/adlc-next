@@ -15,7 +15,20 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_adlc-next");
 
 /// A binary call with provider settings removed before explicit test overrides.
 pub fn command() -> Command {
-    adlc_conformance::core::isolated_command(BIN)
+    let mut command = adlc_conformance::core::isolated_command(BIN);
+    // Existing scenarios stop at certification. Full lifecycle tests opt in to
+    // their own settings and switchable pull-request host through Serve.
+    static SETTINGS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let settings = SETTINGS.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("held-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"pullRequest":{"hold":true}}"#).unwrap();
+        path
+    });
+    command.env("ADLC_NEXT_SETTINGS", settings);
+    command
 }
 
 pub fn handle(

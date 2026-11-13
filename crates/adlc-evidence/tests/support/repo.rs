@@ -157,11 +157,15 @@ pub fn isolated(name: &str) -> bool {
         std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut child = Command::new(std::env::current_exe().unwrap());
+    // Existing signed core scenarios finish at certification, without a host.
+    let settings = home.0.join("held-settings.json");
+    std::fs::write(&settings, r#"{"pullRequest":{"hold":true}}"#).unwrap();
     // The outer test's ignore attribute governs normal runs. If explicitly
     // selected, it must run in the child too, rather than passing by skipping.
     child
         .args(["--exact", name, "--nocapture", "--include-ignored"])
         .env("ADLC_SIGNING_TEST", name)
+        .env("ADLC_NEXT_SETTINGS", &settings)
         .env("HOME", &home.0)
         .env("GNUPGHOME", &keyring)
         .env("GIT_CONFIG_GLOBAL", home.0.join("no-global"))

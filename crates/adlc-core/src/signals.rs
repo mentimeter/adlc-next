@@ -429,6 +429,15 @@ fn judge(
     signals.extend(judged);
     signals
 }
+fn available(table: &StepTable) -> Result<Vec<&'static str>, Refusal> {
+    let settings = crate::settings::Settings::load()?;
+    Ok(table
+        .ids()
+        .into_iter()
+        .filter(|step| !settings.pull_request_hold || *step != "pull-request")
+        .collect())
+}
+
 pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Refusal> {
     // Custom and stub tables remain fixed lifecycle fixtures.
     if !table.signal_driven() {
@@ -456,7 +465,7 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
         adlc_signals::request_rules(&st.request, &rules),
         Source::Request,
     ));
-    let mut derived = adlc_signals::steps::derive(&signals, &table.ids());
+    let mut derived = adlc_signals::steps::derive(&signals, &available(table)?);
     derived.reviewers = adlc_review::reviewers::select(&signals);
     st.signal_base = Some(SignalBase {
         base: base.clone(),
@@ -542,6 +551,10 @@ pub fn after(
     let sealed = adlc_packs::freeze::core_run_fields(&dir)
         .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
     let mut baseline = json!({"signals":run.signals,"steps":run.derived.steps,"tests":{"required":run.signals.contains(SignalId::BehaviorChange)}});
+    baseline["steps"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|step| step != "pull-request");
     if let Some(fields) = &sealed {
         baseline["tests"] = fields["tests"].clone();
         // These are trusted core records, never fields read from a planner draft.
@@ -626,7 +639,7 @@ pub fn after(
         adlc_evidence::chain_signals(&repo.top, &st.run)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
-    let mut derived = adlc_signals::steps::derive(&run.signals, &table.ids());
+    let mut derived = adlc_signals::steps::derive(&run.signals, &available(table)?);
     derived.reviewers = adlc_review::reviewers::select(&run.signals);
     run.derived.steps =
         adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
@@ -657,7 +670,12 @@ pub fn after(
                 .top
                 .join(format!(".adlc/changes/{}/ticket.json", st.run)),
             &json!(run.signals),
-            &run.derived.steps,
+            &run.derived
+                .steps
+                .iter()
+                .filter(|step| step.as_str() != "pull-request")
+                .cloned()
+                .collect::<Vec<_>>(),
             &run.derived.size,
             run.signals.contains(SignalId::BehaviorChange) || baseline["tests"]["required"] == true,
             Some(&baseline),
