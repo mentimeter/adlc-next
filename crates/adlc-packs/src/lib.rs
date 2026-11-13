@@ -7,6 +7,8 @@ pub mod freeze;
 pub mod manifest;
 pub mod steps;
 
+pub(crate) const BINARY_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackError {
     pub message: String,

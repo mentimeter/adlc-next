@@ -92,6 +92,7 @@ fn builtin_asset(pack: &Pack, name: &str) -> Result<Vec<u8>, PackError> {
 struct CommandRunner<'a> {
     top: &'a Path,
     command: &'a str,
+    packs: &'a [Pack],
     log: Option<PathBuf>,
 }
 impl Runner for CommandRunner<'_> {
@@ -115,8 +116,63 @@ impl Runner for CommandRunner<'_> {
             _ => RunResult::Failed,
         })
     }
+
+    fn run_mutant(&mut self, file: &str, timeout: Duration) -> Result<RunResult, MutatorError> {
+        let start = Instant::now();
+        let result = self.run(timeout)?;
+        if result != RunResult::Failed {
+            return Ok(result);
+        }
+        let pack = self
+            .packs
+            .iter()
+            .find(|pack| pack.owns(file))
+            .ok_or_else(|| MutatorError::new(format!("No pack owns mutant `{file}`.")))?;
+        let syntax = pack.syntax_check.as_deref().ok_or_else(|| {
+            MutatorError::new(format!(
+                "Pack `{}` needs syntaxCheck to classify failed mutants.",
+                pack.id
+            ))
+        })?;
+        let left = timeout.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Ok(RunResult::TimedOut);
+        }
+        let ran = command::run_args(
+            self.top,
+            syntax,
+            &[file.into()],
+            &Limits {
+                timeout: left,
+                log: self
+                    .log
+                    .as_ref()
+                    .map(|path| path.with_file_name("syntax.log")),
+                ..Limits::default()
+            },
+        )
+        .map_err(|e| MutatorError {
+            message: e.message,
+            next: e.next,
+        })?;
+        match ran.exit {
+            Exit::Code(0) => Ok(RunResult::Failed),
+            Exit::Code(_) => Ok(RunResult::Unviable),
+            Exit::TimedOut => Ok(RunResult::TimedOut),
+            Exit::Signal => Err(MutatorError::new(format!(
+                "Pack `{}` syntaxCheck ended with a signal; cannot classify the mutant.",
+                pack.id
+            ))),
+        }
+    }
 }
-fn baseline(top: &Path, command: &str, deadline: Instant) -> Result<Duration, PackError> {
+fn baseline(
+    top: &Path,
+    command: &str,
+    deadline: Instant,
+    packs: &[(&Pack, Vec<String>)],
+) -> Result<Duration, PackError> {
+    baseline_syntax(top, deadline, packs)?;
     let budget_cut = || {
         PackError::new(
             "The mutation step budget ran out before the baseline could finish.",
@@ -134,12 +190,13 @@ fn baseline(top: &Path, command: &str, deadline: Instant) -> Result<Duration, Pa
     let mut runner = CommandRunner {
         top,
         command,
+        packs: &[],
         log: None,
     };
     match runner.run(left).map_err(engine_error)? {
         RunResult::Passed => {}
         RunResult::TimedOut => return Err(budget_cut()),
-        RunResult::Failed => {
+        RunResult::Failed | RunResult::Unviable => {
             return Err(PackError::new(
                 "The test command fails without mutants.",
                 "Fix or remove the new test files, then call done. If it fails with no new tests, restore the implementation from build, then retry.",
@@ -147,6 +204,46 @@ fn baseline(top: &Path, command: &str, deadline: Instant) -> Result<Duration, Pa
         }
     }
     Ok(started.elapsed())
+}
+fn baseline_syntax(
+    top: &Path,
+    deadline: Instant,
+    packs: &[(&Pack, Vec<String>)],
+) -> Result<(), PackError> {
+    for (pack, files) in packs {
+        let syntax = pack.syntax_check.as_deref().ok_or_else(|| {
+            error(format!(
+                "Pack `{}` needs syntaxCheck before mutation.",
+                pack.id
+            ))
+        })?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(PackError::new(
+                "The mutation step budget ran out before the baseline syntaxCheck could finish.",
+                "Make the pack's syntaxCheck finish within the step budget, then call done again.",
+            ));
+        }
+        let ran = command::run_args(
+            top,
+            syntax,
+            files,
+            &Limits {
+                timeout: left,
+                ..Limits::default()
+            },
+        )?;
+        if !ran.passed() {
+            return Err(PackError::new(
+                format!(
+                    "Pack `{}` baseline syntaxCheck failed ({:?}).\n{}",
+                    pack.id, ran.exit, ran.tail
+                ),
+                "Fix the unmutated source or install the pack's syntaxCheck tools, then call done again.",
+            ));
+        }
+    }
+    Ok(())
 }
 fn timeout(baseline: Duration) -> Duration {
     Duration::from_secs(60).max(baseline.saturating_mul(5))
@@ -216,7 +313,6 @@ pub fn mutate_reply(input: &Value) -> Value {
         let state = top.join(".adlc/mutation-conformance");
         adlc_mutator::recover(top, &state).map_err(engine_error)?;
         let deadline = Instant::now() + crate::steps::STEP_BUDGET;
-        let baseline = baseline(top, command, deadline)?;
         let mut inputs = Vec::new();
         for entry in changed {
             let file = field(entry, "file")?;
@@ -242,9 +338,23 @@ pub fn mutate_reply(input: &Value) -> Value {
             }
         }
         let mut generated = builtin(id)?.generate(inputs).map_err(engine_error)?;
+        let files = generated
+            .mutants
+            .iter()
+            .map(|m| m.file.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let syntax_packs = if files.is_empty() {
+            Vec::new()
+        } else {
+            vec![(pack, files)]
+        };
+        let baseline = baseline(top, command, deadline, &syntax_packs)?;
         let mut runner = CommandRunner {
             top,
             command,
+            packs: std::slice::from_ref(pack),
             log: None,
         };
         adlc_mutator::run(
@@ -388,10 +498,17 @@ fn check_inner(
 ) -> Result<(), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify(ctx.top, ctx.run_dir)?;
-    if !ctx.tests_required {
+    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    let ticket_path = ctx
+        .top
+        .join(format!(".adlc/changes/{}/ticket.json", ctx.run));
+    let ticket = adlc_ticket::ticket::load(&ticket_path, ctx.run).map_err(|_| {
+        error("Cannot read the sealed ticket. Restore ticket.json before mutation.")
+    })?;
+    if !ctx.tests_required && ticket["tests"]["required"] == false {
         return summary(
             ctx,
-            "Mutation skipped: verified run evidence does not require tests.",
+            "Mutation skipped: the sealed ticket and verified run evidence do not require tests.",
         );
     }
     let state = ctx.run_dir.join("mutation");
@@ -427,6 +544,7 @@ fn check_inner(
         // reader's Git setup and base hashing before the baseline can start.
         serde_json::to_vec(&code_snapshot(ctx, before.clone())).expect("snapshot JSON"),
         command.as_bytes().to_vec(),
+        crate::BINARY_VERSION.as_bytes().to_vec(),
     ] {
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value);
@@ -451,7 +569,9 @@ fn check_inner(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(error(e.to_string())),
     };
-    let reuse = cached.as_ref().is_some_and(|v| v["key"] == key);
+    let reuse = cached.as_ref().is_some_and(|v| {
+        v["key"] == key && v["binaryVersion"] == crate::BINARY_VERSION && v["baselineMs"].is_u64()
+    });
     let complete = reuse
         && cached.as_ref().unwrap()["mutants"]
             .as_array()
@@ -459,7 +579,13 @@ fn check_inner(
     let result = if complete {
         cached.clone().unwrap()
     } else {
-        let baseline = baseline(ctx.top, &command, ctx.deadline)?;
+        let baseline = if reuse {
+            Duration::from_millis(cached.as_ref().unwrap()["baselineMs"].as_u64().unwrap())
+        } else {
+            let duration = baseline(ctx.top, &command, ctx.deadline, &[])?;
+            // Use the same millisecond value both now and on later calls.
+            Duration::from_millis(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        };
         frozen.verify(ctx.top, ctx.run_dir)?;
         let mut changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
         if changed.snapshot()? != before {
@@ -493,6 +619,31 @@ fn check_inner(
         generated
             .mutants
             .sort_by(|a, b| (&a.file, a.start, a.end).cmp(&(&b.file, b.start, b.end)));
+        if !reuse {
+            let syntax_packs = packs
+                .iter()
+                .filter_map(|pack| {
+                    let files = generated
+                        .mutants
+                        .iter()
+                        .filter(|m| pack.owns(&m.file))
+                        .map(|m| m.file.clone())
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    (!files.is_empty()).then_some((pack, files))
+                })
+                .collect::<Vec<_>>();
+            if !syntax_packs.is_empty() {
+                baseline_syntax(ctx.top, ctx.deadline, &syntax_packs)?;
+                frozen.verify(ctx.top, ctx.run_dir)?;
+                if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+                    return Err(error(
+                        "The baseline syntaxCheck changed files. Restore them and stop the command from editing files.",
+                    ));
+                }
+            }
+        }
         if reuse {
             for mutant in &mut generated.mutants {
                 if let Some(old) = cached.as_ref().unwrap()["mutants"]
@@ -503,14 +654,16 @@ fn check_inner(
                 {
                     mutant.outcome = field(old, "outcome")?.into();
                     mutant.ms = old["ms"].as_u64().unwrap_or(0).into();
+                    mutant.timeout_ms = old["timeoutMs"].as_u64().unwrap_or(0).into();
                 }
             }
         }
-        let value = json!({"schema":"adlc.mutation-result/1","key":key,"testCommand":command,"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched});
+        let value = json!({"schema":"adlc.mutation-result/1","key":key,"binaryVersion":crate::BINARY_VERSION,"baselineMs":baseline.as_millis(),"testCommand":command,"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched});
         adlc_mutator::save(&state, &value).map_err(engine_error)?;
         let mut runner = CommandRunner {
             top: ctx.top,
             command: &command,
+            packs,
             log: Some(ctx.run_dir.join("output/mutation/test.log")),
         };
         adlc_mutator::run(
@@ -593,11 +746,12 @@ fn check_inner(
     summary(
         ctx,
         &format!(
-            "Mutation passed: {} total, {} killed, {} survived (explained), {} invalid, {} timeout. Unmatched: {}. Skipped: {}. Ignored explanations: {}.",
+            "Mutation passed: {} total, {} killed, {} survived (explained), {} invalid, {} unviable, {} timeout. Unmatched: {}. Skipped: {}. Ignored explanations: {}.",
             mutants.len(),
             count("killed"),
             count("survived"),
             count("invalid"),
+            count("unviable"),
             count("timeout"),
             result["unmatched"],
             result["skipped"],

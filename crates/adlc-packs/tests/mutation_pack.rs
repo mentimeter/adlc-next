@@ -118,7 +118,7 @@ fn type_error_mutant_is_unviable_and_invalid_baseline_is_refused() {
     }
     let top = support::scratch("unviable-pack");
     support::fixture(&top);
-    let input = serde_json::json!({"id":"type-error","repo":top,"pack":"rust","testCommand":"cargo test --offline --test passing","changed":[{"file":"src/unviable.rs","lines":null}]});
+    let input = serde_json::json!({"id":"type-error","repo":top,"pack":"rust","testCommand":"cargo test --offline --example unviable","changed":[{"file":"examples/unviable.rs","lines":null}]});
     let reply = mutation::mutate_reply(&input);
     let mutants = reply["mutants"]
         .as_array()
@@ -128,7 +128,11 @@ fn type_error_mutant_is_unviable_and_invalid_baseline_is_refused() {
         "{reply}"
     );
     assert!(mutants.iter().all(|m| m["outcome"] != "killed"), "{reply}");
-    std::fs::write(top.join("src/unviable.rs"), "pub fn byte() -> u8 { 256 }\n").unwrap();
+    std::fs::write(
+        top.join("examples/unviable.rs"),
+        "fn main() { let _byte: u8 = 256; }\n",
+    )
+    .unwrap();
     let mut input = input;
     input["testCommand"] = serde_json::json!("git --version");
     let reply = mutation::mutate_reply(&input);

@@ -16,8 +16,25 @@ struct Fake {
 }
 impl Runner for Fake {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+        use sha2::{Digest, Sha256};
         self.timeouts.push(timeout);
         assert_eq!(std::fs::read(&self.file).unwrap(), self.expected[self.seen]);
+        let journal: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                self.file
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("state/restore.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            journal["mutantSha256"],
+            format!("{:x}", Sha256::digest(&self.expected[self.seen]))
+        );
         let modified = std::fs::metadata(&self.file).unwrap().modified().unwrap();
         assert!(modified > self.last);
         self.last = modified;
@@ -68,6 +85,7 @@ fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     assert!(mutants[1..].iter().all(|m| m.outcome == "pending"));
     runner.result = RunResult::TimedOut;
     runner.last = std::fs::metadata(&runner.file).unwrap().modified().unwrap();
+    let resumed_at = SystemTime::now();
     adlc_mutator::run(
         &s.path,
         &s.path.join("state"),
@@ -81,6 +99,10 @@ fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
     assert!(mutants[1..].iter().all(|m| m.outcome == "timeout"));
     assert!(std::fs::metadata(&runner.file).unwrap().modified().unwrap() <= SystemTime::now());
+    assert!(
+        std::fs::metadata(&runner.file).unwrap().modified().unwrap()
+            >= resumed_at - Duration::from_secs(2)
+    );
     assert!(!s.path.join("state/restore.json").exists());
 }
 #[test]

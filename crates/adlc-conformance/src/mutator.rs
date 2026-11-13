@@ -95,10 +95,11 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
                             mutants.iter().filter(|m| m["outcome"] == outcome).count()
                         };
                         eprintln!(
-                            "{}: total={}, invalid={}, survived={}, killed={}, timeout={}",
+                            "{}: total={}, invalid={}, unviable={}, survived={}, killed={}, timeout={}",
                             case.id(),
                             mutants.len(),
                             count("invalid"),
+                            count("unviable"),
                             count("survived"),
                             count("killed"),
                             count("timeout")

@@ -22,5 +22,3 @@ pub fn shipping_fee(weight_kg: u32, express: bool) -> u32 {
 pub fn needs_signature(value_cents: u32, trusted: bool) -> bool {
     !trusted && value_cents >= 20000
 }
-
-pub mod unviable;

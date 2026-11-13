@@ -1,6 +1,8 @@
 use crate::{Mutant, MutatorError, RunResult, Runner};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
@@ -22,12 +24,17 @@ fn path(top: &Path, file: &str) -> Result<PathBuf, MutatorError> {
     }
     Ok(target)
 }
-fn write(path: &Path, bytes: &[u8]) -> Result<(), MutatorError> {
+fn write(path: &Path, bytes: &[u8], advance: bool) -> Result<(), MutatorError> {
     let last = fs::metadata(path)
         .and_then(|m| m.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH);
     fs::write(path, bytes).map_err(error)?;
-    let time = SystemTime::now().max(last + Duration::from_secs(2));
+    let now = SystemTime::now();
+    let time = if advance {
+        now.max(last + Duration::from_secs(2))
+    } else {
+        now
+    };
     fs::OpenOptions::new()
         .write(true)
         .open(path)
@@ -44,10 +51,19 @@ pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
     let file = journal["file"]
         .as_str()
         .ok_or_else(|| error("journal needs file"))?;
-    write(
-        &path(top, file)?,
-        &fs::read(state.join("restore.bin")).map_err(error)?,
-    )?;
+    let target = path(top, file)?;
+    let original = fs::read(state.join("restore.bin")).map_err(error)?;
+    let current = fs::read(&target).map_err(error)?;
+    if current != original {
+        let digest = format!("{:x}", Sha256::digest(&current));
+        if journal["mutantSha256"].as_str() != Some(digest.as_str()) {
+            return Err(MutatorError {
+                message: format!("Cannot recover `{file}`: its bytes are neither the original nor the recorded mutant."),
+                next: "Save any later edits, restore the original from restore.bin or the recorded mutant, then call done again. Keep restore.json until recovery succeeds.".into(),
+            });
+        }
+        write(&target, &original, false)?;
+    }
     fs::remove_file(state.join("restore.json")).map_err(error)?;
     fs::remove_file(state.join("restore.bin")).map_err(error)
 }
@@ -59,11 +75,34 @@ struct Restore {
 }
 impl Restore {
     fn restore(&mut self) -> Result<(), MutatorError> {
-        write(&self.file, &self.original)?;
+        write(&self.file, &self.original, true)?;
         fs::remove_file(self.state.join("restore.json")).map_err(error)?;
         fs::remove_file(self.state.join("restore.bin")).map_err(error)?;
         self.armed = false;
         Ok(())
+    }
+}
+
+#[derive(Default)]
+// Keep intermediate restores increasing on coarse clocks; normalize every touched
+// file only when the call exits, including errors and unwinding.
+struct ResetTimes(BTreeSet<PathBuf>);
+impl ResetTimes {
+    fn finish(&mut self) -> Result<(), MutatorError> {
+        for file in &self.0 {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(file)
+                .and_then(|file| file.set_modified(SystemTime::now()))
+                .map_err(error)?;
+        }
+        self.0.clear();
+        Ok(())
+    }
+}
+impl Drop for ResetTimes {
+    fn drop(&mut self) {
+        let _ = self.finish();
     }
 }
 impl Drop for Restore {
@@ -87,6 +126,19 @@ pub fn run(
     timeout: Duration,
     runner: &mut impl Runner,
 ) -> Result<(), MutatorError> {
+    let mut times = ResetTimes::default();
+    let result = run_inner(top, state, mutants, deadline, timeout, runner, &mut times);
+    result.and(times.finish())
+}
+fn run_inner(
+    top: &Path,
+    state: &Path,
+    mutants: &mut [Mutant],
+    deadline: Instant,
+    timeout: Duration,
+    runner: &mut impl Runner,
+    times: &mut ResetTimes,
+) -> Result<(), MutatorError> {
     recover(top, state)?;
     fs::create_dir_all(state).map_err(error)?;
     let mut made_progress = false;
@@ -107,19 +159,22 @@ pub fn run(
             ));
         }
         fs::write(state.join("restore.bin"), &original).map_err(error)?;
+        let mutated = mutant.apply(&original);
         fs::write(
             state.join("restore.json.tmp"),
-            json!({"file":mutant.file}).to_string(),
+            json!({"file":mutant.file,"mutantSha256":format!("{:x}", Sha256::digest(&mutated))})
+                .to_string(),
         )
         .and_then(|()| fs::rename(state.join("restore.json.tmp"), state.join("restore.json")))
         .map_err(error)?;
+        times.0.insert(file.clone());
         let mut restore = Restore {
             file,
             original,
             state: state.to_path_buf(),
             armed: true,
         };
-        write(&restore.file, &mutant.apply(&restore.original))?;
+        write(&restore.file, &mutated, true)?;
         let left = deadline.saturating_duration_since(Instant::now());
         if made_progress && left.is_zero() {
             restore.restore()?;
@@ -131,7 +186,7 @@ pub fn run(
         } else {
             timeout
         };
-        let ran = runner.run(allowed);
+        let ran = runner.run_mutant(&mutant.file, allowed);
         restore.restore()?;
         let ran = ran?;
         // Defer a budget cut only after this call has made progress. Otherwise
@@ -143,9 +198,11 @@ pub fn run(
             RunResult::Passed => "survived",
             RunResult::Failed => "killed",
             RunResult::TimedOut => "timeout",
+            RunResult::Unviable => "unviable",
         }
         .into();
         mutant.ms = start.elapsed().as_millis();
+        mutant.timeout_ms = allowed.as_millis();
         let mut result = match fs::read(state.join("result.json")) {
             Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(error)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
