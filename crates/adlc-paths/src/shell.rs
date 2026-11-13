@@ -3558,7 +3558,10 @@ fn earlier_mkdir_created(
 
 pub(crate) fn has_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2) != Some(&b':')
 }
 
 /// Programs that only read.
@@ -3735,7 +3738,8 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
         }
         "cargo" => match cargo_subcommand(args) {
             Some(
-                sub @ ("install" | "uninstall" | "login" | "logout" | "publish" | "owner" | "yank"),
+                sub @ ("install" | "binstall" | "uninstall" | "login" | "logout" | "publish"
+                | "owner" | "yank"),
             ) => Err(format!("cargo {sub}")),
             _ => Ok(Vec::new()),
         },

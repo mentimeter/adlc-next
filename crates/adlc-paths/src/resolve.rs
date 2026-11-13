@@ -105,7 +105,10 @@ fn text_visits(root: &str, cwd: Option<&str>, raw: &str) -> Vec<String> {
 
 fn has_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2) != Some(&b':')
 }
 
 #[cfg(unix)]

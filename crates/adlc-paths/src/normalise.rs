@@ -137,7 +137,10 @@ fn looks_like_windows(root: &str) -> bool {
 /// True when the text starts with a drive letter and a colon, as in `C:`.
 fn has_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2) != Some(&b':')
 }
 
 /// True for `/…` and for `C:` followed by `/` or the end.

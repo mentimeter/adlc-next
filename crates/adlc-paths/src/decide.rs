@@ -156,12 +156,17 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                                     )
                                 };
                                 if let Some(risk) = risk {
+                                    let next = if risk.starts_with("contains a named variable") {
+                                        "Write the variable's value out in the command, such as `--target-dir target/other`."
+                                    } else {
+                                        "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
+                                    };
                                     return deny(
                                         format!(
                                             "`{}` {risk}; step `{}` may write only inside the worktree.",
                                             runner.program, ctx.step
                                         ),
-                                        "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`.".into(),
+                                        next.into(),
                                     );
                                 }
                             }
@@ -769,7 +774,12 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
             };
             let reason = match action {
                 SubtreeAction::Transfer => format!(
-                    "`{path}` may hold frozen `{pattern}`; a folder copy or move there can overwrite or remove it."
+                    "{} may hold frozen `{pattern}`; a folder copy or move there can overwrite or remove it.",
+                    if path.is_empty() {
+                        "the worktree root".into()
+                    } else {
+                        format!("`{path}`")
+                    }
                 ),
                 SubtreeAction::Remove => format!(
                     "{place} may hold frozen {frozen_place}; a recursive removal can remove it."

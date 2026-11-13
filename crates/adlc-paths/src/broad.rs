@@ -1,6 +1,6 @@
 //! Visible risks in shell commands whose write targets are unknown.
 
-use crate::normalise::normalise;
+use crate::normalise::{PathError, normalise};
 use crate::resolve::{resolve, resolve_path};
 use crate::shell::{DISCARDS, has_drive};
 
@@ -12,6 +12,7 @@ enum Piece<'a> {
     Word(&'a str),
     Boundary,
     Quote,
+    Redirect,
 }
 
 /// Braces never hide whitespace, quotes or command boundaries in code.
@@ -29,6 +30,8 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
             result.push(Piece::Boundary);
         } else if matches!(c, '\'' | '"') {
             result.push(Piece::Quote);
+        } else if matches!(c, '<' | '>') {
+            result.push(Piece::Redirect);
         }
         start = at + c.len_utf8();
     }
@@ -58,7 +61,7 @@ pub(crate) fn dynamic_printf_variable(command: &str) -> bool {
         while let Some(piece) = args.next() {
             match piece {
                 Piece::Boundary => break,
-                Piece::Quote => {}
+                Piece::Quote | Piece::Redirect => {}
                 Piece::Word(word) => {
                     let name = if *word == "-v" {
                         match args.find(|piece| !matches!(piece, Piece::Quote)) {
@@ -109,6 +112,12 @@ pub(crate) fn runner_risk_with_budget(
     if let Some(risk) = workdir_risk(cwd, root) {
         return Some(risk);
     }
+    if git_dir_risk(".", cwd, root).is_some() {
+        return Some(format!(
+            "runs from the frozen .git directory `{}`",
+            cwd.unwrap_or(".")
+        ));
+    }
     let mut cargo_options = program == "cargo";
     let mut config_next = false;
     for (at, word) in words.iter().enumerate() {
@@ -148,7 +157,7 @@ pub(crate) fn runner_risk_with_budget(
             if let Some(value) = value {
                 fragments.extend(pieces(value).into_iter().filter_map(|piece| match piece {
                     Piece::Word(word) => Some(word),
-                    Piece::Boundary | Piece::Quote => None,
+                    Piece::Boundary | Piece::Quote | Piece::Redirect => None,
                 }));
             }
             for fragment in fragments {
@@ -217,6 +226,7 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
         let mut directories = vec![workdir.map(str::to_string)];
         let mut unknown_directory = false;
         let mut directory_next = false;
+        let mut redirect_next = false;
         let mut command_position = true;
         let mut previous = "";
         for (at, piece) in pieces.iter().enumerate() {
@@ -226,14 +236,25 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
                         return Some("contains a directory change with no folder, which goes to the home folder".into());
                     }
                     directory_next = false;
+                    redirect_next = false;
                     command_position = true;
                     previous = "";
                     continue;
                 }
                 Piece::Quote => {
+                    if directory_next
+                        && !redirect_next
+                        && matches!(pieces.get(at + 1), Some(Piece::Quote))
+                    {
+                        return Some("contains a directory change to an unknown folder".into());
+                    }
                     if previous == "-c" {
                         command_position = true;
                     }
+                    continue;
+                }
+                Piece::Redirect => {
+                    redirect_next = directory_next;
                     continue;
                 }
                 Piece::Word(word) => *word,
@@ -273,6 +294,18 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
                 }
             }
             if directory_next {
+                if redirect_next {
+                    redirect_next = false;
+                    continue;
+                }
+                if word.bytes().all(|b| b.is_ascii_digit())
+                    && matches!(pieces.get(at + 1), Some(Piece::Redirect))
+                {
+                    continue;
+                }
+                if word == "-" {
+                    return Some("contains a directory change to an unknown folder".into());
+                }
                 // Options do not supply the missing folder of a bare cd.
                 if word.starts_with('-') {
                     previous = word;
@@ -306,6 +339,7 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
                 command_position = matches!(
                     name,
                     "command"
+                        | "builtin"
                         | "env"
                         | "sudo"
                         | "xargs"
@@ -470,10 +504,15 @@ fn plain_path_risk(
     if let Some(risk) = git_dir_risk(&path, cwd, root) {
         return Some(risk);
     }
-    if absolute && normalise(root, None, &path).is_err() {
-        return Some(format!(
-            "contains an absolute path `{word}` outside the worktree"
-        ));
+    if let Err(error) = normalise(root, cwd, &path) {
+        if matches!(error, PathError::DriveRelative { .. }) {
+            return Some(error.to_string());
+        }
+        if absolute {
+            return Some(format!(
+                "contains an absolute path `{word}` outside the worktree"
+            ));
+        }
     }
     if unknown_directory && !absolute && path.contains(['/', '\\']) {
         return Some(format!(
@@ -650,23 +689,40 @@ pub(crate) fn is_git_dir(path: &str) -> bool {
 }
 
 fn git_dir_risk(path: &str, cwd: Option<&str>, root: &str) -> Option<String> {
+    let spelling_risk = |path: &str| {
+        if is_git_dir(path) {
+            return true;
+        }
+        let first = path.split('/').next().unwrap_or("");
+        // Shell globs need a literal leading dot to match a hidden entry.
+        // Widen ? and bracket classes as in the bounded disk scan.
+        first.starts_with('.')
+            && first.contains(['*', '?', '['])
+            && crate::glob::matches(&wide_segment(first).to_ascii_lowercase(), ".git")
+    };
     let text = normalise(root, cwd, path).ok();
-    let mut git_dir = text.as_deref().is_some_and(is_git_dir);
+    let mut git_dir = text.as_deref().is_some_and(spelling_risk);
     if !git_dir && let Ok(paths) = resolve(root, cwd, path) {
         git_dir = paths
             .text
             .iter()
             .chain(&paths.written)
-            .any(|path| is_git_dir(path));
+            .any(|path| spelling_risk(path));
     }
     git_dir.then(|| format!("names the frozen .git directory in `{path}`"))
 }
 
 fn named_variable(word: &str) -> bool {
     word.match_indices('$').any(|(at, _)| {
-        word[at + 1..]
-            .trim_start_matches('{')
-            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        let rest = &word[at + 1..];
+        if let Some(expression) = rest.strip_prefix('{') {
+            let Some((parameter, _)) = expression.split_once('}') else {
+                return true;
+            };
+            return parameter != "?"
+                && (parameter.is_empty() || !parameter.bytes().all(|b| b.is_ascii_digit()));
+        }
+        rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
     })
 }
 
