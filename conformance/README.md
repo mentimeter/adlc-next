@@ -10,6 +10,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/signals/`](vectors/signals) | Four add-only signals and their steps (contract 5 and 6, issue #5) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
+| [`vectors/mutator/typescript-test-repo.jsonl`](vectors/mutator/typescript-test-repo.jsonl) | Hollow and strong mutation runs, changed lines and comment-only changes (contract 11.1 and 6, issue #22) |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, and person approval (contract 9.3 and 12, issue #11) |
 | [`vectors/signing/local-signature.jsonl`](vectors/signing/local-signature.jsonl) | Local approval signature shape, not signature verification (contract 9.3, issue #49) |
@@ -54,7 +55,7 @@ Tests never install tools: missing Node or fixture dependencies print a named sk
 - `adlc-next conformance <area>`, for `glob`, `tool-before`, `signing`, `local-signature`, `signals`, `statements`, `scrub`, `substitute`, `run-tests` and `mutate`. JSON Lines on
   stdin; one reply line per input line, in order, each with the input's `id`. An input is the vector without `section`,
   `issue`, `note` and its expected answer. For `run-tests` and `mutate`, `repo` is an absolute path to a fresh copy of
-  the test repository, and `mutate` also gets `"pack": "rust"`.
+  the test repository, and `mutate` also gets `"pack": "rust"` or `"pack": "typescript"`.
 - `adlc-next serve` (contract 7.3), in a new git repository with no run, one request and one reply at a time. Requests
   are `{ "id", "session", "op", … }`, as in the adapter spike.
 

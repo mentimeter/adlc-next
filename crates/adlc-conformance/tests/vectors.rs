@@ -134,11 +134,19 @@ fn tool_before_vectors_cover_issue_3() {
 fn test_repo_vectors_name_real_files_and_lines() {
     let root = vectors::repo_root();
     let mut errors = Vec::new();
-    for case in cases("mutator/rust-test-repo.jsonl") {
+    for case in ["rust", "typescript"]
+        .into_iter()
+        .flat_map(|pack| cases(&format!("mutator/{pack}-test-repo.jsonl")))
+    {
         let repo = root.join(case.str("repo"));
-        if !repo.join("Cargo.toml").is_file() {
+        let manifest = if case.id().starts_with("typescript-") {
+            "package.json"
+        } else {
+            "Cargo.toml"
+        };
+        if !repo.join(manifest).is_file() {
             errors.push(format!(
-                "{}: {} has no Cargo.toml",
+                "{}: {} has no {manifest}",
                 case.at(),
                 repo.display()
             ));

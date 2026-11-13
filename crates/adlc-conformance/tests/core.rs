@@ -269,7 +269,9 @@ fn mutator_run_tests() {
     let Some(bin) = core::bin_or_skip("mutator_run_tests") else {
         return;
     };
-    adlc_conformance::mutator::run_test_repo_vectors(&bin, "run-tests", &scratch_base());
+    for pack in ["rust", "typescript"] {
+        adlc_conformance::mutator::run_test_repo_vectors(&bin, pack, "run-tests", &scratch_base());
+    }
 }
 
 #[test]
@@ -277,7 +279,15 @@ fn mutator_rust_test_repo() {
     let Some(bin) = core::bin_or_skip("mutator_rust_test_repo") else {
         return;
     };
-    adlc_conformance::mutator::run_test_repo_vectors(&bin, "mutate", &scratch_base());
+    adlc_conformance::mutator::run_test_repo_vectors(&bin, "rust", "mutate", &scratch_base());
+}
+
+#[test]
+fn mutator_typescript_test_repo() {
+    let Some(bin) = core::bin_or_skip("mutator_typescript_test_repo") else {
+        return;
+    };
+    adlc_conformance::mutator::run_test_repo_vectors(&bin, "typescript", "mutate", &scratch_base());
 }
 
 #[test]

@@ -40,8 +40,11 @@ pub fn run_substitute_vectors(bin: &Path) {
         );
     }
 }
-pub fn run_test_repo_vectors(bin: &Path, op: &str, scratch: &Path) {
-    let cases = vectors::load("mutator/rust-test-repo.jsonl")
+pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
+    if pack == "typescript" && !needs_node("typescript mutator vectors") {
+        return;
+    }
+    let cases = vectors::load(&format!("mutator/{pack}-test-repo.jsonl"))
         .unwrap()
         .into_iter()
         .filter(|c| c.str("op") == op)
@@ -60,7 +63,7 @@ pub fn run_test_repo_vectors(bin: &Path, op: &str, scratch: &Path) {
                     let mut input = input_of(case, &["expect", "op"]);
                     input["repo"] = json!(repo.to_string_lossy());
                     if op == "mutate" {
-                        input["pack"] = json!("rust");
+                        input["pack"] = json!(pack);
                     }
                     let replies = core::run_jsonl(
                         bin,
@@ -106,6 +109,18 @@ pub fn run_test_repo_vectors(bin: &Path, op: &str, scratch: &Path) {
     });
     eprintln!("{op} vectors elapsed: {:?}", start.elapsed());
 }
+pub fn needs_node(name: &str) -> bool {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        return true;
+    }
+    assert!(std::env::var_os("CI").is_none(), "node not found ({name})");
+    eprintln!("skipped: node not found ({name}); install Node 24");
+    false
+}
 fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
     let Some(mutants) = reply["mutants"].as_array() else {
         return Some("the reply needs a mutants list".into());
@@ -114,6 +129,14 @@ fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
     let survivors = mutants.iter().filter(|m| outcome(m) == "survived").count();
     let invalid = mutants.iter().filter(|m| outcome(m) == "invalid").count();
     let total = mutants.len();
+    if mutants.iter().any(|m| {
+        !matches!(
+            m["outcome"].as_str(),
+            Some("killed" | "survived" | "invalid")
+        )
+    }) {
+        return Some("every mutant must finish without a timeout".into());
+    }
     let expect = case.get("expect");
     let count = |key: &str| expect[key].as_u64().map(|n| n as usize);
     if let Some(min) = count("mutantsMin")
