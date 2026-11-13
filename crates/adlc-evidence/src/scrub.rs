@@ -197,7 +197,7 @@ fn typed_assignment(bytes: &[u8], start: usize) -> Option<usize> {
         return None;
     }
     let quote = matches!(bytes.get(at + 1), Some(b'\'' | b'"'));
-    if !quote && !(at > before_space && bytes.get(at + 1).is_some_and(u8::is_ascii_whitespace)) {
+    if !(quote || at > before_space && bytes.get(at + 1).is_some_and(u8::is_ascii_whitespace)) {
         return None;
     }
     Some(horizontal(bytes, at + 1))
