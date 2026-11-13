@@ -172,16 +172,58 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let Some(base) = base else {
         return Ok(RepoRules::default());
     };
-    let out = Command::new("git")
-        .args(["show", &format!("{base}:.adlc/config.json")])
-        .current_dir(top)
-        .output()
-        .map_err(config_error)?;
-    // A missing base file is normal; a present malformed file is not.
-    if !out.status.success() {
+    let unreadable = |message| {
+        Refusal::new(
+            "base-config-unreadable",
+            message,
+            format!(
+                "Fetch the base commit's objects: run `git fetch --refetch --no-filter origin` or `git cat-file -p {base}:.adlc/config.json` with network access, then call start again."
+            ),
+        )
+    };
+    let read = |args: &[&str]| {
+        let output = adlc_evidence::git_read_command(top)
+            .map_err(|e| Refusal::new("signals-diff", e.message, e.next))?
+            .args(args)
+            .output()
+            .map_err(|e| {
+                unreadable(format!(
+                    "Cannot read the base commit's .adlc/config.json: {e}."
+                ))
+            })?;
+        if !output.status.success() {
+            return Err(unreadable(format!(
+                "Cannot read the base commit's .adlc/config.json with git {}.",
+                args[0]
+            )));
+        }
+        Ok(output.stdout)
+    };
+    let directory = read(&["ls-tree", "-z", base, "--", ".adlc"])?;
+    if directory.is_empty() {
         return Ok(RepoRules::default());
     }
-    RepoRules::from_config_json(Some(&String::from_utf8_lossy(&out.stdout))).map_err(config_error)
+    if !directory.starts_with(b"040000 tree ") {
+        return Err(config_error("Make .adlc a directory in the base commit."));
+    }
+    let listing = read(&["ls-tree", "-z", base, "--", ".adlc/config.json"])?;
+    if listing.is_empty() {
+        return Ok(RepoRules::default());
+    }
+    let malformed =
+        || unreadable("Cannot read the base commit's .adlc/config.json tree entry.".into());
+    let listing = std::str::from_utf8(&listing).map_err(|_| malformed())?;
+    let Some((metadata, ".adlc/config.json\0")) = listing.split_once('\t') else {
+        return Err(malformed());
+    };
+    let fields: Vec<_> = metadata.split(' ').collect();
+    let ["100644" | "100755", "blob", oid] = fields.as_slice() else {
+        return Err(config_error(
+            "Make .adlc/config.json a regular file in the base commit.",
+        ));
+    };
+    let config = read(&["cat-file", "blob", oid])?;
+    RepoRules::from_config_json(Some(&String::from_utf8_lossy(&config))).map_err(config_error)
 }
 fn judge(
     dir: &Path,
@@ -497,5 +539,281 @@ pub fn minimal(ctx: &CheckCtx) -> Outcome {
             message: e.message,
             next: e.next,
         },
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod planted_fixture;
+
+#[cfg(all(test, unix))]
+mod planted_tests {
+    use super::planted_fixture as fixture;
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn base_rules_refuses_unreadable_base_config() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        let base = repo.commit(
+            ".adlc/config.json",
+            r#"{"signals":{"sensitive-code":{"paths":["protected/**"]}}}"#,
+        );
+        assert_eq!(
+            base_rules(&repo.0, Some("HEAD")).unwrap().sensitive,
+            ["protected/**"]
+        );
+        let blob = fixture::git(&repo.0, &["rev-parse", "HEAD:.adlc/config.json"]);
+        let object = repo
+            .0
+            .join(".git/objects")
+            .join(&blob[..2])
+            .join(&blob[2..]);
+        std::fs::remove_file(object).unwrap();
+        let error = base_rules(&repo.0, Some(&base)).unwrap_err();
+        assert_eq!(error.code, "base-config-unreadable");
+        assert!(
+            error.next.contains("Fetch the base commit's objects"),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .next
+                .contains("git fetch --refetch --no-filter origin"),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .next
+                .contains(&format!("git cat-file -p {base}:.adlc/config.json")),
+            "{error:?}"
+        );
+        assert!(error.next.contains("with network access"), "{error:?}");
+    }
+
+    fn assert_invalid_base_config(repo: &fixture::Repo) {
+        let error = base_rules(&repo.0, Some("HEAD")).unwrap_err();
+        assert_eq!(error.code, "config-invalid", "{error:?}");
+        assert!(error.next.contains("Fix .adlc/config.json"), "{error:?}");
+        assert!(!error.next.contains("git fetch"), "{error:?}");
+    }
+
+    fn commit_base_layout(repo: &fixture::Repo) {
+        fixture::git(&repo.0, &["add", "."]);
+        fixture::git(
+            &repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic base layout",
+            ],
+        );
+    }
+
+    #[test]
+    fn base_rules_refuses_symlinked_base_directory() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join("other")).unwrap();
+        std::fs::write(
+            repo.0.join("other/config.json"),
+            r#"{"signals":{"sensitive-code":{"paths":["protected/**"]}}}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("other", repo.0.join(".adlc")).unwrap();
+        commit_base_layout(&repo);
+        assert_invalid_base_config(&repo);
+    }
+
+    #[test]
+    fn base_rules_refuses_symlinked_base_config() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        std::os::unix::fs::symlink("{}", repo.0.join(".adlc/config.json")).unwrap();
+        commit_base_layout(&repo);
+        assert_invalid_base_config(&repo);
+    }
+
+    #[test]
+    fn base_rules_refuses_submodule_base_directory() {
+        let repo = fixture::Repo::new();
+        let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(
+            &repo.0,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{head},.adlc"),
+            ],
+        );
+        fixture::git(
+            &repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic base gitlink",
+            ],
+        );
+        assert_invalid_base_config(&repo);
+    }
+
+    #[test]
+    fn base_rules_refuses_submodule_base_config() {
+        let repo = fixture::Repo::new();
+        let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(
+            &repo.0,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{head},.adlc/config.json"),
+            ],
+        );
+        fixture::git(
+            &repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic base gitlink",
+            ],
+        );
+        assert_invalid_base_config(&repo);
+    }
+
+    #[test]
+    fn base_rules_refuses_directory_at_base_config_path() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir_all(repo.0.join(".adlc/config.json")).unwrap();
+        repo.commit(".adlc/config.json/keep", "synthetic\n");
+        assert_invalid_base_config(&repo);
+    }
+
+    #[test]
+    fn base_rules_accepts_executable_base_config() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        std::fs::write(
+            repo.0.join(".adlc/config.json"),
+            r#"{"signals":{"sensitive-code":{"paths":["protected/**"]}}}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            repo.0.join(".adlc/config.json"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        commit_base_layout(&repo);
+        assert_eq!(
+            base_rules(&repo.0, Some("HEAD")).unwrap().sensitive,
+            ["protected/**"]
+        );
+    }
+
+    #[test]
+    fn base_rules_accepts_base_directory_without_config() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        repo.commit(".adlc/notes", "synthetic\n");
+        let rules = base_rules(&repo.0, Some("HEAD")).unwrap();
+        assert!(rules.sensitive.is_empty());
+        assert!(rules.trust_root.is_empty());
+    }
+
+    #[test]
+    fn base_rules_preserves_trusted_git_recovery_action() {
+        let name = "signals::planted_tests::base_rules_preserves_trusted_git_recovery_action";
+        if let Some(top) = std::env::var_os("ADLC_BASE_RULES_NO_GIT_REPO") {
+            let top = std::path::PathBuf::from(top);
+            let lookup = adlc_evidence::git_read_command(&top).unwrap_err();
+            let error = base_rules(&top, Some("HEAD")).unwrap_err();
+            assert_eq!(error.next, lookup.next);
+            assert_eq!(error.message, lookup.message);
+            assert!(error.next.contains("Install git"), "{error:?}");
+            assert!(error.next.contains("write permission"), "{error:?}");
+            assert!(!error.next.contains(".adlc/config.json"), "{error:?}");
+            return;
+        }
+        let repo = fixture::Repo::new();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(&repo.0)
+            .env("ADLC_BASE_RULES_NO_GIT_REPO", &repo.0)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn base_rules_accepts_absent_base_config() {
+        let repo = fixture::Repo::new();
+        let rules = base_rules(&repo.0, Some("HEAD")).unwrap();
+        assert!(rules.sensitive.is_empty());
+        assert!(rules.trust_root.is_empty());
+    }
+
+    #[test]
+    fn base_rules_refuses_unreadable_base_tree() {
+        let repo = fixture::Repo::new();
+        let error = base_rules(&repo.0, Some("refs/heads/missing")).unwrap_err();
+        assert_eq!(error.code, "base-config-unreadable");
+        assert!(
+            error.next.contains("Fetch the base commit's objects"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn base_rules_skips_planted_git() {
+        let name = "signals::planted_tests::base_rules_skips_planted_git";
+        if let Some(top) = std::env::var_os("ADLC_BASE_RULES_REPO") {
+            let top = std::path::PathBuf::from(top);
+            base_rules(&top, Some("HEAD")).unwrap();
+            assert!(!top.join("planted-used").exists());
+            return;
+        }
+        let repo = fixture::Repo::new();
+        let bin = repo.0.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let git = bin.join("git");
+        std::fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\n: > '{}'\nprintf '{{}}'\n",
+                repo.0.join("planted-used").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(&repo.0)
+            .env("ADLC_BASE_RULES_REPO", &repo.0)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

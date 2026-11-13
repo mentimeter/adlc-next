@@ -280,6 +280,9 @@ When it produces a JSON signature report, warn exits zero; enforce exits one unl
 An error that prevents a report, including bad settings, a missing token or a host error, exits one in both modes and
 names the next action. It never turns a failed verification request into a certified report.
 
+The trusted-program lookup checks write access and ownership only on Unix. Off Unix, it checks program location,
+and `verify` prints a note on stderr that the write-access check is Unix-only. Both warn and enforce remain available.
+
 Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
 For an unknown or missing `op`, the refusal's `next` lists every op, including `command` and `turn-ended`.
 

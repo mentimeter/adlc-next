@@ -4,10 +4,66 @@ use std::path::Path;
 // Forward slashes work in Git for Windows config and avoid config backslash escapes.
 fn config_path(path: &Path) -> String {
     if cfg!(windows) {
-        path.to_string_lossy().replace('\\', "/")
+        windows_path(path)
     } else {
         path.to_string_lossy().into_owned()
     }
+}
+
+// MSYS tools need normal drive/UNC paths, not Rust's canonical verbatim prefix.
+fn windows_path(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    if let Some(path) = path.strip_prefix("//?/UNC/") {
+        format!("//{path}")
+    } else {
+        path.strip_prefix("//?/").unwrap_or(&path).into()
+    }
+}
+
+#[cfg(any(not(unix), test))]
+fn windows_verifier_environment(
+    command: &mut std::process::Command,
+    program: &Path,
+) -> Result<(), Error> {
+    let path = command
+        .get_envs()
+        .find_map(|(key, value)| (key == "PATH").then(|| value.map(std::ffi::OsStr::to_os_string)))
+        .flatten()
+        .unwrap_or_default();
+    let folder = program.parent().expect("resolved verifier has a parent");
+    let path = std::env::join_paths(
+        std::iter::once(std::path::PathBuf::from(windows_path(folder)))
+            .chain(std::env::split_paths(&path)),
+    ).map_err(|_| Error::new("Cannot set the SSH verifier's PATH.", "Install Git and ssh-keygen in folders that can be added to PATH, then retry verification."))?;
+    command.env("PATH", path);
+    for key in ["HOME", "USERPROFILE"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    Ok(())
+}
+
+fn verification_error(commit: &str, program: &Path, output: &std::process::Output) -> Error {
+    let code = output
+        .status
+        .code()
+        .map_or_else(|| "none".into(), |code| code.to_string());
+    let message = format!(
+        "Signature check failed for commit {commit} (exit code {code}, {}; ssh-keygen {}):\nstdout: {}\nstderr: {}",
+        output.status,
+        program.display(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let known = crate::scrub::known_from_env();
+    Error::new(
+        crate::scrub(
+            &message,
+            &known.iter().map(String::as_str).collect::<Vec<_>>(),
+        ),
+        "Restore the original signed statement, or ask its author to certify the change again.",
+    )
 }
 
 pub(crate) fn commit(
@@ -112,8 +168,6 @@ pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
 pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), Error> {
     if let Verify::AllowedSigners(file) = verify {
         let config = format!("gpg.ssh.allowedSignersFile={}", config_path(file));
-        git::run(repo, &["-c", "gpg.format=ssh", "-c", &config, "verify-commit", commit], &[])
-            .map_err(|e| Error::new(format!("Signature check failed for commit {commit}: {}", e.message), "Restore the original signed statement, or ask its author to certify the change again."))?;
         let raw = git::run(repo, &["cat-file", "commit", commit], &[])?;
         let format = git::text(repo, &["rev-parse", "--show-object-format"], &[])?;
         let expected = match format.as_str() {
@@ -133,6 +187,42 @@ pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), E
                 ),
                 "Sign the statement with an SSH key from the allowed signers file, then check the chain again.",
             ));
+        }
+        let mut command = crate::git_read_command(repo)?;
+        #[cfg(unix)]
+        let program = crate::program::trusted_program("ssh-keygen", repo)?;
+        #[cfg(not(unix))]
+        let program = crate::program::bundled_ssh_keygen(repo, Path::new(command.get_program()))
+            .map_or_else(|| crate::program::trusted_program("ssh-keygen", repo), Ok)?;
+        #[cfg(not(unix))]
+        windows_verifier_environment(&mut command, &program.executable)?;
+        let temp = std::env::temp_dir();
+        let output = command
+            // Git writes the SSH signature to a temporary file before checking it.
+            .env("TMPDIR", &temp)
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
+            .args([
+                "-c",
+                "gpg.format=ssh",
+                "-c",
+                &config,
+                "-c",
+                &format!("gpg.ssh.program={}", config_path(&program.executable)),
+                "-c",
+                "gpg.ssh.revocationFile=",
+                "verify-commit",
+                commit,
+            ])
+            .output()
+            .map_err(|_| {
+                Error::new(
+                    "Cannot run git to verify the SSH signature.",
+                    "Install git and ssh-keygen outside the repository, then retry verification.",
+                )
+            })?;
+        if !output.status.success() {
+            return Err(verification_error(commit, &program.executable, &output));
         }
     }
     Ok(())
@@ -171,4 +261,83 @@ fn signature_value(raw: &[u8], expected: &[u8]) -> Option<Vec<u8>> {
     }
     let (name, value) = signatures.pop().expect("one signature header");
     (name == expected).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_verifier_paths_drop_verbatim_prefixes() {
+        for (path, expected) in [
+            (
+                r"\\?\C:\Program Files\Git\usr\bin\ssh-keygen.exe",
+                "C:/Program Files/Git/usr/bin/ssh-keygen.exe",
+            ),
+            (
+                r"\\?\UNC\server\share\Git\usr\bin",
+                "//server/share/Git/usr/bin",
+            ),
+            (
+                r"C:\Program Files\Git\usr\bin",
+                "C:/Program Files/Git/usr/bin",
+            ),
+        ] {
+            assert_eq!(windows_path(Path::new(path)), expected);
+        }
+    }
+
+    #[test]
+    fn windows_verifier_environment_keeps_a_trusted_path_and_home_only() {
+        let temp = std::env::temp_dir();
+        let existing = temp.join("trusted tools");
+        let program = temp.join("Git installation/usr/bin/ssh-keygen.exe");
+        let mut command = std::process::Command::new("git");
+        command.env_clear().env("PATH", &existing);
+        windows_verifier_environment(&mut command, &program).unwrap();
+        let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        let paths: Vec<_> =
+            std::env::split_paths(env[std::ffi::OsStr::new("PATH")].unwrap()).collect();
+        assert_eq!(
+            paths,
+            [
+                std::path::PathBuf::from(windows_path(program.parent().unwrap())),
+                existing
+            ]
+        );
+        for key in ["HOME", "USERPROFILE"] {
+            assert_eq!(
+                env.get(std::ffi::OsStr::new(key)).copied().flatten(),
+                std::env::var_os(key).as_deref()
+            );
+        }
+        assert!(env.keys().all(|key| {
+            ["PATH", "HOME", "USERPROFILE"]
+                .iter()
+                .any(|allowed| key == allowed)
+        }));
+    }
+
+    #[test]
+    fn verification_errors_include_status_and_both_scrubbed_streams() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        let token = ["gh", "p_", &"x".repeat(36)].concat();
+        let output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(if cfg!(unix) { 7 << 8 } else { 7 }),
+            stdout: format!("verifier stdout {token}").into_bytes(),
+            stderr: b"verifier stderr".to_vec(),
+        };
+        let error = verification_error("synthetic-commit", Path::new("ssh-keygen"), &output);
+        assert!(error.message.contains("exit code 7"), "{error}");
+        assert!(
+            error.message.contains("stdout: verifier stdout [redacted]"),
+            "{error}"
+        );
+        assert!(error.message.contains("stderr: verifier stderr"), "{error}");
+        assert!(error.message.contains("ssh-keygen"), "{error}");
+        assert!(!error.message.contains(&token), "{error}");
+    }
 }

@@ -29,3 +29,4 @@ warn; enforce exits one unless certified. Errors that prevent a report exit one 
 
 Use the system `curl` for the GitHub HTTPS boundary. Pass authorization on stdin, capture its output, and never include
 response bodies in errors. This avoids adding a TLS dependency tree for one read-only API request.
+Curl is found through the trusted-program lookup, outside the checkout and, on Unix, with ownership and write-access checks.

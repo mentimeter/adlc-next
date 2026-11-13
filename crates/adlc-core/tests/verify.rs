@@ -5,6 +5,31 @@ use adlc_evidence::*;
 use evidence_support::*;
 use std::process::Command;
 
+#[cfg(not(unix))]
+#[test]
+fn verify_notes_write_access_check_is_unix_only() {
+    let repo = Repo::new();
+    for mode in ["warn", "enforce"] {
+        let output = Command::new(support::BIN)
+            .current_dir(&repo.0)
+            .env_remove("ADLC_NEXT_BIN")
+            .args([
+                "verify",
+                "--chain",
+                "T-00000000000000000000000001",
+                "--mode",
+                mode,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("trusted-program write-access check is Unix-only"),
+            "{stderr}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn verify_chain_never_prints_token() {
