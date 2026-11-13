@@ -39,6 +39,15 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
             )
         })
         .unwrap_or_else(|_| "Check the ticket id and retry.".into());
+    if let Err(e) = crate::publication_programs(req.repo) {
+        return report(
+            "certificate",
+            Some(commit),
+            false,
+            &e.message,
+            &format!("{} Then run `{retry}`.", e.next),
+        );
+    }
     let remotes = match git::text(req.repo, &["remote"], &[]) {
         Ok(s) => s,
         Err(e) => return failed(e),
