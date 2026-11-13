@@ -128,7 +128,7 @@ fn collect(
         command.args(["-c", "core.fileMode=true", "-c", "core.symlinks=true"]);
         command
     };
-    let read = |args: &[&str]| -> Result<String, Refusal> {
+    let read_bytes = |args: &[&str]| -> Result<Vec<u8>, Refusal> {
         let output = command().args(args).output().map_err(|error| {
             Refusal::new(
                 "evidence",
@@ -143,7 +143,7 @@ fn collect(
                 "Fix the git error, then retry done.",
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim_end().into())
+        Ok(output.stdout)
     };
     let worktree = command()
         .args(["config", "--get", "core.worktree"])
@@ -156,14 +156,16 @@ fn collect(
             )
         })?;
     if worktree.status.success() {
-        let gitdir = std::path::PathBuf::from(read(&["rev-parse", "--absolute-git-dir"])?);
+        let gitdir = read_bytes(&["rev-parse", "--absolute-git-dir"])?;
+        let gitdir = byte_path(Path::new(""), gitdir.strip_suffix(b"\n").unwrap_or(&gitdir))?;
         let module = gitdir.ancestors().any(|folder| {
             folder.file_name().is_some_and(|name| name == "modules")
                 && folder.parent().is_some_and(|parent| {
                     parent.join("HEAD").is_file() && parent.join("objects").is_dir()
                 })
         });
-        let actual = std::path::PathBuf::from(read(&["rev-parse", "--show-toplevel"])?);
+        let actual = read_bytes(&["rev-parse", "--show-toplevel"])?;
+        let actual = byte_path(Path::new(""), actual.strip_suffix(b"\n").unwrap_or(&actual))?;
         if (depth == 0 && !module) || actual.canonicalize().ok() != top.canonicalize().ok() {
             return Err(Refusal::new(
                 "evidence",
@@ -178,79 +180,106 @@ fn collect(
             "Repair the git config, then retry done.",
         ));
     }
-    let index = read(&["ls-files", "-v", "-z"])?;
+    let index = read_bytes(&["ls-files", "-v", "-z"])?;
     let flagged: Vec<_> = index
-        .split('\0')
+        .split(|byte| *byte == 0)
         .filter(|entry| {
             entry
-                .as_bytes()
                 .first()
                 .is_some_and(|tag| *tag == b'S' || tag.is_ascii_lowercase())
         })
-        .map(|entry| &entry[2..])
+        .map(|entry| (entry[0], &entry[2..]))
         .collect();
-    let staged = read(&["ls-files", "-s", "-z"])?;
+    let staged = read_bytes(&["ls-files", "-s", "-z"])?;
     let blobs: std::collections::BTreeMap<_, _> = staged
-        .split('\0')
+        .split(|byte| *byte == 0)
         .filter_map(|entry| {
-            let (metadata, path) = entry.split_once('\t')?;
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            let metadata = std::str::from_utf8(&entry[..tab]).ok()?;
+            let path = &entry[tab + 1..];
             let mut fields = metadata.split_whitespace();
             Some((path, (fields.next()?, fields.next()?)))
         })
         .collect();
     if !flagged.is_empty() {
-        for path in flagged {
-            match std::fs::symlink_metadata(top.join(path)) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        let sparse = command()
+            .args(["config", "--bool", "core.sparseCheckout"])
+            .output()
+            .map_err(|e| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot read sparse checkout settings: {e}."),
+                    "Repair the git config, then retry done.",
+                )
+            })?;
+        let sparse = sparse.status.success() && sparse.stdout == b"true\n";
+        for (tag, path) in flagged {
+            let name = String::from_utf8_lossy(path);
+            match std::fs::symlink_metadata(byte_path(top, path)?) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if tag != b'S' || !sparse {
+                        hidden.push(format!("{prefix}{name}"));
+                    }
+                    continue;
+                }
                 Err(error) => {
                     return Err(Refusal::new(
                         "uncommitted-changes",
-                        format!("Cannot read flagged path {path}: {error}."),
+                        format!("Cannot read flagged path {name}: {error}."),
                         "Make the path readable, then retry done.",
                     ));
                 }
                 Ok(_) => (),
             };
             let Some(&(mode, expected)) = blobs.get(path) else {
-                hidden.push(format!("{prefix}{path}"));
+                hidden.push(format!("{prefix}{name}"));
                 continue;
             };
             if !reader
-                .flagged_matches_index(top, path.as_bytes(), mode, expected, autocrlf)
+                .flagged_matches_index(top, path, mode, expected, autocrlf)
                 .map_err(failure)?
             {
-                hidden.push(format!("{prefix}{path}"));
+                hidden.push(format!("{prefix}{name}"));
             }
         }
     }
-    let status = read(&[
+    let status = read_bytes(&[
         "status",
         "--porcelain",
+        "-z",
         "--untracked-files=no",
         "--ignore-submodules=dirty",
     ])?;
     let untracked = reader.untracked().map_err(failure)?;
-    for line in status.lines() {
+    let mut entries = status
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.len() >= 3);
+    while let Some(line) = entries.next() {
         let path = &line[3..];
+        byte_path(top, path)?;
+        if line[..2].contains(&b'R') || line[..2].contains(&b'C') {
+            entries.next();
+        }
         // Status can report a size-only CRLF change even when diff is empty.
         // Never dismiss staged changes or differences beyond checkout bytes.
         if autocrlf
-            && line.starts_with(" M ")
+            && line.starts_with(b" M ")
             && let Some(&(mode, oid)) = blobs.get(path)
             && reader
-                .flagged_matches_index(top, path.as_bytes(), mode, oid, autocrlf)
+                .flagged_matches_index(top, path, mode, oid, autocrlf)
                 .map_err(failure)?
         {
             continue;
         }
-        changed.push(format!("{prefix}{path}"));
+        changed.push(format!("{prefix}{}", String::from_utf8_lossy(path)));
     }
     changed.extend(untracked.iter().map(|path| format!("{prefix}{path}")));
-    for (path, (mode, _)) in blobs {
+    for (bytes, (mode, _)) in blobs {
         if mode != "160000" {
             continue;
         }
-        let disk = top.join(path);
+        let disk = byte_path(top, bytes)?;
+        let path = String::from_utf8_lossy(bytes);
         let metadata = match std::fs::symlink_metadata(&disk) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             other => other.map_err(|e| {
@@ -294,6 +323,23 @@ fn collect(
         }
     }
     Ok(())
+}
+
+fn byte_path(top: &Path, bytes: &[u8]) -> Result<std::path::PathBuf, Refusal> {
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(bytes)
+    };
+    #[cfg(not(unix))]
+    let name = std::ffi::OsStr::new(std::str::from_utf8(bytes).map_err(|_| {
+        Refusal::new(
+            "evidence",
+            "Cannot read a non-UTF-8 path.",
+            "Rename the path to UTF-8, then retry done.",
+        )
+    })?);
+    Ok(top.join(name))
 }
 
 fn list_paths(paths: &[&str]) -> String {
@@ -529,13 +575,27 @@ mod tests {
     #[test]
     fn missing_flagged_paths_require_sparse_checkout() {
         let mut missed = vec![];
-        for (flag, sparse, accepts) in [("--assume-unchanged", false, false), ("--skip-worktree", false, false), ("--skip-worktree", true, true)] {
+        for (flag, sparse, accepts) in [
+            ("--assume-unchanged", false, false),
+            ("--skip-worktree", false, false),
+            ("--skip-worktree", true, true),
+        ] {
             let repo = flagged_repo("missing-flagged");
-            super::git(&repo.top, &["config", "core.sparseCheckout", if sparse { "true" } else { "false" }]).unwrap();
+            super::git(
+                &repo.top,
+                &[
+                    "config",
+                    "core.sparseCheckout",
+                    if sparse { "true" } else { "false" },
+                ],
+            )
+            .unwrap();
             super::git(&repo.top, &["update-index", flag, "base.txt"]).unwrap();
             std::fs::remove_file(repo.top.join("base.txt")).unwrap();
             let result = super::require_clean(&repo, "build");
-            if result.is_ok() != accepts { missed.push((flag, sparse, result)); }
+            if result.is_ok() != accepts {
+                missed.push((flag, sparse, result));
+            }
         }
         assert!(missed.is_empty(), "{missed:?}");
     }
@@ -546,15 +606,49 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::OsStr::from_bytes(b"byte-\xff");
         for submodule in [false, true] {
-            let repo = if submodule { submodule_repo() } else { flagged_repo("byte-flagged") };
+            let repo = if submodule {
+                submodule_repo()
+            } else {
+                flagged_repo("byte-flagged")
+            };
             let source = if submodule { "sub" } else { "base.txt" };
-            let output = adlc_evidence::git_read_command(&repo.top).unwrap().args([std::ffi::OsStr::new("mv"), std::ffi::OsStr::new(source), name]).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            super::git(&repo.top, &["commit", "--quiet", "--no-gpg-sign", "-am", "Synthetic byte path"]).unwrap();
+            let output = adlc_evidence::git_read_command(&repo.top)
+                .unwrap()
+                .args([
+                    std::ffi::OsStr::new("mv"),
+                    std::ffi::OsStr::new(source),
+                    name,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            super::git(
+                &repo.top,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-am",
+                    "Synthetic byte path",
+                ],
+            )
+            .unwrap();
             if submodule {
                 std::fs::write(repo.top.join(name).join("base.txt"), "edit\n").unwrap();
             } else {
-                let output = adlc_evidence::git_read_command(&repo.top).unwrap().args([std::ffi::OsStr::new("update-index"), std::ffi::OsStr::new("--assume-unchanged"), name]).output().unwrap();
+                let output = adlc_evidence::git_read_command(&repo.top)
+                    .unwrap()
+                    .args([
+                        std::ffi::OsStr::new("update-index"),
+                        std::ffi::OsStr::new("--assume-unchanged"),
+                        name,
+                    ])
+                    .output()
+                    .unwrap();
                 assert!(output.status.success());
                 std::fs::write(repo.top.join(name), "edit\n").unwrap();
             }

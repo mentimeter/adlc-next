@@ -892,7 +892,9 @@ regular file and, on Unix, the matching owner execute bit. Mode `120000` require
 on Windows a regular file with those bytes also matches. Mode `160000` requires a directory, checked recursively.
 When the person's system or global `core.autocrlf` is true, LF-to-CRLF checkout bytes without NUL also match for regular
 files. A mismatch refuses even when git status hides it. Matching flags alone do not prevent reading the diff.
-Absent sparse entries pass the clean-tree check; absent sparse-checkout entries retain their indexed diff content.
+Absent skip-worktree entries pass only with `core.sparseCheckout` enabled; other absent flagged paths refuse.
+Absent sparse-checkout entries retain their indexed diff content. Index and gitlink paths keep their bytes on Unix;
+Windows refuses non-UTF-8 paths and names renaming them to UTF-8 before retrying done.
 Submodule changes count regardless of configured ignore settings. Before running a checked-step or minimal check,
 the core requires a clean tree and records HEAD. After the check, it refuses a changed HEAD or dirty tree before
 writing a statement, even when the check itself reports failure. Planning checks retain their exemptions.
