@@ -6,6 +6,8 @@ use crate::shell::{DISCARDS, has_drive};
 
 pub(crate) const MAX_DISK_WORK: usize = 1024;
 const MAX_DIRECTORIES: usize = 32;
+pub(crate) const WRAPPED_TRANSFER_RISK: &str =
+    "contains a wrapped copy or move that may carry links";
 
 // Internal one-byte markers survive quote joins without becoming shell globs.
 // Raw shell input with these bytes is refused before it reaches this scan.
@@ -281,6 +283,9 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
     if has_glob_markers(command) {
         return Some("contains unsupported control characters in shell words".into());
     }
+    if crate::shell::has_ansi_escape(command) {
+        return Some("contains an ANSI-C word with a backslash escape".into());
+    }
     scan_risk(&mask_quoted_globs(command), workdir, root).map(|why| unmask_globs(&why))
 }
 
@@ -310,6 +315,10 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
         let mut directory_next = false;
         let mut redirect_next = false;
         let mut command_position = true;
+        let mut program = "";
+        let mut wrapper = "";
+        let mut option_value_next = false;
+        let mut wrapped = false;
         let mut previous = "";
         for (at, piece) in pieces.iter().enumerate() {
             let word = match piece {
@@ -320,6 +329,10 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                     directory_next = false;
                     redirect_next = false;
                     command_position = true;
+                    program = "";
+                    wrapper = "";
+                    option_value_next = false;
+                    wrapped = false;
                     previous = "";
                     continue;
                 }
@@ -341,6 +354,11 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                 }
                 Piece::Word(word) => *word,
             };
+            // A backslash before a separator is shell syntax, not a root path.
+            // Keep the separator itself conservative in this text scan.
+            if word == "\\" && matches!(pieces.get(at + 1), Some(Piece::Boundary)) {
+                continue;
+            }
             if word == "CDPATH" || word.starts_with("CDPATH=") || word.starts_with("CDPATH+=") {
                 return Some("sets CDPATH, which can move cd".into());
             }
@@ -354,8 +372,12 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
             }
             let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
             let call = name.rsplit(['.', ':']).next().unwrap_or(name);
+            let is_command = command_position && !option_value_next;
+            if is_command && wrapped && matches!(name, "cp" | "mv") {
+                return Some(WRAPPED_TRANSFER_RISK.into());
+            }
             if matches!(name, "ln" | "mklink")
-                || (matches!(name, "link" | "ditto") && command_position)
+                || (matches!(name, "link" | "ditto") && is_command)
                 || matches!(
                     call,
                     "symlink" | "symlinkat" | "symlinkSync" | "symlink_sync" | "symlink_to"
@@ -426,8 +448,11 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                 }
             }
             if command_position {
-                directory_next = matches!(name, "cd" | "pushd");
-                command_position = matches!(
+                if option_value_next {
+                    option_value_next = false;
+                } else if wrapper_option_value(wrapper, word) {
+                    option_value_next = true;
+                } else if matches!(
                     name,
                     "command"
                         | "builtin"
@@ -437,22 +462,31 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                         | "exec"
                         | "time"
                         | "nohup"
-                        | "!"
-                        | "if"
-                        | "then"
-                        | "do"
-                        | "else"
-                        | "while"
-                        | "until"
                         | "timeout"
                         | "nice"
                         | "xcrun"
+                ) {
+                    wrapper = name;
+                    wrapped = true;
+                } else if !(matches!(
+                    name,
+                    "!" | "if" | "then" | "do" | "else" | "while" | "until"
                 ) || word.starts_with('-')
                     || word.contains('=')
-                    || (previous == "timeout" && word.starts_with(|c: char| c.is_ascii_digit()));
+                    || (wrapper == "timeout" && word.starts_with(|c: char| c.is_ascii_digit())))
+                {
+                    directory_next = matches!(name, "cd" | "pushd");
+                    program = name;
+                    wrapper = "";
+                    command_position = false;
+                }
             }
-            // find runs the word after these as a command.
-            command_position |= matches!(word, "-exec" | "-execdir" | "-ok" | "-okdir");
+            // Only find gives these arguments command position.
+            if program == "find" && matches!(word, "-exec" | "-execdir" | "-ok" | "-okdir") {
+                command_position = true;
+                wrapper = "";
+                wrapped = true;
+            }
             previous = word;
         }
         if directory_next {
@@ -462,6 +496,22 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
         }
     }
     None
+}
+
+/// A separate option value does not consume the wrapped command's position.
+fn wrapper_option_value(wrapper: &str, word: &str) -> bool {
+    match wrapper {
+        "xcrun" => matches!(word, "-sdk" | "--sdk" | "-toolchain" | "--toolchain"),
+        "nice" => word == "-n",
+        "timeout" => matches!(word, "-s" | "-k"),
+        "env" => matches!(word, "-u" | "-C" | "-S"),
+        "sudo" => matches!(
+            word,
+            "-u" | "-g" | "-C" | "-D" | "-h" | "-p" | "-U" | "-r" | "-t"
+        ),
+        "xargs" => matches!(word, "-n" | "-L" | "-P" | "-I" | "-d" | "-E" | "-s" | "-a"),
+        _ => false,
+    }
 }
 
 /// Options may glue a path after one letter, `=`, or `:`. Keep drive paths
@@ -496,22 +546,34 @@ fn path_pieces(word: &str) -> Vec<&str> {
     result
 }
 
-/// The word after `-`, `=`, `+` or `?` (with or without `:`) in each `${NAME…}`
-/// or `${N…}`, which the shell may use in place of the variable.
+/// Default, alternate and replacement values in parameter expansions can be paths.
 fn parameter_defaults(word: &str) -> Vec<&str> {
     let mut defaults = Vec::new();
     let mut rest = word;
     while let Some(at) = rest.find("${") {
         rest = &rest[at + 2..];
-        let name = rest
+        let parameter = rest.strip_prefix('!').unwrap_or(rest);
+        let name = parameter
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(rest.len())
+            .unwrap_or(parameter.len())
             .max(usize::from(
-                rest.starts_with(['@', '*', '#', '?', '$', '!', '-']),
+                parameter.starts_with(['@', '*', '#', '?', '$', '-']),
             ));
-        let after = &rest[name..];
+        let mut after = &parameter[name..];
+        if let Some(subscript) = after.strip_prefix('[') {
+            let Some((_, suffix)) = subscript.split_once(']') else {
+                continue;
+            };
+            after = suffix;
+        }
         let after = after.strip_prefix(':').unwrap_or(after);
-        let Some(value) = after.strip_prefix(['-', '=', '+', '?']) else {
+        let value = if let Some(pattern) = after.strip_prefix('/') {
+            let pattern = pattern.strip_prefix(['/', '#', '%']).unwrap_or(pattern);
+            pattern.split_once('/').map(|(_, replacement)| replacement)
+        } else {
+            after.strip_prefix(['-', '=', '+', '?'])
+        };
+        let Some(value) = value else {
             continue;
         };
         let mut depth = 1_usize;

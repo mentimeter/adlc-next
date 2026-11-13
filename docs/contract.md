@@ -371,8 +371,10 @@ This change does not handle those tools or forms.
   by a `/`, or a path whose literal or glob-matched segments follow an existing link outside the worktree.
   `${HOME}` also starts a home path. Other named variables (`$NAME` or `${NAME…}`, including parameter operators) start
   a path when immediately followed by `/` or `\`; a bare variable argument, such as `eval "$SCRIPT"`, stays allowed.
-  The word after a parameter operator (`-`, `=`, `+`, `?`, with or without `:`) in `${NAME…}` or `${N…}` gets the same
-  path checks, so `${1:-/tmp/x}` is denied.
+  The value after a parameter operator (`-`, `=`, `+`, `?`, with or without `:`, or `/`) in `${NAME…}` or `${N…}` gets
+  the same path checks, so `${1:-/tmp/x}` is denied. An indirect `!` prefix and an array subscript do not hide that value.
+  For `/`, `//`, `/#` and `/%`, the replacement after the pattern's closing `/` gets checked.
+  A backslash escape in an ANSI-C `$'…'` word is denied rather than decoded, as in runner words.
   Glued short-option values and values after `=` or `:` get the same path checks, except that `://` stays part of a URL.
   Comma-separated brace alternatives are expanded within the shared scan budget and each result gets the same path and
   disk checks. Braces do not hide command separators or quoted code. Lone `{` and `}` separate commands. Adjacent quoted
@@ -391,9 +393,15 @@ This change does not handle those tools or forms.
   `]` or a POSIX class cannot hide a match.
   Unreadable paths are denied too.
   `link` and `ditto` are commands only in command position, including after command wrappers or at the start of a quoted
-  `-c` string; shell control words, negation, `timeout` with a duration, and `nice` keep command position. So do `xcrun` and
-  the word after `find`'s `-exec`, `-execdir`, `-ok` and `-okdir`. Plain arguments such as
-  `make link` stay allowed. Copy link-option checks stop at the next command separator.
+  `-c` string. Shell control words, negation and command wrappers keep command position. Wrapper option values do too:
+  `xcrun`'s `-sdk`/`--sdk` and `-toolchain`/`--toolchain`, `nice -n`, `timeout -s`/`-k` and its duration,
+  `env -u`/`-C`/`-S`, `sudo -u`/`-g`/`-C`/`-D`/`-h`/`-p`/`-U`/`-r`/`-t`, and
+  `xargs -n`/`-L`/`-P`/`-I`/`-d`/`-E`/`-s`/`-a`. Only `find` gives the word after `-exec`, `-execdir`, `-ok` and
+  `-okdir` command position. Plain arguments such as `make link` and `make -ok link` stay allowed.
+  A `cp` or `mv` reached through `env`, `nice`, `command`, `sudo`, `xcrun`, `timeout`, `nohup`, `exec`, `time`, `xargs`
+  or `find`'s command options is denied because it may carry links. The next action is "Run cp or mv without the wrapper
+  so the core can check it." Plain copies and moves keep their path checks. Copy link-option checks stop at the next
+  command separator.
   A workdir outside the worktree is also denied. Only `/dev/null`, `/dev/stdout` and `/dev/stderr` are exempt from the
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
@@ -532,9 +540,10 @@ This change does not handle those tools or forms.
   extra spelling is checked against frozen patterns and links made in the same call, not against existing links on disk.
   With a Windows root, a drive-relative path (`C:tests`, `C:..\x`, `D:x`) is denied in every check, because the core does
   not know each drive's current folder. A second colon after `X:` makes it ordinary text, so `cargo test a::b` stays allowed.
-  With a Windows root, frozen patterns match a path in any ASCII case; `mayWrite` keeps its case. A shell command that
-  is not a read and has an unquoted `\` is denied, because bash reads it as an escape and cmd reads it as a folder
-  separator. Quoted `\` paths and line continuations stay allowed.
+  With a Windows root, frozen patterns match a path in any ASCII case; `mayWrite` keeps its case.
+  A shell command with an unquoted `\` is denied, because bash reads it as an escape and cmd reads it as a folder
+  separator. Escapes before whitespace or `; | & < > ( ) " ' $` stay allowed. Quoted `\` paths and LF or CRLF line
+  continuations stay allowed. The next action is "Quote the word that holds `\`, such as `';'`, or write paths with `/`."
   On a Windows host, the core does not follow existing links on disk at all; this is a known gap. Short 8.3 names and
   alternate data streams (`name::$DATA`) are known gaps too (**decided**, issues #56 and #89).
 - Path rules are a guardrail against mistakes, not a sandbox. They do not inspect code run by a command or infer paths
@@ -557,12 +566,13 @@ This change does not handle those tools or forms.
   - Runner and broad-scan words are not compared with places that a `git restore` or `git checkout` in the same line may
     bring back as a link.
   - A named restore place that is missing on disk keeps the plain `mayWrite` check, even when git brings back a folder there.
-  - Links inside a hard-link source folder get carried-link checks, not hard-link source checks. Real runs deny `cp -rlL`
-    into frozen folders.
+  - Links inside a hard-link source folder get carried-link checks, not hard-link source checks. Real runs also freeze
+    the folders of frozen files, so the carried-link check denies a link to such a folder.
   - Broad scans do not see links carried by `rsync`, `tar` or other archive tools in the same call.
   - Apart from unquoted `\`, the core reads cmd and PowerShell syntax (`%VAR%`, `^`) as bash.
-  - Shell reads share the write classification with no targets, so the Windows unquoted `\` rule also denies
-    `cat src\a.rs`. Quote the path or use `/`.
+  - The Windows unquoted `\` rule also denies shell reads such as `cat src\a.rs`. Quote the path or use `/`.
+  - On Windows roots, `\*`, `\n` and `\` before a letter stay denied, even in a search pattern such as `find . -name \*.rs`.
+  - Lookup-only `xcrun --find` and `xcrun -f` keep command position too, so `xcrun --find ditto` and `xcrun -f link` are denied.
   - Unix roots compare frozen paths in the case written; disk roots canonicalize existing paths.
 
   Isolation needs an OS sandbox, a later design point (**decided**).

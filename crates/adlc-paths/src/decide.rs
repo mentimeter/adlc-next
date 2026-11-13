@@ -90,8 +90,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
         return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without git or environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
     let access = classify(&ctx.harness, tool, args);
-    if !matches!(access, Access::Read)
-        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && windows_root(&ctx.root)
         && args["command"]
             .as_str()
@@ -99,7 +98,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
     {
         return deny(
             "This command has an unquoted `\\`, which bash reads as an escape and cmd reads as a folder separator.".into(),
-            "Write paths with `/`, or put paths with `\\` in quotes.".into(),
+            "Quote the word that holds `\\`, such as `';'`, or write paths with `/`.".into(),
         );
     }
     match access {
@@ -577,12 +576,17 @@ fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Dec
             && let Some(command) = args["command"].as_str()
             && let Some(risk) = crate::broad::risk(command, args["workdir"].as_str(), &ctx.root)
         {
+            let next = if risk == crate::broad::WRAPPED_TRANSFER_RISK {
+                "Run cp or mv without the wrapper so the core can check it."
+            } else {
+                "Run the commands separately, or without bash -c."
+            };
             return deny(
                 format!(
                     "Cannot find what this shell command writes ({why}), and it {risk}; step `{}` may write only inside {}.",
                     ctx.step, ctx.root
                 ),
-                "Run the commands separately, or without bash -c.".into(),
+                next.into(),
             );
         }
         return Decision::Allow;

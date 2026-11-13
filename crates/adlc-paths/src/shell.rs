@@ -540,10 +540,17 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
             '\\' => match chars.next() {
                 None => return Err("the command ends with a backslash".into()),
                 Some('\n') => {}
+                Some('\r') if chars.peek() == Some(&'\n') => {
+                    chars.next();
+                }
                 Some(escaped) => {
                     let w = word.get_or_insert_with(Word::new);
                     w.plain = false;
-                    w.backslash = true;
+                    w.backslash |= !escaped.is_whitespace()
+                        && !matches!(
+                            escaped,
+                            ';' | '|' | '&' | '<' | '>' | '(' | ')' | '"' | '\'' | '$'
+                        );
                     w.text.push(escaped);
                 }
             },
@@ -764,6 +771,15 @@ pub(crate) fn has_unquoted_backslash(command: &str) -> bool {
         tokens
             .iter()
             .any(|token| matches!(token, Token::Word(word) if word.backslash))
+    })
+}
+
+/// ANSI-C escapes can encode paths that the text scan cannot read.
+pub(crate) fn has_ansi_escape(command: &str) -> bool {
+    tokenise(command).is_ok_and(|tokens| {
+        tokens
+            .iter()
+            .any(|token| matches!(token, Token::Word(word) if word.ansi_escape))
     })
 }
 
