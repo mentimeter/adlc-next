@@ -1,6 +1,7 @@
 //! Resolve inspection tools without using executables from the change.
 use crate::Error;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -32,9 +33,6 @@ mod tests {
 }
 
 fn repository_top(path: &Path, directory: &str, next: &str) -> Result<PathBuf, Error> {
-    let path = path
-        .canonicalize()
-        .map_err(|_| Error::new(format!("Cannot locate the {directory}."), next))?;
     path.ancestors()
         .find(|p| p.join(".git").exists())
         .or_else(|| {
@@ -53,7 +51,7 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
     while let Some(anchor) = pending.pop() {
         for top in anchor.ancestors() {
             if !visited.insert(top.to_path_buf()) {
-                continue;
+                break;
             }
             let link = top.join(".git");
             let link_error = |why| {
@@ -122,7 +120,7 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
                 Ok(_) => std::fs::read_to_string(&common_link).map(Some),
             };
             let shared = match common {
-                Ok(None) => gitdir,
+                Ok(None) => gitdir.clone(),
                 // A real folder is already excluded; unreadable links still refuse.
                 Err(e) if optional_folder_error(&e) => continue,
                 Err(e) => return Err(common_error(e.to_string())),
@@ -143,7 +141,9 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
                     shared
                 }
             };
-            roots.push(shared.clone());
+            if shared != gitdir {
+                roots.push(shared.clone());
+            }
             pending.push(shared);
         }
     }
@@ -324,13 +324,17 @@ fn trusted_program_on_path(
     repository_top(&cwd, "working directory", cwd_next)?;
     let excluded = |p: &Path| roots.iter().find(|root| inside(p, root));
     // Resolve each ancestor, so a link inside a checkout is caught however PATH spells it.
-    let resolved_inside = |p: &Path| {
+    let mut resolved_ancestors = HashMap::new();
+    let resolved_inside = |p: &Path, resolved_ancestors: &mut HashMap<PathBuf, Option<PathBuf>>| {
         p.ancestors().find_map(|a| {
-            let resolved = a.canonicalize().ok()?;
-            let root = roots.iter().find(|root| inside(&resolved, root))?;
+            let resolved = resolved_ancestors
+                .entry(a.to_path_buf())
+                .or_insert_with(|| a.canonicalize().ok())
+                .as_ref()?;
+            let root = roots.iter().find(|root| inside(resolved, root))?;
             let rest = p.strip_prefix(a).ok()?;
             let shown = if rest.as_os_str().is_empty() {
-                resolved
+                resolved.clone()
             } else {
                 resolved.join(rest)
             };
@@ -364,10 +368,9 @@ fn trusted_program_on_path(
         .into_iter()
         .filter(|p| p.is_absolute())
         .filter_map(|p| {
-            if let Some((shown, root)) = resolved_inside(&p) {
-                if p.join(&program_name).symlink_metadata().is_ok() {
-                    skipped = Some(checkout_message(&shown, root));
-                }
+            p.join(&program_name).symlink_metadata().ok()?;
+            if let Some((shown, root)) = resolved_inside(&p, &mut resolved_ancestors) {
+                skipped = Some(checkout_message(&shown, root));
                 return None;
             }
             if let Err(folder) = trusted_permissions(&p, user) {
@@ -376,7 +379,7 @@ fn trusted_program_on_path(
                 }
                 return None;
             }
-            let p = p.canonicalize().ok()?;
+            let p = resolved_ancestors.get(&p)?.clone()?;
             if let Some(root) = excluded(&p) {
                 if p.join(&program_name).symlink_metadata().is_ok() {
                     skipped = Some(checkout_message(&p, root));
