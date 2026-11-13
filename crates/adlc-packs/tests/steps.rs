@@ -60,6 +60,7 @@ impl Scenario {
             deadline: Instant::now() + budget,
             tests_required: self.required,
             frozen_at: None,
+            frozen_base: None,
             built_tree: None,
         }
     }

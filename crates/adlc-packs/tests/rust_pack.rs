@@ -22,6 +22,7 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
         deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
         tests_required: false,
         frozen_at: None,
+        frozen_base: None,
         built_tree: None,
     };
     let change = top.join(".adlc/changes").join(ctx.run);

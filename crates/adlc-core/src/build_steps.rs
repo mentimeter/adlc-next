@@ -170,6 +170,7 @@ fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         deadline: std::time::Instant::now() + steps::STEP_BUDGET,
         tests_required: false,
         frozen_at: None,
+        frozen_base: None,
         built_tree: None,
     }
 }
@@ -197,12 +198,73 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
             _ => {}
         }
     }
+    if pack.frozen_at.is_some() {
+        pack.frozen_base =
+            crate::signals::frozen_base(ctx.top, ctx.run, ctx.state_dir).map_err(|refusal| {
+                Outcome::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                }
+            })?;
+    }
     Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn frozen_base_uses_the_saved_run_start_and_refuses_a_changed_cache() {
+        let top = crate::testutil::temp_repo("checked-frozen-base");
+        let commit = || {
+            assert!(
+                std::process::Command::new("git")
+                    .args(["commit", "--allow-empty", "--quiet", "-m", "fixture"])
+                    .current_dir(&top)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            adlc_evidence::subject(&top, "HEAD", None)
+                .unwrap()
+                .git_commit
+        };
+        let base = commit();
+        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let started = engine
+            .handle(&json!({"session":"checked-base", "op":"start", "request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let start = commit();
+        let signals = json!({
+            "base":base,"startHead":start,"signals":[],"steps":["test-first","build"],
+            "notRun":[],"reviewers":[],"size":"standard"
+        })
+        .to_string();
+        std::fs::write(dir.join("signals.json"), &signals).unwrap();
+        std::fs::write(dir.join("base"), &start).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: Some(base.clone()),
+            start_head: Some(start.clone()),
+        });
+        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(signals.as_bytes())));
+        crate::state::save_atomic(&dir, &state).unwrap();
+        assert_eq!(
+            crate::signals::frozen_base(&top, run, &dir).unwrap(),
+            Some(start)
+        );
+        std::fs::write(dir.join("base"), base).unwrap();
+        let refusal = crate::signals::frozen_base(&top, run, &dir).unwrap_err();
+        assert!(
+            refusal.message.contains("saved signal baseline"),
+            "{refusal:?}"
+        );
+        assert!(refusal.next.contains("new run"), "{refusal:?}");
+    }
 
     #[test]
     fn build_refuses_a_missing_passing_test_first_statement() {

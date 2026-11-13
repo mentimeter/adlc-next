@@ -158,25 +158,39 @@ impl Record {
 
     /// Build checks anchor the cache to immutable test-first objects. Mutation
     /// retains its existing in-call record checks without Git reads before baseline.
-    pub(crate) fn verify_at(
-        &self,
-        top: &Path,
-        run_dir: &Path,
-        frozen_at: Option<&str>,
-    ) -> Result<(), PackError> {
-        if let Some(commit) = frozen_at {
-            let diff = adlc_signals::diff_between(top, &crate::changes::base(run_dir)?, commit)
+    pub(crate) fn verify_at(&self, ctx: &crate::steps::Ctx) -> Result<(), PackError> {
+        let (top, run_dir) = (ctx.top, ctx.run_dir);
+        if let Some(commit) = ctx.frozen_at.as_deref() {
+            let base = ctx.frozen_base.as_deref().ok_or_else(|| {
+                error("The frozen test base is missing from the checked run state.")
+            })?;
+            if crate::changes::base(run_dir)? != base {
+                return Err(error("The run base differs from the checked run start."));
+            }
+            if base == commit {
+                return Err(error("The frozen test base must precede test-first."));
+            }
+            frozen_git(top, &["merge-base", "--is-ancestor", base, commit])
+                .map_err(|_| error("The frozen test base is not an ancestor of test-first."))?;
+            let diff = adlc_signals::diff_between(top, base, commit)
                 .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
-            let packs = crate::manifest::builtin()?;
+            let globs = crate::steps::may_write_test_first();
             let mut paths: Vec<_> = diff
                 .files
                 .iter()
                 .filter(|file| {
                     file.status != adlc_signals::Status::Deleted
-                        && packs.iter().any(|pack| pack.is_test(&file.path))
+                        && globs
+                            .iter()
+                            .any(|glob| adlc_paths::glob::matches(glob, &file.path))
                 })
                 .map(|file| file.path.clone())
                 .collect();
+            if paths.is_empty() {
+                return Err(error(
+                    "No changed frozen test at test-first; write the failing test and restart the run.",
+                ));
+            }
             let config = frozen_git(
                 top,
                 &["ls-tree", "--name-only", commit, "--", ".adlc/config.json"],

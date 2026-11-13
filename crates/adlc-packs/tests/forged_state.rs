@@ -12,6 +12,7 @@ const RUN: &str = "T-00000000000000000000000000";
 struct Scenario {
     top: PathBuf,
     state: PathBuf,
+    base: String,
 }
 impl Scenario {
     fn new() -> Self {
@@ -21,6 +22,7 @@ impl Scenario {
         let state = top.join(".git/run");
         std::fs::create_dir_all(&state).unwrap();
         changes::record_base(&top, &state).unwrap();
+        let base = changes::base(&state).unwrap();
         let dir = top.join(format!(".adlc/changes/{RUN}"));
         std::fs::create_dir_all(&dir).unwrap();
         let mut ticket: Value = serde_json::from_str(include_str!(
@@ -45,7 +47,7 @@ impl Scenario {
         std::fs::write(top.join("tests/new.rs"), "// frozen test\n").unwrap();
         freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
         support::commit(&top);
-        Self { top, state }
+        Self { top, state, base }
     }
     fn ctx(&self) -> Ctx<'_> {
         let statements: Vec<Statement> = adlc_evidence::read_chain(&self.top, RUN)
@@ -64,6 +66,7 @@ impl Scenario {
             run_dir: &self.state,
             deadline: Instant::now() + steps::STEP_BUDGET,
             tests_required: true,
+            frozen_base: Some(self.base.clone()),
             frozen_at: last("test-first")
                 .map(|statement| statement.subject[0].digest.git_commit.clone()),
             built_tree: last("build").map(|statement| statement.subject[0].digest.git_tree.clone()),
@@ -130,16 +133,18 @@ fn matching_forged_frozen_hash_cannot_accept_a_rewritten_test() {
 
 #[test]
 fn forged_base_at_test_first_cannot_hide_a_rewritten_test() {
-    let s = Scenario::new();
+    let mut s = Scenario::new();
     s.red();
     let frozen_at = s.ctx().frozen_at.unwrap();
     std::fs::write(s.top.join("tests/new.rs"), "// weakened test\n").unwrap();
     s.forge_freeze(false);
-    std::fs::write(s.state.join("base"), frozen_at).unwrap();
+    std::fs::write(s.state.join("base"), &frozen_at).unwrap();
     support::commit(&s.top);
     support::refusal(steps::build(&s.ctx()), "base");
     support::refusal(steps::static_checks(&s.ctx()), "base");
     assert!(!s.state.join("output/build").exists());
+    s.base = frozen_at;
+    support::refusal(steps::build(&s.ctx()), "base must precede");
 }
 
 #[test]
@@ -158,17 +163,19 @@ fn an_empty_frozen_test_set_is_refused() {
 
 #[test]
 fn forged_base_outside_test_first_history_is_refused() {
-    let s = Scenario::new();
+    let mut s = Scenario::new();
     s.red();
     let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
     let unrelated = support::git(&s.top, &["commit-tree", &tree, "-m", "Unrelated base"]);
     std::fs::write(s.top.join("tests/new.rs"), "// weakened test\n").unwrap();
     s.forge_freeze(false);
-    std::fs::write(s.state.join("base"), unrelated).unwrap();
+    std::fs::write(s.state.join("base"), &unrelated).unwrap();
     support::commit(&s.top);
     support::refusal(steps::build(&s.ctx()), "base");
     support::refusal(steps::static_checks(&s.ctx()), "base");
     assert!(!s.state.join("output/build").exists());
+    s.base = unrelated;
+    support::refusal(steps::build(&s.ctx()), "base is not an ancestor");
 }
 
 #[test]

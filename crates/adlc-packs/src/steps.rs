@@ -27,6 +27,8 @@ pub struct Ctx<'a> {
     pub tests_required: bool,
     /// Subject commit of the last passing test-first statement, not a run cache.
     pub frozen_at: Option<String>,
+    /// Run start checked against the core's saved signal baseline.
+    pub frozen_base: Option<String>,
     /// Tree of the last passing build statement, or a checked minimal refresh.
     pub built_tree: Option<String>,
 }
@@ -152,7 +154,7 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
     if freeze::Frozen::load(ctx.run_dir)?.is_some() {
-        Record::load(ctx.run_dir)?.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
+        Record::load(ctx.run_dir)?.verify_at(ctx)?;
     }
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
     config::static_checks(ctx.top, manifest::builtin()?)?;
@@ -205,7 +207,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
     if freeze::Frozen::load(ctx.run_dir)?.is_some() {
-        Record::load(ctx.run_dir)?.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
+        Record::load(ctx.run_dir)?.verify_at(ctx)?;
     }
     if ticket["tests"]["skipReason"]
         .as_str()
@@ -294,7 +296,7 @@ fn build_check(ctx: &Ctx) -> Result<(), PackError> {
 }
 fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     let frozen = Record::load(ctx.run_dir)?;
-    frozen.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
+    frozen.verify_at(ctx)?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     let command = required_command(ctx.top)?;
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
@@ -318,7 +320,7 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let result = run_checks(ctx, "build", checks);
-    frozen.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
+    frozen.verify_at(ctx)?;
     if issues.is_empty() {
         result?;
         let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
@@ -421,7 +423,7 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
         }
     }
     let frozen = Record::load(ctx.run_dir)?;
-    frozen.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
+    frozen.verify_at(ctx)?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     // Keep validating the cache format, but never let its contents skip checks.
     changes::load_built(ctx.run_dir)?;
@@ -432,7 +434,7 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     }
     let plan = static_check_plan(ctx.top, &changed(ctx)?)?;
     let result = run_checks(ctx, "static-checks", plan.checks);
-    frozen.verify_at(ctx.top, ctx.run_dir, ctx.frozen_at.as_deref())?;
+    frozen.verify_at(ctx)?;
     let paths = changes::differ(&built, &changes::snapshot(ctx.top, ctx.run_dir)?);
     if !paths.is_empty() {
         return Err(code_changed("A static check", &paths));

@@ -178,6 +178,27 @@ fn restart_next(dir: &Path) -> String {
     )
 }
 
+/// The pack freeze starts at the recorded run start, not a mutable cache alone.
+pub(crate) fn frozen_base(top: &Path, run: &str, dir: &Path) -> Result<Option<String>, Refusal> {
+    let repo = crate::git::discover(top)?;
+    let st = state::load(&repo.common_dir, run)?;
+    let signals = verified(top, dir, &st, &[])?;
+    let base = checked_base(dir, &st, &signals)?;
+    let start = base.start_head.as_ref().or(base.base.as_ref());
+    if adlc_packs::changes::base(dir)
+        .map_err(|error| Refusal::new("signals-state", error.message, error.next))?
+        .as_str()
+        != start.map(String::as_str).unwrap_or_default()
+    {
+        return Err(Refusal::new(
+            "signals-state",
+            "The run base differs from the saved signal baseline in state.json.",
+            restart_next(dir),
+        ));
+    }
+    Ok(start.cloned())
+}
+
 fn load_for_table(dir: &Path, table: &StepTable) -> Result<Option<RunSignals>, Refusal> {
     let run = load(dir)?;
     if run.is_none() && table.signal_driven() {

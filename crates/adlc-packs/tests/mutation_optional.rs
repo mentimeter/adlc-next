@@ -140,6 +140,7 @@ fn ctx<'a>(top: &'a Path, state: &'a Path) -> Ctx<'a> {
         deadline: Instant::now() + steps::STEP_BUDGET,
         tests_required: true,
         frozen_at: None,
+        frozen_base: None,
         built_tree: None,
     }
 }
