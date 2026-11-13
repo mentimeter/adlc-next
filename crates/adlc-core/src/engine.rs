@@ -381,7 +381,8 @@ impl Engine {
             }
         }
         let checked_head = if (self.table.signal_driven()
-            && (crate::statements::checked(open.id) || open.id == "minimal")) || open.id == "review"
+            && (crate::statements::checked(open.id) || open.id == "minimal"))
+            || open.id == "review"
         {
             crate::statements::require_clean(repo, open.id)?;
             Some(crate::statements::head(repo)?)
@@ -438,9 +439,8 @@ impl Engine {
                 let refs_before = adlc_evidence::local_refs(&repo.top, &st.run)
                     .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
                 if review_record.review_pending {
-                    // Keep the cached review available for commit + done. This
-                    // is pending publication of reviewed work, not a new round
-                    // or a flail that should hand the run over to the owner.
+                    // A clean but different HEAD cannot use the cached pass.
+                    // The notice names how to restore the reviewed snapshot.
                     st.flail.remove(open.id);
                     let mut packet = self.packet(st, repo)?;
                     packet["notice"] = json!(review_notice);
@@ -456,6 +456,13 @@ impl Engine {
                     None
                 };
                 crate::signals::after(repo, st, &self.table, open.id, st.open + 1 >= steps.len())?;
+                let packet = |st: &RunState| -> Result<Value, Refusal> {
+                    let mut packet = self.packet(st, repo)?;
+                    if let Some(notice) = &notice {
+                        packet["notice"] = json!(notice);
+                    }
+                    Ok(packet)
+                };
                 st.flail.remove(open.id);
                 let last = st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len();
                 let refs_after = adlc_evidence::local_refs(&repo.top, &st.run)
@@ -473,7 +480,7 @@ impl Engine {
                 if st.waiting_for == WaitingFor::Owner
                     && st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len()
                 {
-                    return self.packet(st, repo);
+                    return packet(st);
                 }
                 if st.open + 1 >= crate::signals::ids(&dir, &self.table)?.len() {
                     if self.table.signal_driven() {
@@ -510,7 +517,7 @@ impl Engine {
                 }
                 st.open += 1;
                 self.probe(st, repo);
-                self.packet(st, repo)
+                packet(st)
             }
         }
     }

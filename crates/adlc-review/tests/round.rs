@@ -236,7 +236,7 @@ fn clean_fix_review_passes_and_evidence_never_contains_diff_copies() {
         &[
             "rev-list",
             "--objects",
-            &format!("refs/adlc/reviewed/{RUN}"),
+            &format!("refs/adlc/review-snapshots/{RUN}"),
         ],
     );
     for name in support::git(

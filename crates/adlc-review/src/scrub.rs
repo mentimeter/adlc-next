@@ -1,4 +1,6 @@
 //! Deliberately conservative, deterministic redaction without secret fingerprints.
+//! Kept separate from evidence's text redactor: review packets must preserve
+//! comparisons, type annotations and ordinary token-like identifiers verbatim.
 pub const SCRUB_VERSION: &str = "adlc.scrub/1";
 
 pub fn scrub(text: &str) -> String {

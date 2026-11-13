@@ -229,13 +229,9 @@ fn review(ctx: &Context, state: &mut State) -> Result<Action> {
         return Ok(Action::Pass);
     }
     state::write(ctx.run_dir, "review-findings.json", &findings)?;
-    if verdict_file(ctx).exists() {
-        std::fs::remove_file(verdict_file(ctx)).map_err(|_| {
-            "Cannot remove old verifier output. Make the run documents writable and retry done."
-                .to_string()
-        })?;
-    }
-    // Removing an old response is core-owned, and becomes the verifier baseline.
+    // A verdict reply may already be committed. Leave it untouched: strict
+    // round-scoped finding ids reject stale verdicts until the verifier replaces
+    // and commits its reply. Checks must never dirty the worktree themselves.
     state.to = crate::snapshot::tree(ctx.top)?;
     state.phase = Phase::Verifying;
     Ok(Action::Continue)
@@ -425,6 +421,14 @@ pub fn terminal(run_dir: &Path) -> Result<Option<Terminal>> {
 /// A local retention ref keeps the chain even when closing a run moves the
 /// reviewed ref to the branch head. Evidence still contains no diff.
 fn pin_snapshot(ctx: &Context, state: &mut State, tree: &str) -> Result<String> {
+    if ctx.run.is_empty()
+        || !ctx
+            .run
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err("The ticket is not a safe ref component. Use the ticket id returned by start, then retry done.".into());
+    }
     if let Some(commit) = &state.snapshot_commit {
         let previous_tree =
             crate::snapshot::text(ctx.top, &["rev-parse", &format!("{commit}^{{tree}}")])?;
@@ -449,9 +453,10 @@ fn pin_snapshot(ctx: &Context, state: &mut State, tree: &str) -> Result<String> 
     let commit = String::from_utf8(crate::snapshot::output(&mut command)?)
         .map_err(|_| "Cannot read snapshot commit. Check git and retry done.".to_string())?;
     let commit = commit.trim().to_string();
-    adlc_evidence::set_reviewed(ctx.top, ctx.run, &commit).map_err(|e| e.to_string())?;
     // Proposed: retain intermediate packet trees independently of the closing
-    // certificate's reviewed ref. Publication of this local ref is not implicit.
+    // certificate's reviewed ref. Only the core pins the final reviewed HEAD;
+    // publishing synthetic snapshot commits there would make that push diverge.
+    // Publication of this local retention ref is not implicit.
     crate::snapshot::output(crate::snapshot::command(ctx.top).args([
         "update-ref",
         &format!("refs/adlc/review-snapshots/{}", ctx.run),

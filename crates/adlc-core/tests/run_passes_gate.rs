@@ -57,7 +57,7 @@ impl Run {
             ],
         );
         git(&repo.0, &["checkout", "-q", "-b", "change"]);
-        let models = Stub::start(vec![Response::json(
+        let mut replies = vec![Response::json(
             200,
             json!({
                 "model":"synthetic/judge",
@@ -67,7 +67,19 @@ impl Run {
                 ]}).to_string()}}],
                 "usage":{"prompt_tokens":1,"completion_tokens":1}
             }),
-        )]);
+        )];
+        // A late behavior-change now queues correctness and tests reviewers.
+        replies.extend((0..2).map(|_| {
+            Response::json(
+                200,
+                json!({
+                    "model":"synthetic/reviewer",
+                    "choices":[{"message":{"content":json!({"findings":[]}).to_string()}}],
+                    "usage":{"prompt_tokens":1,"completion_tokens":1}
+                }),
+            )
+        }));
+        let models = Stub::start(replies);
         let mut run = Self {
             repo,
             remote,
@@ -166,7 +178,10 @@ impl Run {
     fn finish(&self) {
         let packet = self.call(&["done"]);
         assert_eq!(packet["step"], "static-checks", "{packet}");
-        let packet = self.call(&["done"]);
+        let mut packet = self.call(&["done"]);
+        if packet["step"] == "review" {
+            packet = self.call(&["done"]);
+        }
         assert_eq!(packet["ok"], true, "{packet}");
         assert!(packet["step"].is_null(), "{packet}");
     }

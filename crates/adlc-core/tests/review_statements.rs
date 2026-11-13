@@ -27,6 +27,29 @@ fn finding(ctx: &CheckCtx) -> Outcome {
 fn unavailable(ctx: &CheckCtx) -> Outcome {
     adlc_core::review_step::check_with_provider(ctx, None)
 }
+fn dirty_check(ctx: &CheckCtx) -> Outcome {
+    if ctx.on_done {
+        std::fs::write(ctx.top.join("guide.md"), "# Check changed the tree\n").unwrap();
+    }
+    clean(ctx)
+}
+fn committing_check(ctx: &CheckCtx) -> Outcome {
+    if ctx.on_done {
+        std::fs::write(ctx.top.join("guide.md"), "# Check changed HEAD\n").unwrap();
+        git(ctx.top, &["add", "."]);
+        git(
+            ctx.top,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Synthetic check commit",
+            ],
+        );
+    }
+    clean(ctx)
+}
 fn medium_finding(ctx: &CheckCtx) -> Outcome {
     adlc_core::review_step::check_with_provider(
         ctx,
@@ -241,6 +264,31 @@ impl Run {
             &json!({"verdicts":verdicts}).to_string(),
         );
     }
+    fn keep_minimal_after_review(&mut self, check: fn(&CheckCtx) -> Outcome) {
+        let builtin = adlc_core::steps::builtin();
+        let minimal = builtin
+            .steps()
+            .iter()
+            .find(|step| step.id == "minimal")
+            .unwrap();
+        let table = StepTable::new(vec![
+            Step {
+                check,
+                ..adlc_core::review_step::step()
+            },
+            Step {
+                id: minimal.id,
+                instruction: minimal.instruction,
+                may_write: minimal.may_write,
+                why: minimal.why,
+                check: minimal.check,
+                dispatch: minimal.dispatch,
+            },
+        ])
+        .unwrap();
+        table.bind(&self.dir()).unwrap();
+        self.engine = Engine::new(self.repo.top.clone(), table);
+    }
 }
 
 #[test]
@@ -343,34 +391,71 @@ fn builtin_review_does_not_append_a_second_empty_statement() {
 }
 
 #[test]
-fn dirty_pass_writes_exactly_one_rich_needs_attention_statement() {
+fn dirty_review_is_refused_without_a_statement() {
     let run = Run::new(clean, false);
     run.repo.write("guide.md", "# Uncommitted guide\n");
     let reply = run.call("done");
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["step"], "review", "{reply}");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
     assert!(
-        reply["notice"]
+        reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("uncommitted changes"),
-        "{reply}"
+            .contains("uncommitted changes")
     );
     assert!(
-        reply["notice"]
+        reply["refusal"]["next"]
             .as_str()
             .unwrap()
-            .contains("reviewed snapshot tree"),
-        "{reply}"
+            .contains("Commit")
     );
-    run.assert_rich(StepResult::NeedsAttention);
-    let before = run.reviews();
+    assert!(run.reviews().is_empty());
+    assert!(
+        !run.dir().join("review.json").exists(),
+        "the check must not run on dirty input"
+    );
     for _ in 0..4 {
         let retry = run.call("done");
-        assert_eq!(retry["step"], "review", "{retry}");
+        assert_eq!(retry["refusal"]["code"], "uncommitted-changes", "{retry}");
+        assert_eq!(run.call("next")["step"], "review");
         assert_eq!(run.call("next")["waitingFor"], "agent");
-        assert_eq!(run.reviews(), before);
+        assert!(run.reviews().is_empty());
     }
+    run.commit();
+    assert!(run.call("done")["step"].is_null());
+    run.assert_rich(StepResult::Pass);
+}
+
+#[test]
+fn review_check_that_dirties_worktree_is_refused_before_statement() {
+    let run = Run::new(dirty_check, false);
+    let reply = run.call("done");
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(run.reviews().is_empty());
+    assert_eq!(run.call("next")["step"], "review");
+    assert!(
+        adlc_review::step::terminal(&run.dir()).unwrap().is_some(),
+        "the check ran, but its result must not be signed"
+    );
+}
+
+#[test]
+fn review_check_that_changes_head_is_refused_before_statement() {
+    let run = Run::new(committing_check, false);
+    let before = git(&run.repo.top, &["rev-parse", "HEAD"]);
+    let reply = run.call("done");
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("changed HEAD"),
+        "{reply}"
+    );
+    assert_ne!(git(&run.repo.top, &["rev-parse", "HEAD"]), before);
+    assert!(git(&run.repo.top, &["status", "--porcelain"]).is_empty());
+    assert!(run.reviews().is_empty());
+    assert_eq!(run.call("next")["step"], "review");
 }
 
 #[test]
@@ -385,6 +470,7 @@ fn owner_handoff_writes_one_rich_statement_and_done_retry_is_idempotent() {
         &format!(".adlc/changes/{}/review-verdicts.json", run.id),
         &json!({"verdicts":verdicts}).to_string(),
     );
+    run.commit();
     let reply = run.call("done");
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
     let statement = run.assert_rich(StepResult::NeedsAttention);
@@ -414,8 +500,10 @@ fn rounds_limit_statement_retains_confirmed_counts_from_both_rounds() {
             &format!(".adlc/changes/{}/review-verdicts.json", run.id),
             &json!({"verdicts":verdicts}).to_string(),
         );
+        run.commit();
         assert_eq!(run.call("done")["dispatch"]["role"], "fixer");
         run.repo.write("src/a.rs", fix);
+        run.commit();
         let reply = run.call("done");
         if fix == "first fix\n" {
             assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
@@ -433,6 +521,41 @@ fn rounds_limit_statement_retains_confirmed_counts_from_both_rounds() {
     assert_eq!(correctness.confirmed, 2);
     assert_eq!(correctness.dismissed, 0);
     assert_eq!(correctness.needs_person, 0);
+}
+
+#[test]
+fn rereview_preserves_committed_verdicts_and_rejects_stale_round_ids() {
+    let run = Run::new(finding, false);
+    run.repo.write("src/a.rs", "changed\n");
+    run.commit();
+    assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
+    run.write_verdicts("confirmed");
+    run.commit();
+    assert_eq!(run.call("done")["dispatch"]["role"], "fixer");
+    let path = run
+        .repo
+        .top
+        .join(format!(".adlc/changes/{}/review-verdicts.json", run.id));
+    let reply = std::fs::read(&path).unwrap();
+    run.repo.write("src/a.rs", "fixed\n");
+    run.commit();
+    let packet = run.call("done");
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    assert_eq!(std::fs::read(&path).unwrap(), reply);
+    assert!(git(&run.repo.top, &["status", "--porcelain"]).is_empty());
+    let stale = run.call("done");
+    assert_eq!(stale["refusal"]["code"], "not-ready", "{stale}");
+    assert!(
+        stale["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("verdict"),
+        "{stale}"
+    );
+    assert!(run.reviews().is_empty());
+    run.write_verdicts("confirmed");
+    run.commit();
+    assert_eq!(run.call("done")["dispatch"]["role"], "fixer");
 }
 
 #[test]
@@ -470,7 +593,7 @@ fn changed_head_after_review_records_tree_mismatch_instead_of_pass() {
 }
 
 #[test]
-fn changed_worktree_after_review_records_tree_mismatch_instead_of_pass() {
+fn changed_worktree_after_review_is_refused_without_statement() {
     let run = Run::new(clean, false);
     let dir = run.dir();
     let ctx = CheckCtx {
@@ -487,6 +610,10 @@ fn changed_worktree_after_review_records_tree_mismatch_instead_of_pass() {
     let reply = run.call("done");
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(run.call("next")["step"], "review");
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(run.reviews().is_empty());
+    run.commit();
+    let reply = run.call("done");
     assert!(
         reply["refusal"]["message"]
             .as_str()
@@ -535,6 +662,7 @@ fn owner_statement_signing_failure_remains_retryable_before_questions() {
         &json!({"verdicts":verdicts}).to_string(),
     );
     let key = git(&run.repo.top, &["config", "user.signingkey"]);
+    run.commit();
     git(
         &run.repo.top,
         &[
@@ -587,6 +715,13 @@ fn review_publication_retry_reuses_rich_statement_without_more_model_calls() {
     assert_eq!(
         git(&remote, &["rev-parse", &reference]),
         git(&run.repo.top, &["rev-parse", &reference])
+    );
+    assert_eq!(
+        git(
+            &remote,
+            &["rev-parse", &format!("refs/adlc/reviewed/{}", run.id)]
+        ),
+        git(&run.repo.top, &["rev-parse", "HEAD"])
     );
 }
 
@@ -665,26 +800,47 @@ fn assert_gate_passes(run: &Run) {
         run.reviews()
             .iter()
             .all(|(sha, _)| host.0.borrow().contains(sha)),
-        "gate must authenticate earlier needs-attention statements too"
+        "gate must authenticate every review statement"
     );
 }
 
 fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirmed: u32) {
-    run.use_builtin();
     let before = run.reviews();
-    assert_eq!(before.len(), 1);
-    run.assert_rich(StepResult::NeedsAttention);
+    assert!(before.is_empty(), "dirty checks must not create statements");
+    let saved = std::fs::read(run.dir().join("review.json")).unwrap();
+    let evidence = adlc_review::state::load(&run.dir())
+        .unwrap()
+        .unwrap()
+        .evidence;
     let calls = adlc_models::summary(&run.dir().join("spend.jsonl"))
         .unwrap()
         .run
         .calls;
     for _ in 0..4 {
         let retry = run.call("done");
-        assert_eq!(retry["ok"], true, "{retry}");
-        assert_eq!(retry["step"], "review", "{retry}");
-        assert!(retry["notice"].as_str().unwrap().contains("Commit the reviewed changes (including review-verdicts.json and the fix), then call done."), "{retry}");
+        assert_eq!(retry["refusal"]["code"], "uncommitted-changes", "{retry}");
+        assert!(
+            retry["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("Commit"),
+            "{retry}"
+        );
+        assert_eq!(run.call("next")["step"], "review");
         assert_eq!(run.call("next")["waitingFor"], "agent");
         assert_eq!(run.reviews(), before);
+        assert_eq!(
+            std::fs::read(run.dir().join("review.json")).unwrap(),
+            saved,
+            "dirty done must not advance the review state"
+        );
+        assert_eq!(
+            adlc_models::summary(&run.dir().join("spend.jsonl"))
+                .unwrap()
+                .run
+                .calls,
+            calls
+        );
     }
     run.commit();
     let reply = run.call("done");
@@ -693,13 +849,12 @@ fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirm
     let reviews = run.reviews();
     assert_eq!(
         reviews.len(),
-        2,
-        "one needs-attention attempt, then one pass"
+        1,
+        "only the committed check creates a statement"
     );
-    assert_eq!(reviews[0], before[0]);
-    run.assert_statement_rich(&reviews[1].1, StepResult::Pass);
+    run.assert_statement_rich(&reviews[0].1, StepResult::Pass);
     assert_eq!(
-        reviews[1]
+        reviews[0]
             .1
             .predicate
             .reviewers
@@ -708,18 +863,25 @@ fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirm
             .sum::<u32>(),
         expected_confirmed
     );
-    assert_eq!(
-        reviews[1].1.predicate.evidence,
-        before[0].1.predicate.evidence
+    assert!(
+        evidence
+            .iter()
+            .all(|entry| reviews[0].1.predicate.evidence.contains(entry)),
+        "the statement must retain all earlier review evidence"
     );
     assert_eq!(
         adlc_models::summary(&run.dir().join("spend.jsonl"))
             .unwrap()
             .run
             .calls,
-        calls,
-        "commit retries must not repeat paid reviews"
+        if expected_confirmed == 0 {
+            calls
+        } else {
+            calls + 3
+        },
+        "only the committed fix may trigger its re-review"
     );
+    run.use_builtin();
     assert_eq!(run.call("done")["step"], "static-checks");
     let reply = run.call("done");
     assert_eq!(reply["ok"], true, "{reply}");
@@ -737,6 +899,7 @@ fn verified_pass_waits_for_verdict_commit_then_records_pass_and_passes_gate() {
     }
     let mut run = Run::new(medium_finding, true);
     run.prepare_builtin_ticket();
+    run.keep_minimal_after_review(medium_finding);
     let verifying = run.call("done");
     assert_eq!(verifying["dispatch"]["role"], "verifier", "{verifying}");
     assert!(
@@ -748,15 +911,8 @@ fn verified_pass_waits_for_verdict_commit_then_records_pass_and_passes_gate() {
     );
     run.write_verdicts("dismissed");
     let reply = run.call("done");
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["step"], "review", "{reply}");
-    assert!(
-        reply["notice"]
-            .as_str()
-            .unwrap()
-            .contains("Commit the reviewed changes"),
-        "{reply}"
-    );
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(run.reviews().is_empty());
     assert_pending_review_can_finish_after_commit(&mut run, 0);
 }
 
@@ -769,8 +925,12 @@ fn rereviewed_fix_waits_for_commit_then_records_pass_and_passes_gate() {
     }
     let mut run = Run::new(medium_finding_then_clean, true);
     run.prepare_builtin_ticket();
+    run.keep_minimal_after_review(medium_finding_then_clean);
     assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
     run.write_verdicts("confirmed");
+    assert_eq!(run.call("done")["refusal"]["code"], "uncommitted-changes");
+    assert!(run.reviews().is_empty());
+    run.commit();
     let fixing = run.call("done");
     assert_eq!(fixing["dispatch"]["role"], "fixer", "{fixing}");
     assert!(
@@ -782,15 +942,17 @@ fn rereviewed_fix_waits_for_commit_then_records_pass_and_passes_gate() {
     );
     run.repo.write("guide.md", "# Fixed synthetic guide\n");
     let reply = run.call("done");
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["step"], "review", "{reply}");
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
     assert!(
-        reply["instruction"].as_str().unwrap().contains("Commit"),
+        run.call("next")["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("Commit"),
         "{reply}"
     );
     assert_eq!(
         adlc_review::state::load(&run.dir()).unwrap().unwrap().round,
-        2
+        1
     );
     assert_pending_review_can_finish_after_commit(&mut run, 3);
 }

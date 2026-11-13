@@ -183,7 +183,7 @@ pub(crate) fn head(repo: &Repo) -> Result<String, Refusal> {
 #[derive(Default)]
 pub struct Recorded {
     pub notice: Option<String>,
-    /// The reviewers passed, but that pass is not yet bound to a clean HEAD.
+    /// HEAD is clean, but it does not match the reviewed snapshot tree.
     pub review_pending: bool,
 }
 
@@ -263,28 +263,20 @@ pub fn record(
     let reviewed_pass = review.is_some() && result == StepResult::Pass;
     let mut notices = Vec::new();
     if let Some(review) = &review {
-        let worktree = adlc_review::snapshot::tree(&repo.top).map_err(|message| {
-            Refusal::new(
-                "evidence",
-                message,
-                "Restore the reviewed tree and retry done.",
-            )
-        })?;
-        if review.reviewed_tree != digest.git_tree || review.reviewed_tree != worktree {
+        // require_clean has already refused uncommitted files. This is the
+        // separate case of a different commit made after the review snapshot.
+        if review.reviewed_tree != digest.git_tree {
             if result == StepResult::Pass {
                 result = StepResult::NeedsAttention;
             }
-            notices.push("HEAD or the worktree differs from the reviewed snapshot tree. No passing review was recorded.".into());
+            notices.push(
+                "HEAD differs from the reviewed snapshot tree. No passing review was recorded."
+                    .into(),
+            );
         }
         if reviewed_pass && result != StepResult::Pass {
-            if review.reviewed_tree != worktree {
-                notices.push("Restore the reviewed tree, commit the restored changes, then call done; otherwise ask the owner to stop this run and start a new one.".into());
-            } else {
-                notices.push("Commit the reviewed changes (including review-verdicts.json and the fix), then call done.".into());
-            }
-        } else if review.result != StepResult::Pass
-            && (review.reviewed_tree != digest.git_tree || review.reviewed_tree != worktree)
-        {
+            notices.push("Restore the reviewed tree, commit the restored changes, then call done; otherwise ask the owner to stop this run and start a new one.".into());
+        } else if review.result != StepResult::Pass && review.reviewed_tree != digest.git_tree {
             notices.push("Call next to see the run's current review questions and status.".into());
         }
         if let Some(reason) = &review.notice {

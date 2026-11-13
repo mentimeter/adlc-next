@@ -58,6 +58,20 @@ fn verdict(repo: &Repo, run: &str, outcome: &str) {
         json!({"verdicts":verdicts}).to_string(),
     )
     .unwrap();
+    commit(repo);
+}
+fn commit(repo: &Repo) {
+    support::git(&repo.top, &["add", "."]);
+    support::git(
+        &repo.top,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Synthetic committed review work",
+        ],
+    );
 }
 #[test]
 fn confirmed_finding_leads_to_fixer_dispatch() {
@@ -65,6 +79,7 @@ fn confirmed_finding_leads_to_fixer_dispatch() {
     let engine = engine(&repo);
     let run = start(&repo, &engine);
     repo.write("src/a.rs", "changed\n");
+    commit(&repo);
     let reply = ask(&engine, "done");
     assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
     verdict(&repo, &run, "confirmed");
@@ -84,6 +99,7 @@ fn dismissed_high_finding_waits_for_owner() {
     let engine = engine(&repo);
     let run = start(&repo, &engine);
     repo.write("src/a.rs", "changed\n");
+    commit(&repo);
     ask(&engine, "done");
     verdict(&repo, &run, "dismissed");
     let reply = ask(&engine, "done");
@@ -115,10 +131,12 @@ fn review_stops_after_configured_rounds() {
     let engine = engine(&repo);
     let run = start(&repo, &engine);
     repo.write("src/a.rs", "changed\n");
+    commit(&repo);
     ask(&engine, "done");
     verdict(&repo, &run, "confirmed");
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
     repo.write("src/a.rs", "fixed\n");
+    commit(&repo);
     let reply = ask(&engine, "done");
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
@@ -155,6 +173,7 @@ fn fixer_cannot_edit_config_without_a_test_first_freeze() {
         let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
         assert!(!dir.join("frozen.json").exists());
         repo.write("src/a.rs", "changed\n");
+        commit(&repo);
         assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
         verdict(&repo, &run, "confirmed");
         assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
@@ -179,6 +198,7 @@ fn fixer_cannot_edit_config_without_a_test_first_freeze() {
             error.contains("frozen") && error.contains(".adlc/config.json"),
             "{error}"
         );
+        commit(&repo);
         let refused = ask(&engine, "done");
         assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
         assert!(
@@ -198,6 +218,7 @@ fn review_tool_before_and_packets_follow_phase_permissions_and_fail_closed() {
     let engine = engine(&repo);
     let run = start(&repo, &engine);
     repo.write("src/a.rs", "changed\n");
+    commit(&repo);
     let verifying = ask(&engine, "done");
     let discovered = adlc_core::git::discover(&repo.top).unwrap();
     let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
@@ -270,6 +291,7 @@ fn review_write_decisions_accept_windows_separators_but_not_different_roots() {
     let engine = engine(&repo);
     let run = start(&repo, &engine);
     repo.write("src/a.rs", "changed\n");
+    commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
     let discovered = adlc_core::git::discover(&repo.top).unwrap();
     let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
