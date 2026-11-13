@@ -2,6 +2,59 @@ mod support;
 use adlc_packs::config::test_command;
 
 #[test]
+fn passing_static_checks_record_only_replacements_that_ran() {
+    use adlc_packs::steps;
+    use serde_json::json;
+    let s = support::TypeScriptScenario::new(
+        "record-replacements",
+        false,
+        "git --version",
+        json!({
+            "typescript/typecheck":"git --version",
+            "typescript/security-lint":"git --version",
+            "rust/format":"git --version"
+        }),
+    );
+    s.spec("git --version", "git --version");
+    // A no-op still passes even for code the security lint would reject.
+    s.change_source("\nexport function risky() { return eval('1'); }\n");
+    s.built();
+    assert_eq!(steps::static_checks(&s.ctx()), steps::Verdict::Pass);
+    let replaced = steps::replaced_checks(&s.state).unwrap();
+    assert_eq!(
+        serde_json::to_value(replaced).unwrap(),
+        json!([
+            {"check":"typescript/typecheck","command":"git --version"},
+            {"check":"typescript/security-lint","command":"git --version"}
+        ])
+    );
+    let mut ctx = s.ctx();
+    ctx.deadline = std::time::Instant::now();
+    support::refusal(steps::static_checks(&ctx), "time budget");
+    assert!(!s.state.join("static-checks.json").exists());
+    let error = steps::replaced_checks(&s.state).unwrap_err();
+    assert_eq!(error.next, "Call done to rerun static checks.");
+}
+
+#[test]
+fn passing_static_checks_without_overrides_record_an_empty_list() {
+    use adlc_packs::steps;
+    let s = support::TypeScriptScenario::new(
+        "record-no-replacements",
+        false,
+        "git --version",
+        serde_json::json!({}),
+    );
+    s.spec("git --version", "git --version");
+    s.built();
+    assert_eq!(steps::static_checks(&s.ctx()), steps::Verdict::Pass);
+    assert!(steps::replaced_checks(&s.state).unwrap().is_empty());
+    std::fs::write(s.state.join("static-checks.json"), "{").unwrap();
+    let error = steps::replaced_checks(&s.state).unwrap_err();
+    assert_eq!(error.next, "Call done to rerun static checks.");
+}
+
+#[test]
 fn config_reads_only_test_command_and_rejects_wrong_shapes() {
     let top = support::scratch("config");
     assert_eq!(test_command(&top).unwrap(), None);

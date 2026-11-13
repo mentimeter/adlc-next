@@ -15,7 +15,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, and person approval (contract 9.3 and 12, issue #11) |
 | [`vectors/signing/local-signature.jsonl`](vectors/signing/local-signature.jsonl) | Local approval signature shape, not signature verification (contract 9.3, issue #49) |
-| [`vectors/evidence/statements.jsonl`](vectors/evidence/statements.jsonl) | Statement shape, exact bytes, subject binding and chain links (contract 9.2, issue #38) |
+| [`vectors/evidence/statements.jsonl`](vectors/evidence/statements.jsonl) | Statement shape, exact bytes, subject binding, chain links and replaced static-check evidence names (contract 9.2, issues #38 and #71) |
 | [`vectors/evidence/scrub.jsonl`](vectors/evidence/scrub.jsonl) | Repeatable redaction before storing raw evidence (contract 9.4, issue #38); string parts join at run time |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's test repository: a failing, a passing, a hollow and a strong test (contract 11.1) |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript fixture; pack scenarios in [`adlc-packs/tests`](../crates/adlc-packs/tests) check mutation outcomes, steps, command overrides and literal `{files}` arguments (contract 6 and 11.1) |
@@ -49,6 +49,14 @@ They use the library runner, not a binary conformance area. A binary area can fo
 TypeScript pack scenarios run with `cargo test -p adlc-packs`. Install Node 24 and run
 `npm ci --ignore-scripts --no-audit --no-fund` in `packs/typescript/test-repo` (relative to this folder).
 Tests never install tools: missing Node or fixture dependencies print a named skip locally and fail when `CI` is set.
+
+The replacement-record tests in [`adlc-packs/tests/config.rs`](../crates/adlc-packs/tests/config.rs) use the portable
+`git --version` no-op. They pin passing replacements, inactive overrides, an empty replacement list, and stale-record
+removal on failure. Missing or malformed records require rerunning static checks. The
+[`run_passes_gate`](../crates/adlc-core/tests/run_passes_gate.rs) integration test checks that a produced statement
+names `replaced:typescript/security-lint` and that its digest pins raw evidence holding the replacement command.
+The statement vector checks that entry's stored shape; it does not execute a replacement. A replacement is recorded,
+not judged, and the gate does not warn on it (contract 9.2 and 11.1, issue #71).
 
 ## How the runner calls the binary
 

@@ -25,6 +25,19 @@ impl Run {
         Self::open_with_command(true, None)
     }
     fn open_with_command(behavior_change: bool, command: Option<&str>) -> Self {
+        Self::open_with_static_checks(
+            behavior_change,
+            command,
+            json!({
+                "rust/format":"git --version","rust/clippy":"git --version"
+            }),
+        )
+    }
+    fn open_with_static_checks(
+        behavior_change: bool,
+        command: Option<&str>,
+        static_checks: Value,
+    ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         if behavior_change {
@@ -51,7 +64,7 @@ impl Run {
                 } else {
                     "git --version"
                 })},
-                "staticChecks":{"rust/format":"git --version","rust/clippy":"git --version"}
+                "staticChecks":static_checks
             })
             .to_string(),
         );
@@ -286,6 +299,211 @@ impl Run {
         );
         output
     }
+}
+
+#[test]
+fn replaced_security_lint_is_named_and_its_command_is_stored() {
+    if fixture::isolated("replaced_security_lint_is_named_and_its_command_is_stored") {
+        return;
+    }
+    let run = Run::open_with_static_checks(
+        true,
+        None,
+        json!({
+            "rust/format":"git --version",
+            "rust/clippy":"git --version",
+            "typescript/typecheck":"git --version",
+            "typescript/security-lint":"git --version"
+        }),
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    run.commit_all();
+    let failing = run.call(&["done"]);
+    assert_eq!(failing["step"], "build", "{failing}");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    run.repo
+        .commit("example.ts", "// Synthetic documentation example\n");
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap()
+            .contains("typescript/security-lint")
+    );
+    let chain = run.chain();
+    let statement = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "static-checks")
+        .unwrap()
+        .1;
+    assert_eq!(statement.predicate.result, StepResult::Pass);
+    assert_eq!(statement.predicate.evidence.len(), 4);
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|e| e.name == "replaced:typescript/security-lint")
+        .unwrap();
+    let digest = entry.digest.strip_prefix("sha256:").unwrap();
+    let raw = git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                adlc_evidence::shard(&run.id),
+                run.id
+            ),
+        ],
+    );
+    let stored: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        stored,
+        json!({"check":"typescript/security-lint","command":"git --version"})
+    );
+    use sha2::Digest;
+    assert_eq!(
+        format!("sha256:{:x}", sha2::Sha256::digest(raw.as_bytes())),
+        entry.digest
+    );
+}
+
+fn replacement_run(static_checks: Value) -> Run {
+    let run = Run::open_with_static_checks(true, None, static_checks);
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() {\n    assert_eq!(synthetic_answer::answer(), 42);\n}\n",
+    );
+    run.commit_all();
+    let failing = run.call(&["done"]);
+    assert_eq!(failing["step"], "build", "{failing}");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 {\n    42\n}\n");
+    run
+}
+
+fn assert_replacement_evidence(run: &Run, expected: Value) {
+    let chain = run.chain();
+    let statement = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "static-checks")
+        .expect("passing static-checks statement")
+        .1;
+    assert_eq!(statement.predicate.result, StepResult::Pass);
+    let expected = expected.as_object().unwrap();
+    assert_eq!(statement.predicate.evidence.len(), expected.len());
+    for (check, command) in expected {
+        let entry = statement
+            .predicate
+            .evidence
+            .iter()
+            .find(|entry| entry.name == format!("replaced:{check}"))
+            .unwrap_or_else(|| panic!("missing replacement {check}"));
+        let digest = entry.digest.strip_prefix("sha256:").unwrap();
+        let raw = git(
+            &run.repo.0,
+            &[
+                "show",
+                &format!(
+                    "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                    adlc_evidence::shard(&run.id),
+                    run.id
+                ),
+            ],
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            json!({"check":check,"command":command})
+        );
+    }
+}
+
+#[test]
+fn replacement_identical_to_shipped_command_is_named() {
+    if fixture::isolated("replacement_identical_to_shipped_command_is_named") {
+        return;
+    }
+    let shipped = adlc_packs::manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "rust")
+        .unwrap()
+        .static_checks
+        .iter()
+        .find(|check| check.id == "format")
+        .unwrap()
+        .command
+        .clone();
+    let overrides = json!({"rust/format":shipped,"rust/clippy":"git --version"});
+    let run = replacement_run(overrides.clone());
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_replacement_evidence(&run, overrides);
+}
+
+#[test]
+fn forged_empty_static_check_record_does_not_hide_replacements() {
+    if fixture::isolated("forged_empty_static_check_record_does_not_hide_replacements") {
+        return;
+    }
+    let overrides = json!({"rust/format":"git --version","rust/clippy":"git --version"});
+    let run = replacement_run(overrides.clone());
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let folder = run.repo.0.join(format!(".git/adlc-next/runs/{}", run.id));
+    std::fs::write(folder.join("static-checks.json"), "[]").unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_replacement_evidence(&run, overrides);
+}
+
+#[cfg(unix)]
+#[test]
+fn detached_writer_cannot_hide_static_check_replacements() {
+    if fixture::isolated("detached_writer_cannot_hide_static_check_replacements") {
+        return;
+    }
+    struct Writer(std::path::PathBuf);
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            if let Ok(pid) = std::fs::read_to_string(&self.0) {
+                assert!(
+                    std::process::Command::new("kill")
+                        .args(["-TERM", pid.trim()])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+        }
+    }
+    let overrides = json!({
+        "rust/format":"sh replacement-writer.sh",
+        "rust/clippy":"git --version"
+    });
+    let run = replacement_run(overrides.clone());
+    run.repo.commit(
+        "replacement-writer.sh",
+        include_str!("support/replacement-writer.sh"),
+    );
+    let _writer = Writer(run.repo.0.join(".git/replacement-writer.pid"));
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(run.repo.0.join(".git/replacement-writer.pid").exists());
+    let record = run
+        .repo
+        .0
+        .join(format!(".git/adlc-next/runs/{}/static-checks.json", run.id));
+    assert_eq!(std::fs::read_to_string(record).unwrap(), "[]");
+    assert_replacement_evidence(&run, overrides);
 }
 
 #[test]
