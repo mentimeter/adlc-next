@@ -72,6 +72,34 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         Stage::Approval => "plan-approval",
     };
     let editable = ticket_is_editable(ctx, step);
+    check_with_ticket_write(ctx, stage, editable, &mut |write| {
+        match write {
+            plan::TicketWrite::Before => {
+                if ctx.state_dir.join("ticket-lock.json").exists() {
+                    return Err(std::io::Error::other("The whole ticket is frozen. Ask the owner to start a new run to revise planning decisions."));
+                }
+                if editable {
+                    adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+                } else {
+                    adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+                }
+                .and_then(|()| adlc_packs::freeze::sealed_ticket_digest(ctx.state_dir))
+            }
+            plan::TicketWrite::After(digest) => {
+                adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &digest)
+                    .map(|()| None)
+            }
+        }
+        .map_err(std::io::Error::other)
+    })
+}
+
+fn check_with_ticket_write(
+    ctx: &CheckCtx,
+    stage: Stage,
+    editable: bool,
+    ticket_written: &mut dyn FnMut(plan::TicketWrite) -> std::io::Result<Option<String>>,
+) -> Outcome {
     let verified = if editable {
         adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
     } else {
@@ -117,25 +145,21 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         &answers,
         &Lookup::from_env(ctx.top),
         stage,
-        &mut |write| {
-            match write {
-                plan::TicketWrite::Before => {
-                    if ctx.state_dir.join("ticket-lock.json").exists() {
-                        return Err(std::io::Error::other("The whole ticket is frozen. Ask the owner to start a new run to revise planning decisions."));
-                    }
-                    if editable {
-                        adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
-                    } else {
-                        adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
-                    }
-                }
-                plan::TicketWrite::After(digest) => {
-                    adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &digest)
-                }
-            }
-            .map_err(std::io::Error::other)
-        },
+        ticket_written,
     );
+    // A refused write must not be followed by draft acceptance: that would seal
+    // the very edit the writer refused, or bless an unsuccessful seal transition.
+    let checked = match checked {
+        Err(plan::CheckError::Write(error)) => {
+            let refusal = ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &error);
+            return Outcome::NotReady {
+                message: refusal.message,
+                next: refusal.next,
+            };
+        }
+        Err(plan::CheckError::Problems(problems)) => Err(problems),
+        Ok(progress) => Ok(progress),
+    };
     if editable
         && let Err(error) =
             adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
@@ -177,6 +201,38 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
                 .join("\n"),
         },
     }
+}
+
+pub(crate) fn ticket_write_error(
+    top: &std::path::Path,
+    run: &str,
+    run_dir: &std::path::Path,
+    error: &std::io::Error,
+) -> crate::refusal::Refusal {
+    if error
+        .get_ref()
+        .is_some_and(|error| error.is::<adlc_ticket::Changed>())
+    {
+        let path = format!(".adlc/changes/{run}/ticket.json");
+        return crate::refusal::Refusal::new(
+            "not-ready",
+            format!(
+                "Sealed ticket `{path}` changed before the core's rewrite; nothing was written."
+            ),
+            adlc_packs::freeze::ticket_restore_next(top, run_dir, &path),
+        );
+    }
+    if let Some(error) = error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<adlc_packs::PackError>())
+    {
+        return crate::refusal::Refusal::new("not-ready", &error.message, &error.next);
+    }
+    crate::refusal::Refusal::new(
+        "not-ready",
+        format!("Cannot read or write ticket.json: {error}."),
+        "Fix ticket.json and make the run folder writable, then call done.",
+    )
 }
 
 pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> crate::refusal::Refusal {
@@ -267,6 +323,129 @@ pub fn has_approval(top: &std::path::Path, run: &str) -> Result<bool, crate::ref
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+
+    fn user_path(p: &std::path::Path) -> String {
+        #[cfg(windows)]
+        {
+            let path = p.to_string_lossy().replace('\\', "/");
+            if let Some(path) = path.strip_prefix("//?/UNC/") {
+                format!("//{path}")
+            } else {
+                path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+            }
+        }
+        #[cfg(not(windows))]
+        p.to_string_lossy().into_owned()
+    }
+
+    fn expected_restore_next(top: &std::path::Path, state: &std::path::Path) -> String {
+        let path = format!(".adlc/changes/{RUN}/ticket.json");
+        let quoted =
+            |path: &std::path::Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
+        format!(
+            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
+            quoted(&state.join("ticket-sealed.json")),
+            quoted(&top.join(&path)),
+        )
+    }
+
+    fn sealed_plan(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let top = crate::testutil::temp_dir(label);
+        let change = top.join(format!(".adlc/changes/{RUN}"));
+        let state = top.join("run-state");
+        std::fs::create_dir_all(&change).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let mut ticket: Value = serde_json::from_str(include_str!(
+            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["decisions"] = json!([]);
+        std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(
+            change.join("spec.md"),
+            include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        )
+        .unwrap();
+        adlc_packs::freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
+        (top, state)
+    }
+
+    #[test]
+    fn changed_write_error_names_the_refused_rewrite_and_restore() {
+        let (top, state) = sealed_plan("changed-write-error");
+        let error = std::io::Error::other(adlc_ticket::Changed {
+            expected: "0".repeat(64),
+            actual: "1".repeat(64),
+        });
+        let refusal = ticket_write_error(&top, RUN, &state, &error);
+        assert_eq!(
+            refusal.message,
+            format!(
+                "Sealed ticket `.adlc/changes/{RUN}/ticket.json` changed before the core's rewrite; nothing was written."
+            )
+        );
+        assert_eq!(refusal.next, expected_restore_next(&top, &state));
+    }
+
+    #[test]
+    fn refused_rewrite_does_not_accept_the_planner_ticket_afterwards() {
+        let (top, state) = sealed_plan("refused-planning-rewrite");
+        let change = top.join(format!(".adlc/changes/{RUN}"));
+        let seal = std::fs::read(state.join("ticket-seal.json")).unwrap();
+        let copy = std::fs::read(state.join("ticket-sealed.json")).unwrap();
+        // An editable draft differs from the seal, so accepting it after the
+        // refused write would observably replace both saved files.
+        let mut draft: Value = serde_json::from_slice(&copy).unwrap();
+        draft["title"] = json!("Revised synthetic plan");
+        let draft = draft.to_string();
+        std::fs::write(change.join("ticket.json"), &draft).unwrap();
+        std::fs::write(
+            change.join("questions.json"),
+            json!([{"id":"D1","text":"Which format?","options":["CSV"]}]).to_string(),
+        )
+        .unwrap();
+        let answers = [crate::state::Answer {
+            question: "D1".into(),
+            text: "CSV".into(),
+        }];
+        let ctx = CheckCtx {
+            top: &top,
+            run: RUN,
+            state_dir: &state,
+            answers: &answers,
+            on_done: true,
+        };
+        assert!(ticket_is_editable(&ctx, "questions"));
+        let mut before = 0;
+        let outcome =
+            check_with_ticket_write(&ctx, Stage::Questions, true, &mut |write| match write {
+                plan::TicketWrite::Before => {
+                    before += 1;
+                    Ok(Some("0".repeat(64)))
+                }
+                plan::TicketWrite::After(_) => panic!("A refused write must not reach After"),
+            });
+        assert_eq!(before, 1, "The test must reach the writer's digest check");
+        let Outcome::NotReady { message, next } = outcome else {
+            panic!("Expected NotReady, got {outcome:?}");
+        };
+        assert!(message.contains("changed before the core's rewrite; nothing was written"));
+        assert_eq!(next, expected_restore_next(&top, &state));
+        assert_eq!(
+            std::fs::read(change.join("ticket.json")).unwrap(),
+            draft.as_bytes()
+        );
+        assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
+        assert_eq!(
+            std::fs::read(state.join("ticket-sealed.json")).unwrap(),
+            copy
+        );
+    }
+
     #[test]
     fn core_ids_match_schema() {
         let mut value: serde_json::Value = serde_json::from_str(include_str!(

@@ -42,7 +42,10 @@ fn nested_changed_and_frozen_paths_use_forward_slashes() {
     std::fs::write(top.join("tests/sub/a.rs"), "synthetic test").unwrap();
     let files = changes::changed_files(&top, &changes::base(&state).unwrap()).unwrap();
     assert_eq!(files, ["tests/sub/a.rs"]);
-    freeze::freeze(&top, &files).unwrap().save(&state).unwrap();
+    freeze::freeze(&top, &files)
+        .unwrap()
+        .save(&top, &state)
+        .unwrap();
     assert_eq!(
         Frozen::load(&state).unwrap().unwrap().files[0].path,
         "tests/sub/a.rs"

@@ -650,6 +650,8 @@ pub fn after(
             adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
         };
         verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+        let expected = adlc_packs::freeze::sealed_ticket_digest(&dir)
+            .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         let written = adlc_ticket::set_run_fields(
             &repo
                 .top
@@ -659,8 +661,18 @@ pub fn after(
             &run.derived.size,
             run.signals.contains(SignalId::BehaviorChange) || baseline["tests"]["required"] == true,
             Some(&baseline),
+            expected.as_deref(),
         )
-        .map_err(failure)?;
+        .map_err(|error| {
+            if error
+                .get_ref()
+                .is_some_and(|error| error.is::<adlc_ticket::Changed>())
+            {
+                crate::planning::ticket_write_error(&repo.top, &st.run, &dir, &error)
+            } else {
+                failure(error)
+            }
+        })?;
         if let Some(written) = written {
             adlc_packs::freeze::seal_ticket(&repo.top, &st.run, &dir, &written)
                 .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;

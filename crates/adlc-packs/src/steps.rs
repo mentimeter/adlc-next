@@ -158,7 +158,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
             ));
         }
     }
-    frozen.save(ctx.run_dir)
+    frozen.save(ctx.top, ctx.run_dir)
 }
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
@@ -176,7 +176,7 @@ fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), Pac
     }
     let mut frozen_metadata = config_freeze(ctx);
     frozen_metadata.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
-    freeze::freeze(ctx.top, &frozen_metadata)?.save(ctx.run_dir)
+    freeze::freeze(ctx.top, &frozen_metadata)?.save(ctx.top, ctx.run_dir)
 }
 
 /// Prepare the config freeze when the run does not require a test-first step.
@@ -241,7 +241,7 @@ pub fn build(ctx: &Ctx) -> Verdict {
 /// Capture the already-checked minimal change for the subsequent static checks.
 pub fn record_minimal(ctx: &Ctx) -> Verdict {
     verdict((|| {
-        freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.run_dir)?;
+        freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.top, ctx.run_dir)?;
         let snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
         changes::save_built(ctx.run_dir, &snapshot)
     })())

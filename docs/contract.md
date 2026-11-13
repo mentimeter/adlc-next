@@ -92,7 +92,8 @@ Skip preparation freezes it too, including a run that goes to `build` without `t
 neither the core nor a planner may rewrite the ticket. Later requirements live in run signals and statements.
 
 During planning, the core records a ticket digest after each accepted draft and each of its own writes, including
-owner-answer recording and run-field updates. A core write verifies the previous seal unless accepting an authorized
+owner-answer recording and run-field updates. A core write verifies the previous seal against the bytes it reads,
+before it writes; a mismatch leaves the ticket unchanged. This also applies after accepting an authorized
 planner draft. It seals the whole result and never blesses an intervening edit outside that writing phase. Run-field
 updates occur only in `plan`, `questions`, and the initial `plan-approval`, before any checked step.
 
@@ -1172,6 +1173,9 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
   core-owned `runFields`. Owner-answer recording and draft acceptance preserve that core-owned baseline. Only a core
   run-field update replaces it. The digest is enforced before every non-planning check, not only after the freeze.
   Once frozen it must also agree with the ticket entry in `frozen.json`.
+- `ticket-sealed.json` holds the exact last sealed ticket bytes. The core replaces it atomically before updating
+  `ticket-seal.json`. It is a restore copy only when its digest matches that seal; a missing or torn copy requires
+  restoring run state or starting a new run. Neither file is rewritten after the freeze boundary.
 - `ticket-lock.json` independently records that the ticket crossed the freeze boundary. Missing or inconsistent seal
   state after that point refuses the check and requires restoring run state or starting a new run; deleting both
   `frozen.json` and `ticket-seal.json` cannot create a new unfrozen seal. Before that boundary, an authorized planning

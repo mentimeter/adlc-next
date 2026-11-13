@@ -17,6 +17,23 @@ pub struct Problem {
     pub message: String,
     pub next: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    pub expected: String,
+    pub actual: String,
+}
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The ticket changed before the core's rewrite (expected {}, read {}). Restore the core's sealed copy, then call done again.",
+            self.expected, self.actual
+        )
+    }
+}
+impl std::error::Error for Changed {}
+
 /// Updates only the run-owned ticket fields. Planning prose and decisions stay intact.
 /// `last_core_fields` comes from protected run state, never the planner's draft.
 /// `None` initializes fields before the core has recorded a baseline.
@@ -27,14 +44,18 @@ pub fn set_run_fields(
     size: &str,
     behavior: bool,
     last_core_fields: Option<&serde_json::Value>,
+    expected_sha256: Option<&str>,
 ) -> std::io::Result<Option<ticket::Write>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && expected_sha256.is_none() => {
+            return Ok(None);
+        }
         Err(e) => return Err(e),
     };
+    ticket::check_digest(&bytes, expected_sha256)?;
     let mut ticket: serde_json::Value =
-        serde_json::from_str(&text).map_err(std::io::Error::other)?;
+        serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
     if !ticket.is_object() {
         return Err(std::io::Error::other(
             "Fix ticket.json: it must hold an object.",
@@ -76,5 +97,5 @@ pub fn set_run_fields(
         serde_json::json!({"required":false,"skipReason":"No behavior-change signal"})
     };
     let fields = serde_json::json!({"signals":ticket["signals"],"steps":ticket["steps"],"tests":{"required":behavior}});
-    ticket::write_ticket(path, &ticket, &text).map(|written| Some(written.with_run_fields(fields)))
+    ticket::write_ticket(path, &ticket, &bytes).map(|written| Some(written.with_run_fields(fields)))
 }

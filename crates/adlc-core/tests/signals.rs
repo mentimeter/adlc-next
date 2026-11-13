@@ -801,6 +801,71 @@ fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
         assert!(signal.get("extra").is_none());
     }
 }
+
+#[test]
+fn agent_edit_refusal_names_the_sealed_copy() {
+    if signing_fixture::isolated("agent_edit_refusal_names_the_sealed_copy") {
+        return;
+    }
+    let r = Run::new("signals-sealed-copy");
+    let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+    let id = started["run"].as_str().unwrap();
+    for question in started["questions"].as_array().unwrap() {
+        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
+    }
+    support::planning::write_plan(&r.repo, id);
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    let path = format!(".adlc/changes/{id}/ticket.json");
+    let state = r.repo.join(format!(".git/adlc-next/runs/{id}"));
+    let seal = std::fs::read(state.join("ticket-seal.json")).unwrap();
+    let original = std::fs::read(r.repo.join(&path)).unwrap();
+    let mut edited: Value = serde_json::from_slice(&original).unwrap();
+    edited["title"] = json!("Unsealed edit");
+    let edit = edited.to_string();
+    std::fs::write(r.repo.join(&path), &edit).unwrap();
+    r.commit_all();
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    let quoted = |path: &std::path::Path| {
+        format!(
+            "'{}'",
+            user_path(&path.canonicalize().unwrap()).replace('\'', "'\\''")
+        )
+    };
+    assert_eq!(
+        next,
+        format!(
+            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
+            quoted(&state.join("ticket-sealed.json")),
+            quoted(&r.repo.join(&path)),
+        ),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(r.repo.join(&path)).unwrap(), edit.as_bytes());
+    assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
+    assert_eq!(
+        std::fs::read(state.join("ticket-sealed.json")).unwrap(),
+        original
+    );
+    std::fs::copy(state.join("ticket-sealed.json"), r.repo.join(path)).unwrap();
+    adlc_packs::freeze::verify_ticket(&r.repo, id, &state).unwrap();
+}
+fn user_path(p: &std::path::Path) -> String {
+    #[cfg(windows)]
+    {
+        let path = p.to_string_lossy().replace('\\', "/");
+        if let Some(path) = path.strip_prefix("//?/UNC/") {
+            format!("//{path}")
+        } else {
+            path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+        }
+    }
+    #[cfg(not(windows))]
+    p.to_string_lossy().into_owned()
+}
+
 #[test]
 fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     if signing_fixture::isolated(

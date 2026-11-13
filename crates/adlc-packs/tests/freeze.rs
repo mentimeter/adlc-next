@@ -12,7 +12,7 @@ fn frozen_hashes_round_trip_and_detect_edits_deletion_and_config_drift() {
     std::fs::create_dir_all(&run_dir).unwrap();
     assert!(Frozen::load(&run_dir).unwrap().is_none());
     let frozen = freeze(&top, &["tests/a.rs".into(), ".adlc/config.json".into()]).unwrap();
-    frozen.save(&run_dir).unwrap();
+    frozen.save(&top, &run_dir).unwrap();
     let loaded = Frozen::load(&run_dir).unwrap().unwrap();
     assert_eq!(loaded, frozen);
     assert_eq!(loaded.files[0].sha256.len(), 64);

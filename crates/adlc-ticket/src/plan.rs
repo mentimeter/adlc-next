@@ -231,13 +231,24 @@ pub enum TicketWrite {
     Before,
     After(ticket::Write),
 }
+
+#[derive(Debug)]
+pub enum CheckError {
+    Problems(Vec<Problem>),
+    Write(std::io::Error),
+}
+impl From<Vec<Problem>> for CheckError {
+    fn from(problems: Vec<Problem>) -> Self {
+        Self::Problems(problems)
+    }
+}
 fn sync_answers(
     plan: &Plan,
     state_dir: &Path,
     questions: &[Question],
     answers: &[(&str, &str)],
-    ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<()>,
-) -> Result<(), Vec<Problem>> {
+    ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<Option<String>>,
+) -> Result<(), CheckError> {
     let mut saved = baselines(state_dir)?;
     for question in questions {
         if let Some((_, answer)) = answers.iter().find(|(id, _)| *id == question.id) {
@@ -250,17 +261,17 @@ fn sync_answers(
                 ticket::write_json(&state_dir.join("decisions.json"), &saved)
                     .map_err(|e| io_problem("decisions.json", e))?;
             }
-            ticket_written(TicketWrite::Before).map_err(|e| io_problem("ticket.json", e))?;
+            let expected = ticket_written(TicketWrite::Before).map_err(CheckError::Write)?;
             let written = ticket::record_answer(
                 &plan.change_dir.join("ticket.json"),
                 &question.id,
                 &question.text,
                 answer,
+                expected.as_deref(),
             )
-            .map_err(|e| io_problem("ticket.json", e))?;
+            .map_err(CheckError::Write)?;
             if let Some(digest) = written {
-                ticket_written(TicketWrite::After(digest))
-                    .map_err(|e| io_problem("ticket.json", e))?;
+                ticket_written(TicketWrite::After(digest)).map_err(CheckError::Write)?;
             }
         }
     }
@@ -274,8 +285,8 @@ pub fn check_step(
     answers: &[(&str, &str)],
     lookup: &program::Lookup,
     stage: Stage,
-    ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<()>,
-) -> Result<Progress, Vec<Problem>> {
+    ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<Option<String>>,
+) -> Result<Progress, CheckError> {
     let mut plan = check_plan(top, run, lookup)?;
     if matches!(stage, Stage::Questions) {
         let questions = questions(&plan)?;
@@ -291,7 +302,7 @@ pub fn check_step(
     }
     let problems = check_decisions(&plan, state_dir, answers);
     if !problems.is_empty() {
-        return Err(problems);
+        return Err(problems.into());
     }
     if matches!(stage, Stage::Approval) {
         let covered = approval::covered(&plan.spec, &ticket::decisions(&plan.ticket));
@@ -315,7 +326,7 @@ pub fn check_step(
                 };
                 approval::record_change(state_dir, &covered, text)
                     .map_err(|e| io_problem("approval change text", e))?;
-                Err(vec![problem("spec.md", "The owner asked for a change to the covered plan.".into(), "Dispatch the planner with the owner's requested change, then call done for a new approval request.".into())])
+                Err(vec![problem("spec.md", "The owner asked for a change to the covered plan.".into(), "Dispatch the planner with the owner's requested change, then call done for a new approval request.".into())].into())
             }
         };
     }
