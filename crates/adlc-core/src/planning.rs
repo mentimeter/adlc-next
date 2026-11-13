@@ -151,7 +151,7 @@ fn check_with_ticket_write(
     // the very edit the writer refused, or bless an unsuccessful seal transition.
     let checked = match checked {
         Err(plan::CheckError::Write(error)) => {
-            let refusal = ticket_write_error(ctx.run, ctx.state_dir, &error);
+            let refusal = ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &error);
             return Outcome::NotReady {
                 message: refusal.message,
                 next: refusal.next,
@@ -204,6 +204,7 @@ fn check_with_ticket_write(
 }
 
 pub(crate) fn ticket_write_error(
+    top: &std::path::Path,
     run: &str,
     run_dir: &std::path::Path,
     error: &std::io::Error,
@@ -218,7 +219,7 @@ pub(crate) fn ticket_write_error(
             format!(
                 "Sealed ticket `{path}` changed before the core's rewrite; nothing was written."
             ),
-            adlc_packs::freeze::ticket_restore_next(run_dir, &path),
+            adlc_packs::freeze::ticket_restore_next(top, run_dir, &path),
         );
     }
     if let Some(error) = error
@@ -350,12 +351,12 @@ mod tests {
 
     #[test]
     fn changed_write_error_names_the_refused_rewrite_and_restore() {
-        let (_, state) = sealed_plan("changed-write-error");
+        let (top, state) = sealed_plan("changed-write-error");
         let error = std::io::Error::other(adlc_ticket::Changed {
             expected: "0".repeat(64),
             actual: "1".repeat(64),
         });
-        let refusal = ticket_write_error(RUN, &state, &error);
+        let refusal = ticket_write_error(&top, RUN, &state, &error);
         assert_eq!(
             refusal.message,
             format!(

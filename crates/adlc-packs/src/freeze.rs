@@ -50,7 +50,7 @@ impl Frozen {
             if is_ticket(&file.path) {
                 let bytes = read(top, &file.path)?;
                 if format!("{:x}", Sha256::digest(&bytes)) != file.sha256 {
-                    return Err(ticket_changed(run_dir, &file.path));
+                    return Err(ticket_changed(top, run_dir, &file.path));
                 }
                 if ticket_locked(run_dir, &file.path)? {
                     verify_seal_state(run_dir, file)?;
@@ -58,7 +58,7 @@ impl Frozen {
                     if load_ticket_seal(run_dir)?
                         .is_some_and(|seal| seal["sha256"] != file.sha256 || seal["frozen"] == true)
                     {
-                        return Err(sealed_ticket_changed(run_dir, &file.path));
+                        return Err(sealed_ticket_changed(top, run_dir, &file.path));
                     }
                     ticket = Some((file, bytes));
                 }
@@ -165,13 +165,10 @@ fn is_ticket(path: &str) -> bool {
         && path.ends_with("/ticket.json")
         && path.split('/').count() == 4
 }
-fn ticket_changed(run_dir: &Path, path: &str) -> PackError {
+fn ticket_changed(top: &Path, run_dir: &Path, path: &str) -> PackError {
     PackError::new(
         format!("Frozen ticket `{path}` changed after test-first."),
-        format!(
-            "Restore {path}; the whole ticket is frozen after test-first, including core and planner writes. Then call done again. {}",
-            ticket_restore_next(run_dir, path)
-        ),
+        ticket_restore_next(top, run_dir, path),
     )
 }
 /// Every non-planner check requires the latest seal, including before test-first.
@@ -191,7 +188,7 @@ pub fn verify_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackEr
             ));
         }
         if seal["path"] != path || !hash(top, &path).is_ok_and(|digest| seal["sha256"] == digest) {
-            return Err(sealed_ticket_changed(run_dir, &path));
+            return Err(sealed_ticket_changed(top, run_dir, &path));
         }
     } else if locked {
         return Err(error(
@@ -205,13 +202,10 @@ pub fn verify_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackEr
     }
     Ok(())
 }
-fn sealed_ticket_changed(run_dir: &Path, path: &str) -> PackError {
+fn sealed_ticket_changed(top: &Path, run_dir: &Path, path: &str) -> PackError {
     PackError::new(
         format!("Sealed ticket `{path}` changed outside a planner-writing step."),
-        format!(
-            "Restore {path}; only the core may change it outside planner-writing steps. Then call done again. {}",
-            ticket_restore_next(run_dir, path)
-        ),
+        ticket_restore_next(top, run_dir, path),
     )
 }
 fn ticket_locked(run_dir: &Path, path: &str) -> Result<bool, PackError> {
@@ -237,7 +231,7 @@ pub fn verify_planning_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(
         .find(|f| f.path == path)
     {
         verify_ticket_file(top, run_dir, &file)?;
-        return Err(ticket_changed(run_dir, &path));
+        return Err(ticket_changed(top, run_dir, &path));
     } else if locked || load_ticket_seal(run_dir)?.is_some_and(|seal| seal["frozen"] == true) {
         return Err(error("Frozen ticket seal state is missing."));
     }
@@ -258,7 +252,7 @@ pub fn sealed_ticket_digest(run_dir: &Path) -> Result<Option<String>, PackError>
 }
 
 /// A saved copy is useful only when it matches the accepted seal.
-pub fn ticket_restore_next(run_dir: &Path, path: &str) -> String {
+pub fn ticket_restore_next(top: &Path, run_dir: &Path, path: &str) -> String {
     let valid = load_ticket_seal(run_dir)
         .ok()
         .flatten()
@@ -267,10 +261,17 @@ pub fn ticket_restore_next(run_dir: &Path, path: &str) -> String {
                 && std::fs::read(run_dir.join("ticket-sealed.json"))
                     .is_ok_and(|bytes| seal["sha256"] == format!("{:x}", Sha256::digest(bytes)))
         });
-    if valid {
+    if valid
+        && let (Ok(copy), Ok(ticket)) = (
+            std::path::absolute(run_dir.join("ticket-sealed.json")),
+            std::path::absolute(top.join(path)),
+        )
+    {
+        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
         format!(
-            "Restore {path} from the core's sealed copy: cp {}/ticket-sealed.json {path}. Then call done again.",
-            run_dir.display()
+            "Restore {path} from the core's sealed copy: cp {} {}, then call done again.",
+            quote(&copy),
+            quote(&ticket),
         )
     } else {
         "Ask the owner to restore run state or start a new run.".into()
@@ -282,7 +283,7 @@ pub fn core_run_fields(run_dir: &Path) -> Result<Option<Value>, PackError> {
 fn verify_ticket_file(top: &Path, run_dir: &Path, file: &FrozenFile) -> Result<(), PackError> {
     verify_seal_state(run_dir, file)?;
     if !hash(top, &file.path).is_ok_and(|digest| digest == file.sha256) {
-        return Err(ticket_changed(run_dir, &file.path));
+        return Err(ticket_changed(top, run_dir, &file.path));
     }
     Ok(())
 }
@@ -334,6 +335,10 @@ fn save_ticket_seal(
     let previous_fields = core_run_fields(run_dir)?;
     let fields = fields.or(previous_fields.as_ref());
     let digest = format!("{:x}", Sha256::digest(bytes));
+    let copy = run_dir.join("ticket-sealed.json.tmp");
+    std::fs::write(&copy, bytes)
+        .and_then(|()| std::fs::rename(copy, run_dir.join("ticket-sealed.json")))
+        .map_err(|e| error(format!("Cannot save the core's sealed ticket copy: {e}.")))?;
     if frozen {
         let marker = run_dir.join("ticket-lock.json.tmp");
         std::fs::write(
@@ -348,10 +353,6 @@ fn save_ticket_seal(
     if let Some(fields) = fields {
         seal["runFields"] = fields.clone();
     }
-    let copy = run_dir.join("ticket-sealed.json.tmp");
-    std::fs::write(&copy, bytes)
-        .and_then(|()| std::fs::rename(copy, run_dir.join("ticket-sealed.json")))
-        .map_err(|e| error(format!("Cannot save the core's sealed ticket copy: {e}.")))?;
     let temp = run_dir.join("ticket-seal.json.tmp");
     std::fs::write(&temp, format!("{}\n", seal))
         .and_then(|()| std::fs::rename(temp, run_dir.join("ticket-seal.json")))
@@ -368,12 +369,12 @@ pub fn seal_ticket(
     let path = ticket_path(run);
     let locked = ticket_locked(run_dir, &path)?;
     if !hash(top, &path).is_ok_and(|digest| digest == written.sha256()) {
-        return Err(ticket_changed(run_dir, &path));
+        return Err(ticket_changed(top, run_dir, &path));
     }
     if Frozen::load(run_dir)?
         .is_some_and(|frozen| frozen.files.iter().any(|file| file.path == path))
     {
-        return Err(ticket_changed(run_dir, &path));
+        return Err(ticket_changed(top, run_dir, &path));
     }
     let previous = load_ticket_seal(run_dir)?;
     if locked || previous.as_ref().is_some_and(|seal| seal["frozen"] == true) {
@@ -385,7 +386,7 @@ pub fn seal_ticket(
         .as_ref()
         .is_some_and(|seal| seal["sha256"] != written.previous_sha256())
     {
-        return Err(sealed_ticket_changed(run_dir, &path));
+        return Err(sealed_ticket_changed(top, run_dir, &path));
     }
     save_ticket_seal(run_dir, &path, written.bytes(), false, written.run_fields())
 }

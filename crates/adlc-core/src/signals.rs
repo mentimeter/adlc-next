@@ -668,7 +668,7 @@ pub fn after(
                 .get_ref()
                 .is_some_and(|error| error.is::<adlc_ticket::Changed>())
             {
-                crate::planning::ticket_write_error(&st.run, &dir, &error)
+                crate::planning::ticket_write_error(&repo.top, &st.run, &dir, &error)
             } else {
                 failure(error)
             }
