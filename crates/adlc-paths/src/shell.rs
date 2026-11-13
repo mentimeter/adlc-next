@@ -445,7 +445,7 @@ struct Word {
     glob: bool,
     /// The word starts with an unquoted `~`.
     tilde: bool,
-    /// A backslash inside an unquoted `$'…'` segment.
+    /// A path-character escape inside an unquoted `$'…'` segment.
     ansi_escape: bool,
     /// An unquoted `\` escape, which cmd reads as a folder separator.
     backslash: bool,
@@ -540,17 +540,10 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
             '\\' => match chars.next() {
                 None => return Err("the command ends with a backslash".into()),
                 Some('\n') => {}
-                Some('\r') if chars.peek() == Some(&'\n') => {
-                    chars.next();
-                }
                 Some(escaped) => {
                     let w = word.get_or_insert_with(Word::new);
                     w.plain = false;
-                    w.backslash |= !escaped.is_whitespace()
-                        && !matches!(
-                            escaped,
-                            ';' | '|' | '&' | '<' | '>' | '(' | ')' | '"' | '\'' | '$'
-                        );
+                    w.backslash = true;
                     w.text.push(escaped);
                 }
             },
@@ -608,8 +601,15 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                         match chars.next() {
                             None => return Err("a single quote is never closed".into()),
                             Some('\'') => break,
+                            Some('\\') => {
+                                w.text.push('\\');
+                                let escaped =
+                                    chars.next().ok_or("an ANSI-C escape is never closed")?;
+                                w.ansi_escape |=
+                                    matches!(escaped, '0'..='7' | 'x' | 'u' | 'U' | 'c' | '\\');
+                                w.text.push(escaped);
+                            }
                             Some(inside) => {
-                                w.ansi_escape |= inside == '\\';
                                 w.text.push(inside);
                             }
                         }
@@ -765,18 +765,18 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
     }
 }
 
-/// True when a word has an unquoted `\` escape, which bash and cmd read differently.
+/// Unquoted escapes and unreadable commands cannot be trusted on Windows roots.
 pub(crate) fn has_unquoted_backslash(command: &str) -> bool {
-    tokenise(command).is_ok_and(|tokens| {
+    tokenise(command).map_or(true, |tokens| {
         tokens
             .iter()
             .any(|token| matches!(token, Token::Word(word) if word.backslash))
     })
 }
 
-/// ANSI-C escapes can encode paths that the text scan cannot read.
+/// Path-character escapes and unreadable commands cannot pass the ANSI-C check.
 pub(crate) fn has_ansi_escape(command: &str) -> bool {
-    tokenise(command).is_ok_and(|tokens| {
+    tokenise(command).map_or(true, |tokens| {
         tokens
             .iter()
             .any(|token| matches!(token, Token::Word(word) if word.ansi_escape))
@@ -1755,6 +1755,54 @@ fn short_transfer_option(program: &str, flag: char) -> Option<TransferOption> {
         c if program == "install" && "cCDpsZ".contains(c) => Some(Flag),
         _ => None,
     }
+}
+
+/// Broad scans only block wrapped copies whose options can carry links.
+pub(crate) fn copy_may_carry_links<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
+    while let Some(word) = args.next() {
+        if word == "--" {
+            break;
+        }
+        if word.starts_with("--") {
+            let (name, value) = word
+                .split_once('=')
+                .map_or((word, None), |(name, value)| (name, Some(value)));
+            if matches!(
+                name,
+                "--recursive" | "--archive" | "--no-dereference" | "--link" | "--symbolic-link"
+            ) || name == "--preserve"
+                && value.is_some_and(|value| {
+                    value.split(',').any(|part| matches!(part, "links" | "all"))
+                })
+            {
+                return true;
+            }
+            if value.is_none()
+                && matches!(
+                    long_transfer_option("cp", name),
+                    Some(TransferOption::Value | TransferOption::Directory)
+                )
+            {
+                args.next();
+            }
+        } else if let Some(cluster) = word.strip_prefix('-') {
+            for (at, flag) in cluster.char_indices() {
+                if "rRaPdls".contains(flag) {
+                    return true;
+                }
+                if matches!(
+                    short_transfer_option("cp", flag),
+                    Some(TransferOption::Value | TransferOption::Directory)
+                ) {
+                    if at + flag.len_utf8() == cluster.len() {
+                        args.next();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Unknown options may consume words that look like other options. Preserve

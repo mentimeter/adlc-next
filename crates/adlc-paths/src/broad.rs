@@ -8,6 +8,7 @@ pub(crate) const MAX_DISK_WORK: usize = 1024;
 const MAX_DIRECTORIES: usize = 32;
 pub(crate) const WRAPPED_TRANSFER_RISK: &str =
     "contains a wrapped copy or move that may carry links";
+pub(crate) const ANSI_PATH_RISK: &str = "contains an ANSI-C word with a path-character escape";
 
 // Internal one-byte markers survive quote joins without becoming shell globs.
 // Raw shell input with these bytes is refused before it reaches this scan.
@@ -284,7 +285,7 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
         return Some("contains unsupported control characters in shell words".into());
     }
     if crate::shell::has_ansi_escape(command) {
-        return Some("contains an ANSI-C word with a backslash escape".into());
+        return Some(ANSI_PATH_RISK.into());
     }
     scan_risk(&mask_quoted_globs(command), workdir, root).map(|why| unmask_globs(&why))
 }
@@ -302,9 +303,18 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
     let unescaped = command.replace('\\', "");
     let joined = command.replace(['\'', '"'], "");
     let joined_unescaped = unescaped.replace(['\'', '"'], "");
+    let unprefixed = dollar_quote_spelling(&joined);
+    let unprefixed_unescaped = dollar_quote_spelling(&joined_unescaped);
     let mut disk_work = MAX_DISK_WORK;
     let mut scanned = Vec::new();
-    for text in [command, &unescaped, &joined, &joined_unescaped] {
+    for text in [
+        command,
+        &unescaped,
+        &joined,
+        &joined_unescaped,
+        &unprefixed,
+        &unprefixed_unescaped,
+    ] {
         if scanned.contains(&text) {
             continue;
         }
@@ -319,20 +329,27 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
         let mut wrapper = "";
         let mut option_value_next = false;
         let mut wrapped = false;
+        let mut command_lookup = false;
         let mut previous = "";
         for (at, piece) in pieces.iter().enumerate() {
             let word = match piece {
                 Piece::Boundary => {
+                    // An escaped semicolon ends a find action, not find itself.
+                    let find_action_end =
+                        matches!(program, "find" | "gfind" | "bfs") && previous == "\\";
                     if directory_next {
                         return Some("contains a directory change with no folder, which goes to the home folder".into());
                     }
                     directory_next = false;
                     redirect_next = false;
-                    command_position = true;
-                    program = "";
+                    command_position = !find_action_end;
+                    if !find_action_end {
+                        program = "";
+                    }
                     wrapper = "";
                     option_value_next = false;
                     wrapped = false;
+                    command_lookup = false;
                     previous = "";
                     continue;
                 }
@@ -354,11 +371,6 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                 }
                 Piece::Word(word) => *word,
             };
-            // A backslash before a separator is shell syntax, not a root path.
-            // Keep the separator itself conservative in this text scan.
-            if word == "\\" && matches!(pieces.get(at + 1), Some(Piece::Boundary)) {
-                continue;
-            }
             if word == "CDPATH" || word.starts_with("CDPATH=") || word.starts_with("CDPATH+=") {
                 return Some("sets CDPATH, which can move cd".into());
             }
@@ -373,7 +385,23 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
             let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
             let call = name.rsplit(['.', ':']).next().unwrap_or(name);
             let is_command = command_position && !option_value_next;
-            if is_command && wrapped && matches!(name, "cp" | "mv") {
+            command_lookup |= is_command && wrapper == "command" && matches!(word, "-v" | "-V");
+            let copy_links = || {
+                crate::shell::copy_may_carry_links(
+                    pieces[at + 1..]
+                        .iter()
+                        .take_while(|piece| !matches!(piece, Piece::Boundary))
+                        .filter_map(|piece| match piece {
+                            Piece::Word(word) => Some(*word),
+                            _ => None,
+                        }),
+                )
+            };
+            if is_command
+                && wrapped
+                && !command_lookup
+                && (name == "mv" || name == "cp" && copy_links())
+            {
                 return Some(WRAPPED_TRANSFER_RISK.into());
             }
             if matches!(name, "ln" | "mklink")
@@ -476,13 +504,17 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                     || (wrapper == "timeout" && word.starts_with(|c: char| c.is_ascii_digit())))
                 {
                     directory_next = matches!(name, "cd" | "pushd");
-                    program = name;
+                    if !matches!(program, "find" | "gfind" | "bfs") {
+                        program = name;
+                    }
                     wrapper = "";
                     command_position = false;
                 }
             }
             // Only find gives these arguments command position.
-            if program == "find" && matches!(word, "-exec" | "-execdir" | "-ok" | "-okdir") {
+            if matches!(program, "find" | "gfind" | "bfs")
+                && matches!(word, "-exec" | "-execdir" | "-ok" | "-okdir")
+            {
                 command_position = true;
                 wrapper = "";
                 wrapped = true;
@@ -502,16 +534,66 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
 fn wrapper_option_value(wrapper: &str, word: &str) -> bool {
     match wrapper {
         "xcrun" => matches!(word, "-sdk" | "--sdk" | "-toolchain" | "--toolchain"),
-        "nice" => word == "-n",
-        "timeout" => matches!(word, "-s" | "-k"),
-        "env" => matches!(word, "-u" | "-C" | "-S"),
+        "nice" => matches!(word, "-n" | "--adjustment"),
+        "timeout" => matches!(word, "-s" | "-k" | "--signal" | "--kill-after"),
+        "env" => matches!(word, "-u" | "-C" | "--unset" | "--chdir"),
         "sudo" => matches!(
             word,
-            "-u" | "-g" | "-C" | "-D" | "-h" | "-p" | "-U" | "-r" | "-t"
+            "-u" | "-g"
+                | "-C"
+                | "-D"
+                | "-h"
+                | "-p"
+                | "-U"
+                | "-r"
+                | "-t"
+                | "--user"
+                | "--group"
+                | "--close-from"
+                | "--chdir"
+                | "--host"
+                | "--prompt"
+                | "--other-user"
+                | "--role"
+                | "--type"
         ),
-        "xargs" => matches!(word, "-n" | "-L" | "-P" | "-I" | "-d" | "-E" | "-s" | "-a"),
+        "xargs" => matches!(
+            word,
+            "-n" | "-L"
+                | "-P"
+                | "-I"
+                | "-d"
+                | "-E"
+                | "-s"
+                | "-a"
+                | "--max-args"
+                | "--max-lines"
+                | "--max-procs"
+                | "--replace"
+                | "--delimiter"
+                | "--eof"
+                | "--max-chars"
+                | "--arg-file"
+        ),
+        "exec" => word == "-a",
         _ => false,
     }
+}
+
+/// Dollar-prefixed quote segments join like quotes; ordinary parameters stay intact.
+fn dollar_quote_spelling(word: &str) -> String {
+    let mut chars = word.chars().peekable();
+    let mut result = String::new();
+    while let Some(c) = chars.next() {
+        if c != '$'
+            || chars
+                .peek()
+                .is_some_and(|next| next.is_ascii_alphanumeric() || "_{(?!@*#$-".contains(*next))
+        {
+            result.push(c);
+        }
+    }
+    result
 }
 
 /// Options may glue a path after one letter, `=`, or `:`. Keep drive paths

@@ -154,7 +154,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                             for folder in &runner.folders {
                                 let risk = if runner.ansi_escape {
                                     Some(
-                                        "contains an ANSI-C quoted word with a backslash escape"
+                                        "contains an ANSI-C quoted word with a path-character escape"
                                             .into(),
                                     )
                                 } else {
@@ -168,6 +168,8 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                                 if let Some(risk) = risk {
                                     let next = if risk.starts_with("contains a named variable") {
                                         "Write the variable's value out in the command, such as `--target-dir target/other`."
+                                    } else if runner.ansi_escape {
+                                        "Write the path out without `$'…'` escapes."
                                     } else {
                                         "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
                                     };
@@ -577,7 +579,9 @@ fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Dec
             && let Some(risk) = crate::broad::risk(command, args["workdir"].as_str(), &ctx.root)
         {
             let next = if risk == crate::broad::WRAPPED_TRANSFER_RISK {
-                "Run cp or mv without the wrapper so the core can check it."
+                "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies."
+            } else if risk == crate::broad::ANSI_PATH_RISK {
+                "Write the path out without `$'…'` escapes."
             } else {
                 "Run the commands separately, or without bash -c."
             };
