@@ -4,6 +4,44 @@ use sha2::{Digest as _, Sha256};
 use support::*;
 
 #[test]
+fn removed_statement_object_fails_outside_a_scope() {
+    let repo = Repo::new();
+    for step in ["build", "review"] {
+        append_local(&repo.0, TICKET, statement(&repo.0, step), &Signer::Unsigned).unwrap();
+    }
+    let entries = reuse_object_reads(|| read_chain(&repo.0, TICKET).unwrap());
+    assert_eq!(entries.len(), 2);
+    let tip = &entries.last().unwrap().0;
+    let object = repo.0.join(".git/objects").join(&tip[..2]).join(&tip[2..]);
+    #[cfg(windows)]
+    {
+        let mut permissions = object.metadata().unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&object, permissions).unwrap();
+    }
+    std::fs::remove_file(object).unwrap();
+    let error = read_chain(&repo.0, TICKET).unwrap_err();
+    assert!(
+        error
+            .message
+            .starts_with(&format!("Certificate commit {tip}:")),
+        "Unexpected error: {}",
+        error.message
+    );
+    reuse_object_reads(|| {
+        let error = read_chain(&repo.0, TICKET).unwrap_err();
+        assert!(
+            error
+                .message
+                .starts_with(&format!("Certificate commit {tip}:")),
+            "Unexpected error: {}",
+            error.message
+        );
+    });
+}
+
+#[test]
 fn chain_signals_empty() {
     let repo = Repo::new();
     assert!(chain_signals(&repo.0, TICKET).unwrap().is_empty());

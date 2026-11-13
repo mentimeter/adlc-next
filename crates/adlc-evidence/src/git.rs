@@ -3,6 +3,11 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+#[cfg(test)]
+thread_local! {
+    static SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output, Error> {
     let object_read = matches!(
         args.first().copied(),
@@ -38,6 +43,8 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
             ));
         }
     }
+    #[cfg(test)]
+    SPAWNS.set(SPAWNS.get() + 1);
     let mut child = command.spawn().map_err(io_error)?;
     let written = child.stdin.take().expect("piped stdin").write_all(input);
     let out = child.wait_with_output().map_err(io_error)?;
@@ -56,6 +63,10 @@ fn io_error(e: std::io::Error) -> Error {
 }
 
 pub(crate) fn run(repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Error> {
+    let key = crate::memo::key(repo, args, input);
+    if let Some(bytes) = key.as_ref().and_then(crate::memo::get) {
+        return Ok(bytes);
+    }
     let out = output(repo, args, input)?;
     if !out.status.success() {
         return Err(Error::new(
@@ -66,6 +77,9 @@ pub(crate) fn run(repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, E
             ),
             "Fix the git error above, then retry the operation.",
         ));
+    }
+    if let Some(key) = key {
+        crate::memo::insert(key, out.stdout.clone());
     }
     Ok(out.stdout)
 }
@@ -267,6 +281,118 @@ pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_reads_by_full_id_spawn_once_per_scope() {
+        let repo = fixtures::Repo::new();
+        let oid = repo.commit("statement.json", "{}\n");
+        let path = format!("{oid}:statement.json");
+        let forms: &[&[&str]] = &[
+            &["cat-file", "commit", &oid],
+            &["ls-tree", "-z", &oid],
+            &["show", "-s", "--format=%B", &oid],
+            &["show", &path],
+        ];
+        SPAWNS.set(0);
+        crate::reuse_object_reads(|| {
+            for (index, args) in forms.iter().enumerate() {
+                let first = run(&repo.0, args, &[]).unwrap();
+                assert_eq!(run(&repo.0, args, &[]).unwrap(), first);
+                assert_eq!(SPAWNS.get(), index + 1);
+                crate::reuse_object_reads(|| {
+                    assert_eq!(run(&repo.0, args, &[]).unwrap(), first);
+                });
+                assert_eq!(SPAWNS.get(), index + 1);
+            }
+            for _ in 0..2 {
+                let before = SPAWNS.get();
+                run(&repo.0, &["cat-file", "commit", "HEAD"], &[]).unwrap();
+                assert!(SPAWNS.get() > before);
+                let before = SPAWNS.get();
+                assert_eq!(
+                    resolve(&repo.0, "refs/heads/main").unwrap(),
+                    Some(oid.clone())
+                );
+                assert!(SPAWNS.get() > before);
+            }
+        });
+        let before = SPAWNS.get();
+        for args in forms {
+            run(&repo.0, args, &[]).unwrap();
+            run(&repo.0, args, &[]).unwrap();
+        }
+        assert_eq!(SPAWNS.get(), before + 2 * forms.len());
+        let before = SPAWNS.get();
+        crate::reuse_object_reads(|| {
+            for args in forms {
+                run(&repo.0, args, &[]).unwrap();
+                run(&repo.0, args, &[]).unwrap();
+            }
+        });
+        assert_eq!(SPAWNS.get(), before + forms.len());
+    }
+
+    #[test]
+    fn failed_object_reads_are_not_reused() {
+        let repo = fixtures::Repo::new();
+        let absent = "0".repeat(40);
+        SPAWNS.set(0);
+        crate::reuse_object_reads(|| {
+            for expected in 1..=2 {
+                assert!(run(&repo.0, &["cat-file", "commit", &absent], &[]).is_err());
+                assert_eq!(SPAWNS.get(), expected);
+            }
+        });
+    }
+
+    #[test]
+    fn other_threads_do_not_share_a_scope() {
+        let repo = fixtures::Repo::new();
+        let oid = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        SPAWNS.set(0);
+        crate::reuse_object_reads(|| {
+            let args = ["cat-file", "commit", oid.as_str()];
+            let first = run(&repo.0, &args, &[]).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    SPAWNS.set(0);
+                    for _ in 0..2 {
+                        assert_eq!(run(&repo.0, &args, &[]).unwrap(), first);
+                    }
+                    assert_eq!(SPAWNS.get(), 2);
+                    crate::reuse_object_reads(|| {
+                        for _ in 0..2 {
+                            assert_eq!(run(&repo.0, &args, &[]).unwrap(), first);
+                        }
+                    });
+                    assert_eq!(SPAWNS.get(), 3);
+                });
+            });
+            assert_eq!(run(&repo.0, &args, &[]).unwrap(), first);
+            assert_eq!(SPAWNS.get(), 1);
+        });
+    }
+
+    #[test]
+    fn unwinding_clears_object_reads() {
+        let repo = fixtures::Repo::new();
+        let oid = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        let args = ["cat-file", "commit", oid.as_str()];
+        SPAWNS.set(0);
+        let result = std::panic::catch_unwind(|| {
+            crate::reuse_object_reads(|| {
+                run(&repo.0, &args, &[]).unwrap();
+                crate::reuse_object_reads(|| panic!("synthetic unwind"));
+            });
+        });
+        assert!(result.is_err());
+        run(&repo.0, &args, &[]).unwrap();
+        crate::reuse_object_reads(|| {
+            run(&repo.0, &args, &[]).unwrap();
+        });
+        assert_eq!(SPAWNS.get(), 3);
+    }
+
     #[test]
     fn untracked_self_ignores_are_reported_without_walking_ignored_folders() {
         let repo = fixtures::Repo::new();
