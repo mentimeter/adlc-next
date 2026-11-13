@@ -22,7 +22,7 @@ fn child(name: &str) -> bool {
             );
             assert_eq!(
                 error.next,
-                "Repair the link (git worktree repair from the main checkout for a worktree, git submodule update --init for a submodule), or remove the stale .git file, then retry."
+                "Repair the link (git worktree repair from the main checkout for a worktree, git submodule update --init for a submodule), or remove the stale .git entry, then retry."
             );
         }
         "missing_commondir_target_refuses" => {
@@ -368,9 +368,43 @@ fn symlinked_path_folder_inside_clone_is_skipped() {
     let tools = Repo::empty();
     std::fs::remove_dir_all(tools.0.join(".git")).unwrap();
     let bin = repo.0.join("bin");
-    // Keep the fixture's PATH spelling, including /var on macOS.
     std::os::unix::fs::symlink(&tools.0, &bin).unwrap();
-    check(name, &repo.0, &repo.0, &bin, &repo.0, false);
+    let scratch = Repo::empty();
+    std::fs::remove_dir_all(scratch.0.join(".git")).unwrap();
+    let alias = scratch.0.join("alias");
+    std::os::unix::fs::symlink(&repo.0, &alias).unwrap();
+    check(name, &repo.0, &repo.0, &alias.join("bin"), &repo.0, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn unsearchable_enclosing_git_folder_keeps_the_checkout_root() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let name = "unsearchable_enclosing_git_folder_keeps_the_checkout_root";
+    if child(name) {
+        return;
+    }
+    let outer = Repo::new();
+    if outer.0.metadata().unwrap().uid() == 0 {
+        eprintln!("skipped: {name}: root ignores permission modes");
+        return;
+    }
+    let source = Repo::new();
+    let inner = outer.0.join("inner");
+    git(
+        &outer.0,
+        &["clone", source.0.to_str().unwrap(), inner.to_str().unwrap()],
+    );
+    struct RestorePermissions(PathBuf, std::fs::Permissions);
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            std::fs::set_permissions(&self.0, self.1.clone()).unwrap();
+        }
+    }
+    let folder = outer.0.join(".git");
+    let _restore = RestorePermissions(folder.clone(), folder.metadata().unwrap().permissions());
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    check(name, &inner, &inner, &outer.0.join("bin"), &outer.0, false);
 }
 
 #[cfg(unix)]

@@ -847,6 +847,7 @@ mod planted_tests {
             "{error:?}"
         );
         assert!(error.next.contains("with network access"), "{error:?}");
+        assert!(error.next.ends_with("then retry."), "{error:?}");
     }
 
     fn assert_invalid_base_config(repo: &fixture::Repo) {
@@ -1002,6 +1003,11 @@ mod planted_tests {
                 assert_eq!(error.message, lookup.message);
                 assert_eq!(error.next, lookup.next);
             }
+            let error = adlc_signals::read_diff(&top, None)
+                .map_err(diff_failure)
+                .unwrap_err();
+            assert_eq!(error.code, "signals-diff");
+            assert!(error.message.contains(&lookup.message), "{error:?}");
             return;
         }
         let repo = fixture::Repo::new();
