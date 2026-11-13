@@ -184,6 +184,88 @@ fn decimal_integer_guard_skips_floats_hex_and_bigint() {
 }
 
 #[test]
+fn literal_rules_skip_types_but_keep_value_expressions() {
+    let mut engine = mutation::builtin("typescript").unwrap();
+    for file in ["probe.ts", "probe.tsx", "probe.d.ts"] {
+        let types = engine.generate(vec![Input {
+            file: file.into(),
+            bytes: b"type Port = 8080; interface Shape { a: 1 | 2; } type On = true; type Off = false;".to_vec(),
+            lines: None,
+        }]).unwrap();
+        assert!(
+            types.skipped.is_empty() && types.unmatched.is_empty(),
+            "{file}"
+        );
+        assert!(types.mutants.is_empty(), "{file}: {:?}", types.mutants);
+        let values = engine
+            .generate(vec![Input {
+                file: file.into(),
+                bytes: b"const port = 8080; const a = [1, 2]; const on = true; const off = false;"
+                    .to_vec(),
+                lines: None,
+            }])
+            .unwrap();
+        assert!(
+            values.skipped.is_empty() && values.unmatched.is_empty(),
+            "{file}"
+        );
+        assert_eq!(values.mutants.len(), 8, "{file}: {:?}", values.mutants);
+        assert!(values.mutants.iter().all(|m| m.outcome == "pending"));
+        for rule in [
+            "integer-plus-one",
+            "integer-minus-one",
+            "true-to-false",
+            "false-to-true",
+        ] {
+            assert!(
+                values.mutants.iter().any(|m| m.rule == rule),
+                "{file}: {rule}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nullish_mutants_parenthesize_single_targets_and_run_in_node() {
+    if !support::needs_node(
+        "nullish_mutants_parenthesize_single_targets_and_run_in_node",
+        false,
+    ) {
+        return;
+    }
+    let source = b"const a: string | undefined = undefined;\nconst b = ''; const c = 'fallback';\nconst chain = a ?? b ?? c;\nconst multiline = a ??\n b ??\n c;\nconst single = a ?? c;\nconsole.log(chain, multiline, single);\n";
+    let out = mutation::builtin("typescript")
+        .unwrap()
+        .generate(vec![Input {
+            file: "nullish.ts".into(),
+            bytes: source.to_vec(),
+            lines: None,
+        }])
+        .unwrap();
+    assert!(out.skipped.is_empty() && out.unmatched.is_empty());
+    assert_eq!(out.mutants.len(), 3, "{:?}", out.mutants);
+    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "nullish-runtime").unwrap();
+    let file = scratch.path.join("probe.ts");
+    for mutant in out.mutants {
+        assert_eq!(mutant.rule, "nullish-to-or");
+        assert_eq!(mutant.original.matches("??").count(), 1, "{mutant:?}");
+        assert!(mutant.replacement.starts_with('(') && mutant.replacement.ends_with(')'));
+        assert_eq!(mutant.outcome, "pending", "{mutant:?}");
+        std::fs::write(&file, mutant.apply(source)).unwrap();
+        let ran = std::process::Command::new("node")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "{}: {}",
+            mutant.id,
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}
+
+#[test]
 fn comments_inside_returns_are_not_mutation_targets() {
     let out = mutation::builtin("typescript")
         .unwrap()

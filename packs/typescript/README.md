@@ -81,9 +81,13 @@ To update, repeat this comparison, preserve the licence, record provenance and d
 [rules.json](rules.json) is data only: comparison and equality swaps, `&&`/`||`, `??` to `||`, arithmetic,
 decimal integer ±1, booleans, return values, removed `!`, and early returns replaced by `;`.
 The integer queries use a text predicate to skip floats, exponents, hex, binary, octal and bigint literals.
+Integer and boolean rules match value expressions, not type literals such as `type Port = 8080`.
+A changed `.d.ts` can still get mutants on runtime-looking declarations, such as an initializer;
+declaration files are not excluded by their file name.
 Every shipped query compiles on both grammars; grammar-specific queries must list `grammars`.
 
-The engine reparses each mutant. `??` to `||` can parse yet not run when mixed with other logical operators
-without parentheses; a failing test command counts it as killed, not parse-invalid.
+The engine reparses each mutant. The `??` rule replaces a whole binary expression with parenthesized `||`.
+It skips targets containing more than one `??`, including across lines. A single-operator subexpression
+inside a chain can still mutate, with parentheses keeping the remaining `??` valid at runtime.
 The hollow fixture leaves survivors; the strong fixture must kill every mutant. During mutation, add stronger
 tests in new test files, or explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
