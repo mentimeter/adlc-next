@@ -3,6 +3,7 @@
 {"id":"scrub.type-annotation","section":"9.4","issue":118,"input":["fn check(token: &str, password: String, secret: Option<String>) {}"],"output":["fn check(token: &str, password: String, secret: Option<String>) {}"]}
 {"id":"scrub.prose","section":"9.4","issue":118,"input":["the bearer of this token: see docs"],"output":["the bearer of this token: see docs"]}
 {"id":"scrub.url-credentials","section":"9.4","issue":118,"input":["https://user:","synthetic-value","@example.org/path"],"output":["https://user:[redacted]@example.org/path"]}
+{"id":"scrub.url-empty-user","section":"9.4","issue":118,"input":["https://:","synthetic-value","@example.org/path"],"output":["https://:[redacted]@example.org/path"]}
 {"id":"scrub.url-without-credentials","section":"9.4","issue":118,"input":["https://example.org/path"],"output":["https://example.org/path"]}
 {"id":"scrub.jwt","section":"9.4","issue":118,"input":["before ey","JhbGciOiJIUzI1NiJ9",".","ey","JzdWIiOiJzeW50aGV0aWMifQ",".","c3ludGhldGlj after"],"output":["before [redacted] after"]}
 {"id":"scrub.jwt-punctuation","section":"9.4","issue":118,"input":["before ey","JhbGciOiJIUzI1NiJ9",".","ey","JzdWIiOiJzeW50aGV0aWMifQ",".","c3ludGhldGlj. after"],"output":["before [redacted]. after"]}

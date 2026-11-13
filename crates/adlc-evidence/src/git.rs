@@ -263,6 +263,22 @@ pub(crate) mod fixtures;
 mod tests {
     use super::*;
     #[test]
+    fn untracked_self_ignores_are_reported_without_walking_ignored_folders() {
+        let repo = fixtures::Repo::new();
+        std::fs::write(repo.0.join(".gitignore"), "*\n!sub/\n").unwrap();
+        std::fs::create_dir(repo.0.join("sub")).unwrap();
+        std::fs::write(repo.0.join("sub/.gitignore"), "*\n").unwrap();
+        std::fs::write(repo.0.join("sub/hidden.rs"), "synthetic\n").unwrap();
+        std::fs::create_dir(repo.0.join("target")).unwrap();
+        std::fs::write(repo.0.join("target/.gitignore"), "*\n").unwrap();
+        std::fs::write(repo.0.join("target/output"), "generated\n").unwrap();
+        assert_eq!(
+            untracked(&repo.0).unwrap(),
+            [".gitignore", "sub/.gitignore"]
+        );
+    }
+
+    #[test]
     fn update_ref_rejects_stale_old_value() {
         let repo = fixtures::Repo::new();
         let stale = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
