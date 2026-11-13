@@ -134,7 +134,60 @@ fn torn_copy_falls_back_to_restart() {
             "{error}"
         );
         assert!(!error.next.contains("cp "), "{error}");
+        assert_eq!(
+            error.next,
+            "Ask the owner to restore run state or start a new run."
+        );
     }
+}
+
+#[test]
+fn copy_failure_does_not_record_the_freeze_boundary() {
+    let (top, state, _) = setup("freeze-copy-failure");
+    let seal = std::fs::read(state.join("ticket-seal.json")).unwrap();
+    let copy = std::fs::read(state.join("ticket-sealed.json")).unwrap();
+    std::fs::create_dir(state.join("ticket-sealed.json.tmp")).unwrap();
+    let frozen = freeze::freeze(&top, &[format!(".adlc/changes/{RUN}/ticket.json")]).unwrap();
+    let error = frozen.save(&top, &state).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("Cannot save the core's sealed ticket copy")
+    );
+    assert!(!state.join("ticket-lock.json").exists());
+    assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
+    assert_eq!(
+        std::fs::read(state.join("ticket-sealed.json")).unwrap(),
+        copy
+    );
+}
+
+#[test]
+fn restore_is_one_action_with_absolute_shell_quoted_paths() {
+    let (top, state, path) = setup("restore paths with 'quotes'");
+    let relative = format!(".adlc/changes/{RUN}/ticket.json");
+    let quoted =
+        |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
+    let expected = format!(
+        "Restore {relative} from the core's sealed copy: cp {} {}, then call done again.",
+        quoted(&state.join("ticket-sealed.json")),
+        quoted(&path),
+    );
+    std::fs::write(&path, b"unsealed edit").unwrap();
+    assert_eq!(
+        freeze::verify_ticket(&top, RUN, &state).unwrap_err().next,
+        expected
+    );
+    std::fs::copy(state.join("ticket-sealed.json"), &path).unwrap();
+    freeze::freeze(&top, &[relative])
+        .unwrap()
+        .save(&top, &state)
+        .unwrap();
+    std::fs::write(&path, b"unsealed edit").unwrap();
+    assert_eq!(
+        freeze::verify_ticket(&top, RUN, &state).unwrap_err().next,
+        expected
+    );
 }
 
 #[test]

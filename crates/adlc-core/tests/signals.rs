@@ -803,8 +803,8 @@ fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
 }
 
 #[test]
-fn agent_edit_before_core_rewrite_refusal_names_the_sealed_copy() {
-    if signing_fixture::isolated("agent_edit_before_core_rewrite_refusal_names_the_sealed_copy") {
+fn agent_edit_refusal_names_the_sealed_copy() {
+    if signing_fixture::isolated("agent_edit_refusal_names_the_sealed_copy") {
         return;
     }
     let r = Run::new("signals-sealed-copy");
@@ -829,7 +829,7 @@ fn agent_edit_before_core_rewrite_refusal_names_the_sealed_copy() {
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
     let next = refused["refusal"]["next"].as_str().unwrap();
     assert!(
-        next.contains(&format!("cp {}/ticket-sealed.json {path}", state.display())),
+        next.contains("cp ") && next.contains("ticket-sealed.json") && next.contains(&path),
         "{refused}"
     );
     assert_eq!(std::fs::read(r.repo.join(&path)).unwrap(), edit.as_bytes());
