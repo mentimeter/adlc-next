@@ -5347,6 +5347,27 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
         "sed" => in_place_editor(args, Editor::Sed),
         "perl" => in_place_editor(args, Editor::Perl),
         "git" => git(args),
+        "gh" => match args {
+            [group, command, ..]
+                if group.text == "pr"
+                    && matches!(
+                        command.text.as_str(),
+                        "create"
+                            | "edit"
+                            | "view"
+                            | "list"
+                            | "status"
+                            | "diff"
+                            | "checks"
+                            | "ready"
+                            | "reopen"
+                            | "comment"
+                    ) =>
+            {
+                Ok(Vec::new())
+            }
+            _ => Err("gh with a command that is not a read or open of a pull request".into()),
+        },
         "find" => find(args),
         "sort" => sort(args),
         "uniq" => {

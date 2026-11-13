@@ -14,6 +14,8 @@ The gate and ticket steps do not depend on this preference. No pull-request stat
 The lifecycle scenarios exercise Rust and TypeScript fixtures with scripted work, a loopback model gateway and a
 switchable pull-request host. Real model runs and enabling the gate remain separate work.
 
-The current path guard treats `gh pr create` as an unknown shell command and denies it with an empty write scope.
-The scripted lifecycle switches the fake host instead of executing that command. Before the real harness run,
-define a narrow command rule for pull-request creation without broadening the step's file writes.
+The [shell path guard](../../crates/adlc-paths/src/shell.rs) recognizes a fixed list of `gh pr` commands that write
+no local files. They can run with an empty write scope, even when tests are frozen. Leading options and commands
+outside that list remain unknown; merge, checkout, API calls and close stay denied in the pull-request step.
+Redirects still get normal path checks. The lifecycle checks this allowance through `Serve`, then switches the fake
+host instead of executing `gh` or contacting GitHub.

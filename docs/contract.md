@@ -588,6 +588,10 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 
 - The core, not the adapter, knows which argument of which tool is a path. It checks paths, not content (**decided**,
   spike 4: a content match gave a false block). Shell commands and patches are parsed by the core.
+- **Proposed (#15).** `gh pr` followed by `create`, `edit`, `view`, `list`, `status`, `diff`, `checks`, `ready`,
+  `reopen` or `comment` is a known command with no local writes. `pr` must be the first argument, with no leading
+  options. Redirects still get normal path checks. Other `gh` commands stay unknown, including `merge`, `checkout`,
+  `api` and `close`; the pull-request step's empty write scope denies them.
 - A broad step has a `mayWrite` pattern that matches every path and no frozen files. It may write only inside the
   worktree; writes outside the repository never pass. Unknown shell commands stay allowed in a broad step unless their
   text, including quoted text, contains a link command (`ln`, `link`, `mklink`, `ditto`, `cp -s`/`-l`, or a visible symlink call),
