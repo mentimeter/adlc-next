@@ -313,6 +313,65 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clone_local_ignores_do_not_hide_untracked() {
+        let mut missed = vec![];
+        for source in ["info", "config", "untracked", "committed"] {
+            let repo = flagged_repo("clean-local-ignore");
+            match source {
+                "info" => {
+                    std::fs::write(repo.top.join(".git/info/exclude"), "hidden.rs\n").unwrap()
+                }
+                "config" => {
+                    std::fs::write(repo.top.join(".git/local-ignore"), "hidden.rs\n").unwrap();
+                    super::git(
+                        &repo.top,
+                        &["config", "core.excludesFile", ".git/local-ignore"],
+                    )
+                    .unwrap();
+                }
+                "untracked" => std::fs::write(repo.top.join(".gitignore"), "*\n").unwrap(),
+                _ => {
+                    std::fs::write(repo.top.join(".gitignore"), "hidden.rs\n").unwrap();
+                    super::git(&repo.top, &["add", ".gitignore"]).unwrap();
+                    super::git(
+                        &repo.top,
+                        &[
+                            "commit",
+                            "--quiet",
+                            "--no-gpg-sign",
+                            "-m",
+                            "Ignore generated file",
+                        ],
+                    )
+                    .unwrap();
+                }
+            }
+            std::fs::write(repo.top.join("hidden.rs"), "synthetic\n").unwrap();
+            let result = super::require_clean(&repo, "build");
+            if source == "committed" {
+                result.unwrap();
+            } else if let Err(refusal) = result {
+                assert_eq!(refusal.code, "uncommitted-changes");
+                assert!(refusal.message.contains(if source == "untracked" {
+                    ".gitignore"
+                } else {
+                    "hidden.rs"
+                }));
+                assert_eq!(
+                    refusal.next,
+                    "Commit or remove these changes, then retry done."
+                );
+            } else {
+                missed.push(source);
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "ignored untracked changes escaped: {missed:?}"
+        );
+    }
+
     fn flagged_repo(label: &str) -> crate::git::Repo {
         let top = crate::testutil::temp_repo(label);
         std::fs::write(top.join("base.txt"), "base\n").unwrap();

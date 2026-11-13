@@ -131,6 +131,11 @@ pub(crate) fn refs(ticket: &str) -> Result<Vec<String>, Error> {
 }
 
 /// Pushes only the named run's existing refs, with no force or wildcard.
+pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
+    push(repo, "origin", ticket)
+}
+
+/// Pushes only the named run's existing refs, with no force or wildcard.
 pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
     let mut specs = Vec::new();
     for reference in refs(ticket)? {

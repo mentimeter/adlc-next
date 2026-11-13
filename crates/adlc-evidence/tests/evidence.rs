@@ -178,6 +178,7 @@ fn known_values_are_scrubbed_and_screenshots_refused() {
 
 #[test]
 fn scrub_vectors_match_the_pure_function() {
+    let mut failures = vec![];
     for line in include_str!("../../../conformance/vectors/evidence/scrub.jsonl").lines() {
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();
         let join = |parts: &serde_json::Value| {
@@ -198,9 +199,17 @@ fn scrub_vectors_match_the_pure_function() {
             .collect();
         let known: Vec<&str> = known.iter().map(String::as_str).collect();
         let first = scrub(&input, &known);
-        assert_eq!(first, expected, "{}", vector["id"]);
-        assert_eq!(scrub(&first, &known), first, "{}", vector["id"]);
+        if first != expected {
+            failures.push(format!(
+                "{}: got {first:?}, expected {expected:?}",
+                vector["id"]
+            ));
+        }
+        if scrub(&first, &known) != first {
+            failures.push(format!("{}: scrubbing is not idempotent", vector["id"]));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
