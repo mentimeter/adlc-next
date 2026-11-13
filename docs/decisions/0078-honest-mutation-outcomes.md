@@ -3,9 +3,13 @@
 Issue #78. The rules are in [contract §6](../contract.md#6-steps) and
 [§11.1](../contract.md#111-language-pack).
 
-A failed test command alone does not prove that tests caught a fault. The owning pack's `syntaxCheck` must pass
-before the mutant counts as killed. A failed check gives the separate `unviable` outcome. The unmutated source must
-first pass that check. Missing tools and checks that cannot decide refuse with a next action.
+A failed test command alone does not prove that tests caught a fault. A reported test failure proves the mutant
+compiled and counts as killed without another compiler run. Accept libtest's nonzero failed-test count and Node's
+TAP/spec assertion diagnostics within a failing test record. TAP `not ok` alone can describe a build/import failure.
+Read only the current command's captured output, never stale result files. Unknown or truncated reports fall back to
+the owning pack's `syntaxCheck`: a passing check counts as killed, a failed check gives the separate `unviable`
+outcome. The unmutated source must first pass that check. Missing tools and checks that cannot decide refuse with a
+next action. This avoids rebuilding viable mutants just to confirm an assertion failure already reported by tests.
 
 Keep `invalid` for parse failures caught before execution. Keep unviable counts separate from killed counts rather
 than inventing test coverage for code that cannot compile. Unviable mutants need no survivor explanation.

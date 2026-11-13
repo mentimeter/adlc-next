@@ -259,8 +259,13 @@ snapshot, test command and pack assets. Each attempted mutant records `timeoutMs
 counts as caught only after the **full** per-mutant limit; a timeout caused by a shorter remaining batch budget stays
 pending. The test command and any classification check share that limit.
 
-Outcomes are `killed` (tests fail and the pack's `syntaxCheck` passes), `survived` (tests pass), `invalid` (the mutated
-source does not parse), `unviable` (tests and `syntaxCheck` both fail), and `timeout`. `unviable` is counted separately,
+Outcomes are `killed` (tests fail and either report a test failure or the pack's `syntaxCheck` passes), `survived`
+(tests pass), `invalid` (the mutated source does not parse), `unviable` (tests fail without a reported test failure and
+`syntaxCheck` fails), and `timeout`. A reported test failure proves the mutant compiled: accept libtest's failed-test
+count above zero or Node's TAP/spec assertion diagnostic within a failing test record. A TAP `not ok` alone can be a
+build/import failure and is not enough. Read only the current command's captured output; unknown or truncated reports
+fall back to `syntaxCheck`. This is pinned by `reported_assertions_skip_classification_but_build_failures_do_not` in
+[`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs). `unviable` is counted separately,
 not as a fault caught by tests. Only unexplained survivors block a completed mutation step. The Rust
 [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that distinction.
 
@@ -1182,7 +1187,8 @@ The manifest:
   paths, changed-line reads normalize CRLF when `core.autocrlf`, `text` or `eol` calls for it; `-text` keeps raw bytes.
   They do not apply `ident` or `working-tree-encoding`. See [the decision and limits](decisions/0077-filtered-pack-changes.md).
 - For a pack with generated mutants, the unmutated baseline must pass `syntaxCheck` before mutation starts. After a
-  mutant's test command fails, its owning pack's `syntaxCheck` classifies it as `killed` or `unviable` (§6). These
+  mutant's test command fails without a reported test failure (§6), its owning pack's `syntaxCheck` classifies it as
+  `killed` or `unviable`. A reported test failure skips this extra check. These
   commands also run without a shell; `{files}` expands to the pack's mutation-target files for the baseline, and the
   one mutant file for classification. A missing check or tool, a spawn error or a classification check killed by a
   signal refuses the result with a next action. A classification timeout uses the remainder of the mutant's limit;

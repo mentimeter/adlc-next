@@ -95,9 +95,11 @@ struct CommandRunner<'a> {
     packs: &'a [Pack],
     log: Option<PathBuf>,
 }
-impl Runner for CommandRunner<'_> {
-    fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
-        let ran = command::run(
+mod test_report;
+
+impl CommandRunner<'_> {
+    fn run_tests(&self, timeout: Duration) -> Result<command::Ran, MutatorError> {
+        command::run(
             self.top,
             self.command,
             &Limits {
@@ -109,8 +111,12 @@ impl Runner for CommandRunner<'_> {
         .map_err(|e| MutatorError {
             message: e.message,
             next: e.next,
-        })?;
-        Ok(match ran.exit {
+        })
+    }
+}
+impl Runner for CommandRunner<'_> {
+    fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+        Ok(match self.run_tests(timeout)?.exit {
             Exit::Code(0) => RunResult::Passed,
             Exit::TimedOut => RunResult::TimedOut,
             _ => RunResult::Failed,
@@ -119,9 +125,14 @@ impl Runner for CommandRunner<'_> {
 
     fn run_mutant(&mut self, file: &str, timeout: Duration) -> Result<RunResult, MutatorError> {
         let start = Instant::now();
-        let result = self.run(timeout)?;
-        if result != RunResult::Failed {
-            return Ok(result);
+        let ran = self.run_tests(timeout)?;
+        match ran.exit {
+            Exit::Code(0) => return Ok(RunResult::Passed),
+            Exit::TimedOut => return Ok(RunResult::TimedOut),
+            Exit::Code(_) if test_report::reports_failed_test(&ran.tail) => {
+                return Ok(RunResult::Failed);
+            }
+            _ => {}
         }
         let pack = self
             .packs

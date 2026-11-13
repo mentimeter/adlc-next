@@ -50,10 +50,10 @@ They use the library runner, not a binary conformance area. A binary area can fo
 TypeScript pack scenarios run with `cargo test -p adlc-packs`. Install Node 24 and run
 `npm ci --ignore-scripts --no-audit --no-fund` in `packs/typescript/test-repo` (relative to this folder).
 Tests never install tools: missing Node or fixture dependencies print a named skip locally and fail when `CI` is set.
-Mutation baselines and failed mutants now run the owning pack's `syntaxCheck`. Install the TypeScript fixture
-dependencies before running binary mutation vectors too. TypeScript's check uses `--noCheck`; a type-only failure
-still counts as killed. Pack tests pin this known limit, sealed-ticket test requirements, full timeout recording,
-baseline reuse, version-based cache misses and recovery that preserves later edits.
+Mutation baselines and failed mutants without a recognized test failure run the owning pack's `syntaxCheck`.
+Install the TypeScript fixture dependencies before running binary mutation vectors too. TypeScript's check uses
+`--noCheck`; a type-only failure still counts as killed. Pack tests pin this known limit, sealed-ticket test
+requirements, full timeout recording, baseline reuse, version-based cache misses and recovery that preserves later edits.
 
 The replacement-record tests in [`adlc-packs/tests/config.rs`](../crates/adlc-packs/tests/config.rs) use the portable
 `git --version` no-op. They pin passing replacements, inactive overrides, an empty replacement list, and stale-record
