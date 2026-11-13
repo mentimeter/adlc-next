@@ -172,17 +172,47 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let Some(base) = base else {
         return Ok(RepoRules::default());
     };
-    let out = adlc_evidence::git_read_command(top)
-        .map_err(config_error)?
-        .args(["show", &format!("{base}:.adlc/config.json")])
-        .current_dir(top)
-        .output()
-        .map_err(config_error)?;
-    // A missing base file is normal; a present malformed file is not.
-    if !out.status.success() {
+    let unreadable = |message| {
+        Refusal::new(
+            "base-config-unreadable",
+            message,
+            "Fetch the base commit's objects (for example `git fetch`, or clone without a partial-clone filter), then call start again.",
+        )
+    };
+    let read = |args: &[&str]| {
+        let output = adlc_evidence::git_read_command(top)
+            .map_err(|e| Refusal::new("signals-diff", e.message, e.next))?
+            .args(args)
+            .output()
+            .map_err(|e| {
+                unreadable(format!(
+                    "Cannot read the base commit's .adlc/config.json: {e}."
+                ))
+            })?;
+        if !output.status.success() {
+            return Err(unreadable(format!(
+                "Cannot read the base commit's .adlc/config.json with git {}.",
+                args[0]
+            )));
+        }
+        Ok(output.stdout)
+    };
+    let listing = read(&["ls-tree", "-z", base, "--", ".adlc/config.json"])?;
+    if listing.is_empty() {
         return Ok(RepoRules::default());
     }
-    RepoRules::from_config_json(Some(&String::from_utf8_lossy(&out.stdout))).map_err(config_error)
+    let malformed =
+        || unreadable("Cannot read the base commit's .adlc/config.json tree entry.".into());
+    let listing = std::str::from_utf8(&listing).map_err(|_| malformed())?;
+    let Some((metadata, ".adlc/config.json\0")) = listing.split_once('\t') else {
+        return Err(malformed());
+    };
+    let fields: Vec<_> = metadata.split(' ').collect();
+    let [_, "blob", oid] = fields.as_slice() else {
+        return Err(malformed());
+    };
+    let config = read(&["cat-file", "blob", oid])?;
+    RepoRules::from_config_json(Some(&String::from_utf8_lossy(&config))).map_err(config_error)
 }
 fn judge(
     dir: &Path,
