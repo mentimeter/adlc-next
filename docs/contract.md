@@ -614,7 +614,8 @@ The core writes a checked-step or closing statement only from a clean working tr
 untracked files. Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Only
 committed `.gitignore` files in the superproject exempt ignored files from changes. Clone-local `.git/info/exclude`,
 `core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt changes. An untracked
-`.gitignore` in a non-ignored directory is itself a change, even when it ignores itself. Ignore files inside ignored
+`.gitignore` in a non-ignored directory is itself a change, even when it ignores itself. Names are matched
+case-insensitively; an untracked ignore file under any case is a change. Ignore files inside ignored
 directories are not read. These ignore rules cover the superproject only; submodule excludes remain a follow-up.
 Run state under `.git/adlc-next` does not count. Files under `.adlc/changes/<run>/` are not exempt.
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
@@ -640,8 +641,10 @@ writing a statement, even when the check itself reports failure. Planning checks
   committer email is in the allowed domain. This works for commits that only a `refs/adlc/...` ref reaches, and needs
   only a read token in CI.
 - The core stages a step's statements locally and publishes the run's differing refs together in one atomic push.
-  Publication runs at `start`, at most once per `done` when the step is checked, the refs changed or the run waits for
-  the owner, and at close. A checked step's retry still attempts publication. Unchanged refs need no push. This lets
+  Publication runs at `start`, during terminal approval, at most once per `done` when the step is checked, the refs
+  changed, unpublished local refs remain or the run waits for the owner, and at close. Run state records the last
+  successfully published ref tips; a failed publication leaves them unchanged, so unchecked retries still publish.
+  A checked step's retry still attempts publication. Unchanged refs need no push. This lets
   the host see each statement commit and record its verification before certification.
 - The first supported host is GitHub. Another host needs its own verification adapter.
 - On the developer's machine, git-mode approval checks only signature shape, not the signature: exactly one `gpgsig`

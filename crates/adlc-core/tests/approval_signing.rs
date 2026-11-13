@@ -154,6 +154,17 @@ fn signed_approval_publishes_all_refs_before_unchecked_steps() {
         local_refs(&remote, &run).unwrap(),
         local_refs(&repo, &run).unwrap()
     );
+    // Successful approval acknowledges all refs. With nothing pending, its
+    // unchecked handoff must not need a reachable origin again.
+    git_cmd(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            repo.join(".git/missing.git").to_str().unwrap(),
+        ],
+    );
     assert_eq!(ask(&engine, "done", json!({}))["step"], "handoff");
     assert_eq!(ask(&engine, "done", json!({}))["step"], "finish");
     let chain = read_chain(&remote, &run).unwrap();

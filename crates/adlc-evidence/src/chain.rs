@@ -333,31 +333,8 @@ fn append_actor(
     git::update(repo, &reference, &commit, parent)?;
     // Local-only repositories retain their refs. Publication retry policy belongs
     // to the run lifecycle; never roll back a statement after a failed push.
-    if publish
-        && git::text(repo, &["remote"], &[])?
-            .lines()
-            .any(|r| r == "origin")
-    {
-        git::run(
-            repo,
-            &[
-                "push",
-                "--no-follow-tags",
-                "--no-verify",
-                "--",
-                "origin",
-                &format!("{reference}:{reference}"),
-            ],
-            &[],
-        )
-        .map_err(|e| {
-            Error::new(
-                e.message,
-                format!(
-                    "Fix the remote error, then run `git push origin {reference}:{reference}`."
-                ),
-            )
-        })?;
+    if publish {
+        crate::publish(repo, ticket)?;
     }
     Ok(commit)
 }

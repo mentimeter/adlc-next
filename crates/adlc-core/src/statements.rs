@@ -340,8 +340,12 @@ mod tests {
                     .unwrap();
                 }
                 "untracked" => std::fs::write(repo.top.join(".gitignore"), "*\n").unwrap(),
+                // A case-insensitive filesystem loads this as .gitignore and
+                // proves that the self-ignoring uppercase file cannot hide.
                 "upper" => std::fs::write(repo.top.join(".GITIGNORE"), "*\n").unwrap(),
                 "ignore-case" => {
+                    // A case-sensitive filesystem can store both names and
+                    // proves that clone-local core.ignoreCase cannot hide A.rs.
                     std::fs::write(repo.top.join("a.rs"), "synthetic\n").unwrap();
                     super::git(&repo.top, &["add", "a.rs"]).unwrap();
                     super::git(
