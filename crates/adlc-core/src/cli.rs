@@ -322,21 +322,43 @@ fn engine() -> Result<Engine, Usage> {
             "cannot read the current folder ({e}). Run from a folder that exists."
         ))
     })?;
-    // Internal test switch. Remove it when the placeholder table is retired.
-    let table = match std::env::var_os("ADLC_NEXT_STEP_TABLE") {
+    let name = std::env::var_os("ADLC_NEXT_STEP_TABLE");
+    let table = select_table(name.as_deref(), cfg!(feature = "fixture-tables"))?;
+    Ok(Engine::new(cwd, table))
+}
+
+fn select_table(name: Option<&std::ffi::OsStr>, fixtures: bool) -> Result<steps::StepTable, Usage> {
+    let table = match name {
         None => steps::builtin(),
         Some(value) if value == "builtin" => steps::builtin(),
+        Some(value)
+            if matches!(
+                value.to_str(),
+                Some("planning" | "stubs" | "signals-fixture" | "build-steps")
+            ) && (!fixtures || !cfg!(feature = "fixture-tables")) =>
+        {
+            return Err(Usage(format!(
+                "The `{}` step table is test-only. To continue, unset ADLC_NEXT_STEP_TABLE or use builtin.",
+                value.to_string_lossy()
+            )));
+        }
+        #[cfg(feature = "fixture-tables")]
         Some(value) if value == "planning" => steps::planning(),
+        #[cfg(feature = "fixture-tables")]
         Some(value) if value == "signals-fixture" => steps::signals_fixture(),
+        #[cfg(feature = "fixture-tables")]
         Some(value) if value == "stubs" => steps::stubs(),
+        #[cfg(feature = "fixture-tables")]
         Some(value) if value == "build-steps" => steps::build_steps(),
         Some(_) => {
-            return Err(usage(
-                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin, planning, signals-fixture, stubs or build-steps, or unset it.",
-            ));
+            return Err(usage(if fixtures && cfg!(feature = "fixture-tables") {
+                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin, planning, signals-fixture, stubs or build-steps, or unset it."
+            } else {
+                "Unknown ADLC_NEXT_STEP_TABLE. Use builtin or unset it."
+            }));
         }
     };
-    Ok(Engine::new(cwd, table))
+    Ok(table)
 }
 
 fn serve_stdio() -> i32 {
@@ -354,6 +376,37 @@ fn serve_stdio() -> i32 {
         Err(e) => {
             eprintln!("adlc-next: serve stopped: {e}. Restart `adlc-next serve`.");
             1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn select_table_without_fixtures_refuses_every_fixture() {
+        for name in ["planning", "stubs", "signals-fixture", "build-steps"] {
+            let Err(Usage(message)) = select_table(Some(OsStr::new(name)), false) else {
+                panic!("the test-only table {name} must be refused without fixtures");
+            };
+            assert!(message.contains(name), "{message}");
+            assert!(message.contains("test-only"), "{message}");
+            assert!(message.contains("unset"), "{message}");
+            assert!(message.contains("ADLC_NEXT_STEP_TABLE"), "{message}");
+            assert!(message.contains("builtin"), "{message}");
+        }
+    }
+
+    #[test]
+    fn select_table_without_fixtures_accepts_unset_and_builtin() {
+        for name in [None, Some(OsStr::new("builtin"))] {
+            let Ok(table) = select_table(name, false) else {
+                panic!("unset and builtin must select the builtin table without fixtures");
+            };
+            assert_eq!(table.ids(), steps::builtin().ids());
+            assert!(table.signal_driven());
         }
     }
 }
