@@ -262,14 +262,13 @@ pub fn mutate_reply(input: &Value) -> Value {
     })
 }
 
-fn snapshot(ctx: &Ctx) -> Result<Value, PackError> {
-    let mut snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
+fn code_snapshot(ctx: &Ctx, mut snapshot: Value) -> Value {
     let prefix = format!(".adlc/changes/{}/", ctx.run);
     snapshot["files"]
         .as_array_mut()
         .expect("snapshot files")
         .retain(|v| !v["path"].as_str().is_some_and(|p| p.starts_with(&prefix)));
-    Ok(snapshot)
+    snapshot
 }
 fn notes_path(ctx: &Ctx) -> PathBuf {
     ctx.top
@@ -424,7 +423,9 @@ fn check_inner(
         .ok_or_else(|| error("Set test.command before running mutation."))?;
     let mut hash = Sha256::new();
     for value in [
-        serde_json::to_vec(&snapshot(ctx)?).expect("snapshot JSON"),
+        // Reuse the integrity snapshot: reading it again repeats the signals
+        // reader's Git setup and base hashing before the baseline can start.
+        serde_json::to_vec(&code_snapshot(ctx, before.clone())).expect("snapshot JSON"),
         command.as_bytes().to_vec(),
     ] {
         hash.update((value.len() as u64).to_le_bytes());

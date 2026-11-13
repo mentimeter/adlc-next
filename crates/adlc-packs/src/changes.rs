@@ -29,6 +29,13 @@ fn state_error(message: String) -> PackError {
     )
 }
 
+fn hash_error(path: &str, error: &std::io::Error) -> PackError {
+    PackError::new(
+        format!("Cannot hash changed file `{path}`: {error}."),
+        "Make the changed file readable or remove it from the change, then call done again.",
+    )
+}
+
 /// Include paths as well as content, including an explicit null for deletions.
 pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
     let mut files = Vec::new();
@@ -54,12 +61,7 @@ pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
         let sha256 = match content {
             Ok(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                return Err(PackError::new(
-                    format!("Cannot hash changed file `{path}`: {e}."),
-                    "Make the changed file readable or remove it from the change, then call done again.",
-                ));
-            }
+            Err(e) => return Err(hash_error(&path, &e)),
         };
         files.push(json!({"path":path, "sha256":sha256}));
     }
@@ -135,8 +137,16 @@ pub fn base(run_dir: &Path) -> Result<String, PackError> {
     Ok(id.into())
 }
 pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
-    let diff = adlc_signals::read_diff(top, Some(base))
-        .map_err(|e| error(format!("Cannot read changed files: {e}.")))?;
+    let diff = adlc_signals::read_diff(top, Some(base)).map_err(|e| {
+        if let Some(file) = e
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<adlc_signals::WorkingFileError>())
+        {
+            hash_error(&file.path, &file.error)
+        } else {
+            error(format!("Cannot read changed files: {e}"))
+        }
+    })?;
     let mut paths = BTreeSet::new();
     for file in diff.files {
         if let adlc_signals::Status::Renamed { from } = file.status {

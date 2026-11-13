@@ -1173,15 +1173,39 @@ fn working_mode(top: &Path, path: &str) -> io::Result<&'static str> {
         Ok(_) => Ok("100644"),
     }
 }
+/// A working-file read failure, kept distinct from repository or base failures.
+#[derive(Debug)]
+pub struct WorkingFileError {
+    pub path: String,
+    pub error: io::Error,
+    top: PathBuf,
+}
+impl std::fmt::Display for WorkingFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Cannot read {} while collecting git diff in {}: {}. Check this changed path and its permissions, then retry the diff.",
+            self.path,
+            self.top.display(),
+            self.error
+        )
+    }
+}
+impl std::error::Error for WorkingFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
 fn read_working(top: &Path, path: &str) -> io::Result<Vec<u8>> {
     read_path(top, path).map_err(|error| {
-        let message = format!(
-            "Cannot read {} while collecting git diff in {}: {error}. \
-             Check this changed path and its permissions, then retry the diff.",
-            path,
-            top.display()
-        );
-        io::Error::other(message)
+        io::Error::new(
+            error.kind(),
+            WorkingFileError {
+                path: path.into(),
+                error,
+                top: top.into(),
+            },
+        )
     })
 }
 #[cfg(unix)]
