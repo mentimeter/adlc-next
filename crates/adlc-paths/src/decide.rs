@@ -147,9 +147,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                                     )
                                 } else {
                                     crate::broad::runner_risk_with_budget(
-                                        &runner.program,
-                                        &runner.words,
-                                        runner.program_word,
+                                        runner,
                                         folder.as_deref(),
                                         &ctx.root,
                                         &mut disk_work,

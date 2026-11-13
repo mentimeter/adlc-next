@@ -69,6 +69,8 @@ pub struct CommandWrites {
 pub(crate) struct Runner {
     pub program: String,
     pub words: Vec<String>,
+    /// The same words, with quoted and escaped wildcards kept literal.
+    pub glob_words: Vec<String>,
     /// The executable is not a written path; leading assignments still are checked.
     pub program_word: usize,
     /// An ANSI-C quoted segment contains an escape the path scanner cannot decode.
@@ -771,6 +773,11 @@ pub(crate) fn read_checked(
     workdir: Option<&str>,
     root: Option<&str>,
 ) -> Result<Line, ReadError> {
+    if crate::broad::has_glob_markers(command) {
+        return Err(
+            "unsupported control characters in shell words; write the command without them".into(),
+        );
+    }
     let commands = tokenise(command).and_then(split_commands).map_err(|why| {
         if crate::broad::dynamic_printf_variable(command) {
             ReadError::Directory(format!(
@@ -787,6 +794,8 @@ pub(crate) fn read_checked(
         return Err("backup naming depends on an environment assignment; use explicit simple backup options in a separate command".into());
     }
     let cdpath = commands.iter().any(sets_cd_search_path);
+    let glob_commands =
+        tokenise(&crate::broad::mask_quoted_globs(command)).and_then(split_commands)?;
     // An unknown program must not hide a malformed link elsewhere in the line.
     for cmd in &commands {
         let words = skip_assignments(&cmd.words);
@@ -803,7 +812,7 @@ pub(crate) fn read_checked(
     let mut unknown = None;
     let mut destination_may_have_changed = false;
 
-    for cmd in &commands {
+    for (cmd, glob_cmd) in commands.iter().zip(&glob_commands) {
         if cmd.before != Some(Sep::And) {
             union(&mut now, &fallback);
             fallback.clear();
@@ -881,6 +890,11 @@ pub(crate) fn read_checked(
                     found.runner = Some(Runner {
                         program: name.into(),
                         words: cmd.words.iter().map(|word| word.text.clone()).collect(),
+                        glob_words: glob_cmd
+                            .words
+                            .iter()
+                            .map(|word| word.text.clone())
+                            .collect(),
                         program_word: cmd.words.len() - words.len(),
                         ansi_escape: cmd.words.iter().any(|word| word.ansi_escape),
                         folders: before.clone(),
