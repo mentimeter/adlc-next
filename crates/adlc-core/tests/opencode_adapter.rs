@@ -130,7 +130,11 @@ fn opencode_shim_drives_a_run() {
     let state: Value = serde_json::from_str(
         &std::fs::read_to_string(
             repo.join(".git/adlc-next/runs")
-                .join(r[1]["result"]["run"].as_str().unwrap())
+                .join(
+                    r[1]["result"]["run"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{r:?}")),
+                )
                 .join("state.json"),
         )
         .unwrap(),
@@ -152,7 +156,9 @@ fn opencode_done_waits_for_the_turns_other_calls() {
         return;
     };
     assert_eq!(r[0]["result"]["ok"], true, "{r:?}");
-    let run = r[0]["result"]["run"].as_str().unwrap();
+    let run = r[0]["result"]["run"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r:?}"));
     assert_eq!(r[0]["result"]["step"], "plan");
     support::planning::write_ticket(&repo, run);
     let spec_path = format!(".adlc/changes/{run}/spec.md");
@@ -497,7 +503,9 @@ fn opencode_allows_a_write_inside_the_core_packet() {
     ) else {
         return;
     };
-    let run = r[0]["result"]["run"].as_str().unwrap();
+    let run = r[0]["result"]["run"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r:?}"));
     let path = format!(".adlc/changes/{run}/spec.md");
     let Some(r) = drive(
         "allowed-write",
