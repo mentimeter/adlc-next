@@ -6,6 +6,9 @@ use crate::shell::{DISCARDS, has_drive};
 
 pub(crate) const MAX_DISK_WORK: usize = 1024;
 const MAX_DIRECTORIES: usize = 32;
+pub(crate) const WRAPPED_TRANSFER_RISK: &str =
+    "contains a wrapped copy or move that may carry links";
+pub(crate) const ANSI_PATH_RISK: &str = "contains an ANSI-C word with a path-character escape";
 
 // Internal one-byte markers survive quote joins without becoming shell globs.
 // Raw shell input with these bytes is refused before it reaches this scan.
@@ -281,6 +284,9 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
     if has_glob_markers(command) {
         return Some("contains unsupported control characters in shell words".into());
     }
+    if crate::shell::has_ansi_escape(command) {
+        return Some(ANSI_PATH_RISK.into());
+    }
     scan_risk(&mask_quoted_globs(command), workdir, root).map(|why| unmask_globs(&why))
 }
 
@@ -297,9 +303,18 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
     let unescaped = command.replace('\\', "");
     let joined = command.replace(['\'', '"'], "");
     let joined_unescaped = unescaped.replace(['\'', '"'], "");
+    let unprefixed = dollar_quote_spelling(&joined);
+    let unprefixed_unescaped = dollar_quote_spelling(&joined_unescaped);
     let mut disk_work = MAX_DISK_WORK;
     let mut scanned = Vec::new();
-    for text in [command, &unescaped, &joined, &joined_unescaped] {
+    for text in [
+        command,
+        &unescaped,
+        &joined,
+        &joined_unescaped,
+        &unprefixed,
+        &unprefixed_unescaped,
+    ] {
         if scanned.contains(&text) {
             continue;
         }
@@ -310,16 +325,31 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
         let mut directory_next = false;
         let mut redirect_next = false;
         let mut command_position = true;
+        let mut program = "";
+        let mut wrapper = "";
+        let mut option_value_next = false;
+        let mut wrapped = false;
+        let mut command_lookup = false;
         let mut previous = "";
         for (at, piece) in pieces.iter().enumerate() {
             let word = match piece {
                 Piece::Boundary => {
+                    // An escaped semicolon ends a find action, not find itself.
+                    let find_action_end =
+                        matches!(program, "find" | "gfind" | "bfs") && previous == "\\";
                     if directory_next {
                         return Some("contains a directory change with no folder, which goes to the home folder".into());
                     }
                     directory_next = false;
                     redirect_next = false;
-                    command_position = true;
+                    command_position = !find_action_end;
+                    if !find_action_end {
+                        program = "";
+                    }
+                    wrapper = "";
+                    option_value_next = false;
+                    wrapped = false;
+                    command_lookup = false;
                     previous = "";
                     continue;
                 }
@@ -354,8 +384,28 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
             }
             let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
             let call = name.rsplit(['.', ':']).next().unwrap_or(name);
+            let is_command = command_position && !option_value_next;
+            command_lookup |= is_command && wrapper == "command" && matches!(word, "-v" | "-V");
+            let copy_links = || {
+                crate::shell::copy_may_carry_links(
+                    pieces[at + 1..]
+                        .iter()
+                        .take_while(|piece| !matches!(piece, Piece::Boundary))
+                        .filter_map(|piece| match piece {
+                            Piece::Word(word) => Some(*word),
+                            _ => None,
+                        }),
+                )
+            };
+            if is_command
+                && wrapped
+                && !command_lookup
+                && (name == "mv" || name == "cp" && copy_links())
+            {
+                return Some(WRAPPED_TRANSFER_RISK.into());
+            }
             if matches!(name, "ln" | "mklink")
-                || (matches!(name, "link" | "ditto") && command_position)
+                || (matches!(name, "link" | "ditto") && is_command)
                 || matches!(
                     call,
                     "symlink" | "symlinkat" | "symlinkSync" | "symlink_sync" | "symlink_to"
@@ -426,8 +476,11 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                 }
             }
             if command_position {
-                directory_next = matches!(name, "cd" | "pushd");
-                command_position = matches!(
+                if option_value_next {
+                    option_value_next = false;
+                } else if wrapper_option_value(wrapper, word) {
+                    option_value_next = true;
+                } else if matches!(
                     name,
                     "command"
                         | "builtin"
@@ -437,18 +490,34 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                         | "exec"
                         | "time"
                         | "nohup"
-                        | "!"
-                        | "if"
-                        | "then"
-                        | "do"
-                        | "else"
-                        | "while"
-                        | "until"
                         | "timeout"
                         | "nice"
+                        | "xcrun"
+                ) {
+                    wrapper = name;
+                    wrapped = true;
+                } else if !(matches!(
+                    name,
+                    "!" | "if" | "then" | "do" | "else" | "while" | "until"
                 ) || word.starts_with('-')
                     || word.contains('=')
-                    || (previous == "timeout" && word.starts_with(|c: char| c.is_ascii_digit()));
+                    || (wrapper == "timeout" && word.starts_with(|c: char| c.is_ascii_digit())))
+                {
+                    directory_next = matches!(name, "cd" | "pushd");
+                    if !matches!(program, "find" | "gfind" | "bfs") {
+                        program = name;
+                    }
+                    wrapper = "";
+                    command_position = false;
+                }
+            }
+            // Only find gives these arguments command position.
+            if matches!(program, "find" | "gfind" | "bfs")
+                && matches!(word, "-exec" | "-execdir" | "-ok" | "-okdir")
+            {
+                command_position = true;
+                wrapper = "";
+                wrapped = true;
             }
             previous = word;
         }
@@ -459,6 +528,72 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
         }
     }
     None
+}
+
+/// A separate option value does not consume the wrapped command's position.
+fn wrapper_option_value(wrapper: &str, word: &str) -> bool {
+    match wrapper {
+        "xcrun" => matches!(word, "-sdk" | "--sdk" | "-toolchain" | "--toolchain"),
+        "nice" => matches!(word, "-n" | "--adjustment"),
+        "timeout" => matches!(word, "-s" | "-k" | "--signal" | "--kill-after"),
+        "env" => matches!(word, "-u" | "-C" | "--unset" | "--chdir"),
+        "sudo" => matches!(
+            word,
+            "-u" | "-g"
+                | "-C"
+                | "-D"
+                | "-h"
+                | "-p"
+                | "-U"
+                | "-r"
+                | "-t"
+                | "--user"
+                | "--group"
+                | "--close-from"
+                | "--chdir"
+                | "--host"
+                | "--prompt"
+                | "--other-user"
+                | "--role"
+                | "--type"
+        ),
+        "xargs" => matches!(
+            word,
+            "-n" | "-L"
+                | "-P"
+                | "-I"
+                | "-d"
+                | "-E"
+                | "-s"
+                | "-a"
+                | "--max-args"
+                | "--max-lines"
+                | "--max-procs"
+                | "--replace"
+                | "--delimiter"
+                | "--eof"
+                | "--max-chars"
+                | "--arg-file"
+        ),
+        "exec" => word == "-a",
+        _ => false,
+    }
+}
+
+/// Dollar-prefixed quote segments join like quotes; ordinary parameters stay intact.
+fn dollar_quote_spelling(word: &str) -> String {
+    let mut chars = word.chars().peekable();
+    let mut result = String::new();
+    while let Some(c) = chars.next() {
+        if c != '$'
+            || chars
+                .peek()
+                .is_some_and(|next| next.is_ascii_alphanumeric() || "_{(?!@*#$-".contains(*next))
+        {
+            result.push(c);
+        }
+    }
+    result
 }
 
 /// Options may glue a path after one letter, `=`, or `:`. Keep drive paths
@@ -489,7 +624,55 @@ fn path_pieces(word: &str) -> Vec<&str> {
     if start != 0 {
         result.push(&word[start..]);
     }
+    result.extend(parameter_defaults(word));
     result
+}
+
+/// Default, alternate and replacement values in parameter expansions can be paths.
+fn parameter_defaults(word: &str) -> Vec<&str> {
+    let mut defaults = Vec::new();
+    let mut rest = word;
+    while let Some(at) = rest.find("${") {
+        rest = &rest[at + 2..];
+        let parameter = rest.strip_prefix('!').unwrap_or(rest);
+        let name = parameter
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(parameter.len())
+            .max(usize::from(
+                parameter.starts_with(['@', '*', '#', '?', '$', '-']),
+            ));
+        let mut after = &parameter[name..];
+        if let Some(subscript) = after.strip_prefix('[') {
+            let Some((_, suffix)) = subscript.split_once(']') else {
+                continue;
+            };
+            after = suffix;
+        }
+        let after = after.strip_prefix(':').unwrap_or(after);
+        let value = if let Some(pattern) = after.strip_prefix('/') {
+            let pattern = pattern.strip_prefix(['/', '#', '%']).unwrap_or(pattern);
+            pattern.split_once('/').map(|(_, replacement)| replacement)
+        } else {
+            after.strip_prefix(['-', '=', '+', '?'])
+        };
+        let Some(value) = value else {
+            continue;
+        };
+        let mut depth = 1_usize;
+        let end = value
+            .char_indices()
+            .find(|&(_, c)| {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map_or(value.len(), |(end, _)| end);
+        defaults.push(&value[..end]);
+    }
+    defaults
 }
 
 fn path_risk(
@@ -875,6 +1058,161 @@ fn copy_link_option(word: &str) -> bool {
 mod tests {
     use super::risk;
     use adlc_conformance::fixture::Scratch;
+
+    #[test]
+    fn review_parameter_replacements_indirection_and_arrays_are_path_pieces() {
+        for word in [
+            "${X/a//tmp/x}",
+            "${X//a//tmp/x}",
+            "${X/#a//tmp/x}",
+            "${X/%a//tmp/x}",
+            "${!X:-/tmp/x}",
+            "${X[0]:-/tmp/x}",
+            "${!X[0]:+/tmp/x}",
+        ] {
+            assert!(super::path_pieces(word).contains(&"/tmp/x"), "{word}");
+            let command = format!("python3 gen.py {word}");
+            assert!(risk(&command, None, "/work/repo").is_some(), "{word}");
+        }
+        for word in ["${X/a/out.txt}", "${X[0]:-out.txt}", "${!X}"] {
+            assert_eq!(
+                risk(&format!("python3 gen.py {word}"), None, "/work/repo"),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn review_wrapper_option_values_keep_the_following_command_position() {
+        for (wrapper, options) in [
+            ("xcrun", "-sdk --sdk -toolchain --toolchain"),
+            ("nice", "-n --adjustment"),
+            ("timeout", "-s -k --signal --kill-after"),
+            ("env", "-u -C --unset --chdir"),
+            (
+                "sudo",
+                "-u -g -C -D -h -p -U -r -t --user --group --close-from --chdir --host --prompt --other-user --role --type",
+            ),
+            (
+                "xargs",
+                "-n -L -P -I -d -E -s -a --max-args --max-lines --max-procs --replace --delimiter --eof --max-chars --arg-file",
+            ),
+            ("exec", "-a"),
+        ] {
+            for option in options.split_whitespace() {
+                let duration = if wrapper == "timeout" { " 5" } else { "" };
+                let command = format!("{wrapper} {option} value{duration} ditto src/a/b top");
+                let why = risk(&command, None, "/work/repo").expect(&command);
+                assert!(why.contains("link command"), "{command}: {why}");
+                let command = format!("{wrapper} {option} value{duration} grep link src/a.rs");
+                assert_eq!(risk(&command, None, "/work/repo"), None, "{command}");
+            }
+        }
+        assert_eq!(risk("make -ok link", None, "/work/repo"), None);
+        assert!(risk("xcrun --find ditto", None, "/work/repo").is_some());
+    }
+
+    #[test]
+    fn review_broad_ansi_c_escapes_are_not_decoded() {
+        for command in [
+            r"python3 gen.py $'\057tmp\057x'",
+            r"echo hi > $'\057tmp\057x'",
+        ] {
+            let why = risk(command, None, "/work/repo").expect(command);
+            assert!(why.contains("ANSI-C"), "{command}: {why}");
+        }
+        for command in [
+            "python3 gen.py $'out.txt'",
+            r"python3 gen.py '\057tmp\057x'",
+        ] {
+            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn rereview_find_keeps_its_program_across_all_exec_clauses() {
+        for program in ["find", "gfind", "bfs"] {
+            for end in [r"\;", "+"] {
+                for option in ["-exec", "-execdir", "-ok", "-okdir"] {
+                    let command =
+                        format!("{program} . -exec true {{}} {end} {option} ditto src/a/b top \\;");
+                    assert!(risk(&command, None, "/work/repo").is_some(), "{command}");
+                }
+            }
+        }
+        for command in ["env -S 'ditto src/a/b top'", "env -S'ditto src/a/b top'"] {
+            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn rereview_ansi_escapes_only_deny_path_characters_and_parse_errors() {
+        for escape in [r"\057", r"\x2f", r"\u002f", r"\U0000002f", r"\cA", r"\\"] {
+            let command = format!("make $'{escape}'");
+            assert!(risk(&command, None, "/work/repo").is_some(), "{command}");
+        }
+        for escape in [
+            r"\n", r"\t", r"\r", r"\e", r"\a", r"\b", r"\f", r"\v", r"\'", r#"\""#, r"\?",
+        ] {
+            let command = format!("make $'{escape}'");
+            assert_eq!(risk(&command, None, "/work/repo"), None, "{command}");
+        }
+        assert!(risk("touch $'\\057tmp\\057x' \\", None, "/work/repo").is_some());
+        // known limit: the guardrail does not decode escapes inside executed code.
+        assert_eq!(
+            risk(r#"eval "touch $'\057tmp\057x'""#, None, "/work/repo"),
+            None
+        );
+        for command in [
+            "touch $'/'tmp/x",
+            "echo hi > $'/'tmp/x",
+            "cp a $'/'tmp/x",
+            "make $\"/\"tmp/x",
+        ] {
+            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn find_exec_and_xcrun_keep_command_position() {
+        for command in [
+            r"find src -exec ditto {} top \;",
+            r"find src -execdir ditto {} top \;",
+            r"find src -ok link a top \;",
+            r"find src -okdir link a top \;",
+            "xcrun ditto src/a/b top",
+        ] {
+            let why = risk(command, None, "/work/repo").expect(command);
+            assert!(why.contains("link command"), "{command}: {why}");
+        }
+        for command in [
+            r"find src -exec grep link {} \;",
+            "find src -name ditto",
+            "xcrun grep ditto src/a.rs",
+        ] {
+            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn parameter_defaults_are_path_pieces() {
+        for (word, values) in [
+            ("${1:-/tmp/x}", vec!["/tmp/x"]),
+            ("${X=/tmp/x}", vec!["/tmp/x"]),
+            ("${X:=/tmp/x}", vec!["/tmp/x"]),
+            ("${X:+/tmp/x}", vec!["/tmp/x"]),
+            ("${X?/tmp/x}", vec!["/tmp/x"]),
+            ("${X:-${Y:-/tmp/x}}", vec!["${Y:-/tmp/x}", "/tmp/x"]),
+        ] {
+            let pieces = super::path_pieces(word);
+            for value in values {
+                assert!(pieces.contains(&value), "{word}: {pieces:?}");
+            }
+        }
+        for word in ["${#x}", "${1}"] {
+            assert_eq!(super::path_pieces(word), vec![word]);
+        }
+    }
 
     #[test]
     fn review_git_globs_protect_metadata_without_matching_plain_stars() {

@@ -89,7 +89,19 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
     {
         return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without git or environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
-    match classify(&ctx.harness, tool, args) {
+    let access = classify(&ctx.harness, tool, args);
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && windows_root(&ctx.root)
+        && args["command"]
+            .as_str()
+            .is_some_and(crate::shell::has_unquoted_backslash)
+    {
+        return deny(
+            "This command has an unquoted `\\`, which bash reads as an escape and cmd reads as a folder separator.".into(),
+            "Quote the word that holds `\\`, such as `';'`, or write paths with `/`.".into(),
+        );
+    }
+    match access {
         Access::Read => Decision::Allow,
         Access::Unreadable { why } => deny(
             format!("Cannot read this `{tool}` call: {why}."),
@@ -142,7 +154,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                             for folder in &runner.folders {
                                 let risk = if runner.ansi_escape {
                                     Some(
-                                        "contains an ANSI-C quoted word with a backslash escape"
+                                        "contains an ANSI-C quoted word with a path-character escape"
                                             .into(),
                                     )
                                 } else {
@@ -156,6 +168,8 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                                 if let Some(risk) = risk {
                                     let next = if risk.starts_with("contains a named variable") {
                                         "Write the variable's value out in the command, such as `--target-dir target/other`."
+                                    } else if runner.ansi_escape {
+                                        "Write the path out without `$'…'` escapes."
                                     } else {
                                         "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
                                     };
@@ -564,12 +578,19 @@ fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Dec
             && let Some(command) = args["command"].as_str()
             && let Some(risk) = crate::broad::risk(command, args["workdir"].as_str(), &ctx.root)
         {
+            let next = if risk == crate::broad::WRAPPED_TRANSFER_RISK {
+                "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies."
+            } else if risk == crate::broad::ANSI_PATH_RISK {
+                "Write the path out without `$'…'` escapes."
+            } else {
+                "Run the commands separately, or without bash -c."
+            };
             return deny(
                 format!(
                     "Cannot find what this shell command writes ({why}), and it {risk}; step `{}` may write only inside {}.",
                     ctx.step, ctx.root
                 ),
-                "Run the commands separately, or without bash -c.".into(),
+                next.into(),
             );
         }
         return Decision::Allow;
@@ -618,7 +639,25 @@ fn frozen_spellings(ctx: &StepContext, include_git: bool) -> Vec<String> {
             patterns.push(folded);
         }
     }
+    if windows_root(&ctx.root) {
+        let lower: Vec<_> = patterns.iter().map(|p| p.to_ascii_lowercase()).collect();
+        patterns.extend(lower);
+    }
     patterns
+}
+
+fn windows_root(root: &str) -> bool {
+    root.starts_with("\\\\") || crate::shell::has_drive(root)
+}
+
+/// Windows frozen checks also try the lower-case spelling; mayWrite stays as written.
+fn frozen_paths(ctx: &StepContext, paths: &crate::resolve::Paths) -> Vec<String> {
+    let mut all: Vec<String> = paths.text.iter().chain(&paths.written).cloned().collect();
+    if windows_root(&ctx.root) {
+        let lower: Vec<_> = all.iter().map(|p| p.to_ascii_lowercase()).collect();
+        all.extend(lower);
+    }
+    all
 }
 
 fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
@@ -627,7 +666,7 @@ fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Opt
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     let frozen = frozen_spellings(ctx, true);
-    for path in paths.text.iter().chain(&paths.written) {
+    for path in &frozen_paths(ctx, &paths) {
         if !glob::any_match(&frozen, path) && !crate::broad::is_git_dir(path) {
             continue;
         }
@@ -756,7 +795,7 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
     // Restores ignore metadata. Keep their declared-frozen ancestor rules too:
     // implicit metadata must not make a caller's frozen root redundant.
     let frozen = frozen_spellings(ctx, !matches!(action, SubtreeAction::Restore { .. }));
-    for path in paths.text.iter().chain(&paths.written) {
+    for path in &frozen_paths(ctx, &paths) {
         if let Some(pattern) = frozen.iter().find(|pattern| {
             subtree_frozen_pattern(pattern, &frozen, action) && glob::may_match_below(pattern, path)
         }) {

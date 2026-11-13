@@ -5,6 +5,137 @@ use adlc_paths::shell::{ShellTargets, targets};
 use serde_json::json;
 
 #[test]
+fn review_wrapped_copies_and_moves_name_the_unwrapped_next_action() {
+    for command in [
+        "env cp -a src/a/b top",
+        r"find src -exec cp -a src/a/b top \;",
+        "nice -n 5 mv src/a/b top",
+        "command cp -a src/a top",
+        "sudo -u root cp -a src/a top",
+        "xcrun -sdk macosx cp -a src/a top",
+        "timeout -s TERM 5 cp -a src/a top",
+        "nohup cp -a src/a top",
+        "exec cp -a src/a top",
+        "time cp -a src/a top",
+        "xargs -n 1 cp -a src/a top",
+    ] {
+        let Decision::Deny { next, .. } = decide(&context(), "bash", &json!({"command":command}))
+        else {
+            panic!("allowed {command}");
+        };
+        assert_eq!(
+            next,
+            "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies.",
+            "{command}"
+        );
+    }
+    for command in ["make cp", "make mv", "cp a b; python3 gen.py out.txt"] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn rereview_plain_wrapped_copies_and_command_lookups_stay_allowed() {
+    for command in [
+        "env FOO=1 cp a b",
+        "time cp a b",
+        "xargs cp -t dir",
+        r"find . -name '*.rs' -exec cp {} out/ \;",
+        "command -v cp",
+        "command -V mv",
+    ] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+    for option in [
+        "-r",
+        "-R",
+        "-a",
+        "--recursive",
+        "--archive",
+        "-P",
+        "-d",
+        "-l",
+        "-s",
+        "--no-dereference",
+        "--preserve=links",
+        "--link",
+        "--symbolic-link",
+    ] {
+        let command = format!("env cp {option} a b");
+        assert!(
+            matches!(
+                decide(&context(), "bash", &json!({"command":command})),
+                Decision::Deny { .. }
+            ),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn rereview_ansi_path_escapes_have_their_own_next_action() {
+    for command in [
+        r"python3 gen.py $'\057tmp\057x'",
+        r"python3 gen.py $'\x2ftmp'",
+        r"cargo test $'\x2ftmp'",
+    ] {
+        let Decision::Deny { next, .. } = decide(&context(), "bash", &json!({"command":command}))
+        else {
+            panic!("allowed {command}");
+        };
+        assert_eq!(next, "Write the path out without `$'…'` escapes.");
+    }
+    for command in [r"make $'\n'", r"IFS=$'\n' make", r"cargo test $'\n'"] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn parameter_defaults_and_nested_commands_get_broad_checks() {
+    for command in [
+        "echo hi > ${1:-/tmp/x}",
+        "python3 gen.py ${X:-/tmp/x}",
+        "python3 gen.py ${X:=/tmp/x}",
+        "python3 gen.py ${X:-${Y:-/tmp/x}}",
+        r"find src -exec ditto {} top \;",
+        r"find src -execdir ditto {} top \;",
+        r"find src -ok link a top \;",
+        r"find src -okdir link a top \;",
+        "xcrun ditto src/a/b top",
+    ] {
+        for tool in ["bash", "shell"] {
+            denied(
+                decide(&context(), tool, &json!({"command":command})),
+                command,
+            );
+        }
+    }
+    for command in [
+        "python3 gen.py ${1:-out.txt}",
+        r"find src -exec grep link {} \;",
+        "find src -name ditto",
+    ] {
+        assert_eq!(
+            decide(&context(), "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn braces_quotes_and_shell_prefixes_cannot_hide_risks() {
     let mut failures = Vec::new();
     for command in [

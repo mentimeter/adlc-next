@@ -371,6 +371,14 @@ This change does not handle those tools or forms.
   by a `/`, or a path whose literal or glob-matched segments follow an existing link outside the worktree.
   `${HOME}` also starts a home path. Other named variables (`$NAME` or `${NAME…}`, including parameter operators) start
   a path when immediately followed by `/` or `\`; a bare variable argument, such as `eval "$SCRIPT"`, stays allowed.
+  The value after a parameter operator (`-`, `=`, `+`, `?`, with or without `:`, or `/`) in `${NAME…}` or `${N…}` gets
+  the same path checks, so `${1:-/tmp/x}` is denied. An indirect `!` prefix and an array subscript do not hide that value.
+  For `/`, `//`, `/#` and `/%`, the replacement after the pattern's closing `/` gets checked.
+  An ANSI-C `$'…'` word is denied rather than decoded when an escape can produce a path character: octal `\NNN`,
+  `\x`, `\u`, `\U`, `\c` and `\\`. Other escapes, such as `\n` and `\t`, stay allowed, as in runner words.
+  The next action is "Write the path out without `$'…'` escapes." If tokenisation fails, a visible `$'` followed later
+  by a `\` still counts as an ANSI-C risk; unrelated parse errors keep their ordinary checks.
+  Dollar-prefixed quote segments without escapes join like ordinary quotes, so `touch $'/'tmp/x` is denied.
   Glued short-option values and values after `=` or `:` get the same path checks, except that `://` stays part of a URL.
   Comma-separated brace alternatives are expanded within the shared scan budget and each result gets the same path and
   disk checks. Braces do not hide command separators or quoted code. Lone `{` and `}` separate commands. Adjacent quoted
@@ -389,8 +397,22 @@ This change does not handle those tools or forms.
   `]` or a POSIX class cannot hide a match.
   Unreadable paths are denied too.
   `link` and `ditto` are commands only in command position, including after command wrappers or at the start of a quoted
-  `-c` string; shell control words, negation, `timeout` with a duration, and `nice` keep command position. Plain arguments such as
-  `make link` stay allowed. Copy link-option checks stop at the next command separator.
+  `-c` string. Shell control words, negation and command wrappers keep command position. Wrapper option values do too:
+  `xcrun`'s `-sdk`/`--sdk` and `-toolchain`/`--toolchain`, `nice -n`/`--adjustment`, `timeout -s`/`--signal`,
+  `-k`/`--kill-after` and its duration, `env -u`/`--unset` and `-C`/`--chdir`, and `exec -a`.
+  For `sudo`, these are `-u`/`--user`, `-g`/`--group`, `-C`/`--close-from`, `-D`/`--chdir`, `-h`/`--host`,
+  `-p`/`--prompt`, `-U`/`--other-user`, `-r`/`--role` and `-t`/`--type`. For `xargs`, these are `-n`/`--max-args`,
+  `-L`/`--max-lines`, `-P`/`--max-procs`, `-I`/`--replace`, `-d`/`--delimiter`, `-E`/`--eof`,
+  `-s`/`--max-chars` and `-a`/`--arg-file`. `env -S` supplies the command, not a value to skip.
+  `find`, `gfind` and `bfs` give the word after each `-exec`, `-execdir`, `-ok` and `-okdir` command position,
+  including after an earlier action ends with `\;` or `+`. Plain arguments such as `make link` and `make -ok link` stay allowed.
+  A `cp` reached through `env`, `nice`, `command`, `sudo`, `xcrun`, `timeout`, `nohup`, `exec`, `time`, `xargs`
+  or a find action is denied when it has recursive or link-copy options: `-r`, `-R`, `-a`, `--recursive`, `--archive`,
+  `-P`, `-d`, `-l`, `-s`, `--no-dereference`, `--preserve` with links, `--link` or `--symbolic-link`.
+  A wrapped `mv` is denied too. `command -v cp` and `command -V mv` stay allowed.
+  The next action is "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies."
+  Plain copies and moves on their own line get the ordinary path and carried-link checks. A line with an unknown command
+  gets only the broad text scan. Copy link-option checks stop at the next command separator.
   A workdir outside the worktree is also denied. Only `/dev/null`, `/dev/stdout` and `/dev/stderr` are exempt from the
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
@@ -409,7 +431,7 @@ This change does not handle those tools or forms.
   after `--`, but not the executable word itself. Only leading `NAME=value` values and Cargo `--config` values are
   split on whitespace and quotes; glued short-option values in each piece get checked too. Other words stay whole.
   Quote-stripped, backslash-removed, and `$'…'`/`$"…"` spellings are checked too. A backslash inside a Cargo `--config`
-  value or an ANSI-C `$'…'` segment is denied rather than decoded.
+  value is denied rather than decoded. ANSI-C words get the same path-character escape rule and next action as broad scans.
   A named variable anywhere in a runner word or leading assignment value is denied (`$TMPDIR`, `${TMPDIR:-/x}`).
   Every `${…}` expression is denied except plain `${digits}` and `${?}`. `$1` and `$?` stay allowed.
   A final glob segment in a runner word is matched on disk too. Only unquoted, unescaped wildcard characters expand
@@ -529,6 +551,11 @@ This change does not handle those tools or forms.
   extra spelling is checked against frozen patterns and links made in the same call, not against existing links on disk.
   With a Windows root, a drive-relative path (`C:tests`, `C:..\x`, `D:x`) is denied in every check, because the core does
   not know each drive's current folder. A second colon after `X:` makes it ordinary text, so `cargo test a::b` stays allowed.
+  With a Windows root, frozen patterns match a path in any ASCII case; `mayWrite` keeps its case.
+  Any unquoted `\` escape in a shell command is denied on a Windows root, because bash and cmd read it differently.
+  Quoted `\` paths and `\` followed by LF stay allowed. Only LF continues a line; with CRLF, bash escapes the CR and
+  starts a new command after LF. If tokenisation fails, any visible `\` not followed by LF still triggers this rule.
+  The next action is "Quote the word that holds `\`, such as `';'`, or write paths with `/`."
   On a Windows host, the core does not follow existing links on disk at all; this is a known gap. Short 8.3 names and
   alternate data streams (`name::$DATA`) are known gaps too (**decided**, issues #56 and #89).
 - Path rules are a guardrail against mistakes, not a sandbox. They do not inspect code run by a command or infer paths
@@ -542,6 +569,30 @@ This change does not handle those tools or forms.
   - Other cargo plugins are runners.
   - Broad disk scans still check quoted patterns. For example, a quoted `src/**/*.ts` is denied when a matching folder
     holds an outside link. This keeps the existing broad-scan rule; runner scans do not expand quoted patterns.
+  - A copy source counts as a written path, so `cp -r src dest` with `mayWrite: src/**, dest/**` is denied.
+  - A frozen `dir/**` does not match `dir` itself. Real runs also freeze the folders of frozen files.
+  - A copy destination that is a file keeps the plain check, even when an earlier command could replace it with a folder.
+  - Runner options that name a folder holding frozen files, such as `pytest --basetemp=tests`, are not read. The freeze
+    check reports a changed frozen file when the step is done.
+  - Broad scans do not expand a final glob segment, such as `python3 gen.py o*`.
+  - Runner and broad-scan words are not compared with places that a `git restore` or `git checkout` in the same line may
+    bring back as a link.
+  - A named restore place that is missing on disk keeps the plain `mayWrite` check, even when git brings back a folder there.
+  - Links inside a hard-link source folder get carried-link checks, not hard-link source checks. Real runs also freeze
+    the folders of frozen files, so the carried-link check denies a link to such a folder.
+  - Broad scans do not see links carried by `rsync`, `tar` or other archive tools in the same call.
+  - Apart from unquoted `\`, the core reads cmd and PowerShell syntax (`%VAR%`, `^`) as bash.
+  - The Windows unquoted `\` rule also denies shell reads such as `cat src\a.rs`. Quote the path or use `/`.
+  - On Windows roots, `\*`, `\n` and `\` before a letter stay denied, even in a search pattern such as `find . -name \*.rs`.
+    Shell syntax escapes such as `\;`, `\|` and `\ ` are denied too; quote the word.
+  - Lookup-only `xcrun --find` and `xcrun -f` keep command position too, so `xcrun --find ditto` and `xcrun -f link` are denied.
+  - Wrappers not on the list, such as `stdbuf`, `doas`, `chroot` and `arch`, do not keep command position in broad scans.
+  - Broad scans do not run the carried-link check on a plain `cp` or `mv` in a line that also has an unknown command,
+    such as `make && cp -a src/a/b top && echo hi > top/up/x`.
+  - A move through a wrapper or find action is denied, because it moves links as they are.
+  - ANSI-C escapes inside `bash -c`, `eval`, backticks or `$(…)` text are not decoded. The guardrail does not inspect code
+    run by a command.
+  - Unix roots compare frozen paths in the case written; disk roots canonicalize existing paths.
 
   Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per step. On resume the core adopts the new
