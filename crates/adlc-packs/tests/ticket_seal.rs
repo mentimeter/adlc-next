@@ -136,3 +136,22 @@ fn torn_copy_falls_back_to_restart() {
         assert!(!error.next.contains("cp "), "{error}");
     }
 }
+
+#[test]
+fn freeze_save_refuses_ticket_drift_without_changing_either_seal_file() {
+    let (top, state, path) = setup("freeze-save-race");
+    let frozen = freeze::freeze(&top, &[format!(".adlc/changes/{RUN}/ticket.json")]).unwrap();
+    let seal = std::fs::read(state.join("ticket-seal.json")).unwrap();
+    let copy = std::fs::read(state.join("ticket-sealed.json")).unwrap();
+    let edit = b"unsealed edit before saving the freeze";
+    std::fs::write(&path, edit).unwrap();
+    assert!(frozen.save(&top, &state).is_err());
+    assert!(!state.join("frozen.json").exists());
+    assert!(!state.join("ticket-lock.json").exists());
+    assert_eq!(std::fs::read(path).unwrap(), edit);
+    assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
+    assert_eq!(
+        std::fs::read(state.join("ticket-sealed.json")).unwrap(),
+        copy
+    );
+}

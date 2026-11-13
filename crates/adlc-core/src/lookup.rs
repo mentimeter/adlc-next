@@ -225,7 +225,7 @@ mod tests {
         std::fs::write(top.join("tests/sub/a.rs"), "synthetic frozen test").unwrap();
         adlc_packs::freeze::freeze(&top, &["tests/sub/a.rs".into()])
             .unwrap()
-            .save(&run_dir)
+            .save(&top, &run_dir)
             .unwrap();
         #[cfg(unix)]
         let absolute = top.display().to_string();

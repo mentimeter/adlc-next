@@ -235,9 +235,10 @@ fn deleting_both_ticket_seal_and_freeze_cannot_create_an_unfrozen_seal() {
     let error = adlc_packs::freeze::verify_ticket(&s.top, RUN, &s.state).unwrap_err();
     assert!(error.next.contains("restart"), "{error}");
     let path = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
-    let written = adlc_ticket::ticket::record_answer(&path, "D2", "Keep this boundary?", "Yes")
-        .unwrap()
-        .unwrap();
+    let written =
+        adlc_ticket::ticket::record_answer(&path, "D2", "Keep this boundary?", "Yes", None)
+            .unwrap()
+            .unwrap();
     assert!(adlc_packs::freeze::seal_ticket(&s.top, RUN, &s.state, &written).is_err());
     assert!(!s.state.join("frozen.json").exists());
     assert!(!s.state.join("ticket-seal.json").exists());
@@ -251,9 +252,10 @@ fn frozen_ticket_rejects_planner_and_core_resealing() {
     let seal = std::fs::read(s.state.join("ticket-seal.json")).unwrap();
     assert!(adlc_packs::freeze::accept_planner_ticket(&s.top, RUN, &s.state).is_err());
     let path = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
-    let written = adlc_ticket::ticket::record_answer(&path, "D2", "Change the frozen plan?", "No")
-        .unwrap()
-        .unwrap();
+    let written =
+        adlc_ticket::ticket::record_answer(&path, "D2", "Change the frozen plan?", "No", None)
+            .unwrap()
+            .unwrap();
     assert!(adlc_packs::freeze::seal_ticket(&s.top, RUN, &s.state, &written).is_err());
     assert_eq!(std::fs::read(s.state.join("frozen.json")).unwrap(), frozen);
     assert_eq!(
@@ -579,7 +581,7 @@ fn build_rechecks_frozen_files_and_freeze_bytes_after_commands() {
         std::fs::write(s.top.join("tests/new.rs"), "synthetic frozen test").unwrap();
         adlc_packs::freeze::freeze(&s.top, &["tests/new.rs".into(), ".adlc/config.json".into()])
             .unwrap()
-            .save(&s.state)
+            .save(&s.top, &s.state)
             .unwrap();
         let path = if target == "test" {
             "tests/new.rs".into()

@@ -128,14 +128,29 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
                     } else {
                         adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
                     }
+                    .and_then(|()| adlc_packs::freeze::sealed_ticket_digest(ctx.state_dir))
                 }
                 plan::TicketWrite::After(digest) => {
                     adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &digest)
+                        .map(|()| None)
                 }
             }
             .map_err(std::io::Error::other)
         },
     );
+    // A refused write must not be followed by draft acceptance: that would seal
+    // the very edit the writer refused, or bless an unsuccessful seal transition.
+    let checked = match checked {
+        Err(plan::CheckError::Write(error)) => {
+            let refusal = ticket_write_error(ctx.run, ctx.state_dir, &error);
+            return Outcome::NotReady {
+                message: refusal.message,
+                next: refusal.next,
+            };
+        }
+        Err(plan::CheckError::Problems(problems)) => Err(problems),
+        Ok(progress) => Ok(progress),
+    };
     if editable
         && let Err(error) =
             adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
@@ -177,6 +192,37 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
                 .join("\n"),
         },
     }
+}
+
+pub(crate) fn ticket_write_error(
+    run: &str,
+    run_dir: &std::path::Path,
+    error: &std::io::Error,
+) -> crate::refusal::Refusal {
+    if error
+        .get_ref()
+        .is_some_and(|error| error.is::<adlc_ticket::Changed>())
+    {
+        let path = format!(".adlc/changes/{run}/ticket.json");
+        return crate::refusal::Refusal::new(
+            "not-ready",
+            format!(
+                "Sealed ticket `{path}` changed before the core's rewrite; nothing was written."
+            ),
+            adlc_packs::freeze::ticket_restore_next(run_dir, &path),
+        );
+    }
+    if let Some(error) = error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<adlc_packs::PackError>())
+    {
+        return crate::refusal::Refusal::new("not-ready", &error.message, &error.next);
+    }
+    crate::refusal::Refusal::new(
+        "not-ready",
+        format!("Cannot read or write ticket.json: {error}."),
+        "Fix ticket.json and make the run folder writable, then call done.",
+    )
 }
 
 pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> crate::refusal::Refusal {

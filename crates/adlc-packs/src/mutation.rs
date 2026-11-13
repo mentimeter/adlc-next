@@ -604,7 +604,7 @@ fn check_inner(
             ignored.join(", ")
         ),
     )?;
-    freeze::freeze(ctx.top, &paths)?.save(ctx.run_dir)?;
+    freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)?;
     changes::save_built(ctx.run_dir, &before)?;
     Ok(())
 }

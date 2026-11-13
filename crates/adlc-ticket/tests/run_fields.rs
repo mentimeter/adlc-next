@@ -61,6 +61,7 @@ fn core_rewrite_cannot_drop_scheduled_mutation() {
         "standard",
         true,
         Some(&core),
+        None,
     )
     .unwrap_err();
     assert!(
@@ -95,6 +96,7 @@ fn core_rewrite_cannot_drop_a_signal_or_disable_required_tests() {
             "standard",
             drop_signal,
             Some(&core),
+            None,
         )
         .unwrap_err();
         let expected = if drop_signal {
@@ -147,6 +149,7 @@ fn core_rewrite_cannot_drop_a_repeated_scheduled_build() {
         "deep",
         true,
         Some(&core),
+        None,
     )
     .unwrap_err();
     assert!(error.to_string().contains("build"), "{error}");
@@ -163,7 +166,7 @@ fn core_rewrite_can_add_requirements_and_preserves_planning_prose() {
     std::fs::write(&path, value.to_string()).unwrap();
     let signals = json!([{"id":"behavior-change","from":"diff","reason":"Changed result"}]);
     let steps = ["plan", "test-first", "build", "static-checks", "mutation"].map(String::from);
-    adlc_ticket::set_run_fields(&path, &signals, &steps, "standard", true, None).unwrap();
+    adlc_ticket::set_run_fields(&path, &signals, &steps, "standard", true, None, None).unwrap();
     let after: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(after["signals"], signals);
     assert_eq!(after["steps"], json!(steps));
@@ -203,6 +206,31 @@ fn core_rewrite_refuses_bytes_that_differ_from_the_expected_digest() {
 }
 
 #[test]
+fn core_rewrite_does_not_treat_a_deleted_sealed_ticket_as_a_first_write() {
+    use sha2::{Digest, Sha256};
+    let path = ticket();
+    let expected = format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()));
+    std::fs::remove_file(&path).unwrap();
+    let error = adlc_ticket::set_run_fields(
+        &path,
+        &json!([]),
+        &[],
+        "small",
+        false,
+        None,
+        Some(&expected),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(!path.exists());
+    assert!(
+        adlc_ticket::set_run_fields(&path, &json!([]), &[], "small", false, None, None)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn record_answer_refuses_an_edit_after_the_check() {
     use sha2::{Digest, Sha256};
     let path = ticket();
@@ -224,5 +252,57 @@ fn record_answer_refuses_an_edit_after_the_check() {
         .unwrap();
     assert_eq!(changed.expected, expected);
     assert_eq!(changed.actual, format!("{:x}", Sha256::digest(edit)));
+    assert_eq!(std::fs::read(path).unwrap(), edit);
+}
+
+#[test]
+fn answer_sync_uses_the_before_hooks_digest_and_keeps_the_typed_refusal() {
+    use adlc_ticket::plan::{CheckError, Stage, TicketWrite};
+    use sha2::{Digest, Sha256};
+    let original = ticket();
+    let top = original.parent().unwrap();
+    let run = "T-00000000000000000000000000";
+    let change = top.join(format!(".adlc/changes/{run}"));
+    let state = top.join("state");
+    std::fs::create_dir_all(&change).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    let path = change.join("ticket.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&original).unwrap()).unwrap();
+    value["id"] = json!(run);
+    value["decisions"] = json!([]);
+    std::fs::write(&path, value.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("fixtures/specs/good.md"),
+    )
+    .unwrap();
+    std::fs::write(
+        change.join("questions.json"),
+        json!([{"id":"D1","text":"Keep the plan?","options":[]}]).to_string(),
+    )
+    .unwrap();
+    let expected = format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()));
+    let edit = b"unsealed edit after the before hook";
+    let error = adlc_ticket::plan::check_step(
+        top,
+        run,
+        &state,
+        &[("D1", "Yes")],
+        &adlc_ticket::program::Lookup::from_env(top),
+        Stage::Questions,
+        &mut |write| match write {
+            TicketWrite::Before => {
+                std::fs::write(&path, edit).unwrap();
+                Ok(Some(expected.clone()))
+            }
+            TicketWrite::After(_) => panic!("a refused write must never reach the after hook"),
+        },
+    )
+    .err()
+    .expect("the intervening edit must refuse the answer write");
+    let CheckError::Write(error) = error else {
+        panic!("the writer error must keep its type")
+    };
+    assert!(error.get_ref().unwrap().is::<adlc_ticket::Changed>());
     assert_eq!(std::fs::read(path).unwrap(), edit);
 }

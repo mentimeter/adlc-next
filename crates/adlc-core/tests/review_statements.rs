@@ -223,6 +223,7 @@ impl Run {
             "small",
             false,
             None,
+            None,
         )
         .unwrap();
         if let Some(written) = written {

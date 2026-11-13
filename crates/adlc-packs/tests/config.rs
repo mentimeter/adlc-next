@@ -75,7 +75,7 @@ fn static_check_overrides_reject_unknown_keys_and_invalid_shapes() {
         .unwrap();
         adlc_packs::freeze::freeze(&s.top, &[".adlc/config.json".into()])
             .unwrap()
-            .save(&s.state)
+            .save(&s.top, &s.state)
             .unwrap();
         support::refusal(steps::static_checks(&s.ctx()), expected);
     }

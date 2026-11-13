@@ -18,6 +18,7 @@ pub struct Decision {
 pub struct Write {
     previous_sha256: String,
     sha256: String,
+    bytes: Vec<u8>,
     run_fields: Option<Value>,
 }
 impl Write {
@@ -26,6 +27,9 @@ impl Write {
     }
     pub fn sha256(&self) -> &str {
         &self.sha256
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
     pub fn run_fields(&self) -> Option<&Value> {
         self.run_fields.as_ref()
@@ -91,9 +95,11 @@ pub fn record_answer(
     id: &str,
     question: &str,
     answer: &str,
+    expected_sha256: Option<&str>,
 ) -> io::Result<Option<Write>> {
-    let previous = std::fs::read_to_string(path)?;
-    let mut value: Value = serde_json::from_str(&previous).map_err(io::Error::other)?;
+    let previous = std::fs::read(path)?;
+    check_digest(&previous, expected_sha256)?;
+    let mut value: Value = serde_json::from_slice(&previous).map_err(io::Error::other)?;
     let decisions = value["decisions"]
         .as_array_mut()
         .ok_or_else(|| io::Error::other("Fix /decisions to be an array in ticket.json."))?;
@@ -106,26 +112,41 @@ pub fn record_answer(
     write_ticket(path, &value, &previous).map(Some)
 }
 
-pub(crate) fn write_ticket(path: &Path, value: &Value, previous: &str) -> io::Result<Write> {
-    let previous_sha256 = format!("{:x}", Sha256::digest(previous.as_bytes()));
-    let sha256 = write_json_with_digest(path, value)?;
+pub(crate) fn check_digest(bytes: &[u8], expected: Option<&str>) -> io::Result<()> {
+    if let Some(expected) = expected {
+        let actual = format!("{:x}", Sha256::digest(bytes));
+        if expected != actual {
+            return Err(io::Error::other(crate::Changed {
+                expected: expected.into(),
+                actual,
+            }));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_ticket(path: &Path, value: &Value, previous: &[u8]) -> io::Result<Write> {
+    let previous_sha256 = format!("{:x}", Sha256::digest(previous));
+    let bytes = write_json_bytes(path, value)?;
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
     Ok(Write {
         previous_sha256,
         sha256,
+        bytes,
         run_fields: None,
     })
 }
 
 pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
-    write_json_with_digest(path, value).map(|_| ())
+    write_json_bytes(path, value).map(|_| ())
 }
-pub(crate) fn write_json_with_digest(path: &Path, value: &Value) -> io::Result<String> {
+fn write_json_bytes(path: &Path, value: &Value) -> io::Result<Vec<u8>> {
     let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     text.push('\n');
-    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let bytes = text.into_bytes();
     // Same-directory rename leaves readers with a complete old or new document.
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text)?;
+    std::fs::write(&tmp, &bytes)?;
     std::fs::rename(tmp, path)?;
-    Ok(digest)
+    Ok(bytes)
 }
