@@ -399,6 +399,259 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn require_clean_does_not_run_clone_filters() {
+        for flagged in [false, true] {
+            let repo = flagged_repo("clean-filters");
+            std::fs::write(
+                repo.top.join(".git/info/attributes"),
+                "base.txt filter=planted\n",
+            )
+            .unwrap();
+            super::git(
+                &repo.top,
+                &["config", "filter.planted.clean", ": > planted-filter-ran"],
+            )
+            .unwrap();
+            if flagged {
+                super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+            }
+            std::fs::File::open(repo.top.join("base.txt"))
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+                .unwrap();
+            let result = super::require_clean(&repo, "build");
+            assert!(!repo.top.join("planted-filter-ran").exists());
+            result.unwrap();
+        }
+    }
+
+    fn submodule_repo() -> crate::git::Repo {
+        let repo = flagged_repo("clean-submodule");
+        let source = flagged_repo("submodule-source");
+        let output = std::process::Command::new("git")
+            .current_dir(&repo.top)
+            .args([
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                source.top.to_str().unwrap(),
+                "sub",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        super::git(
+            &repo.top,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-am",
+                "Synthetic submodule",
+            ],
+        )
+        .unwrap();
+        for (key, value) in [
+            ("user.name", "Test Author"),
+            ("user.email", "author@example.org"),
+        ] {
+            super::git(&repo.top.join("sub"), &["config", key, value]).unwrap();
+        }
+        repo
+    }
+
+    #[test]
+    fn submodule_local_ignores_do_not_hide_untracked() {
+        let repo = submodule_repo();
+        let sub = repo.top.join("sub");
+        let gitdir = super::git(&sub, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        for source in ["info", "config", "untracked"] {
+            match source {
+                "info" => std::fs::write(
+                    std::path::Path::new(&gitdir).join("info/exclude"),
+                    "hidden.rs\n",
+                )
+                .unwrap(),
+                "config" => {
+                    let ignore = std::path::Path::new(&gitdir).join("local-ignore");
+                    std::fs::write(&ignore, "hidden.rs\n").unwrap();
+                    super::git(
+                        &sub,
+                        &["config", "core.excludesFile", ignore.to_str().unwrap()],
+                    )
+                    .unwrap();
+                }
+                _ => std::fs::write(sub.join(".gitignore"), "*\n").unwrap(),
+            }
+            std::fs::write(sub.join("hidden.rs"), "synthetic\n").unwrap();
+            let error = super::require_clean(&repo, "build").unwrap_err();
+            assert_eq!(error.code, "uncommitted-changes");
+            assert!(
+                error.message.contains(if source == "untracked" {
+                    "sub/.gitignore"
+                } else {
+                    "sub/hidden.rs"
+                }),
+                "{error:?}"
+            );
+            std::fs::remove_file(sub.join("hidden.rs")).unwrap();
+        }
+    }
+
+    #[test]
+    fn submodule_index_flags_do_not_hide_edits() {
+        let repo = submodule_repo();
+        let sub = repo.top.join("sub");
+        super::git(&sub, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+        std::fs::write(sub.join("base.txt"), "edit\n").unwrap();
+        let error = super::require_clean(&repo, "build").unwrap_err();
+        assert!(error.message.contains("sub/base.txt"));
+    }
+
+    #[test]
+    fn submodule_filters_do_not_run() {
+        let repo = submodule_repo();
+        let sub = repo.top.join("sub");
+        let gitdir = super::git(&sub, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        std::fs::write(
+            std::path::Path::new(&gitdir).join("info/attributes"),
+            "base.txt filter=planted\n",
+        )
+        .unwrap();
+        super::git(
+            &sub,
+            &["config", "filter.planted.clean", ": > planted-filter-ran"],
+        )
+        .unwrap();
+        std::fs::File::open(sub.join("base.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        let result = super::require_clean(&repo, "build");
+        assert!(!sub.join("planted-filter-ran").exists());
+        result.unwrap();
+    }
+
+    #[test]
+    fn uninitialized_submodule_folder_refuses_files() {
+        let repo = submodule_repo();
+        super::git(&repo.top, &["submodule", "deinit", "--force", "sub"]).unwrap();
+        super::require_clean(&repo, "build").unwrap();
+        std::fs::write(repo.top.join("sub/planted.rs"), "synthetic\n").unwrap();
+        let error = super::require_clean(&repo, "build").unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(
+            error
+                .message
+                .contains("uninitialized submodule folders: sub/")
+        );
+    }
+
+    #[test]
+    fn clean_submodule_passes_and_moved_head_refuses() {
+        let repo = submodule_repo();
+        super::require_clean(&repo, "build").unwrap();
+        super::git(
+            &repo.top.join("sub"),
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                "Moved head",
+            ],
+        )
+        .unwrap();
+        assert!(
+            super::require_clean(&repo, "build")
+                .unwrap_err()
+                .message
+                .contains("sub")
+        );
+    }
+
+    #[test]
+    fn flagged_crlf_checkout_matches_person_autocrlf() {
+        let name = "statements::tests::flagged_crlf_checkout_matches_person_autocrlf";
+        if let Some(top) = std::env::var_os("ADLC_FLAGGED_REPO") {
+            let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
+            let accepts = std::env::var("ADLC_FLAGGED_ACCEPTS").unwrap() == "true";
+            assert_eq!(super::require_clean(&repo, "build").is_ok(), accepts);
+            return;
+        }
+        let repo = flagged_repo("flagged-crlf");
+        super::git(
+            &repo.top,
+            &["update-index", "--assume-unchanged", "base.txt"],
+        )
+        .unwrap();
+        let config = repo.top.join(".git/person-config");
+        for setting in ["true", "false"] {
+            super::git(
+                &repo.top,
+                &[
+                    "config",
+                    "--file",
+                    config.to_str().unwrap(),
+                    "core.autocrlf",
+                    setting,
+                ],
+            )
+            .unwrap();
+            for edited in [false, true] {
+                std::fs::write(
+                    repo.top.join("base.txt"),
+                    if edited { "edit\r\n" } else { "base\r\n" },
+                )
+                .unwrap();
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", name, "--nocapture"])
+                    .env("ADLC_FLAGGED_REPO", &repo.top)
+                    .env(
+                        "ADLC_FLAGGED_ACCEPTS",
+                        (setting == "true" && !edited).to_string(),
+                    )
+                    .env("GIT_CONFIG_GLOBAL", &config)
+                    .env(
+                        "GIT_CONFIG_SYSTEM",
+                        if cfg!(windows) { "NUL" } else { "/dev/null" },
+                    )
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn flagged_mode_and_type_changes_refuse() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = flagged_repo("flagged-mode-type");
+        super::git(&repo.top, &["update-index", "--skip-worktree", "base.txt"]).unwrap();
+        std::fs::set_permissions(
+            repo.top.join("base.txt"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(super::require_clean(&repo, "build").is_err());
+        std::fs::remove_file(repo.top.join("base.txt")).unwrap();
+        std::os::unix::fs::symlink("base\n", repo.top.join("base.txt")).unwrap();
+        assert!(super::require_clean(&repo, "build").is_err());
+    }
+
+    #[test]
     fn clone_local_ignores_do_not_hide_untracked() {
         let mut missed = vec![];
         for source in [

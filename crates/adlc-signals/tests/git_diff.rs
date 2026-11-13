@@ -4,6 +4,75 @@ use std::{path::Path, process::Command};
 static N: AtomicU32 = AtomicU32::new(0);
 
 #[test]
+fn flagged_crlf_checkout_matches_person_autocrlf() {
+    let name = "flagged_crlf_checkout_matches_person_autocrlf";
+    if let Some(top) = std::env::var_os("ADLC_FLAGGED_REPO") {
+        let accepts = std::env::var("ADLC_FLAGGED_ACCEPTS").unwrap() == "true";
+        assert_eq!(read_diff(Path::new(&top), Some("HEAD")).is_ok(), accepts);
+        return;
+    }
+    let top = repo("flagged-crlf");
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    commit(&top);
+    git(&top, &["update-index", "--assume-unchanged", "a.rs"]);
+    let config = top.join(".git/person-config");
+    for setting in ["true", "false"] {
+        git(
+            &top,
+            &[
+                "config",
+                "--file",
+                config.to_str().unwrap(),
+                "core.autocrlf",
+                setting,
+            ],
+        );
+        for edited in [false, true] {
+            std::fs::write(
+                top.join("a.rs"),
+                if edited { "edit\r\n" } else { "base\r\n" },
+            )
+            .unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env("ADLC_FLAGGED_REPO", &top)
+                .env(
+                    "ADLC_FLAGGED_ACCEPTS",
+                    (setting == "true" && !edited).to_string(),
+                )
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .env(
+                    "GIT_CONFIG_SYSTEM",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn flagged_mode_and_type_changes_refuse() {
+    use std::os::unix::fs::PermissionsExt;
+    let top = repo("flagged-mode-type");
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    commit(&top);
+    git(&top, &["update-index", "--skip-worktree", "a.rs"]);
+    std::fs::set_permissions(top.join("a.rs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(read_diff(&top, Some("HEAD")).is_err());
+    std::fs::remove_file(top.join("a.rs")).unwrap();
+    std::os::unix::fs::symlink("base\n", top.join("a.rs")).unwrap();
+    assert!(read_diff(&top, Some("HEAD")).is_err());
+}
+
+#[test]
 fn diff_ignores_replaced_base_tree() {
     let top = repo("signals-replaced-tree");
     std::fs::write(top.join("a.rs"), "fn value() -> u8 { 1 }\n").unwrap();
