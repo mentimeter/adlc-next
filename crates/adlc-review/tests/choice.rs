@@ -156,11 +156,20 @@ fn six_reviewers_give_six_statement_entries_and_only_accessibility_gets_the_pack
 }
 #[test]
 fn every_reviewer_obeys_the_family_rule() {
-    for config in [ModelsConfig::builtin(), ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}}}"#)).unwrap()] {
+    let one_family = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}}}"#)).unwrap();
+    for (config, expected_same_family) in [(ModelsConfig::builtin(), false), (one_family, true)] {
         let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
         for spec in adlc_review::reviewers::all() {
-            let reviewer = adlc_models::resolve_reviewer(&config, &adlc_models::Role::Reviewer(spec.id.clone()), &builder);
-            assert_eq!(reviewer.same_family, reviewer.model.family() == builder.model.family());
+            let reviewer = adlc_models::resolve_reviewer(
+                &config,
+                &adlc_models::Role::Reviewer(spec.id.clone()),
+                &builder,
+            );
+            assert_eq!(
+                reviewer.same_family,
+                reviewer.model.family() == builder.model.family()
+            );
+            assert_eq!(reviewer.same_family, expected_same_family, "{}", spec.id);
         }
     }
 }
@@ -214,4 +223,58 @@ fn reviewer_settings_validation_names_the_key_and_next_action() {
         let error = adlc_review::config::rounds(&repo.top).unwrap_err();
         assert!(error.contains(key) && error.contains("retry"), "{error}");
     }
+}
+
+#[test]
+fn invalid_base_settings_refuse_before_any_provider_call() {
+    let mut repo = Repo::default();
+    base_config(
+        &mut repo,
+        json!({"review":{"reviewers":{"contract":{"files":2}}}}),
+    );
+    repo.write(".adlc/config.json", "{}");
+    let provider = StandIn::default();
+    let error = step::advance(&Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        base: &repo.base,
+        reviewers: vec![],
+        may_write: vec![],
+        frozen: vec![],
+        signals: vec![],
+        config: &ModelsConfig::builtin(),
+        provider: Some(&provider),
+    })
+    .unwrap_err();
+    assert!(error.contains("review.reviewers.contract.files"), "{error}");
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert!(adlc_review::state::load(&repo.dir).unwrap().is_none());
+}
+
+#[test]
+fn unreadable_base_and_non_directory_config_parent_do_not_use_defaults() {
+    let repo = Repo::default();
+    let error = adlc_review::config::at_tree(&repo.top, &"0".repeat(40)).unwrap_err();
+    assert!(error.contains("retry"), "{error}");
+    repo.write("link-text", "outside\n");
+    let blob = support::git(&repo.top, &["hash-object", "-w", "link-text"]);
+    support::git(&repo.top, &["read-tree", "--empty"]);
+    support::git(
+        &repo.top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "120000",
+            &blob,
+            ".adlc",
+        ],
+    );
+    let tree = support::git(&repo.top, &["write-tree"]);
+    let error = adlc_review::config::at_tree(&repo.top, &tree).unwrap_err();
+    assert!(
+        error.contains("Restore .adlc as a regular directory"),
+        "{error}"
+    );
 }
