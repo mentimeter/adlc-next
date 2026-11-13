@@ -1193,6 +1193,9 @@ The manifest:
   one mutant file for classification. A missing check or tool, a spawn error or a classification check killed by a
   signal refuses the result with a next action. A classification timeout uses the remainder of the mutant's limit;
   it is never treated as a compile failure. Pack authors must choose a check that covers their language's viability.
+- Index flags do not hide changed files. An assume-unchanged or skip-worktree file whose bytes differ from the index
+  refuses with the `git update-index` repair. A flagged file matching the index still counts against the run base;
+  an absent entry in a sparse checkout is allowed. See [the scenarios and limits](decisions/0059-forged-run-state.md).
 - Each grammar is a WebAssembly file, sandboxed and the same on every platform (**decided**, spike 2).
 - `grammars` maps file patterns to grammars, because one language can need more than one, such as TypeScript and
   TSX (**decided**). A file uses the first entry whose pattern matches it. A file that matches `files` but no grammar
@@ -1275,6 +1278,11 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
 
 - Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
   (**decided**). The log holds every request and its answer.
+- Build and static checks take frozen tests and config from the last passing test-first statement's subject commit,
+  and the built tree from the last passing build statement (or a fresh checked minimal run). `frozen.json`
+  and `built.json` are caches, not authority: dropping a frozen path or replacing its hash refuses; replacing a build
+  cache cannot skip build checks for a different tree. A scheduled test-first needs a passing statement before build
+  or static checks. [The decision](decisions/0059-forged-run-state.md) records the local trust limits.
 - `ticket-seal.json` (`adlc.ticket-seal/1`) records the relative `path`, whole-file `sha256`, `frozen` flag and last
   core-owned `runFields`. Owner-answer recording and draft acceptance preserve that core-owned baseline. Only a core
   run-field update replaces it. The digest is enforced before every non-planning check, not only after the freeze.

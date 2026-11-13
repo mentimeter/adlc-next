@@ -8,6 +8,7 @@ here says why. A newer record replaces an older one where they disagree.
 - [Pull request after certification](015-pull-request-step.md)
 - [Path reviewers](023-path-reviewers.md)
 - [Signing by identity](0011-signing-by-identity.md)
+- [Statement-backed frozen and built state](0059-forged-run-state.md)
 - [Trusted programs outside enclosing checkouts](0123-trusted-program-checkouts.md)
 - [Clean statements and publication](0126-clean-statements-and-publication.md)
 - [M1: early adopters](m1-early-adopters.md)

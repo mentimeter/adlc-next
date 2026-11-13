@@ -21,6 +21,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's test repository: a failing, a passing, a hollow and a strong test (contract 11.1) |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript fixture; pack scenarios in [`adlc-packs/tests`](../crates/adlc-packs/tests) check mutation outcomes, steps, command overrides and literal `{files}` arguments (contract 6 and 11.1) |
 | [`adlc-packs/tests/filters.rs`](../crates/adlc-packs/tests/filters.rs) | Scratch-repository filter scenarios: raw changed files and lines, required drivers never run, staged and committed-equals-base edits, and smudge-only differences (contract 11.1, issue #77) |
+| [`adlc-packs/tests/forged_state.rs`](../crates/adlc-packs/tests/forged_state.rs), [`changes.rs`](../crates/adlc-packs/tests/changes.rs), [core wiring](../crates/adlc-core/src/build_steps.rs) | Scratch-repository frozen/build cache forgeries, missing passing test-first statement, index flags, absent sparse entries and pinned local trust limits (contract 11.1 and 13, issue #59) |
 
 ## Run it
 
