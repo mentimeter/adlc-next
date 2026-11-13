@@ -376,7 +376,8 @@ This change does not handle those tools or forms.
   For `/`, `//`, `/#` and `/%`, the replacement after the pattern's closing `/` gets checked.
   An ANSI-C `$'…'` word is denied rather than decoded when an escape can produce a path character: octal `\NNN`,
   `\x`, `\u`, `\U`, `\c` and `\\`. Other escapes, such as `\n` and `\t`, stay allowed, as in runner words.
-  The next action is "Write the path out without `$'…'` escapes." A command that cannot be tokenised is denied too.
+  The next action is "Write the path out without `$'…'` escapes." If tokenisation fails, a visible `$'` followed later
+  by a `\` still counts as an ANSI-C risk; unrelated parse errors keep their ordinary checks.
   Dollar-prefixed quote segments without escapes join like ordinary quotes, so `touch $'/'tmp/x` is denied.
   Glued short-option values and values after `=` or `:` get the same path checks, except that `://` stays part of a URL.
   Comma-separated brace alternatives are expanded within the shared scan budget and each result gets the same path and
@@ -553,7 +554,7 @@ This change does not handle those tools or forms.
   With a Windows root, frozen patterns match a path in any ASCII case; `mayWrite` keeps its case.
   Any unquoted `\` escape in a shell command is denied on a Windows root, because bash and cmd read it differently.
   Quoted `\` paths and `\` followed by LF stay allowed. Only LF continues a line; with CRLF, bash escapes the CR and
-  starts a new command after LF. A command that cannot be tokenised is denied too.
+  starts a new command after LF. If tokenisation fails, any visible `\` not followed by LF still triggers this rule.
   The next action is "Quote the word that holds `\`, such as `';'`, or write paths with `/`."
   On a Windows host, the core does not follow existing links on disk at all; this is a known gap. Short 8.3 names and
   alternate data streams (`name::$DATA`) are known gaps too (**decided**, issues #56 and #89).

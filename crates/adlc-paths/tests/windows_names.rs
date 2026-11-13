@@ -70,6 +70,54 @@ fn unix_root_keeps_case() {
 }
 
 #[test]
+fn tokenise_errors_without_backslashes_keep_the_cdpath_reason_on_windows() {
+    let mut ctx = case_context(r"C:\work\repo");
+    for (may_write, frozen) in [
+        (vec!["src/**".into()], vec!["tests/**".into()]),
+        (vec!["**".into()], vec!["tests/**".into()]),
+        (vec!["**".into()], vec![]),
+    ] {
+        ctx.may_write = may_write;
+        ctx.frozen = frozen;
+        for command in [
+            "printf -v \"$(cat name)\" sub; cd src && echo hi > f",
+            "printf -v$(cat name) sub; cd src && echo hi > f",
+            "printf -v `cat name` sub; cd src && echo hi > f",
+        ] {
+            for tool in ["bash", "shell"] {
+                let Decision::Deny { reason, next } =
+                    decide(&ctx, tool, &json!({"command":command}))
+                else {
+                    panic!("allowed {command}");
+                };
+                assert!(reason.contains("CDPATH"), "{command}: {reason}");
+                assert!(
+                    next.contains("./") && next.contains("separately"),
+                    "{command}: {next}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn substitutions_with_reserved_text_keep_the_rewrite_reason_on_windows() {
+    let ctx = case_context(r"C:\work\repo");
+    for command in [
+        "rg 'commit-tree|update-ref' $(git ls-files)",
+        "bash -c 'rg commit-tree $(git ls-files)'",
+    ] {
+        let Decision::Deny { next, .. } = decide(&ctx, "bash", &json!({"command":command})) else {
+            panic!("allowed {command}");
+        };
+        assert!(
+            next.contains("Rewrite") && next.contains("$("),
+            "{command}: {next}"
+        );
+    }
+}
+
+#[test]
 fn unquoted_backslash_is_seen_but_quoted_and_continuations_are_not() {
     let mut ctx = case_context(r"C:\work\repo");
     ctx.frozen.clear();

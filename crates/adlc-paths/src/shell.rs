@@ -765,22 +765,52 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
     }
 }
 
-/// Unquoted escapes and unreadable commands cannot be trusted on Windows roots.
+/// On parse errors, only visible backslashes other than LF continuations count.
 pub(crate) fn has_unquoted_backslash(command: &str) -> bool {
-    tokenise(command).map_or(true, |tokens| {
-        tokens
+    match tokenise(command) {
+        Ok(tokens) => tokens
             .iter()
-            .any(|token| matches!(token, Token::Word(word) if word.backslash))
-    })
+            .any(|token| matches!(token, Token::Word(word) if word.backslash)),
+        Err(_) => command
+            .match_indices('\\')
+            .any(|(at, _)| !command[at + 1..].starts_with('\n')),
+    }
 }
 
-/// Path-character escapes and unreadable commands cannot pass the ANSI-C check.
+/// On parse errors, an ANSI-C opener followed by a backslash still counts.
 pub(crate) fn has_ansi_escape(command: &str) -> bool {
-    tokenise(command).map_or(true, |tokens| {
-        tokens
+    match tokenise(command) {
+        Ok(tokens) => tokens
             .iter()
-            .any(|token| matches!(token, Token::Word(word) if word.ansi_escape))
-    })
+            .any(|token| matches!(token, Token::Word(word) if word.ansi_escape)),
+        Err(_) => command
+            .split_once("$'")
+            .is_some_and(|(_, rest)| rest.contains('\\')),
+    }
+}
+
+#[cfg(test)]
+mod escape_fallback_tests {
+    #[test]
+    fn tokenise_errors_only_flag_escapes_visible_in_the_raw_text() {
+        for (command, backslash, ansi) in [
+            ("echo $(date)", false, false),
+            ("echo $(date) \\\n", false, false),
+            ("echo $(date) \\\r\n", true, false),
+            ("echo $(date) \\", true, false),
+            ("touch $'\\057tmp\\057x' \\", true, true),
+            ("echo $(date) $'unfinished\\", true, true),
+            ("echo $(date) \\ $'unfinished", true, false),
+        ] {
+            assert!(super::tokenise(command).is_err(), "{command}");
+            assert_eq!(
+                super::has_unquoted_backslash(command),
+                backslash,
+                "{command}"
+            );
+            assert_eq!(super::has_ansi_escape(command), ansi, "{command}");
+        }
+    }
 }
 
 /// Read a line without running it. Unknown shell forms return a reason.
