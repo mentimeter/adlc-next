@@ -156,6 +156,7 @@ pub fn reserved_signing(command: &str) -> bool {
 pub(crate) enum SigningDenial {
     Command,
     ParseError,
+    GitEnvironment,
 }
 
 /// Program names use the same spelling on case-insensitive hosts and Windows.
@@ -211,6 +212,36 @@ impl Default for Names {
 }
 
 impl Names {
+    fn inherit(&mut self, other: &Self) {
+        match other {
+            Self::All => *self = Self::All,
+            Self::Some(names) => {
+                for name in names {
+                    self.add(name);
+                }
+            }
+        }
+    }
+
+    fn git_config(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Some(names) => names.iter().any(|name| {
+                let name = name.to_ascii_uppercase();
+                [
+                    "GIT_CONFIG_COUNT",
+                    "GIT_CONFIG_PARAMETERS",
+                    "GIT_CONFIG",
+                    "GIT_CONFIG_GLOBAL",
+                    "GIT_CONFIG_SYSTEM",
+                ]
+                .contains(&name.as_str())
+                    || name.starts_with("GIT_CONFIG_KEY_")
+                    || name.starts_with("GIT_CONFIG_VALUE_")
+            }),
+        }
+    }
+
     fn add(&mut self, name: &str) {
         if let Self::Some(names) = self {
             names.insert(name.to_string());
@@ -252,6 +283,13 @@ impl Names {
 
 /// Collect visible assignments conservatively, without expanding their values.
 fn assigned_names(commands: &[Command]) -> Names {
+    assigned_names_at(commands, 0)
+}
+
+fn assigned_names_at(commands: &[Command], depth: usize) -> Names {
+    if depth > 8 {
+        return Names::All;
+    }
     let mut names = Names::default();
     for cmd in commands {
         let words = skip_assignments(&cmd.words);
@@ -264,6 +302,23 @@ fn assigned_names(commands: &[Command]) -> Names {
         };
         let args = &words[1..];
         match name.as_str() {
+            "env" | "sudo" | "command" | "exec" | "nice" | "timeout" | "nohup" | "stdbuf"
+            | "arch" | "caffeinate" => {
+                let wrapped = wrapped_program(&name, args);
+                for word in args[..args.len() - wrapped.len()]
+                    .iter()
+                    .filter(|word| word.text.contains('='))
+                {
+                    names.operand(word);
+                }
+                let nested = Command {
+                    words: wrapped.to_vec(),
+                    ..Command::default()
+                };
+                // Wrappers consume at least their executable, so this walk
+                // cannot recurse without making progress.
+                names.inherit(&assigned_names_at(&[nested], depth + 1));
+            }
             "export" | "declare" | "typeset" | "local" | "readonly" | "read" => {
                 for word in args.iter().filter(|w| !w.text.starts_with('-')) {
                     names.operand(word);
@@ -518,7 +573,12 @@ struct SigningFacts {
 }
 
 pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
-    fn reserved(command: &str, depth: usize, parse_error: &mut bool) -> bool {
+    fn reserved(
+        command: &str,
+        depth: usize,
+        parse_error: &mut bool,
+        inherited: Option<&SigningFacts>,
+    ) -> bool {
         if depth > 8 {
             return true;
         }
@@ -527,10 +587,14 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             *parse_error |= blocked;
             return blocked;
         };
-        let facts = SigningFacts {
+        let mut facts = SigningFacts {
             names: assigned_names(&commands),
             markers: signing_markers(command),
         };
+        if let Some(inherited) = inherited {
+            facts.names.inherit(&inherited.names);
+            facts.markers |= inherited.markers;
+        }
         commands.iter().any(|cmd| {
             program(
                 &cmd.words,
@@ -594,6 +658,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         .join(" "),
                     depth + 1,
                     parse_error,
+                    Some(facts),
                 )
             } else {
                 facts.markers || args.iter().any(|word| facts.names.used_by(word))
@@ -608,7 +673,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 if word.literal().is_err() {
                     facts.markers || facts.names.used_by(word)
                 } else if matches!(kind, CodeRunner::Shell | CodeRunner::Cmd) {
-                    reserved(&word.text, depth + 1, parse_error)
+                    reserved(&word.text, depth + 1, parse_error, Some(facts))
                 } else {
                     signing_markers(&word.text)
                 }
@@ -622,7 +687,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                     if word.literal().is_err() {
                         facts.markers || facts.names.used_by(word)
                     } else {
-                        reserved(&word.text, depth + 1, parse_error)
+                        reserved(&word.text, depth + 1, parse_error, Some(facts))
                     }
                 })
             {
@@ -636,7 +701,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             "adlc-next" => args
                 .iter()
                 .any(|w| w.text == "approve" || w.literal().is_err()),
-            "git" => signing_git(args),
+            "git" => facts.names.git_config() || signing_git(args),
             "busybox" => program(args, depth + 1, parse_error, facts, piped, redirects),
             "." | "source" => {
                 piped
@@ -651,7 +716,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         || a[0].text.starts_with('-')
                             && !a[0].text.starts_with("--")
                             && a[0].text.contains('c'))
-                        && reserved(&a[1].text, depth + 1, parse_error)
+                        && reserved(&a[1].text, depth + 1, parse_error, Some(facts))
                 }) =>
             {
                 true
@@ -659,11 +724,11 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             "env"
                 if args.windows(2).any(|a| {
                     matches!(a[0].text.as_str(), "-S" | "--split-string")
-                        && reserved(&a[1].text, depth + 1, parse_error)
+                        && reserved(&a[1].text, depth + 1, parse_error, Some(facts))
                 }) || args.iter().any(|a| {
                     a.text
                         .strip_prefix("--split-string=")
-                        .is_some_and(|text| reserved(text, depth + 1, parse_error))
+                        .is_some_and(|text| reserved(text, depth + 1, parse_error, Some(facts)))
                 }) =>
             {
                 true
@@ -677,14 +742,31 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                     })
                     || program(wrapped, depth + 1, parse_error, facts, piped, redirects)
             }
+            _ if name.starts_with("git-") => {
+                let mut git_args = vec![Word {
+                    text: name[4..].into(),
+                    ..Word::new()
+                }];
+                git_args.extend_from_slice(args);
+                facts.names.git_config() || signing_git(&git_args)
+            }
             _ => false,
         }
     }
     let mut parse_error = false;
-    reserved(command, 0, &mut parse_error).then_some(if parse_error {
-        SigningDenial::ParseError
-    } else {
-        SigningDenial::Command
+    reserved(command, 0, &mut parse_error, None).then(|| {
+        if parse_error {
+            SigningDenial::ParseError
+        } else if tokenise(command)
+            .and_then(split_commands)
+            .is_ok_and(|commands| git_environment_redirect(&commands))
+        {
+            // Preserve the established next action for top-level git environment
+            // redirection. Nested config still gets the signing refusal.
+            SigningDenial::GitEnvironment
+        } else {
+            SigningDenial::Command
+        }
     })
 }
 
@@ -700,10 +782,9 @@ fn signing_git(args: &[Word]) -> bool {
                 .or_else(|| args[i].text.strip_prefix("--config-env="))
         };
         if config.is_some_and(|value| {
-            value.split_once('=').is_some_and(|(key, _)| {
-                key.get(..6)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("alias."))
-            })
+            value
+                .split_once('=')
+                .is_some_and(|(key, _)| signing_config_key(key))
         }) {
             return true;
         }
@@ -724,14 +805,147 @@ fn signing_git(args: &[Word]) -> bool {
     let Some(sub) = args.get(i) else {
         return false;
     };
-    sub.literal().is_err()
-        || sub.text == "commit-tree"
-        || matches!(sub.text.as_str(), "update-ref" | "symbolic-ref")
-            && args[i + 1..].iter().any(|w| {
-                w.literal().is_err() || w.text.starts_with("refs/adlc/") || w.text == "--stdin"
+    if sub.literal().is_err() {
+        return true;
+    }
+    let name = sub.text.to_ascii_lowercase();
+    let args = &args[i + 1..];
+    match name.as_str() {
+        "commit-tree" | "fast-import" | "receive-pack" => true,
+        "update-ref" | "symbolic-ref" => {
+            let mut refs = 0;
+            let mut skip = false;
+            args.iter().any(|word| {
+                if skip {
+                    skip = false;
+                    return false;
+                }
+                if word.text == "-m" {
+                    skip = true;
+                    return false;
+                }
+                if word.text == "--stdin" {
+                    return true;
+                }
+                if word.text.starts_with('-') {
+                    return false;
+                }
+                refs += 1;
+                word.text.to_ascii_lowercase().contains("refs/adlc/")
+                    || word.literal().is_err() && (refs == 1 || name == "symbolic-ref")
             })
-        || matches!(sub.text.as_str(), "push" | "fetch")
-            && args[i + 1..].iter().any(|w| w.text.contains("refs/adlc/"))
+        }
+        "push" | "fetch" | "pull" | "send-pack" => args.iter().any(|word| {
+            word.text.to_ascii_lowercase().contains("refs/adlc/")
+                || signing_refspec(&word.text)
+                || word.literal().is_err() && word.text.contains(':')
+        }),
+        "hash-object" => {
+            let writes = args.iter().any(|word| short_flag(&word.text, 'w'));
+            writes
+                && args.iter().enumerate().any(|(i, word)| {
+                    word.text == "--literally"
+                        || word.text == "-t"
+                            && args
+                                .get(i + 1)
+                                .is_some_and(|word| ["commit", "tag"].contains(&word.text.as_str()))
+                        || word.text.starts_with('-')
+                            && !word.text.starts_with("--")
+                            && word
+                                .text
+                                .find('t')
+                                .is_some_and(|at| ["commit", "tag"].contains(&&word.text[at + 1..]))
+                })
+        }
+        "config" => {
+            let reads = args
+                .iter()
+                .any(|word| word.text.starts_with("--get") || word.text == "--list")
+                || args
+                    .first()
+                    .is_some_and(|word| ["get", "list"].contains(&word.text.as_str()));
+            !reads
+                && args.iter().any(|word| {
+                    signing_config_key(&word.text)
+                        || signing_markers(&word.text)
+                        || signing_refspec(&word.text)
+                })
+        }
+        _ => {
+            // Read-only commands and ordinary porcelain cannot publish a
+            // certificate ref. In particular, commit messages remain content.
+            let ordinary = GIT_READ_ONLY.contains(&name.as_str())
+                || [
+                    "cat-file",
+                    "for-each-ref",
+                    "show-ref",
+                    "ls-tree",
+                    "ls-remote",
+                    "rev-list",
+                    "describe",
+                    "name-rev",
+                    "merge-base",
+                    "verify-commit",
+                    "shortlog",
+                    "range-diff",
+                    "add",
+                    "rm",
+                    "mv",
+                    "restore",
+                    "checkout",
+                    "switch",
+                    "reset",
+                    "clean",
+                    "commit",
+                    "tag",
+                    "branch",
+                    "merge",
+                    "revert",
+                    "cherry-pick",
+                    "rebase",
+                    "stash",
+                    "init",
+                    "clone",
+                    "worktree",
+                    "bisect",
+                    "am",
+                    "apply",
+                    "reflog",
+                    "gc",
+                    "prune",
+                    "repack",
+                    "maintenance",
+                    "remote",
+                    "status",
+                ]
+                .contains(&name.as_str());
+            !ordinary
+                && args
+                    .iter()
+                    .any(|word| word.text.to_ascii_lowercase().contains("refs/adlc"))
+        }
+    }
+}
+
+fn signing_config_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["alias.", "include.", "includeif."]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
+fn signing_refspec(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.split_once(':').is_some_and(|(_, destination)| {
+        destination.contains("refs/adlc/")
+            || destination
+                .split_once('*')
+                .is_some_and(|(prefix, _)| "refs/adlc/".starts_with(prefix))
+    })
+}
+
+fn short_flag(text: &str, flag: char) -> bool {
+    text.starts_with('-') && !text.starts_with("--") && text[1..].contains(flag)
 }
 
 /// The literal program after a supported wrapper's options. Command strings

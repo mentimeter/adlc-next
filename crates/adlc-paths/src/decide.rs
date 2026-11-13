@@ -68,6 +68,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             .and_then(crate::shell::signing_denial)
     {
         return match denial {
+            crate::shell::SigningDenial::GitEnvironment => git_environment_denial(),
             crate::shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "Ask the owner to run `adlc-next approve` in their terminal; do not write refs/adlc/ from the agent.".into()),
             crate::shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),
         };
