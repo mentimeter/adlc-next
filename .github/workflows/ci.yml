@@ -150,3 +150,48 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           "$RUNNER_TEMP/gitleaks" git --redact --verbose --no-banner .
+
+  # TEMPORARY for #158: remove before merge.
+  windows-opencode-loop:
+    name: "opencode loop (windows-latest, #158)"
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      - name: Loop all OpenCode adapter tests 50 times
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked -p adlc-core --test opencode_adapter --profile ci --no-run
+          tests=(opencode_allows_a_write_inside_the_core_packet opencode_done_waits_for_the_turns_other_calls)
+          passed=(0 0)
+          failed=0
+          log="$RUNNER_TEMP/opencode-loop.log"
+          for i in {1..50}; do
+            echo "OpenCode adapter iteration $i of 50"
+            if cargo nextest run --locked -p adlc-core --test opencode_adapter --profile ci \
+              --no-fail-fast --test-threads 22 --status-level pass --color never 2>&1 | tee "$log"; then
+              echo "Iteration $i: passed"
+            else
+              echo "Iteration $i: failed"
+              failed=$((failed + 1))
+            fi
+            for j in "${!tests[@]}"; do
+              if grep -Eq "^[[:space:]]*PASS[[:space:]].*[[:space:]]${tests[$j]}[[:space:]]*$" "$log"; then
+                passed[$j]=$((passed[$j] + 1))
+                echo "${tests[$j]}: passed (iteration $i)"
+              else
+                echo "${tests[$j]}: not passed (iteration $i)"
+              fi
+            done
+          done
+          for j in "${!tests[@]}"; do
+            echo "${tests[$j]}: ${passed[$j]} of 50 passed"
+          done
+          echo "Total failed iterations: $failed"
+          test "$failed" -eq 0
