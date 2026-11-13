@@ -37,6 +37,10 @@ fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
     support::handle(engine, &req)
 }
 fn setup() -> (Engine, std::path::PathBuf, String, Value) {
+    setup_with_table(steps::planning())
+}
+
+fn setup_with_table(table: steps::StepTable) -> (Engine, std::path::PathBuf, String, Value) {
     let repo = support::scratch_repo("approval-signing");
     git_cmd(&repo, &["config", "user.name", "Synthetic"]);
     git_cmd(&repo, &["config", "user.email", "a@example.org"]);
@@ -44,7 +48,7 @@ fn setup() -> (Engine, std::path::PathBuf, String, Value) {
         &repo,
         &["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
     );
-    let engine = Engine::new(repo.clone(), steps::planning());
+    let engine = Engine::new(repo.clone(), table);
     let run = ask(&engine, "start", json!({"request":"Synthetic change"}))["run"]
         .as_str()
         .unwrap()
@@ -80,6 +84,147 @@ impl Confirm for Yes {
         assert!(digest.starts_with("sha256:"));
         true
     }
+}
+
+fn unchecked_approval_table() -> steps::StepTable {
+    let planning = planning::table();
+    let mut table: Vec<_> = planning
+        .steps()
+        .iter()
+        .map(|step| steps::Step {
+            id: step.id,
+            instruction: step.instruction,
+            may_write: step.may_write,
+            why: step.why,
+            check: step.check,
+            dispatch: step.dispatch,
+        })
+        .collect();
+    table.extend(["handoff", "finish"].into_iter().map(|id| steps::Step {
+        id,
+        instruction: "Call done.",
+        may_write: &[],
+        why: "Exercise unchecked approval handoff.",
+        check: |_| steps::Outcome::Pass,
+        dispatch: None,
+    }));
+    steps::StepTable::new(table).unwrap()
+}
+
+fn signed_unchecked_approval() -> (Engine, std::path::PathBuf, String, Value) {
+    let setup = setup_with_table(unchecked_approval_table());
+    assert!(support::signing::ssh(&setup.1));
+    std::fs::write(
+        setup.1.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+    )
+    .unwrap();
+    put_evidence(
+        &setup.1,
+        &setup.2,
+        EvidenceKind::Lesson,
+        b"Synthetic approval evidence\n",
+    )
+    .unwrap();
+    set_reviewed(&setup.1, &setup.2, "HEAD").unwrap();
+    setup
+}
+
+fn approval_remote(repo: &Path) -> std::path::PathBuf {
+    let remote = repo.join(".git/publication-remote.git");
+    git_cmd(
+        repo,
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    git_cmd(repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    remote
+}
+
+#[test]
+fn signed_approval_publishes_all_refs_before_unchecked_steps() {
+    if signing_fixture::isolated("signed_approval_publishes_all_refs_before_unchecked_steps") {
+        return;
+    }
+    let (engine, repo, run, _) = signed_unchecked_approval();
+    let remote = approval_remote(&repo);
+    let discovered = git::discover(&repo).unwrap();
+    let commit = approve(&discovered, &run, &mut Yes).unwrap();
+    assert!(signature_shaped(&repo, &commit).unwrap());
+    assert_eq!(
+        local_refs(&remote, &run).unwrap(),
+        local_refs(&repo, &run).unwrap()
+    );
+    // Successful approval acknowledges all refs. With nothing pending, its
+    // unchecked handoff must not need a reachable origin again.
+    git_cmd(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            repo.join(".git/missing.git").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(ask(&engine, "done", json!({}))["step"], "handoff");
+    assert_eq!(ask(&engine, "done", json!({}))["step"], "finish");
+    let chain = read_chain(&remote, &run).unwrap();
+    assert_eq!(chain.len(), 1, "no closing statement yet");
+    assert_eq!(chain[0].0, commit);
+}
+
+#[cfg(unix)]
+#[test]
+fn unchecked_done_retries_a_local_approval_after_failed_publication() {
+    if signing_fixture::isolated("unchecked_done_retries_a_local_approval_after_failed_publication")
+    {
+        return;
+    }
+    let (engine, repo, run, _) = signed_unchecked_approval();
+    let discovered = git::discover(&repo).unwrap();
+    // Approval without origin remains local; the later unchecked done must
+    // publish it once origin is configured, even though this done adds no refs.
+    let commit = approve(&discovered, &run, &mut Yes).unwrap();
+    let remote = approval_remote(&repo);
+    let hook = remote.join("hooks/pre-receive");
+    signing_fixture::write_executable(&hook, "#!/bin/sh\nexit 1\n", 0o755);
+    let failed = ask(&engine, "done", json!({}));
+    assert_eq!(failed["refusal"]["code"], "evidence", "{failed}");
+    assert_eq!(ask(&engine, "next", json!({}))["step"], "plan-approval");
+    assert!(local_refs(&remote, &run).unwrap().is_empty());
+    std::fs::remove_file(hook).unwrap();
+    let retry = ask(&engine, "done", json!({}));
+    assert_eq!(retry["step"], "handoff", "{retry}");
+    assert_eq!(
+        local_refs(&remote, &run).unwrap(),
+        local_refs(&repo, &run).unwrap()
+    );
+    let chain = read_chain(&remote, &run).unwrap();
+    assert_eq!(chain.len(), 1);
+    assert_eq!(chain[0].0, commit);
+}
+
+#[cfg(unix)]
+#[test]
+fn approve_retry_publishes_all_refs_without_another_approval() {
+    if signing_fixture::isolated("approve_retry_publishes_all_refs_without_another_approval") {
+        return;
+    }
+    let (_, repo, run, _) = signed_unchecked_approval();
+    let discovered = git::discover(&repo).unwrap();
+    let remote = approval_remote(&repo);
+    let hook = remote.join("hooks/pre-receive");
+    signing_fixture::write_executable(&hook, "#!/bin/sh\nexit 1\n", 0o755);
+    assert!(approve(&discovered, &run, &mut Yes).is_err());
+    let before = read_chain(&repo, &run).unwrap();
+    assert_eq!(before.len(), 1);
+    std::fs::remove_file(hook).unwrap();
+    let commit = approve(&discovered, &run, &mut Yes).unwrap();
+    assert_eq!(before, read_chain(&repo, &run).unwrap());
+    assert_eq!(commit, before[0].0);
+    assert_eq!(
+        local_refs(&remote, &run).unwrap(),
+        local_refs(&repo, &run).unwrap()
+    );
 }
 
 struct During<F>(F);

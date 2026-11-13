@@ -145,11 +145,16 @@ pub fn require_clean(repo: &Repo, step: &str) -> Result<(), Refusal> {
         &[
             "status",
             "--porcelain",
-            "--untracked-files=all",
+            "--untracked-files=no",
             "--ignore-submodules=none",
         ],
     )?;
-    let paths: Vec<_> = status.lines().map(|line| &line[3..]).collect();
+    let untracked = adlc_evidence::untracked(&repo.top).map_err(failure)?;
+    let paths: Vec<_> = status
+        .lines()
+        .map(|line| &line[3..])
+        .chain(untracked.iter().map(String::as_str))
+        .collect();
     if paths.is_empty() {
         return Ok(());
     }
@@ -242,9 +247,6 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
         {
             adlc_evidence::check_chain(&repo.top, &st.run, &adlc_evidence::Verify::Unsigned)
                 .map_err(failure)?;
-            if origin {
-                adlc_evidence::push(&repo.top, "origin", &st.run).map_err(failure)?;
-            }
             return Ok(());
         }
     }
@@ -271,7 +273,7 @@ pub fn record(repo: &Repo, st: &RunState, step: &str, table: &StepTable) -> Resu
             time: adlc_evidence::timestamp(),
         },
     };
-    adlc_evidence::append(
+    adlc_evidence::append_local(
         &repo.top,
         &st.run,
         statement,
@@ -313,6 +315,112 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clone_local_ignores_do_not_hide_untracked() {
+        let mut missed = vec![];
+        for source in [
+            "info",
+            "config",
+            "untracked",
+            "upper",
+            "ignore-case",
+            "committed",
+        ] {
+            let repo = flagged_repo("clean-local-ignore");
+            match source {
+                "info" => {
+                    std::fs::write(repo.top.join(".git/info/exclude"), "hidden.rs\n").unwrap()
+                }
+                "config" => {
+                    std::fs::write(repo.top.join(".git/local-ignore"), "hidden.rs\n").unwrap();
+                    super::git(
+                        &repo.top,
+                        &["config", "core.excludesFile", ".git/local-ignore"],
+                    )
+                    .unwrap();
+                }
+                "untracked" => std::fs::write(repo.top.join(".gitignore"), "*\n").unwrap(),
+                // A case-insensitive filesystem loads this as .gitignore and
+                // proves that the self-ignoring uppercase file cannot hide.
+                "upper" => std::fs::write(repo.top.join(".GITIGNORE"), "*\n").unwrap(),
+                "ignore-case" => {
+                    // A case-sensitive filesystem can store both names and
+                    // proves that clone-local core.ignoreCase cannot hide A.rs.
+                    std::fs::write(repo.top.join("a.rs"), "synthetic\n").unwrap();
+                    super::git(&repo.top, &["add", "a.rs"]).unwrap();
+                    super::git(
+                        &repo.top,
+                        &[
+                            "commit",
+                            "--quiet",
+                            "--no-gpg-sign",
+                            "-m",
+                            "Track lowercase path",
+                        ],
+                    )
+                    .unwrap();
+                    super::git(&repo.top, &["config", "core.ignoreCase", "true"]).unwrap();
+                    std::fs::write(repo.top.join("A.rs"), "synthetic\n").unwrap();
+                    let entries = std::fs::read_dir(&repo.top)
+                        .unwrap()
+                        .filter(|entry| {
+                            entry
+                                .as_ref()
+                                .unwrap()
+                                .file_name()
+                                .to_string_lossy()
+                                .eq_ignore_ascii_case("a.rs")
+                        })
+                        .count();
+                    if entries == 1 {
+                        eprintln!("skipped: ignore-case requires a case-sensitive filesystem");
+                        continue;
+                    }
+                }
+                _ => {
+                    std::fs::write(repo.top.join(".gitignore"), "hidden.rs\n").unwrap();
+                    super::git(&repo.top, &["add", ".gitignore"]).unwrap();
+                    super::git(
+                        &repo.top,
+                        &[
+                            "commit",
+                            "--quiet",
+                            "--no-gpg-sign",
+                            "-m",
+                            "Ignore generated file",
+                        ],
+                    )
+                    .unwrap();
+                }
+            }
+            if source != "ignore-case" {
+                std::fs::write(repo.top.join("hidden.rs"), "synthetic\n").unwrap();
+            }
+            let result = super::require_clean(&repo, "build");
+            if source == "committed" {
+                result.unwrap();
+            } else if let Err(refusal) = result {
+                assert_eq!(refusal.code, "uncommitted-changes");
+                assert!(refusal.message.contains(match source {
+                    "untracked" => ".gitignore",
+                    "upper" => ".GITIGNORE",
+                    "ignore-case" => "A.rs",
+                    _ => "hidden.rs",
+                }));
+                assert_eq!(
+                    refusal.next,
+                    "Commit or remove these changes, then retry done."
+                );
+            } else {
+                missed.push(source);
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "ignored untracked changes escaped: {missed:?}"
+        );
+    }
+
     fn flagged_repo(label: &str) -> crate::git::Repo {
         let top = crate::testutil::temp_repo(label);
         std::fs::write(top.join("base.txt"), "base\n").unwrap();

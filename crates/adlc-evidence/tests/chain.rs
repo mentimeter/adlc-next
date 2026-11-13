@@ -657,16 +657,19 @@ fn not_run_retry_publishes_existing_statement() {
         signals: &[],
         signer: &Signer::Unsigned,
     };
-    assert!(not_run(&request).is_err());
+    not_run(&request).unwrap();
+    assert!(publish(&repo.0, TICKET).is_err());
     let entries = read_chain(&repo.0, TICKET).unwrap();
     assert_eq!(entries.len(), 1);
+    not_run(&request).unwrap();
     assert!(
-        not_run(&request).is_err(),
-        "retry must report the failed push"
+        publish(&repo.0, TICKET).is_err(),
+        "publication retry must report the failed push"
     );
     git(&repo.0, &["remote", "remove", "origin"]);
     let remote = repo.bare();
     not_run(&request).unwrap();
+    publish(&repo.0, TICKET).unwrap();
     assert_eq!(read_chain(&repo.0, TICKET).unwrap(), entries);
     assert_eq!(
         git(&remote, &["rev-parse", &format!("refs/adlc/cert/{TICKET}")]),

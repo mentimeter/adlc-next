@@ -10,18 +10,13 @@ pub struct NotRun<'a> {
     pub signer: &'a Signer,
 }
 
-/// Records a missing step once. It never reports that the step passed.
+/// Stages a missing step once. Call publish after recording the batch.
+/// It never reports that the step passed.
 pub fn not_run(req: &NotRun<'_>) -> Result<(), Error> {
     for (_, bytes) in read_chain(req.repo, req.ticket)? {
         let st: Statement = serde_json::from_slice(&bytes)
             .map_err(|e| Error::new(e.to_string(), "Restore the certificate chain, then retry."))?;
         if st.predicate.step == req.step {
-            if crate::git::text(req.repo, &["remote"], &[])?
-                .lines()
-                .any(|remote| remote == "origin")
-            {
-                push(req.repo, "origin", req.ticket)?;
-            }
             return Ok(());
         }
     }
@@ -53,6 +48,6 @@ pub fn not_run(req: &NotRun<'_>) -> Result<(), Error> {
             time: crate::time::now(),
         },
     };
-    append(req.repo, req.ticket, st, req.signer)?;
+    append_local(req.repo, req.ticket, st, req.signer)?;
     Ok(())
 }

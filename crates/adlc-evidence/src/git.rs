@@ -21,10 +21,10 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if args.first() == Some(&"push") {
+    if matches!(args.first(), Some(&"push" | &"ls-remote")) {
         command.env("GCM_INTERACTIVE", "never");
     }
-    if args.first() == Some(&"push")
+    if matches!(args.first(), Some(&"push" | &"ls-remote"))
         && std::env::var_os("GIT_SSH_COMMAND").is_none()
         && std::env::var_os("GIT_SSH").is_none()
     {
@@ -147,6 +147,55 @@ pub(crate) fn tree(repo: &Path, entries: &[u8]) -> Result<String, Error> {
     text(repo, &["mktree", "-z"], entries)
 }
 
+/// Lists untracked changes without clone-local excludes. An untracked ignore
+/// file is itself a change, including when its own rules hide it.
+pub fn untracked(repo: &Path) -> Result<Vec<String>, Error> {
+    let list = |ignored: bool| -> Result<Vec<String>, Error> {
+        let mut command = crate::git_read_command(repo)?;
+        command.args([
+            "-c",
+            if cfg!(windows) {
+                "core.excludesFile=NUL"
+            } else {
+                "core.excludesFile=/dev/null"
+            },
+            "-c",
+            "core.ignoreCase=false",
+            "ls-files",
+            "--others",
+            "-z",
+            "--exclude-per-directory=.gitignore",
+        ]);
+        if ignored {
+            // Git does not read ignore rules inside an ignored directory.
+            // Collapse it instead of walking generated trees for ignore files.
+            command.args(["--ignored", "--directory"]);
+        }
+        let out = command.output().map_err(io_error)?;
+        if !out.status.success() {
+            return Err(Error::new(
+                "Cannot list untracked files.",
+                "Repair the index and ignore files, then retry done.",
+            ));
+        }
+        Ok(out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect())
+    };
+    let mut paths = list(false)?;
+    paths.extend(list(true)?.into_iter().filter(|p| {
+        p.rsplit('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+    }));
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
 /// Binds the statement to a commit, its tree and the stable merge-base diff.
 pub fn subject(repo: &Path, head: &str, base: Option<&str>) -> Result<Digest, Error> {
     let commit = text(
@@ -218,6 +267,22 @@ pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn untracked_self_ignores_are_reported_without_walking_ignored_folders() {
+        let repo = fixtures::Repo::new();
+        std::fs::write(repo.0.join(".gitignore"), "*\n!sub/\n").unwrap();
+        std::fs::create_dir(repo.0.join("sub")).unwrap();
+        std::fs::write(repo.0.join("sub/.gitignore"), "*\n").unwrap();
+        std::fs::write(repo.0.join("sub/hidden.rs"), "synthetic\n").unwrap();
+        std::fs::create_dir(repo.0.join("target")).unwrap();
+        std::fs::write(repo.0.join("target/.gitignore"), "*\n").unwrap();
+        std::fs::write(repo.0.join("target/output"), "generated\n").unwrap();
+        assert_eq!(
+            untracked(&repo.0).unwrap(),
+            [".gitignore", "sub/.gitignore"]
+        );
+    }
+
     #[test]
     fn update_ref_rejects_stale_old_value() {
         let repo = fixtures::Repo::new();

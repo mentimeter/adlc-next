@@ -211,8 +211,8 @@ pub fn append(repo: &Path, ticket: &str, st: Statement, signer: &Signer) -> Resu
     append_actor(repo, ticket, st, signer, "run", true)
 }
 
-/// Closing publishes all refs together after the reviewed ref is pinned.
-pub(crate) fn append_local(
+/// Stages a statement locally for publication with the rest of a step's refs.
+pub fn append_local(
     repo: &Path,
     ticket: &str,
     st: Statement,
@@ -234,7 +234,45 @@ pub fn append_person(
             "Use append for engine statements.",
         ));
     }
+    let entries = read_chain(repo, ticket)?;
+    check_entries(repo, ticket, &Verify::Unsigned, &entries)?;
+    if let Some((commit, bytes)) = entries.last() {
+        let last = statement::decode(commit, bytes)?;
+        let approved = |st: &Statement| {
+            st.predicate
+                .evidence
+                .iter()
+                .filter(|e| e.name == "approved-plan")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let evidence = approved(&st);
+        if last.predicate.step == "plan-approval"
+            && last.predicate.result == crate::StepResult::Pass
+            && st.predicate.result == crate::StepResult::Pass
+            && st.predicate.ticket == ticket
+            && st._type == STATEMENT_TYPE
+            && st.predicate_type == PREDICATE_TYPE
+            && last.subject == st.subject
+            && evidence.len() == 1
+            && approved(&last) == evidence
+            && sign::actor(repo, commit)? == "person"
+            && same_person(repo, commit)?
+            && (!matches!(signer, Signer::Git) || sign::signature_shaped(repo, commit)?)
+        {
+            crate::publish(repo, ticket)?;
+            return Ok(commit.clone());
+        }
+    }
     append_actor(repo, ticket, st, signer, "person", true)
+}
+
+fn same_person(repo: &Path, commit: &str) -> Result<bool, Error> {
+    let identity = git::text(repo, &["var", "GIT_COMMITTER_IDENT"], &[])?;
+    let stored = git::text(repo, &["show", "-s", "--format=%cn <%ce>", commit], &[])?;
+    Ok(identity
+        .rsplit_once('>')
+        .is_some_and(|(person, _)| format!("{person}>") == stored))
 }
 
 fn append_actor(
@@ -269,6 +307,9 @@ fn append_actor(
     }
     st.predicate.previous = entries.last().map(|e| sha::digest(&e.1));
     let bytes = statement::encode(&st)?;
+    let mut statements: Vec<_> = entries.iter().map(|e| e.1.clone()).collect();
+    statements.push(bytes.clone());
+    check_statements(ticket, &statements, None)?;
     let blob = git::blob(repo, &bytes)?;
     let tree = git::tree(
         repo,
@@ -292,31 +333,8 @@ fn append_actor(
     git::update(repo, &reference, &commit, parent)?;
     // Local-only repositories retain their refs. Publication retry policy belongs
     // to the run lifecycle; never roll back a statement after a failed push.
-    if publish
-        && git::text(repo, &["remote"], &[])?
-            .lines()
-            .any(|r| r == "origin")
-    {
-        git::run(
-            repo,
-            &[
-                "push",
-                "--no-follow-tags",
-                "--no-verify",
-                "--",
-                "origin",
-                &format!("{reference}:{reference}"),
-            ],
-            &[],
-        )
-        .map_err(|e| {
-            Error::new(
-                e.message,
-                format!(
-                    "Fix the remote error, then run `git push origin {reference}:{reference}`."
-                ),
-            )
-        })?;
+    if publish {
+        crate::publish(repo, ticket)?;
     }
     Ok(commit)
 }

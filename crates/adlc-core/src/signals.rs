@@ -297,6 +297,7 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
     };
     save(&dir, &run)?;
     missing(repo, st, &run, true)?;
+    crate::publication::publish(repo, st)?;
     Ok(())
 }
 fn missing(

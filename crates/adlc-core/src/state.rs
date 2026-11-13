@@ -70,6 +70,9 @@ pub struct RunState {
     /// The signal engine's original diff boundaries, independent of signals.json.
     #[serde(default)]
     pub signal_base: Option<SignalBase>,
+    /// Last successfully published local ref tips. Older runs retry any refs.
+    #[serde(default)]
+    pub published_refs: Vec<(String, String)>,
 }
 
 /// `<git common dir>/adlc-next/runs`.
@@ -292,6 +295,7 @@ mod tests {
             capabilities: BTreeMap::new(),
             nudges: BTreeMap::new(),
             signal_base: None,
+            published_refs: vec![("refs/adlc/cert/synthetic".into(), "a".repeat(40))],
         }
     }
 
@@ -311,6 +315,14 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["state.json".to_string()], "no temporary file");
+    }
+
+    #[test]
+    fn older_state_has_no_acknowledged_publication() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        value.as_object_mut().unwrap().remove("published_refs");
+        let state: RunState = serde_json::from_value(value).unwrap();
+        assert!(state.published_refs.is_empty());
     }
 
     #[test]

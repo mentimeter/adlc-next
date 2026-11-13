@@ -1,4 +1,15 @@
 {"id":"scrub.plain","section":"9.4","issue":38,"input":["No findings. Unicode: café 🦀\n"],"output":["No findings. Unicode: café 🦀\n"]}
+{"id":"scrub.code-comparison","section":"9.4","issue":118,"input":["password == expected; token => value; secret::lookup()"],"output":["password == expected; token => value; secret::lookup()"]}
+{"id":"scrub.type-annotation","section":"9.4","issue":118,"input":["fn check(token: &str, password: String, secret: Option<String>) {}"],"output":["fn check(token: &str, password: String, secret: Option<String>) {}"]}
+{"id":"scrub.prose","section":"9.4","issue":118,"input":["the bearer of this token: see docs"],"output":["the bearer of this token: see docs"]}
+{"id":"scrub.url-credentials","section":"9.4","issue":118,"input":["https://user:","synthetic-value","@example.org/path"],"output":["https://user:[redacted]@example.org/path"]}
+{"id":"scrub.url-empty-user","section":"9.4","issue":118,"input":["https://:","synthetic-value","@example.org/path"],"output":["https://:[redacted]@example.org/path"]}
+{"id":"scrub.url-without-credentials","section":"9.4","issue":118,"input":["https://example.org/path"],"output":["https://example.org/path"]}
+{"id":"scrub.jwt","section":"9.4","issue":118,"input":["before ey","JhbGciOiJIUzI1NiJ9",".","ey","JzdWIiOiJzeW50aGV0aWMifQ",".","c3ludGhldGlj after"],"output":["before [redacted] after"]}
+{"id":"scrub.jwt-punctuation","section":"9.4","issue":118,"input":["before ey","JhbGciOiJIUzI1NiJ9",".","ey","JzdWIiOiJzeW50aGV0aWMifQ",".","c3ludGhldGlj. after"],"output":["before [redacted]. after"]}
+{"id":"scrub.jwt-empty-claims","section":"9.4","issue":118,"input":["ey","JhbGciOiJIUzI1NiJ9",".","e30",".","c3ludGhldGlj"],"output":["[redacted]"]}
+{"id":"scrub.short-unquoted","section":"9.4","issue":118,"input":["token","=abc secret",": see password","=word"],"output":["token","=abc secret",": see password","=word"]}
+{"id":"scrub.short-secret-shaped","section":"9.4","issue":118,"input":["token","=a1 secret",": a-b password","='a'"],"output":["token=[redacted] secret: [redacted] password='[redacted]'"]}
 {"id":"scrub.suffixed-key-names","section":"9.4","issue":38,"input":["OPENAI_API_KEY","=hidden; client_secret",": hidden, GITHUB_TOKEN","='hidden' DB_PASSWORD","=hidden apikey","=hidden"],"output":["OPENAI_API_KEY=[redacted]; client_secret: [redacted], GITHUB_TOKEN='[redacted]' DB_PASSWORD=[redacted] apikey=[redacted]"]}
 {"id":"scrub.known-before-pattern","section":"9.4","issue":38,"known":[["known-","gh","p_","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","-suffix"]],"input":["before known-","gh","p_","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","-suffix after"],"output":["before [redacted] after"]}
 {"id":"scrub.pgp-private-key","section":"9.4","issue":38,"input":["before\n-----BEGIN ","PGP PRIVATE KEY BLOCK","-----\nsynthetic-body\n-----END ","PGP PRIVATE KEY BLOCK","-----\nafter"],"output":["before\n[redacted]\nafter"]}

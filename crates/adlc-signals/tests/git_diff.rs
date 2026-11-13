@@ -32,6 +32,50 @@ fn git_command(top: &Path) -> Command {
 }
 
 #[test]
+fn ignore_stat_matching_content_is_read() {
+    let top = repo("signals-ignore-stat-matching");
+    std::fs::write(top.join("a.rs"), "a\n").unwrap();
+    commit(&top);
+    let base = oid(&top);
+    std::fs::write(top.join("a.rs"), "b\n").unwrap();
+    commit(&top);
+    git(&top, &["config", "core.ignoreStat", "true"]);
+    git(&top, &["update-index", "--really-refresh"]);
+    let diff = read_diff(&top, Some(&base)).unwrap();
+    assert!(
+        diff.files
+            .iter()
+            .any(|f| f.path == "a.rs" && f.new.as_deref() == Some("b\n"))
+    );
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+}
+
+#[test]
+fn skip_worktree_matching_content_is_read() {
+    let top = repo("signals-skip-matching");
+    std::fs::write(top.join("a.rs"), "a\n").unwrap();
+    commit(&top);
+    git(&top, &["update-index", "--skip-worktree", "a.rs"]);
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+}
+
+#[test]
+fn flagged_edit_still_refuses() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let top = repo("signals-flagged-edit");
+        std::fs::write(top.join("a.rs"), "a\n").unwrap();
+        commit(&top);
+        git(&top, &["update-index", flag, "a.rs"]);
+        std::fs::write(top.join("a.rs"), "b\n").unwrap();
+        let error = read_diff(&top, Some("HEAD")).unwrap_err().to_string();
+        assert!(
+            error.contains("git update-index --no-assume-unchanged --no-skip-worktree"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn malformed_tree_paths_are_refused_before_reading_the_worktree() {
     use std::io::Write;
     use std::process::Stdio;
@@ -787,6 +831,9 @@ fn unchanged_non_utf8_index_paths_do_not_block_other_changes() {
         .output()
         .unwrap();
     assert!(out.status.success());
+    assert_eq!(read_diff(&top, Some("HEAD")).unwrap().files.len(), 1);
+    // Matching flagged content passes; an actual hidden edit still names recovery.
+    std::fs::write(top.join(path), "b\n").unwrap();
     let error = read_diff(&top, Some("HEAD")).unwrap_err().to_string();
     assert!(
         error.contains("git update-index --no-assume-unchanged --no-skip-worktree"),

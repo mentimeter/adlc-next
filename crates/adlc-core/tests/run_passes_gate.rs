@@ -47,15 +47,6 @@ impl Run {
             .to_string(),
         );
         let remote = repo.bare();
-        // The bare origin is inside the throwaway fixture, not part of its change.
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(repo.0.join(".git/info/exclude"))
-            .map(|mut file| {
-                use std::io::Write;
-                writeln!(file, "/remote.git/").unwrap();
-            })
-            .unwrap();
         git(&repo.0, &["push", "origin", "main"]);
         git(
             &repo.0,
@@ -837,28 +828,13 @@ fn certificate_signing_failure_keeps_the_last_step_open() {
     }
     let run = Run::build_open();
     assert_eq!(run.call(&["done"])["step"], "static-checks");
-    git(
-        &run.repo.0,
-        &[
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            run.repo.0.join("missing.git").to_str().unwrap(),
-        ],
-    );
-    assert_eq!(run.call(&["done"])["refusal"]["code"], "evidence");
-    let tip = run.chain().last().unwrap().0.clone();
-    git(
-        &run.repo.0,
-        &[
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            run.remote.to_str().unwrap(),
-        ],
-    );
+    // Stage the checked result, but not its closing statement. Publication is
+    // now batched after closing, so a push failure would already retain both.
+    let mut checked = run.chain().last().unwrap().1.clone();
+    checked.predicate.step = "static-checks".into();
+    let tip =
+        adlc_evidence::append_local(&run.repo.0, &run.id, checked, &adlc_evidence::Signer::Git)
+            .unwrap();
     git(
         &run.repo.0,
         &[
@@ -877,7 +853,11 @@ fn certificate_signing_failure_keeps_the_last_step_open() {
         &[
             "config",
             "user.signingkey",
-            run.repo.0.join("synthetic-signing-key").to_str().unwrap(),
+            run.repo
+                .0
+                .join(".git/synthetic-signing-key")
+                .to_str()
+                .unwrap(),
         ],
     );
     assert_eq!(run.call(&["done"])["ok"], true);

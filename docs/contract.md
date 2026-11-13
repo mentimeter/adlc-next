@@ -611,12 +611,19 @@ The shape follows the in-toto statement format, so standard tools can read it (*
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit (**decided**).
 
 The core writes a checked-step or closing statement only from a clean working tree, including tracked changes and
-untracked files. Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Ignored
-files and run state under `.git/adlc-next` do not count as changes. Files under `.adlc/changes/<run>/` are not exempt.
+untracked files. Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Only
+committed `.gitignore` files in the superproject exempt ignored files from changes. Clone-local `.git/info/exclude`,
+`core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt changes. An untracked
+`.gitignore` in a non-ignored directory is itself a change, even when it ignores itself. Names are matched
+case-insensitively; an untracked ignore file under any case is a change. Ignore files inside ignored
+directories are not read. These ignore rules cover the superproject only; submodule excludes remain a follow-up.
+Run state under `.git/adlc-next` does not count. Files under `.adlc/changes/<run>/` are not exempt.
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
 For skip-worktree or assume-unchanged paths present in the working tree, the core compares the file's content hash
 with the indexed blob and refuses a mismatch, even when git status hides it. Matching content and absent sparse
 entries pass this clean-tree check.
+The signal diff also compares present flagged paths with their indexed blob and refuses only mismatched content;
+matching flags alone do not prevent reading the diff. Absent sparse-checkout entries retain their indexed content.
 Submodule changes count regardless of configured ignore settings. Before running a checked-step or minimal check,
 the core requires a clean tree and records HEAD. After the check, it refuses a changed HEAD or dirty tree before
 writing a statement, even when the check itself reports failure. Planning checks retain their exemptions.
@@ -633,8 +640,12 @@ writing a statement, even when the check itself reports failure. Planning checks
   signature file. The gate asks the host's API whether the commit's signature is verified, and checks that the verified
   committer email is in the allowed domain. This works for commits that only a `refs/adlc/...` ref reaches, and needs
   only a read token in CI.
-- The core pushes each statement commit as soon as it is made, because the host records the verification when it first
-  sees a commit.
+- The core stages a step's statements locally and publishes the run's differing refs together in one atomic push.
+  Publication runs at `start`, during terminal approval, at most once per `done` when the step is checked, the refs
+  changed, unpublished local refs remain or the run waits for the owner, and at close. Run state records the last
+  successfully published ref tips; a failed publication leaves them unchanged, so unchecked retries still publish.
+  A checked step's retry still attempts publication. Unchanged refs need no push. This lets
+  the host see each statement commit and record its verification before certification.
 - The first supported host is GitHub. Another host needs its own verification adapter.
 - On the developer's machine, git-mode approval checks only signature shape, not the signature: exactly one `gpgsig`
   header (`gpgsig-sha256` in a SHA-256 repository), in the commit's header block, starting with a PGP or SSH signature
@@ -669,6 +680,10 @@ writing a statement, even when the check itself reports failure. Planning checks
   `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-` or `xoxs-` with a value. It redacts quoted or unquoted values after `token`,
   `secret`, `password`, `api_key` or `apikey` in `key=value` or `key: value` forms. An underscore before a key name
   also starts a match, so names such as `OPENAI_API_KEY`, `client_secret`, `GITHUB_TOKEN` and `DB_PASSWORD` count.
+  Key forms do not match `==`, `=>`, `::` or type annotations (`&str`, `String`, `Option<…>`). An unquoted key or
+  `Bearer` value must have at least six characters, a digit, or one of `-_./+=~`; quoted values always count.
+  URL credentials in `scheme://[user]:value@host`, where the user may be empty, replace `value` with `[redacted]`.
+  JWTs (three non-empty base64url segments, with the header starting `eyJ`) are redacted too.
   Header names, `Bearer` and these key names are case-insensitive. Bare token prefixes and longer, unrelated key
   names without a matching underscore-separated suffix are not secrets.
 - Text evidence must be UTF-8. Screenshots keep their bytes, but a screenshot containing a known secret value is

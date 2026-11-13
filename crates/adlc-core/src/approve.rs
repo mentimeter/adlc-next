@@ -105,6 +105,7 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let commit = adlc_evidence::append_person(&repo.top, run, statement, &signer)
         .map_err(signing::evidence_error)?;
+    crate::publication::remember(repo, &mut st)?;
     st.answers.push(Answer {
         question: id.clone(),
         text: "approve".into(),

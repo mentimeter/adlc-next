@@ -130,6 +130,62 @@ pub(crate) fn refs(ticket: &str) -> Result<Vec<String>, Error> {
     .collect()
 }
 
+/// Reads the run's existing publication refs and their local object ids.
+pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
+    let mut local = Vec::new();
+    for reference in refs(ticket)? {
+        if let Some(oid) = git::resolve(repo, &reference)? {
+            local.push((reference, oid));
+        }
+    }
+    Ok(local)
+}
+
+/// Publishes the run's differing refs once. Local-only repositories need no push.
+pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
+    if !git::text(repo, &["remote"], &[])?
+        .lines()
+        .any(|r| r == "origin")
+    {
+        return Ok(());
+    }
+    let local = local_refs(repo, ticket)?;
+    if local.is_empty() {
+        return Ok(());
+    }
+    // ls-remote origin reads the fetch URL, which may not be the push target.
+    let destinations = git::text(
+        repo,
+        &["remote", "get-url", "--push", "--all", "origin"],
+        &[],
+    )?;
+    let mut differing = std::collections::BTreeSet::new();
+    for destination in destinations.lines() {
+        let mut args = vec!["ls-remote", "--refs", "--", destination];
+        args.extend(local.iter().map(|(reference, _)| reference.as_str()));
+        let remote = git::text(repo, &args, &[])?;
+        let remote: BTreeMap<_, _> = remote
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(oid, reference)| (reference, oid))
+            .collect();
+        for (reference, oid) in &local {
+            if remote.get(reference.as_str()).copied() != Some(oid.as_str()) {
+                differing.insert(reference.as_str());
+            }
+        }
+    }
+    let specs: Vec<_> = local
+        .iter()
+        .filter(|(reference, _)| differing.contains(reference.as_str()))
+        .map(|(reference, _)| format!("{reference}:{reference}"))
+        .collect();
+    if !specs.is_empty() {
+        push_specs(repo, "origin", &specs)?;
+    }
+    Ok(())
+}
+
 /// Pushes only the named run's existing refs, with no force or wildcard.
 pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
     let mut specs = Vec::new();
@@ -144,7 +200,18 @@ pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
             "Write the certificate first, then push it.",
         ));
     }
-    let mut args = vec!["push", "--no-follow-tags", "--no-verify", "--", remote];
+    push_specs(repo, remote, &specs)
+}
+
+fn push_specs(repo: &Path, remote: &str, specs: &[String]) -> Result<(), Error> {
+    let mut args = vec![
+        "push",
+        "--atomic",
+        "--no-follow-tags",
+        "--no-verify",
+        "--",
+        remote,
+    ];
     args.extend(specs.iter().map(String::as_str));
     git::run(repo, &args, &[])?;
     Ok(())

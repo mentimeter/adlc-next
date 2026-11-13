@@ -78,7 +78,7 @@ impl Repo {
         git(&self.0, &["rev-parse", "HEAD"])
     }
     pub fn bare(&self) -> PathBuf {
-        let remote = self.0.join("remote.git");
+        let remote = self.0.join(".git/remote.git");
         git(
             &self.0,
             &[
