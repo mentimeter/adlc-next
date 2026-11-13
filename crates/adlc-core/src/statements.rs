@@ -465,6 +465,31 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn status_crlf_checkout_matches_person_autocrlf() {
+        let name = "statements::tests::status_crlf_checkout_matches_person_autocrlf";
+        if let Some(top) = std::env::var_os("ADLC_STATUS_REPO") {
+            let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
+            let accepts = std::env::var("ADLC_STATUS_ACCEPTS").unwrap() == "true";
+            assert_eq!(super::require_clean(&repo, "build").is_ok(), accepts);
+            return;
+        }
+        let repo = flagged_repo("status-crlf");
+        let config = repo.top.join(".git/person-config");
+        for setting in ["true", "false"] {
+            super::git(&repo.top, &["config", "--file", config.to_str().unwrap(), "core.autocrlf", setting]).unwrap();
+            std::fs::write(repo.top.join("base.txt"), "base\r\n").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env("ADLC_STATUS_REPO", &repo.top)
+                .env("ADLC_STATUS_ACCEPTS", setting)
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .env("GIT_CONFIG_SYSTEM", if cfg!(windows) { "NUL" } else { "/dev/null" })
+                .output().unwrap();
+            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        }
+    }
+
+    #[test]
     fn require_clean_does_not_run_clone_filters() {
         for flagged in [false, true] {
             let repo = flagged_repo("clean-filters");
