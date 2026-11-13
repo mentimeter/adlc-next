@@ -10,6 +10,28 @@ pub struct ReviewerSpec {
     pub id: String,
     pub signals: Vec<String>,
     pub prompt: String,
+    pub when: Option<When>,
+    #[serde(rename = "rulePack")]
+    pub rule_pack: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct When {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub repo_paths: bool,
+    pub files: Option<u64>,
+    pub modules: Option<u64>,
+}
+
+pub fn valid_pattern(pattern: &str) -> bool {
+    !pattern.is_empty()
+        && !pattern.contains(['\\', ':', '\0'])
+        && pattern
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".."))
 }
 
 pub fn parse(text: &str) -> Result<Vec<ReviewerSpec>, String> {
@@ -23,10 +45,24 @@ pub fn parse(text: &str) -> Result<Vec<ReviewerSpec>, String> {
         Role::parse(&format!("reviewer.{}", spec.id))?;
         if !ids.insert(&spec.id)
             || !prompts.insert(&spec.prompt)
-            || spec.signals.is_empty()
+            || (spec.signals.is_empty() && spec.when.is_none())
             || spec.signals.iter().any(|id| SignalId::parse(id).is_none())
             || !spec.prompt.ends_with(".md")
             || spec.prompt.contains(['/', '\\'])
+            || spec.rule_pack.as_ref().is_some_and(|pack| {
+                pack.is_empty() || !pack.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+            })
+            || spec.when.as_ref().is_some_and(|when| {
+                (when.paths.is_empty() && when.files.is_none() && when.modules.is_none())
+                    || when
+                        .paths
+                        .iter()
+                        .any(|p| !valid_pattern(p) || *p != p.to_ascii_lowercase())
+                    || [when.files, when.modules]
+                        .into_iter()
+                        .flatten()
+                        .any(|n| !(1..=10000).contains(&n))
+            })
         {
             return Err(invalid());
         }

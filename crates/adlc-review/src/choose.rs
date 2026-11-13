@@ -1,0 +1,179 @@
+//! Path and size rules for reviewers, evaluated once at review start.
+use crate::{
+    Result,
+    config::{self, Settings},
+};
+use adlc_paths::glob::matches;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, path::Path};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Choice {
+    pub reviewer: String,
+    pub reasons: Vec<Reason>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "lowercase")]
+pub enum Reason {
+    Signal {
+        signal: String,
+    },
+    Listed,
+    Path {
+        rule: String,
+        source: String,
+        path: String,
+    },
+    Size {
+        rule: String,
+        count: usize,
+        source: String,
+    },
+}
+
+pub fn by_rules(
+    paths: &[String],
+    listed: &[String],
+    signals: &[String],
+    base: &Settings,
+    working: &Settings,
+) -> Result<Vec<Choice>> {
+    if listed
+        .iter()
+        .any(|id| !crate::reviewers::all().iter().any(|s| &s.id == id))
+    {
+        return Err("Unknown reviewer. Restore the run reviewer list and retry done.".into());
+    }
+    let paths = paths
+        .iter()
+        .filter(|p| !adlc_signals::ignored(p))
+        .collect::<BTreeSet<_>>();
+    let modules = paths
+        .iter()
+        .map(|p| p.split_once('/').map_or("", |(first, _)| first))
+        .collect::<BTreeSet<_>>()
+        .len();
+    let mut choices = vec![];
+    for spec in crate::reviewers::all() {
+        let mut reasons = vec![];
+        if listed.contains(&spec.id) {
+            reasons.extend(
+                spec.signals
+                    .iter()
+                    .filter(|s| signals.contains(s))
+                    .map(|s| Reason::Signal { signal: s.clone() }),
+            );
+            if reasons.is_empty() {
+                reasons.push(Reason::Listed);
+            }
+        }
+        if let Some(when) = &spec.when {
+            let base_rules = base.reviewers.get(&spec.id);
+            let working_rules = working.reviewers.get(&spec.id);
+            for (source, rules) in [
+                ("built-in", when.paths.as_slice()),
+                ("base", base_rules.map_or(&[], |r| r.paths.as_slice())),
+                ("working", working_rules.map_or(&[], |r| r.paths.as_slice())),
+            ] {
+                for rule in rules {
+                    if let Some(path) = paths.iter().find(|p| {
+                        if source == "built-in" {
+                            matches(rule, &p.to_ascii_lowercase())
+                        } else {
+                            matches(rule, p)
+                        }
+                    }) {
+                        reasons.push(Reason::Path {
+                            rule: rule.clone(),
+                            source: source.into(),
+                            path: (*path).clone(),
+                        });
+                    }
+                }
+            }
+            for (rule, default, b, w, count) in [
+                (
+                    "files",
+                    when.files,
+                    base_rules.and_then(|r| r.files),
+                    working_rules.and_then(|r| r.files),
+                    paths.len(),
+                ),
+                (
+                    "modules",
+                    when.modules,
+                    base_rules.and_then(|r| r.modules),
+                    working_rules.and_then(|r| r.modules),
+                    modules,
+                ),
+            ] {
+                if let Some(default) = default {
+                    let limit = b.unwrap_or(default).min(w.unwrap_or(default));
+                    if count as u64 > limit {
+                        let source = if b == Some(limit) {
+                            "base"
+                        } else if w == Some(limit) {
+                            "working"
+                        } else {
+                            "built-in"
+                        };
+                        reasons.push(Reason::Size {
+                            rule: rule.into(),
+                            count,
+                            source: source.into(),
+                        });
+                    }
+                }
+            }
+        }
+        if !reasons.is_empty() {
+            choices.push(Choice {
+                reviewer: spec.id.clone(),
+                reasons,
+            });
+        }
+    }
+    Ok(choices)
+}
+pub fn choose(
+    top: &Path,
+    base: &str,
+    tree: &str,
+    listed: &[String],
+    signals: &[String],
+) -> Result<Vec<Choice>> {
+    let base_config = config::at_tree(top, base, "base")?;
+    let working_config = config::at_tree(top, tree, "working tree")?;
+    let paths = crate::snapshot::paths(top, base, tree)?;
+    by_rules(&paths, listed, signals, &base_config, &working_config)
+}
+
+pub fn reply(v: &Value) -> Value {
+    let strings = |key: &str| -> Vec<String> {
+        v[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect()
+    };
+    let signals = strings("signals");
+    let listed = crate::reviewers::all()
+        .iter()
+        .filter(|s| s.signals.iter().any(|s| signals.contains(s)))
+        .map(|s| s.id.clone())
+        .collect::<Vec<_>>();
+    let result = (|| {
+        let base = config::parse(v.get("baseConfig").unwrap_or(&json!({})))?;
+        let working = config::parse(v.get("config").unwrap_or(&json!({})))?;
+        by_rules(&strings("paths"), &listed, &signals, &base, &working)
+    })();
+    match result {
+        Ok(choices) => {
+            json!({"id":v["id"],"reviewers":choices.iter().map(|c| &c.reviewer).collect::<Vec<_>>(),"choices":choices})
+        }
+        Err(_) => json!({"id":v["id"],"error":"config-invalid"}),
+    }
+}

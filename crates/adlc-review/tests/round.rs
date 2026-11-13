@@ -162,7 +162,17 @@ fn reviewer_data_and_rounds_are_validated() {
         .iter()
         .map(|r| r.id.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(ids, ["correctness", "security", "tests"]);
+    assert_eq!(
+        ids,
+        [
+            "accessibility",
+            "contract",
+            "correctness",
+            "security",
+            "spec-diff",
+            "tests"
+        ]
+    );
     let repo = Repo::default();
     assert_eq!(adlc_review::config::rounds(&repo.top).unwrap(), 2);
     for rounds in [0, 6] {

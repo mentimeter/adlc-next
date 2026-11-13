@@ -1,6 +1,6 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [step] | serve | conformance <area>`.
+//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | serve | conformance <area>`.
 //! `adlc-next -V | --version` prints the version.
 
 use crate::engine::Engine;
@@ -19,7 +19,7 @@ Verbs:
   done [--step ID]        report the open step finished
   answer <qid> <text…>    submit the owner's answer, word for word
   status                  where the run is and who is waiting
-  why [signal or step]    why a signal or step applies
+  why [signal, step or reviewer.<id>]  why a signal, step or reviewer applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
   approve [--run ID]      approve the covered plan in a person's terminal
   verify --chain TICKET [--mode warn|enforce] [--repo owner/name]

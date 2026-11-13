@@ -97,6 +97,16 @@ approval request shows only what changed.
 
 ## 5. Signals
 
+**Proposed (#23).** Until the contract-change, wide-change and ui-change signals exist, rules add reviewers to an
+already scheduled review step. `contract` matches `**/migrations/**`, `**/migrate/**`, `**/openapi.*`, `**/swagger.*`,
+`**/*.proto`, `**/*.graphql`, `**/*.graphqls` and `**/*.avsc`, plus repository contract paths. `accessibility` matches
+`**/*.tsx`, plus repository UI paths. Built-in patterns ignore ASCII case; repository patterns keep case.
+`spec-diff` runs above 20 changed files or 3 top-level modules, unless repository limits select it sooner. A module is
+the first directory segment; root files share one module. Count distinct paths, including deletions and renamed-away
+paths. Only run data exempted by the signal rules below is skipped; other files under `.adlc/changes/` count normally.
+The vectors in `conformance/vectors/review/reviewers.jsonl` pin these rules.
+The `reviewer_choice_vectors_pass` library test runs them. A binary conformance area can follow.
+
 Identifiers of the starting list (**decided**):
 
 | Id | Adds |
@@ -157,6 +167,10 @@ and the run asks a person.
 
 ## 6. Steps
 
+**Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
+reviewers and each choice's reasons in `review.json`. Later rounds run only reviewers that raised confirmed findings,
+on the fix's diff. The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
+
 **Proposed (#5).** No signal gives the `minimal` step. A step that a signal switches on but this
 version lacks gets a `not-run` statement with its reason, and the run asks a person.
 
@@ -208,6 +222,14 @@ It is not an agent verb; tool calls have the best-effort restrictions in [sectio
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
 ### 7.2 For the agent
+
+**Proposed (#23).** `why reviewer.<id>` returns `ok`, `reviewer`, `state` and `reasons`. State is `chosen` or
+`not-chosen` after review starts, and `would-run` or `not-chosen` before it starts. Before review, saved signals whose
+schedule has no `review` return `not-chosen` with no reasons. Without saved signals, fixed step tables preview review
+using the saved base and signal-backed fallback reviewers, as `done` does. Read saved choices after start;
+do not re-evaluate rules. Reasons use `by`: `signal` (with `signal`), `listed`, `path` (with `rule`, `source`, `path`),
+or `size` (with `rule`, `count`, `source`). Sources are `built-in`, `base` or `working`. Record the first matching
+path per rule. Unknown ids refuse `unknown-reviewer` and list known ids. Old state without choices remains readable.
 
 Four verbs (**decided**), on the command line or over the adapter:
 
@@ -755,6 +777,9 @@ what was missing, and a policy can require capabilities where the gate enforces 
 
 ### 9.2 A statement
 
+**Proposed (#23).** The review statement lists one entry for every reviewer that ran in any round, sorted by id.
+All six reviewers give six entries, including reviewers that do not run again after a fix.
+
 The shape follows the in-toto statement format, so standard tools can read it (**decided**):
 
 ```json
@@ -956,10 +981,21 @@ The manifest:
 
 ### 11.2 Rule pack
 
+**Proposed (#23).** The built-in accessibility pack is prose only. Append it only to accessibility system instructions.
+It covers names, keyboard and focus, alt text, semantics before ARIA, contrast and non-color signals, form errors,
+live regions, heading order, reduced motion and target size, with WCAG 2.2 AA as its reference.
+
 A named set of checks and prose that a directory can turn on, such as accessibility. Same tiers. Team prose stays in
 `REVIEW.md` and goes to the planner, the builder and the reviewers for the directories a change touches (**decided**).
 
 ## 12. Settings and policy
+
+**Proposed (#23).** `review.reviewers` accepts `contract.paths` and `accessibility.paths` arrays of repository-relative
+glob strings, and `spec-diff.files` and `spec-diff.modules` integers from 1 to 10000. Unknown keys refuse with the key
+and its next action. Patterns must be nonempty relative paths with no empty, dot or parent components or backslashes.
+Union built-in, base and working paths. Take the lower base and working limits; omitted limits use the built-in
+20 files and 3 modules. Settings only add coverage. An absent base config uses defaults; unreadable or invalid base
+config refuses rather than falling back. `review.rounds` keeps its existing meaning.
 
 **Proposed (#5).** `.adlc/config.json` may hold `"signals": {"sensitive-code": {"paths": []},
 "trust-root-change": {"paths": []}}`. Patterns use the path globs. Listed paths only add; built-in

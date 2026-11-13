@@ -24,6 +24,8 @@ pub struct State {
     pub documents_from: String,
     pub snapshot_commit: Option<String>,
     pub reviewers: Vec<String>,
+    #[serde(default)]
+    pub chosen: Vec<crate::choose::Choice>,
     pub may_write: Vec<String>,
     pub frozen: Vec<String>,
     pub results: Vec<ReviewResult>,

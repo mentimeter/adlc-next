@@ -82,6 +82,8 @@ pub fn advance(ctx: &Context) -> Result<Action> {
         Some(state) => state,
         None => {
             let tree = crate::snapshot::tree(ctx.top)?;
+            let chosen =
+                crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?;
             State {
                 schema: "adlc.review/1".into(),
                 round: 1,
@@ -91,7 +93,8 @@ pub fn advance(ctx: &Context) -> Result<Action> {
                 to: tree.clone(),
                 documents_from: tree,
                 snapshot_commit: None,
-                reviewers: ctx.reviewers.clone(),
+                reviewers: chosen.iter().map(|c| c.reviewer.clone()).collect(),
+                chosen,
                 may_write: ctx.may_write.clone(),
                 frozen: ctx.frozen.clone(),
                 results: vec![],

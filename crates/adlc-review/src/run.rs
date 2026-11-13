@@ -84,7 +84,8 @@ pub fn run_reviewers(
         let resolution =
             adlc_models::resolve_reviewer(config, &Role::Reviewer(id.clone()), &builder);
         let request = adlc_models::call::role_request(&resolution, &data, findings::schema());
-        prepare_request(&request, reviewers::prompt(spec)).map_err(|e| scrub(&e.to_string()))?;
+        prepare_request(&request, &reviewers::instructions(spec))
+            .map_err(|e| scrub(&e.to_string()))?;
     }
     std::thread::scope(|scope| {
         let mut jobs = vec![];
@@ -101,9 +102,10 @@ pub fn run_reviewers(
             let same_family = resolution.same_family;
             let handle = scope.spawn(move || -> Result<Vec<Finding>> {
                 let data = packet.render()?;
+                let instructions = reviewers::instructions(spec);
                 let provider = PromptProvider {
                     provider,
-                    prompt: reviewers::prompt(spec),
+                    prompt: &instructions,
                 };
                 let reply = adlc_models::call_role(
                     &provider,
