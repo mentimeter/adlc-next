@@ -882,6 +882,10 @@ a nonempty folder without `.git`, or a non-directory at a gitlink, refuses `unco
 refuses `evidence` and names flattening the submodules.
 Run state under `.git/adlc-next` does not count. Files under `.adlc/changes/<run>/` are not exempt.
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
+Every clean-check read pins `core.checkStat=default`, `core.trustctime=true` and `core.ignoreStat=false`; Unix also
+pins `core.fileMode=true` and `core.symlinks=true`. Read the person's `core.autocrlf` once per level and pin it on reads.
+Refuse `core.worktree` with an unset action, except for git directories under another git directory's `modules`
+folder. In a recursive submodule check, its resolved top-level folder must still equal the submodule folder.
 For skip-worktree or assume-unchanged paths present in the working tree, the core and signal diff share a comparison
 of type, mode and raw bytes with the indexed blob, without clone conversion. Modes `100644` and `100755` require a
 regular file and, on Unix, the matching owner execute bit. Mode `120000` requires a link whose text equals the blob;

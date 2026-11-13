@@ -108,26 +108,34 @@ fn collect(
     }
     let reader = adlc_evidence::GitReader::open(top).map_err(failure)?;
     let autocrlf = reader.checkout_autocrlf().map_err(failure)?;
+    let command = || {
+        let mut command = reader.command();
+        command.args([
+            "-c",
+            "core.checkStat=default",
+            "-c",
+            "core.trustctime=true",
+            "-c",
+            "core.ignoreStat=false",
+            "-c",
+            if autocrlf {
+                "core.autocrlf=true"
+            } else {
+                "core.autocrlf=false"
+            },
+        ]);
+        #[cfg(unix)]
+        command.args(["-c", "core.fileMode=true", "-c", "core.symlinks=true"]);
+        command
+    };
     let read = |args: &[&str]| -> Result<String, Refusal> {
-        let output = reader
-            .command()
-            .args([
-                "-c",
-                if autocrlf {
-                    "core.autocrlf=true"
-                } else {
-                    "core.autocrlf=false"
-                },
-            ])
-            .args(args)
-            .output()
-            .map_err(|error| {
-                Refusal::new(
-                    "evidence",
-                    format!("Cannot run git: {error}."),
-                    "Install git and put it on PATH, then retry done.",
-                )
-            })?;
+        let output = command().args(args).output().map_err(|error| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot run git: {error}."),
+                "Install git and put it on PATH, then retry done.",
+            )
+        })?;
         if !output.status.success() {
             return Err(Refusal::new(
                 "evidence",
@@ -137,6 +145,39 @@ fn collect(
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim_end().into())
     };
+    let worktree = command()
+        .args(["config", "--get", "core.worktree"])
+        .output()
+        .map_err(|e| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot read core.worktree: {e}."),
+                "Repair the git config, then retry done.",
+            )
+        })?;
+    if worktree.status.success() {
+        let gitdir = std::path::PathBuf::from(read(&["rev-parse", "--absolute-git-dir"])?);
+        let module = gitdir.ancestors().any(|folder| {
+            folder.file_name().is_some_and(|name| name == "modules")
+                && folder.parent().is_some_and(|parent| {
+                    parent.join("HEAD").is_file() && parent.join("objects").is_dir()
+                })
+        });
+        let actual = std::path::PathBuf::from(read(&["rev-parse", "--show-toplevel"])?);
+        if (depth == 0 && !module) || actual.canonicalize().ok() != top.canonicalize().ok() {
+            return Err(Refusal::new(
+                "evidence",
+                "This clone's git config sets core.worktree.",
+                "Remove it with git config --unset core.worktree, then retry done.",
+            ));
+        }
+    } else if worktree.status.code() != Some(1) {
+        return Err(Refusal::new(
+            "evidence",
+            String::from_utf8_lossy(&worktree.stderr).trim(),
+            "Repair the git config, then retry done.",
+        ));
+    }
     let index = read(&["ls-files", "-v", "-z"])?;
     let flagged: Vec<_> = index
         .split('\0')
@@ -488,13 +529,25 @@ mod tests {
     #[test]
     fn clean_refuses_worktree_redirects() {
         for nested in [false, true] {
-            let repo = if nested { submodule_repo() } else { flagged_repo("worktree-redirect") };
-            let top = if nested { repo.top.join("sub") } else { repo.top.clone() };
+            let repo = if nested {
+                submodule_repo()
+            } else {
+                flagged_repo("worktree-redirect")
+            };
+            let top = if nested {
+                repo.top.join("sub")
+            } else {
+                repo.top.clone()
+            };
             let decoy = flagged_repo("worktree-decoy");
             let gitdir = super::git(&top, &["rev-parse", "--absolute-git-dir"]).unwrap();
             std::fs::remove_dir_all(decoy.top.join(".git")).unwrap();
             std::fs::write(decoy.top.join(".git"), format!("gitdir: {gitdir}\n")).unwrap();
-            super::git(&top, &["config", "core.worktree", decoy.top.to_str().unwrap()]).unwrap();
+            super::git(
+                &top,
+                &["config", "core.worktree", decoy.top.to_str().unwrap()],
+            )
+            .unwrap();
             let error = super::require_clean(&repo, "build").unwrap_err();
             assert_eq!(error.code, "evidence", "nested={nested}: {error:?}");
             assert_eq!(error.message, "This clone's git config sets core.worktree.");
@@ -514,28 +567,48 @@ mod tests {
                 "stat" => {
                     super::git(&repo.top, &["config", "core.checkStat", "minimal"]).unwrap();
                     super::git(&repo.top, &["config", "core.trustctime", "false"]).unwrap();
-                    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_modified(
+                            std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+                        )
+                        .unwrap();
                     super::git(&repo.top, &["status", "--porcelain"]).unwrap();
                     let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    // Some git builds compare ctime only to whole seconds.
+                    std::thread::sleep(std::time::Duration::from_millis(1100));
                     std::fs::write(&path, "edit\n").unwrap();
-                    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_modified(mtime)
+                        .unwrap();
                 }
                 "mode" => {
                     super::git(&repo.top, &["config", "core.fileMode", "false"]).unwrap();
-                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                        .unwrap();
                 }
                 _ => {
                     std::fs::remove_file(&path).unwrap();
                     std::os::unix::fs::symlink("base\n", &path).unwrap();
                     super::git(&repo.top, &["add", "base.txt"]).unwrap();
-                    super::git(&repo.top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic link"]).unwrap();
+                    super::git(
+                        &repo.top,
+                        &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic link"],
+                    )
+                    .unwrap();
                     super::git(&repo.top, &["config", "core.symlinks", "false"]).unwrap();
                     std::fs::remove_file(&path).unwrap();
                     std::fs::write(&path, "base\n").unwrap();
                 }
             }
-            if super::require_clean(&repo, "build").is_ok() { missed.push(case); }
+            if super::require_clean(&repo, "build").is_ok() {
+                missed.push(case);
+            }
         }
         assert!(missed.is_empty(), "missed {missed:?}");
     }
