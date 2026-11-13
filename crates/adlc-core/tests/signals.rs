@@ -837,7 +837,7 @@ fn agent_edit_refusal_names_the_sealed_copy() {
     assert_eq!(
         next,
         format!(
-            "Restore {path} from the core's sealed copy: cp {} {}, then call done again.",
+            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
             quoted(&state.join("ticket-sealed.json")),
             quoted(&r.repo.join(&path)),
         ),

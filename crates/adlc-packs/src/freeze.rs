@@ -269,7 +269,7 @@ pub fn ticket_restore_next(top: &Path, run_dir: &Path, path: &str) -> String {
     {
         let quote = |path: &Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
         format!(
-            "Restore {path} from the core's sealed copy: cp {} {}, then call done again.",
+            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
             quote(&copy),
             quote(&ticket),
         )
@@ -280,16 +280,21 @@ pub fn ticket_restore_next(top: &Path, run_dir: &Path, path: &str) -> String {
 fn user_path(p: &Path) -> String {
     #[cfg(windows)]
     {
-        let path = p.to_string_lossy().replace('\\', "/");
-        if let Some(path) = path.strip_prefix("//?/UNC/") {
-            format!("//{path}")
-        } else {
-            path.strip_prefix("//?/").unwrap_or(&path).to_owned()
-        }
+        windows_user_path(&p.to_string_lossy())
     }
     #[cfg(not(windows))]
     p.to_string_lossy().into_owned()
 }
+#[cfg(any(windows, test))]
+fn windows_user_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    if let Some(path) = path.strip_prefix("//?/UNC/") {
+        format!("//{path}")
+    } else {
+        path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+    }
+}
+
 pub fn core_run_fields(run_dir: &Path) -> Result<Option<Value>, PackError> {
     Ok(load_ticket_seal(run_dir)?.and_then(|seal| seal.get("runFields").cloned()))
 }
@@ -417,4 +422,19 @@ pub fn frozen_paths(run_dir: &Path) -> Result<Vec<String>, PackError> {
         .flat_map(|f| f.files)
         .map(|f| f.path)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn windows_restore_paths_are_pasteable() {
+        for (path, expected) in [
+            (r"\\?\D:\a\b", "D:/a/b"),
+            (r"\\?\UNC\srv\s\x", "//srv/s/x"),
+            (r"D:\a\b", "D:/a/b"),
+            ("//srv/s/x", "//srv/s/x"),
+        ] {
+            assert_eq!(super::windows_user_path(path), expected, "{path}");
+        }
+    }
 }

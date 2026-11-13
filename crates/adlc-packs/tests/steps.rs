@@ -170,7 +170,7 @@ fn prepare_without_test_first_seals_ticket_and_skip_rejects_drift() {
     assert_eq!(
         next,
         format!(
-            "Restore {path} from the core's sealed copy: cp {} {}, then call done again.",
+            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
             quoted(&s.state.join("ticket-sealed.json")),
             quoted(&s.top.join(&path)),
         )

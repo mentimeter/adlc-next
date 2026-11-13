@@ -347,7 +347,7 @@ mod tests {
         let quoted =
             |path: &std::path::Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
         format!(
-            "Restore {path} from the core's sealed copy: cp {} {}, then call done again.",
+            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
             quoted(&state.join("ticket-sealed.json")),
             quoted(&top.join(&path)),
         )
