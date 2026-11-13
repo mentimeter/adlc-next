@@ -10,6 +10,7 @@ running their programs. Separate environment keys preserve dots and equals signs
 reader reuses one trusted lookup and one filter scan for every command it makes. The scan itself uses trusted git
 and runs no clone program. Object and ref reads run no filter programs and do not scan. Building their command
 must not execute git: lookup-only checks must not run a program, and spawn errors belong at the caller's spawn.
+Working-tree readers, publication and local destinations also disable config-defined hooks (`hook.<name>`).
 
 Publication keeps credentials and transport settings from the person, but not programs configured by the clone.
 A build runs project code which can write local config. Git records the scope, not who wrote it; refuse local and

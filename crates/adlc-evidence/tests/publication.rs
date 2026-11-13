@@ -15,6 +15,196 @@ fn prepared() -> (Repo, std::path::PathBuf) {
     (repo, remote)
 }
 
+fn config_hooks_supported(repo: &std::path::Path) -> bool {
+    let output = output(
+        repo,
+        &[
+            "-c",
+            "hook.probe.command=true",
+            "-c",
+            "hook.probe.event=pre-commit",
+            "hook",
+            "list",
+            "pre-commit",
+        ],
+        b"",
+    );
+    let supported =
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
+    if !supported {
+        eprintln!("Skipping config hook test: git does not support config-defined hooks.");
+    }
+    supported
+}
+
+#[test]
+fn publication_skips_source_config_hooks() {
+    let (repo, remote) = prepared();
+    if !config_hooks_supported(&repo.0) {
+        return;
+    }
+    let marker = repo.0.join(".git/planted-source-hook-ran");
+    git(
+        &repo.0,
+        &[
+            "config",
+            "hook.planted.one.command",
+            &format!(": > '{}'", marker.display()),
+        ],
+    );
+    git(
+        &repo.0,
+        &["config", "hook.planted.one.event", "reference-transaction"],
+    );
+    git(
+        &repo.0,
+        &["config", "remote.origin.fetch", "+refs/adlc/*:refs/adlc/*"],
+    );
+    publish(&repo.0, TICKET).unwrap();
+    push(&repo.0, "origin", TICKET).unwrap();
+    assert!(!git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
+    assert!(!marker.exists(), "source config-defined hook ran");
+}
+
+#[test]
+fn publication_skips_destination_config_hooks() {
+    let (repo, remote) = prepared();
+    if !config_hooks_supported(&repo.0) {
+        return;
+    }
+    let marker = remote.join("planted-destination-hook-ran");
+    let source_marker = repo.0.join(".git/planted-source-hook-ran");
+    git(
+        &repo.0,
+        &[
+            "config",
+            "hook.source.one.command",
+            &format!(": > '{}'", source_marker.display()),
+        ],
+    );
+    git(
+        &repo.0,
+        &["config", "hook.source.one.event", "reference-transaction"],
+    );
+    git(
+        &repo.0,
+        &["config", "remote.origin.fetch", "+refs/adlc/*:refs/adlc/*"],
+    );
+    git(
+        &remote,
+        &[
+            "config",
+            "hook.planted.one.command",
+            &format!(": > '{}'", marker.display()),
+        ],
+    );
+    for event in [
+        "pre-receive",
+        "update",
+        "post-receive",
+        "post-update",
+        "reference-transaction",
+    ] {
+        git(
+            &remote,
+            &["config", "--add", "hook.planted.one.event", event],
+        );
+    }
+    publish(&repo.0, TICKET).unwrap();
+    push(&repo.0, "origin", TICKET).unwrap();
+    assert!(!git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
+    assert!(!marker.exists(), "destination config-defined hook ran");
+    assert!(!source_marker.exists(), "source config-defined hook ran");
+}
+
+#[test]
+fn publication_disables_hooks_at_every_local_push_url() {
+    let (repo, remote) = prepared();
+    if !config_hooks_supported(&repo.0) {
+        return;
+    }
+    let second = repo.0.join(".git/second destination.git");
+    git(
+        &repo.0,
+        &["init", "--quiet", "--bare", second.to_str().unwrap()],
+    );
+    let mut path = second.to_str().unwrap().replace('\\', "/");
+    if !path.starts_with('/') {
+        path.insert(0, '/');
+    }
+    let second_url = format!("file://localhost{path}").replace(' ', "%20");
+    git(
+        &repo.0,
+        &[
+            "config",
+            "--add",
+            "remote.origin.pushurl",
+            remote.to_str().unwrap(),
+        ],
+    );
+    git(
+        &repo.0,
+        &["config", "--add", "remote.origin.pushurl", &second_url],
+    );
+    for (destination, hook) in [(&remote, "first.one"), (&second, "second.one'quoted")] {
+        let marker = destination.join("planted-hook-ran");
+        git(
+            destination,
+            &[
+                "config",
+                &format!("hook.{hook}.command"),
+                &format!(": > '{}'", marker.display()),
+            ],
+        );
+        git(
+            destination,
+            &[
+                "config",
+                &format!("hook.{hook}.event"),
+                "reference-transaction",
+            ],
+        );
+    }
+    publish(&repo.0, TICKET).unwrap();
+    push(&repo.0, "origin", TICKET).unwrap();
+    let refs = [
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/adlc/",
+    ];
+    let expected = git(&repo.0, &refs);
+    assert!(!expected.is_empty());
+    for destination in [&remote, &second] {
+        assert_eq!(git(destination, &refs), expected);
+        assert!(!destination.join("planted-hook-ran").exists());
+    }
+}
+
+#[test]
+fn publication_refuses_hook_names_that_cannot_be_pinned() {
+    for at_destination in [false, true] {
+        let (repo, remote) = prepared();
+        let target = if at_destination { &remote } else { &repo.0 };
+        git(target, &["config", "hook.planted=one.command", "true"]);
+        git(
+            target,
+            &["config", "hook.planted=one.event", "reference-transaction"],
+        );
+        for result in [publish(&repo.0, TICKET), push(&repo.0, "origin", TICKET)] {
+            let error = result.unwrap_err();
+            assert!(
+                error.message.contains("hook.planted=one.command"),
+                "{error:?}"
+            );
+            assert!(
+                error.next.contains("Rename or remove the hook key"),
+                "{error:?}"
+            );
+        }
+        assert!(git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn publication_path_omits_group_writable_folders() {

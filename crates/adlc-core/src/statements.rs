@@ -819,6 +819,57 @@ mod tests {
         }
     }
 
+    fn config_hooks_supported(top: &std::path::Path) -> bool {
+        let output = std::process::Command::new("git")
+            .current_dir(top)
+            .args([
+                "-c",
+                "hook.probe.command=true",
+                "-c",
+                "hook.probe.event=pre-commit",
+                "hook",
+                "list",
+                "pre-commit",
+            ])
+            .output()
+            .unwrap();
+        let supported =
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
+        if !supported {
+            eprintln!("Skipping config hook test: git does not support config-defined hooks.");
+        }
+        supported
+    }
+
+    #[test]
+    fn require_clean_does_not_run_config_hooks() {
+        let repo = flagged_repo("clean-config-hooks");
+        if !config_hooks_supported(&repo.top) {
+            return;
+        }
+        let marker = repo.top.join(".git/planted-hook-ran");
+        for hook in ["planted.one", "planted=one"] {
+            for (suffix, value) in [
+                ("command", format!(": > '{}'", marker.display())),
+                ("event", "post-index-change".into()),
+            ] {
+                super::git(
+                    &repo.top,
+                    &["config", &format!("hook.{hook}.{suffix}"), &value],
+                )
+                .unwrap();
+            }
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(repo.top.join("base.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        super::require_clean(&repo, "build").unwrap();
+        assert!(!marker.exists(), "config-defined reader hook ran");
+    }
+
     fn submodule_repo() -> crate::git::Repo {
         let repo = flagged_repo("clean-submodule");
         let source = flagged_repo("submodule-source");

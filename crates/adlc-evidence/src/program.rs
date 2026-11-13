@@ -530,7 +530,7 @@ fn base_read_command(repo: &Path, trusted: &TrustedProgram) -> Command {
     command
 }
 
-/// One trusted lookup and filter scan, reused for working-tree reads of a repository.
+/// One trusted lookup and filter/hook scan, reused for working-tree reads of a repository.
 #[derive(Clone)]
 pub struct GitReader {
     repo: PathBuf,
@@ -548,7 +548,7 @@ impl GitReader {
                 "--null",
                 "--name-only",
                 "--get-regexp",
-                "^filter\\..*\\.(clean|smudge|process|required)$",
+                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event))$",
             ])
             .output()
             .map_err(|e| filter_error(&e.to_string()))?;
@@ -563,6 +563,12 @@ impl GitReader {
         }
         let mut filters = Vec::new();
         for driver in drivers {
+            if driver.starts_with(b"hook.") {
+                let mut key = driver;
+                key.extend_from_slice(b".enabled");
+                filters.push((os_string(&key)?, "false".into()));
+                continue;
+            }
             for suffix in ["clean", "smudge", "process", "required"] {
                 let mut key = driver.clone();
                 key.extend_from_slice(format!(".{suffix}").as_bytes());
@@ -593,7 +599,7 @@ impl GitReader {
 fn filter_error(stderr: &str) -> Error {
     Error::new(
         format!(
-            "Cannot read the clone's filter settings: {}.",
+            "Cannot read the clone's filter and hook settings: {}.",
             stderr
                 .lines()
                 .next()
@@ -644,11 +650,12 @@ fn append_config(command: &mut Command, entries: &[(std::ffi::OsString, std::ffi
 /// Use for rev-parse, merge-base, cat-file without --filters/--textconv, ls-tree,
 /// ls-files, config and for-each-ref: these never run filter programs and need no
 /// filter scan. User/system config and environment overrides are disabled, as are
-/// hooks, fsmonitor, external diff and signature display. The safe.directory
+/// hook files, fsmonitor, external diff and signature display. The safe.directory
 /// setting names only the canonical clone. Permission checks are Unix-only.
 ///
 /// Commands that read working-tree content (status, working-tree diff and
-/// hash-object on paths) must instead reuse a `GitReader` and its filter blanks.
+/// hash-object on paths) must instead reuse a `GitReader` and its filter blanks
+/// and config-defined hook pins. Object and ref reads never trigger those hooks.
 pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
     Ok(base_read_command(repo, &trusted_program("git", repo)?))
 }
@@ -695,7 +702,7 @@ pub(crate) fn local_url(url: &str) -> bool {
             && matches!(url.as_bytes().get(2), Some(b'/' | b'\\'))
 }
 
-fn local_pack(executable: &Path, pack: &str) -> String {
+fn local_pack(executable: &Path, pack: &str, hooks: &std::collections::BTreeSet<String>) -> String {
     let path = executable.to_string_lossy();
     let path = if cfg!(windows) {
         path.replace('\\', "/")
@@ -704,9 +711,63 @@ fn local_pack(executable: &Path, pack: &str) -> String {
     };
     let path = path.replace('\'', "'\\''");
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let hooks: String = hooks
+        .iter()
+        .map(|key| format!(" -c '{}=false'", key.replace('\'', "'\\''")))
+        .collect();
     format!(
-        "'{path}' -c core.hooksPath={null} -c core.alternateRefsCommand= -c receive.denyCurrentBranch=refuse -c receive.autogc=false {pack}"
+        "'{path}' -c core.hooksPath={null} -c core.alternateRefsCommand= -c receive.denyCurrentBranch=refuse -c receive.autogc=false{hooks} {pack}"
     )
+}
+
+fn hook_pin(key: &str) -> Result<Option<String>, Error> {
+    let Some((hook, name)) = key.rsplit_once('.') else {
+        return Ok(None);
+    };
+    if !hook
+        .get(..5)
+        .is_some_and(|section| section.eq_ignore_ascii_case("hook."))
+        || !matches!(name.to_ascii_lowercase().as_str(), "command" | "event")
+    {
+        return Ok(None);
+    }
+    if hook.contains(['=', '\0']) {
+        return Err(Error::new(
+            format!("Cannot disable the config-defined hook key {key}."),
+            "Rename or remove the hook key so its name contains no equals sign or NUL, then retry publication.",
+        ));
+    }
+    Ok(Some(format!("{hook}.enabled")))
+}
+
+fn local_path(url: &str) -> Result<std::ffi::OsString, Error> {
+    let Some(rest) = url.strip_prefix("file://") else {
+        return Ok(url.into());
+    };
+    // Git ignores the file URL's host and decodes percent escapes in the path.
+    let path = rest.find('/').map_or("", |start| &rest[start..]);
+    let mut decoded = Vec::new();
+    let mut bytes = path.as_bytes().iter().copied();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut lookahead = bytes.clone();
+            if let Some(value) = lookahead.next().and_then(|a| {
+                lookahead
+                    .next()
+                    .and_then(|b| (a as char).to_digit(16).zip((b as char).to_digit(16)))
+            }) {
+                decoded.push((value.0 * 16 + value.1) as u8);
+                bytes = lookahead;
+                continue;
+            }
+        }
+        decoded.push(byte);
+    }
+    #[cfg(windows)]
+    if decoded.first() == Some(&b'/') && decoded.get(2) == Some(&b':') {
+        decoded.remove(0);
+    }
+    os_string(&decoded)
 }
 
 fn publication_keys(repo: &Path, trusted: &TrustedProgram) -> Result<Vec<String>, Error> {
@@ -739,6 +800,12 @@ fn publication_keys(repo: &Path, trusted: &TrustedProgram) -> Result<Vec<String>
     let mut keys = Vec::new();
     let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
     for pair in fields.chunks_exact(2) {
+        if pair[1].starts_with(b"hook.") && std::str::from_utf8(pair[1]).is_err() {
+            return Err(Error::new(
+                "Cannot pin a non-UTF-8 publication hook key.",
+                "Rename or remove the hook key using UTF-8, then retry publication.",
+            ));
+        }
         let key = String::from_utf8_lossy(pair[1]).into_owned();
         let section = key.split('.').next().unwrap_or("").to_ascii_lowercase();
         let name = key.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -792,6 +859,7 @@ pub(crate) struct Publisher {
     repo: PathBuf,
     trusted: TrustedProgram,
     default_ssh: bool,
+    hooks: std::collections::BTreeSet<String>,
 }
 
 impl Publisher {
@@ -803,6 +871,12 @@ impl Publisher {
             true,
         )?;
         let keys = publication_keys(repo, &trusted)?;
+        let mut hooks = std::collections::BTreeSet::new();
+        for key in &keys {
+            if let Some(pin) = hook_pin(key)? {
+                hooks.insert(pin);
+            }
+        }
         let default_ssh = std::env::var_os("GIT_SSH_COMMAND").is_none()
             && std::env::var_os("GIT_SSH").is_none()
             && !keys
@@ -812,19 +886,59 @@ impl Publisher {
             repo: repo.to_path_buf(),
             trusted,
             default_ssh,
+            hooks,
         })
     }
 
     fn command(&self) -> Command {
         let mut command = publish_base(&self.repo, &self.trusted).0;
+        for key in &self.hooks {
+            command.args(["-c", &format!("{key}=false")]);
+        }
         if self.default_ssh {
             command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
         }
         command
     }
 
-    pub(crate) fn pack(&self, pack: &str) -> String {
-        local_pack(&self.trusted.executable, pack)
+    pub(crate) fn pack(&self, pack: &str, destinations: &str) -> Result<String, Error> {
+        let mut hooks = self.hooks.clone();
+        for destination in destinations.lines().filter(|url| local_url(url)) {
+            let output = publish_base(&self.repo, &self.trusted)
+                .0
+                .arg("-C")
+                .arg(local_path(destination)?)
+                .args([
+                    "config",
+                    "--includes",
+                    "--null",
+                    "--name-only",
+                    "--get-regexp",
+                    "^hook\\..*\\.(command|event)$",
+                ])
+                .output();
+            // Missing or invalid destinations still get git's normal transport error.
+            let Ok(output) = output else { continue };
+            if !output.status.success() {
+                continue;
+            }
+            for key in output
+                .stdout
+                .split(|b| *b == 0)
+                .filter(|key| !key.is_empty())
+            {
+                let key = std::str::from_utf8(key).map_err(|_| {
+                    Error::new(
+                        "Cannot quote a non-UTF-8 destination hook key.",
+                        "Rename or remove the hook key using UTF-8, then retry publication.",
+                    )
+                })?;
+                if let Some(pin) = hook_pin(key)? {
+                    hooks.insert(pin);
+                }
+            }
+        }
+        Ok(local_pack(&self.trusted.executable, pack, &hooks))
     }
 
     pub(crate) fn text(&self, args: &[&str]) -> Result<String, Error> {

@@ -3,6 +3,58 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::{path::Path, process::Command};
 static N: AtomicU32 = AtomicU32::new(0);
 
+fn config_hooks_supported(top: &Path) -> bool {
+    let output = git_command(top)
+        .args([
+            "-c",
+            "hook.probe.command=true",
+            "-c",
+            "hook.probe.event=pre-commit",
+            "hook",
+            "list",
+            "pre-commit",
+        ])
+        .output()
+        .unwrap();
+    let supported =
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
+    if !supported {
+        eprintln!("Skipping config hook test: git does not support config-defined hooks.");
+    }
+    supported
+}
+
+#[test]
+fn working_tree_diff_does_not_run_config_hooks() {
+    let top = repo("diff-config-hooks");
+    if !config_hooks_supported(&top) {
+        return;
+    }
+    std::fs::write(top.join("a.rs"), "base\n").unwrap();
+    commit(&top);
+    let marker = top.join(".git/planted-hook-ran");
+    git(
+        &top,
+        &[
+            "config",
+            "hook.planted.one.command",
+            &format!(": > '{}'", marker.display()),
+        ],
+    );
+    git(
+        &top,
+        &["config", "hook.planted.one.event", "post-index-change"],
+    );
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(top.join("a.rs"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+    assert!(!marker.exists(), "config-defined diff hook ran");
+}
+
 #[test]
 fn flagged_crlf_checkout_matches_person_autocrlf() {
     let name = "flagged_crlf_checkout_matches_person_autocrlf";

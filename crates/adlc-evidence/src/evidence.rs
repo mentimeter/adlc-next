@@ -163,10 +163,17 @@ pub(crate) fn publish_with(
     let (destinations, _) = push_destinations(publisher, "origin")?;
     let mut differing = std::collections::BTreeSet::new();
     for destination in destinations.lines() {
-        let upload_pack = format!("--upload-pack={}", publisher.pack("upload-pack"));
+        let upload_pack = if crate::program::local_url(destination) {
+            Some(format!(
+                "--upload-pack={}",
+                publisher.pack("upload-pack", destination)?
+            ))
+        } else {
+            None
+        };
         let mut args = vec!["ls-remote"];
-        if crate::program::local_url(destination) {
-            args.push(&upload_pack);
+        if let Some(upload_pack) = &upload_pack {
+            args.push(upload_pack);
         }
         args.extend(["--refs", "--", destination]);
         args.extend(local.iter().map(|(reference, _)| reference.as_str()));
@@ -215,8 +222,15 @@ fn push_specs(
     remote: &str,
     specs: &[String],
 ) -> Result<(), Error> {
-    let (_, local) = push_destinations(publisher, remote)?;
-    let receive_pack = format!("--receive-pack={}", publisher.pack("receive-pack"));
+    let (destinations, local) = push_destinations(publisher, remote)?;
+    let receive_pack = if local {
+        Some(format!(
+            "--receive-pack={}",
+            publisher.pack("receive-pack", &destinations)?
+        ))
+    } else {
+        None
+    };
     let mut args = vec![
         "push",
         "--atomic",
@@ -224,8 +238,8 @@ fn push_specs(
         "--no-verify",
         "--no-recurse-submodules",
     ];
-    if local {
-        args.push(&receive_pack);
+    if let Some(receive_pack) = &receive_pack {
+        args.push(receive_pack);
     }
     args.extend(["--", remote]);
     args.extend(specs.iter().map(String::as_str));

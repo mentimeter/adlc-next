@@ -357,6 +357,7 @@ The resolved executable is checked again after resolving links. Path comparisons
 The core's clean check, signal diff and evidence readers blank every filter driver named by clone config, including included files
 and worktree config: `clean`, `smudge` and `process` become empty, and `required` becomes false. Scan the names once
 per working-tree reader and reuse its commands. The scan itself uses trusted git and runs no clone program.
+Working-tree readers also disable config-defined hooks (`hook.<name>`).
 A failed config scan refuses with a config repair action. Object and ref reads run no filter programs, so they do
 not scan. Constructing their command never executes git; spawn errors surface when the caller runs the command.
 Publication also uses the trusted git and its filtered PATH; its separate rules keep the person's credentials (§9.3).
@@ -928,9 +929,11 @@ writing a statement, even when the check itself reports failure. Planning checks
   `protocol.ext.allow=never`, `protocol.fd.allow=never`, `core.hooksPath` to the null device and `push.gpgSign=false`.
   Push uses `--no-recurse-submodules`, `--no-verify` and the existing atomic ref list. Keep `GIT_TERMINAL_PROMPT=0`
   and `GCM_INTERACTIVE=never`.
+  Publication also disables config-defined hooks (`hook.<name>`) from every config scope.
 - Local push and ref-query destinations use the trusted git's `receive-pack` and `upload-pack`, with hooks disabled,
   `core.alternateRefsCommand` empty, `receive.denyCurrentBranch=refuse` and `receive.autogc=false`. Resolve all push
   URLs first; a remote mixing local and network URLs refuses and names using one kind of push URL before retrying.
+  Local destinations also disable their config-defined hooks (`hook.<name>`).
 - Before publication, refuse clone-local or worktree program keys, including included config files:
   `credential.helper`, `credential.<url>.helper`, `core.sshCommand`, `core.gitProxy`, `core.askPass`,
   `remote.<name>.uploadpack`, `remote.<name>.receivepack` and `remote.<name>.vcs`. Compare section and key without case,
