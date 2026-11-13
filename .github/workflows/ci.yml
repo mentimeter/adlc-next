@@ -171,7 +171,11 @@ jobs:
           tests=(opencode_allows_a_write_inside_the_core_packet opencode_done_waits_for_the_turns_other_calls)
           passed=(0 0)
           failed=0
+          other_failed=0
           log="$RUNNER_TEMP/opencode-loop.log"
+          other_iteration="$RUNNER_TEMP/opencode-other-iteration.log"
+          other_failures="$RUNNER_TEMP/opencode-other-failures.log"
+          : > "$other_failures"
           for i in {1..50}; do
             echo "OpenCode adapter iteration $i of 50"
             if cargo nextest run --locked -p adlc-core --test opencode_adapter --profile ci \
@@ -189,9 +193,21 @@ jobs:
                 echo "${tests[$j]}: not passed (iteration $i)"
               fi
             done
+            # Count each sibling once per iteration, not again in nextest's final summary.
+            awk -v first="${tests[0]}" -v second="${tests[1]}" '
+              $1 ~ /^(FAIL|TIMEOUT|ABORT|XFAIL|LEAK-FAIL|SIG[A-Z0-9]+)$/ &&
+                $(NF - 1) == "adlc-core::opencode_adapter" && $NF != first && $NF != second { print $NF }
+            ' "$log" | sort -u > "$other_iteration"
+            if [ -s "$other_iteration" ]; then
+              other_failed=$((other_failed + 1))
+              cat "$other_iteration" >> "$other_failures"
+            fi
           done
           for j in "${!tests[@]}"; do
             echo "${tests[$j]}: ${passed[$j]} of 50 passed"
           done
           echo "Total failed iterations: $failed"
-          test "$failed" -eq 0
+          echo "Iterations with other test failures: $other_failed"
+          sort "$other_failures" | uniq -c | awk '{ print $2 ": " $1 " failed iterations" }'
+          # Siblings supply load; only the two #158 tests gate this temporary job.
+          test "${passed[0]}" -eq 50 && test "${passed[1]}" -eq 50
