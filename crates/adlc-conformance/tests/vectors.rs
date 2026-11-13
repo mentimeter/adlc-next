@@ -31,8 +31,8 @@ fn every_vector_file_has_a_schema() {
     );
     let missing: Vec<_> = schema::SPECS
         .iter()
-        .map(|s| s.file)
-        .filter(|f| !files.iter().any(|g| g == f))
+        .filter(|spec| !files.iter().any(|file| spec.matches_file(file)))
+        .map(|spec| spec.file)
         .collect();
     assert!(
         missing.is_empty(),
@@ -44,8 +44,7 @@ fn every_vector_file_has_a_schema() {
 fn every_vector_matches_its_schema() {
     let mut errors = Vec::new();
     for case in all_cases() {
-        let spec = schema::spec_for(&case.file).expect("checked by every_vector_file_has_a_schema");
-        if let Err(e) = schema::check_vector(spec, &case.value) {
+        if let Err(e) = schema::check_vector(&case.file, &case.value) {
             errors.push(format!("{}: {e}", case.at()));
         }
     }

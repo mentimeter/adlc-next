@@ -71,6 +71,7 @@ pub struct Spec {
 
 const DECISION: Ty = Ty::OneOf(&["allow", "deny"]);
 const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
+const TEST_REPO_FILE: &str = "mutator/<pack>-test-repo.jsonl";
 
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
@@ -342,8 +343,8 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
-        file: "mutator/rust-test-repo.jsonl",
-        id_prefix: "rust-test-repo.",
+        file: TEST_REPO_FILE,
+        id_prefix: "<pack>-test-repo.",
         fields: &[
             req("repo", Ty::NonEmptyStr),
             req("op", Ty::OneOf(&["run-tests", "mutate"])),
@@ -353,8 +354,6 @@ pub const SPECS: &[Spec] = &[
         ],
         check: check_test_repo,
     },
-    // Pack-specific vector metadata is test data, not runtime language logic.
-    include!("../pack-vector-spec.rs"),
     Spec {
         file: "mutator/rust-fixture-mutants.jsonl",
         id_prefix: "rust-fixture-mutant.",
@@ -503,19 +502,45 @@ fn check_signal_ids(value: &Value) -> Result<(), String> {
 
 /// The spec of a vector file, if it has one.
 pub fn spec_for(file: &str) -> Option<&'static Spec> {
-    SPECS.iter().find(|spec| spec.file == file)
+    SPECS.iter().find(|spec| spec.matches_file(file))
+}
+
+impl Spec {
+    pub fn matches_file(&self, file: &str) -> bool {
+        if self.file == TEST_REPO_FILE {
+            test_repo_stem(file).is_some()
+        } else {
+            self.file == file
+        }
+    }
+}
+
+fn test_repo_stem(file: &str) -> Option<&str> {
+    let stem = file.strip_prefix("mutator/")?.strip_suffix(".jsonl")?;
+    let pack = stem.strip_suffix("-test-repo")?;
+    (!pack.is_empty()
+        && pack
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+    .then_some(stem)
 }
 
 /// Checks one vector against its file's spec.
-pub fn check_vector(spec: &Spec, value: &Value) -> Result<(), String> {
+pub fn check_vector(file: &str, value: &Value) -> Result<(), String> {
+    let spec = spec_for(file).ok_or_else(|| format!("No vector spec matches {file:?}."))?;
     let mut fields = COMMON.to_vec();
     fields.extend_from_slice(spec.fields);
     check_fields(value, &fields, "vector")?;
     let id = value["id"].as_str().unwrap_or("");
-    if !id.starts_with(spec.id_prefix) || id.len() == spec.id_prefix.len() {
+    let prefix = if spec.file == TEST_REPO_FILE {
+        format!("{}.", test_repo_stem(file).expect("matched file"))
+    } else {
+        spec.id_prefix.to_owned()
+    };
+    if !id.starts_with(&prefix) || id.len() == prefix.len() {
         return Err(format!(
             "id {id:?} must start with {:?} and name the case",
-            spec.id_prefix
+            prefix
         ));
     }
     if !id
@@ -872,7 +897,7 @@ mod tests {
 
     #[test]
     fn reviewer_vectors_require_an_outcome_and_typed_reasons() {
-        let spec = spec_for("review/reviewers.jsonl").unwrap();
+        let spec = "review/reviewers.jsonl";
         let mut vector =
             json!({"id":"reviewers.schema", "section":"5", "signals":[], "paths":[], "expect":{}});
         assert!(
@@ -892,8 +917,8 @@ mod tests {
         assert!(check_vector(spec, &vector).is_err());
     }
 
-    fn glob_spec() -> &'static Spec {
-        spec_for("path-rules/glob.jsonl").unwrap()
+    fn glob_spec() -> &'static str {
+        "path-rules/glob.jsonl"
     }
 
     #[test]
@@ -1038,7 +1063,7 @@ mod tests {
 
     #[test]
     fn mutate_vectors_need_changed_lines() {
-        let spec = spec_for("mutator/rust-test-repo.jsonl").unwrap();
+        let spec = "mutator/rust-test-repo.jsonl";
         let base = json!({"id":"rust-test-repo.a","section":"11.1","repo":"r","op":"mutate","testCommand":"t","expect":{"survivorsMax":0}});
         assert!(check_vector(spec, &base).unwrap_err().contains("changed"));
         let mut good = base.clone();
@@ -1050,8 +1075,39 @@ mod tests {
     }
 
     #[test]
+    fn test_repo_specs_share_validation_and_derive_each_file_prefix() {
+        let first = "mutator/rust-test-repo.jsonl";
+        let second = "mutator/sample-pack-test-repo.jsonl";
+        assert!(std::ptr::eq(
+            spec_for(first).unwrap(),
+            spec_for(second).unwrap()
+        ));
+        for file in [first, second] {
+            let prefix = format!("{}.", test_repo_stem(file).unwrap());
+            let mut vector = json!({"id":format!("{prefix}passing"),"section":"11.1","repo":"fixture","op":"run-tests","testCommand":"runner test","expect":{"passed":true}});
+            check_vector(file, &vector).unwrap();
+            vector["id"] = json!("other-test-repo.passing");
+            assert!(
+                check_vector(file, &vector)
+                    .unwrap_err()
+                    .contains("must start with")
+            );
+            vector["id"] = json!(prefix);
+            assert!(check_vector(file, &vector).is_err());
+        }
+        for file in [
+            "mutator/-test-repo.jsonl",
+            "mutator/nested/pack-test-repo.jsonl",
+            TEST_REPO_FILE,
+        ] {
+            assert!(spec_for(file).is_none());
+            assert!(check_vector(file, &json!({})).is_err());
+        }
+    }
+
+    #[test]
     fn serve_nudge_may_only_be_null() {
-        let spec = spec_for("adapter/serve.jsonl").unwrap();
+        let spec = "adapter/serve.jsonl";
         let mut v = json!({"id":"serve.a","section":"8","exchange":[{"send":{"id":"1","session":"s","op":"turn-ended"},"expect":{"ok":true,"nudge":null}}]});
         check_vector(spec, &v).unwrap();
         v["exchange"][0]["expect"]["nudge"] = json!("go on");
