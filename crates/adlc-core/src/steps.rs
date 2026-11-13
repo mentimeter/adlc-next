@@ -196,9 +196,7 @@ impl StepTable {
                 name,
                 "planning" | "stubs" | "signals-fixture" | "build-steps"
             ) {
-            format!(
-                "Use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request."
-            )
+            fixture_table_next(name, run_dir)
         } else {
             format!(
                 "Set ADLC_NEXT_STEP_TABLE to `{name}` (or unset it for builtin) and use the binary with the run's original steps, then repeat the request."
@@ -230,6 +228,13 @@ impl StepTable {
     pub fn ids(&self) -> Vec<&'static str> {
         self.steps.iter().map(|s| s.id).collect()
     }
+}
+
+fn fixture_table_next(name: &str, run_dir: &Path) -> String {
+    format!(
+        "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
+        run_dir.display()
+    )
 }
 
 /// The table the binary uses. Planning precedes later build steps.
@@ -353,6 +358,21 @@ mod tests {
 
     fn always_pass(_: &CheckCtx) -> Outcome {
         Outcome::Pass
+    }
+
+    #[test]
+    fn fixture_table_refusal_prioritizes_archiving_over_a_test_build() {
+        let run_dir = Path::new(".adlc/changes/example-run");
+        for name in ["planning", "stubs", "signals-fixture", "build-steps"] {
+            let next = fixture_table_next(name, run_dir);
+            assert_eq!(
+                next,
+                format!(
+                    "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
+                    run_dir.display()
+                )
+            );
+        }
     }
 
     #[test]
