@@ -76,6 +76,23 @@ pub fn statement_replaced_checks(
     frozen.verify(top, run_dir)?;
     Ok(plan.replaced)
 }
+
+/// Rebuild scope evidence from the checked tree and verified frozen config.
+pub fn statement_test_scope(
+    top: &Path,
+    run_dir: &Path,
+) -> Result<Option<serde_json::Value>, PackError> {
+    let frozen = Record::load(run_dir)?;
+    frozen.verify(top, run_dir)?;
+    verify_config_freeze(top, run_dir)?;
+    let files = changes::changed_files(top, &changes::base(run_dir)?)?;
+    let selected = config::select_test_command(top, &files)?;
+    frozen.verify(top, run_dir)?;
+    Ok(selected.and_then(|test| {
+        test.paths
+            .map(|paths| serde_json::json!({"command":test.command,"paths":paths}))
+    }))
+}
 impl From<PackError> for Verdict {
     fn from(e: PackError) -> Self {
         Self::NotReady {
@@ -143,8 +160,8 @@ fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
         ..Limits::default()
     })
 }
-fn required_command(top: &Path) -> Result<String, PackError> {
-    config::test_command(top)?.ok_or_else(|| PackError::new("The repository has no test.command.",
+fn selected_test(top: &Path, files: &[String]) -> Result<config::SelectedTest, PackError> {
+    config::select_test_command(top, files)?.ok_or_else(|| PackError::new("The repository has no test.command.",
         "Set test.command in .adlc/config.json, for example cargo test --offline, then call done."))
 }
 
@@ -162,9 +179,11 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
         return freeze_without_tests(ctx, &ticket);
     }
     let packs = manifest::builtin()?;
-    let mut tests: Vec<_> = changed(ctx)?
-        .into_iter()
+    let files = changed(ctx)?;
+    let mut tests: Vec<_> = files
+        .iter()
         .filter(|path| ctx.top.join(path).is_file() && packs.iter().any(|p| p.is_test(path)))
+        .cloned()
         .collect();
     if tests.is_empty() {
         return Err(PackError::new(
@@ -172,7 +191,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
             "Write a test under a built-in pack's testFiles globs, then call done.",
         ));
     }
-    let command = required_command(ctx.top)?;
+    let command = selected_test(ctx.top, &files)?.command;
     tests.extend(config_freeze(ctx));
     tests.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
     let frozen = freeze::freeze(ctx.top, &tests)?;
@@ -206,6 +225,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
 }
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
+    config::test_command(ctx.top)?;
     if freeze::Frozen::load(ctx.run_dir)?.is_some() {
         Record::load(ctx.run_dir)?.verify_at(ctx)?;
     }
@@ -298,7 +318,11 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify_at(ctx)?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
-    let command = required_command(ctx.top)?;
+    let selected = selected_test(ctx.top, &changed(ctx)?)?;
+    let label = selected.paths.as_ref().map_or_else(
+        || "Test command".into(),
+        |paths| format!("Test command (scope `{}`)", paths.join(", ")),
+    );
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
         PackError::new(
             format!("Cannot read spec.md: {e}."),
@@ -307,7 +331,7 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     })?;
     let spec = spec::parse(&text).map_err(problems)?;
     let issues = spec.check(&Lookup::from_env(ctx.top));
-    let mut checks = vec![("test".into(), "Test command".into(), command, None)];
+    let mut checks = vec![("test".into(), label, selected.command, None)];
     checks.extend(spec.checks().into_iter().map(|c| {
         (
             format!("check-{}", c.number),

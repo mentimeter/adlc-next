@@ -20,6 +20,9 @@ struct Scenario {
 }
 impl Scenario {
     fn new(mixed: bool) -> Self {
+        Self::with_test(mixed, None)
+    }
+    fn with_test(mixed: bool, test: Option<Value>) -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let scratch = Scratch::new(&root.join("target/tmp"), "pack-step-unmatched").unwrap();
         let top = &scratch.path;
@@ -66,10 +69,37 @@ impl Scenario {
         fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
         fs::write(
             top.join(".adlc/config.json"),
-            json!({"test":{"command":"git diff --no-index --quiet -- .git/green .git/green"}})
+            json!({"test":test.clone().unwrap_or_else(|| json!({"command":"git diff --no-index --quiet -- .git/green .git/green"}))})
                 .to_string(),
         )
         .unwrap();
+        if test.is_some() {
+            for args in [
+                vec!["add", ".adlc/config.json"],
+                vec![
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "Scoped config",
+                ],
+            ] {
+                assert!(
+                    std::process::Command::new("git")
+                        .args(args)
+                        .current_dir(top)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            changes::record_base(top, &state).unwrap();
+        }
         fs::write(dir.join("spec.md"), "# Change\n\n## Intent\nReport unmatched source.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
         fs::write(top.join("tests/new.rs"), "// Synthetic red-test marker.\n").unwrap();
         let scenario = Self { scratch, state };
@@ -141,6 +171,32 @@ impl Scenario {
             "{summary}"
         );
     }
+}
+
+#[test]
+fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
+    let command = "git diff --no-index --quiet -- .git/green .git/green";
+    let scenario = Scenario::with_test(
+        false,
+        Some(json!({
+            "command":"git diff --no-index --quiet -- .git/missing .git/missing",
+            "scopes":[{"paths":["src/**","tests/new.rs"],"command":command}]
+        })),
+    );
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    assert_eq!(scenario.report()["testCommand"], command);
+    fs::write(
+        scenario.scratch.path.join("tests/other.rs"),
+        "// New test outside the scope.\n",
+    )
+    .unwrap();
+    let Verdict::NotReady { message, .. } = scenario.check(false) else {
+        panic!("the new test must fall back to the full baseline");
+    };
+    assert!(
+        message.contains("The test command fails without mutants."),
+        "{message}"
+    );
 }
 
 #[test]

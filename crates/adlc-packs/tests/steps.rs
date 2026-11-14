@@ -84,6 +84,47 @@ impl Scenario {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
+fn scoped_scenario() -> Scenario {
+    let s = Scenario::new(
+        "scoped-test-command",
+        true,
+        &support::file_check("missing-full-command"),
+    );
+    std::fs::write(s.top.join(".adlc/config.json"), json!({"test":{
+        "command":support::file_check("missing-full-command"),
+        "scopes":[{"paths":["src/**","tests/**"],"command":support::file_check("src/scoped.rs")}]
+    }}).to_string()).unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.red();
+    std::fs::write(
+        s.top.join("src/scoped.rs"),
+        "// Synthetic implementation.\n",
+    )
+    .unwrap();
+    s
+}
+
+#[test]
+fn test_first_and_build_run_the_scoped_command() {
+    let s = scoped_scenario();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
+fn build_falls_back_when_the_change_leaves_every_scope() {
+    let s = scoped_scenario();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let path = s.top.join("Cargo.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("\n# Outside the test scope.\n");
+    std::fs::write(path, text).unwrap();
+    refusal(
+        steps::build(&s.ctx()),
+        &support::file_check("missing-full-command"),
+    );
+}
+
 fn refusal(verdict: Verdict, text: &str) -> String {
     let Verdict::NotReady { message, next } = verdict else {
         panic!("expected refusal naming {text}");
