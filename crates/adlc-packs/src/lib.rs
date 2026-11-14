@@ -37,3 +37,6 @@ pub mod lint;
 #[cfg(test)]
 #[path = "../tests/support/mutation_step_packs.rs"]
 mod mutation_step_tests;
+#[cfg(test)]
+#[path = "../tests/support/snapshot_reads.rs"]
+mod snapshot_read_tests;

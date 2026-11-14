@@ -1,6 +1,13 @@
-use crate::{ENGINE_IDS, LintError, Severity, grammar::Loaded, query, text};
+use crate::{
+    ENGINE_IDS, Input, LintError, Severity,
+    grammar::{Entry, Loaded},
+    query, text,
+};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use tree_sitter::Query;
 
 #[derive(Deserialize)]
@@ -129,6 +136,15 @@ impl Rule {
             }
     }
 
+    pub fn needs_grammar(&self, input: &Input, name: &str) -> bool {
+        self.applies(input)
+            && (self.query.is_some() || self.nesting.is_some())
+            && self
+                .grammars
+                .as_ref()
+                .is_none_or(|names| names.iter().any(|n| n == name))
+    }
+
     pub fn hit(&self, input: &crate::Input, start: usize, end: usize) -> crate::report::Hit {
         let (line, column) = crate::location(&input.bytes, start);
         let end_line = crate::location(&input.bytes, end.saturating_sub(1).max(start)).0;
@@ -231,7 +247,13 @@ fn text_predicates_only(source: &str) -> bool {
     true
 }
 
-pub(crate) fn load(source: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>, LintError> {
+/// # Panics
+/// Panics if a grammar selected for eager checking is not loaded.
+pub(crate) fn load(
+    source: &str,
+    grammars: &[Entry],
+    selective: bool,
+) -> Result<Vec<LoadedRule>, LintError> {
     let value: serde_json::Value = serde_json::from_str(source)
         .map_err(|e| LintError::new(format!("Invalid rule data: {e}")))?;
     if let Some(rules) = value["rules"].as_array() {
@@ -324,36 +346,38 @@ pub(crate) fn load(source: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>,
             if rule.query.is_none() && (!rule.requires.is_empty() || !rule.unless.is_empty()) {
                 return Err(rule.error("relations need a query matcher."));
             }
-            let mut queries = Vec::new();
-            for grammar in grammars {
+            if selective {
                 if rule
+                    .nesting
+                    .as_ref()
+                    .is_some_and(|n| n.kinds.is_empty() || n.limit == 0)
+                {
+                    return Err(rule.error("nesting needs kinds and a positive limit."));
+                }
+                for source in rule
+                    .query
+                    .iter()
+                    .chain(rule.requires.iter().chain(&rule.unless).map(|r| &r.query))
+                {
+                    if !text_predicates_only(source) {
+                        return Err(rule.error("only the ten text predicates are allowed."));
+                    }
+                }
+            }
+            let mut queries = Vec::new();
+            for entry in grammars {
+                if selective || rule
                     .grammars
                     .as_ref()
-                    .is_some_and(|names| !names.contains(&grammar.name))
+                    .is_some_and(|names| !names.contains(&entry.name))
                 {
                     queries.push(None);
                     continue;
                 }
-                let mut kinds: Vec<_> = rule.scope.iter().collect();
-                if let Some(nesting) = &rule.nesting {
-                    if nesting.kinds.is_empty() || nesting.limit == 0 {
-                        return Err(rule.error("nesting needs kinds and a positive limit."));
-                    }
-                    kinds.extend(nesting.kinds.iter().chain(&nesting.not_under));
-                }
-                for kind in kinds {
-                    if grammar.language.id_for_node_kind(kind, true) == 0 {
-                        return Err(
-                            rule.error(format!("unknown node kind `{kind}` in {}.", grammar.name))
-                        );
-                    }
-                }
-                queries.push(
-                    rule.query
-                        .as_ref()
-                        .map(|_| query::Compiled::new(&rule, grammar))
-                        .transpose()?,
+                let grammar = entry.loaded.as_ref().expect(
+                    "Internal lint error: eager grammar is missing. Report this failure and repeat loading."
                 );
+                queries.push(compile(&rule, grammar)?);
             }
             let text = text::Compiled::new(&rule)?;
             Ok(LoadedRule {
@@ -363,4 +387,90 @@ pub(crate) fn load(source: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>,
             })
         })
         .collect()
+}
+
+fn compile(rule: &Rule, grammar: &Loaded) -> Result<Option<query::Compiled>, LintError> {
+    let mut kinds: Vec<_> = rule.scope.iter().collect();
+    if let Some(nesting) = &rule.nesting {
+        if nesting.kinds.is_empty() || nesting.limit == 0 {
+            return Err(rule.error("nesting needs kinds and a positive limit."));
+        }
+        kinds.extend(nesting.kinds.iter().chain(&nesting.not_under));
+    }
+    for kind in kinds {
+        if grammar.language.id_for_node_kind(kind, true) == 0 {
+            return Err(rule.error(format!("unknown node kind `{kind}` in {}.", grammar.name)));
+        }
+    }
+    rule.query
+        .as_ref()
+        .map(|_| query::Compiled::new(rule, grammar))
+        .transpose()
+}
+
+/// # Panics
+/// Panics if the selection references an invalid rule/grammar or an unloaded grammar,
+/// or a compiler worker cannot start or panics.
+pub(crate) fn compile_selected(
+    rules: &mut [LoadedRule],
+    grammars: &[Entry],
+    pairs: &[(usize, usize)],
+) -> Result<(), LintError> {
+    let mut jobs = Vec::new();
+    for &(rule_index, grammar_index) in pairs {
+        jobs.push((
+            rule_index,
+            grammar_index,
+            &rules[rule_index].data,
+            grammars[grammar_index].loaded.as_ref().expect(
+                "Internal lint error: selected grammar is missing. Report this failure and repeat loading."
+            ),
+        ));
+    }
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4)
+        .min(jobs.len());
+    let next = AtomicUsize::new(0);
+    let compiled = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let jobs = &jobs;
+                let next = &next;
+                scope.spawn(move || {
+                    let mut results = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(ri, gi, rule, grammar)) = jobs.get(index) else {
+                            break;
+                        };
+                        results.push((index, compile(rule, grammar).map(|query| (ri, gi, query))));
+                    }
+                    results
+                })
+            })
+            .collect();
+        let mut results: Vec<_> = handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle.join().expect(
+                    "Lint query compiler panicked. Report this failure and repeat the request.",
+                )
+            })
+            .collect();
+        // Jobs are indexed in document order. Sort before inspecting errors so
+        // scheduling cannot change which failure is returned.
+        results.sort_unstable_by_key(|(index, _)| *index);
+        results
+            .into_iter()
+            .map(|(_, result)| result)
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    for (rule, grammar, query) in compiled {
+        rules[rule].queries[grammar] = query;
+    }
+    Ok(())
 }

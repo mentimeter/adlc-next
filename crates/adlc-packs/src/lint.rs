@@ -41,7 +41,7 @@ pub(crate) fn document(pack: &Pack, file: &str) -> Result<Doc, PackError> {
     })
 }
 
-fn load(mut docs: Vec<Doc>) -> Result<(Linter, BTreeSet<String>), PackError> {
+fn load(mut docs: Vec<Doc>, inputs: &[Input]) -> Result<(Linter, BTreeSet<String>), PackError> {
     docs.push(Doc {
         source: "common".into(),
         text: COMMON_RULES.into(),
@@ -64,7 +64,7 @@ fn load(mut docs: Vec<Doc>) -> Result<(Linter, BTreeSet<String>), PackError> {
             }
         }
     }
-    let linter = Linter::load(docs).map_err(|e| PackError::new(e.message, e.next))?;
+    let linter = Linter::load_for(docs, inputs).map_err(|e| PackError::new(e.message, e.next))?;
     known.extend(linter.ids());
     Ok((linter, known))
 }
@@ -79,9 +79,12 @@ fn input(path: String, bytes: Vec<u8>, changed: Option<BTreeSet<usize>>, packs: 
     }
 }
 
-pub(crate) fn run(top: &Path, base: &str, docs: Vec<Doc>) -> Result<Report, PackError> {
+pub(crate) fn run(
+    top: &Path,
+    snapshot: &mut ChangeSnapshot<'_>,
+    docs: Vec<Doc>,
+) -> Result<Report, PackError> {
     let packs = manifest::builtin()?;
-    let mut snapshot = ChangeSnapshot::read(top, base)?;
     let mut inputs = Vec::new();
     'files: for path in snapshot.paths.clone() {
         let mut full = top.to_path_buf();
@@ -114,7 +117,7 @@ pub(crate) fn run(top: &Path, base: &str, docs: Vec<Doc>) -> Result<Report, Pack
         })?;
         inputs.push(input(path, bytes, changed, packs));
     }
-    let (mut linter, known) = load(docs)?;
+    let (mut linter, known) = load(docs, &inputs)?;
     Ok(linter.lint(&inputs, &known, &Limits::default()))
 }
 
@@ -170,7 +173,7 @@ pub fn for_review(
             }
         }
     }
-    let (mut linter, known) = load(docs)?;
+    let (mut linter, known) = load(docs, &inputs)?;
     Ok(linter.lint(&inputs, &known, &Limits::default()))
 }
 
