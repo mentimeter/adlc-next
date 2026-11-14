@@ -13,8 +13,10 @@ protect the tool's own guarantees, so a repository cannot drop them silently.
 
 ## Packs that teams choose
 
-Everything else is a pack that a repository turns on: the other adlc-lint rules, accessibility, Storybook and similar
-checks. A repository can also turn off one rule of a pack.
+Everything else is a pack that a repository turns on: the other adlc-lint rules, Storybook and similar checks. A
+repository can also turn off one rule of a pack.
+
+No accessibility pack is planned. The accessibility reviewer and its prose from #23 stay as they are.
 
 - **Default:** `adlc-next init` writes a recommended set of packs into `.adlc/config.json`. It is visible, and anyone
   can remove it. A repository with no pack config gets the same recommended set, so a new repository is not left
