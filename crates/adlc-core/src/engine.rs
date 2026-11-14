@@ -128,7 +128,7 @@ impl Engine {
         }
         let mut adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
         if adopted.is_some() {
-            // Older states have no membership list. Keep their holder too.
+            // Add the old holder too: older states lack it, and its ancestors may be newly known.
             st.include_session(&repo.common_dir, &st.session.clone());
             st.include_session(&repo.common_dir, &session);
             st.session = session;

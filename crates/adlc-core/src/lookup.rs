@@ -45,13 +45,16 @@ impl<'a> StoreLookup<'a> {
     /// A wrong table must refuse, not look like a missing run (which allows writes).
     pub fn check_table_binding(&self) -> Result<(), Refusal> {
         let mut session = self.session.to_string();
-        for _ in 0..32 {
-            if let Some(run) = state::find_open_run_of(&self.repo.common_dir, &session) {
-                adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
-                    .map_err(|e| Refusal::new("state-unreadable", e.message, e.next))?;
-                return self
-                    .table
-                    .check_binding(&state::run_dir(&self.repo.common_dir, &run.run));
+        for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
+            let runs = state::find_open_runs_of(&self.repo.common_dir, &session);
+            if !runs.is_empty() {
+                for run in runs {
+                    let dir = state::run_dir(&self.repo.common_dir, &run.run);
+                    adlc_packs::freeze::frozen_paths(&dir)
+                        .map_err(|e| Refusal::new("state-unreadable", e.message, e.next))?;
+                    self.table.check_binding(&dir)?;
+                }
+                return Ok(());
             }
             let Some(parent) = self.parent_of(&session) else {
                 break;
@@ -75,6 +78,19 @@ impl RunLookup for StoreLookup<'_> {
 
     fn step_of(&self, session: &str) -> Option<StepContext> {
         let run = state::find_open_run_of(&self.repo.common_dir, session)?;
+        self.context(&run)
+    }
+
+    fn steps_of(&self, session: &str) -> Vec<StepContext> {
+        state::find_open_runs_of(&self.repo.common_dir, session)
+            .iter()
+            .filter_map(|run| self.context(run))
+            .collect()
+    }
+}
+
+impl StoreLookup<'_> {
+    fn context(&self, run: &state::RunState) -> Option<StepContext> {
         let step = crate::signals::step_at(
             &state::run_dir(&self.repo.common_dir, &run.run),
             self.table,

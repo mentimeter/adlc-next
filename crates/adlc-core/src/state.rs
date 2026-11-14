@@ -89,18 +89,18 @@ pub struct RunState {
 impl RunState {
     /// Keeps a holder and its known ancestors guarded after the next adoption.
     pub fn include_session(&mut self, common_dir: &Path, session: &str) {
-        let mut current = session.to_string();
-        let mut seen = BTreeSet::new();
-        for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
-            if !seen.insert(current.clone()) {
-                break;
-            }
-            self.sessions.insert(current.clone());
-            let Some(parent) = parent_of(common_dir, &current) else {
-                break;
-            };
-            current = parent;
-        }
+        self.sessions.extend(session_chain(common_dir, session));
+    }
+
+    fn includes_session(&self, common_dir: &Path, session: &str) -> bool {
+        self.session == session
+            || self.sessions.contains(session)
+            || self
+                .sessions
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(self.session.as_str()))
+                .any(|member| session_chain(common_dir, member).contains(session))
     }
 }
 
@@ -274,11 +274,36 @@ pub fn parent_of(common_dir: &Path, session: &str) -> Option<String> {
         .filter(|parent| !parent.is_empty())
 }
 
+/// A session and its recorded ancestors, with the same bound as the guard walk.
+fn session_chain(common_dir: &Path, session: &str) -> BTreeSet<String> {
+    let mut current = session.to_string();
+    let mut seen = BTreeSet::new();
+    for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
+        if !seen.insert(current.clone()) {
+            break;
+        }
+        let Some(parent) = parent_of(common_dir, &current) else {
+            break;
+        };
+        current = parent;
+    }
+    seen
+}
+
 /// The open run that `session` belongs to: prefer its current run, else the newest.
 /// Finished and stopped runs no longer govern their sessions.
 pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
-    let mut best: Option<RunState> = None;
-    for entry in std::fs::read_dir(runs_dir(common_dir)).ok()?.flatten() {
+    find_open_runs_of(common_dir, session).into_iter().next()
+}
+
+/// All matching open runs, including ancestors learned since the last adoption.
+/// Current holders come first, then newer runs, so denials have a stable order.
+pub fn find_open_runs_of(common_dir: &Path, session: &str) -> Vec<RunState> {
+    let mut runs = Vec::new();
+    let Ok(entries) = std::fs::read_dir(runs_dir(common_dir)) else {
+        return runs;
+    };
+    for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !crate::ids::is_ticket_id(&name) {
             continue;
@@ -286,17 +311,13 @@ pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
         let Ok(state) = load(common_dir, &name) else {
             continue;
         };
-        if state.status != RunStatus::Open
-            || (state.session != session && !state.sessions.contains(session))
-        {
+        if state.status != RunStatus::Open || !state.includes_session(common_dir, session) {
             continue;
         }
-        let rank = |s: &RunState| (s.session == session, s.run.clone());
-        if best.as_ref().is_none_or(|b| rank(&state) > rank(b)) {
-            best = Some(state);
-        }
+        runs.push(state);
     }
-    best
+    runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
+    runs
 }
 
 #[cfg(test)]

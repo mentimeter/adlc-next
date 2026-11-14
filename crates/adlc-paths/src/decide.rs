@@ -1010,11 +1010,16 @@ pub trait RunLookup {
     /// The open step of the run that `session` belongs to. Includes earlier
     /// holders and their known ancestors, not just the current holder.
     fn step_of(&self, session: &str) -> Option<StepContext>;
+    /// Every open run that `session` belongs to, in decision order.
+    /// Lookups that can hold several runs must return all of them.
+    fn steps_of(&self, session: &str) -> Vec<StepContext> {
+        self.step_of(session).into_iter().collect()
+    }
 }
 
-/// Decides a call from `session`, or from the nearest ancestor that belongs to
-/// a run. A session with no run in its chain is not governed: allow. A chain
-/// that loops or is deeper than 32 sessions is denied.
+/// Finds the nearest session in the chain that belongs to any open run.
+/// Every run at that session must allow the call; the first denial wins.
+/// A chain with no run allows the call. Loops and chains deeper than 32 deny.
 pub fn decide_for_session(
     runs: &impl RunLookup,
     session: &str,
@@ -1023,8 +1028,15 @@ pub fn decide_for_session(
 ) -> Decision {
     let mut current = session.to_string();
     for _ in 0..=MAX_SESSION_DEPTH {
-        if let Some(ctx) = runs.step_of(&current) {
-            return decide(&ctx, tool, args);
+        let steps = runs.steps_of(&current);
+        if !steps.is_empty() {
+            for ctx in steps {
+                let decision = decide(&ctx, tool, args);
+                if decision != Decision::Allow {
+                    return decision;
+                }
+            }
+            return Decision::Allow;
         }
         match runs.parent_of(&current) {
             Some(parent) => current = parent,
