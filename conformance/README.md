@@ -44,7 +44,8 @@ The binary-missing adapter check always runs against the [OpenCode shim](../adap
 plugin context and a binary path that does not exist. It does not use `ADLC_NEXT_BIN`. Node is required for shim tests:
 without it, local tests print `skipped: node not found (<test>)`; when `CI` is set, missing Node fails the test.
 The core's adapter integration tests use Cargo's built binary and run with `ADLC_NEXT_BIN` unset.
-Dispatch vectors run through `cargo test -p adlc-core --test dispatch_vectors`; no model call is needed.
+Dispatch vectors run in-process through `cargo test -p adlc-core --test adapter_ops dispatch_vectors`;
+no Serve process or model call is needed.
 Each dispatch vector supplies a required `models` object, written as the `models` section of `.adlc/config.json`.
 The core's mutator integration tests also run all mutator vectors against Cargo's built binary, including the hollow and strong fixture tests.
 
