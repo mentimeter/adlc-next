@@ -27,7 +27,7 @@ impl Run {
     fn open_with_command(behavior_change: bool, command: Option<&str>) -> Self {
         Self::open_with(
             behavior_change,
-            command,
+            Self::test_config(behavior_change, command),
             Self::default_static_checks(),
             |_| {},
         )
@@ -37,12 +37,20 @@ impl Run {
             "rust/format":"git --version","rust/clippy":"git --version"
         })
     }
+    fn test_config(behavior_change: bool, command: Option<&str>) -> Value {
+        json!({"command":command.unwrap_or(if behavior_change { "cargo test --offline" } else { "git --version" })})
+    }
     fn open_with_static_checks(
         behavior_change: bool,
         command: Option<&str>,
         static_checks: Value,
     ) -> Self {
-        Self::open_with(behavior_change, command, static_checks, |_| {})
+        Self::open_with(
+            behavior_change,
+            Self::test_config(behavior_change, command),
+            static_checks,
+            |_| {},
+        )
     }
     fn open_with_setup(
         behavior_change: bool,
@@ -51,14 +59,14 @@ impl Run {
     ) -> Self {
         Self::open_with(
             behavior_change,
-            command,
+            Self::test_config(behavior_change, command),
             Self::default_static_checks(),
             setup,
         )
     }
     fn open_with(
         behavior_change: bool,
-        command: Option<&str>,
+        test: Value,
         static_checks: Value,
         setup: impl FnOnce(&Repo),
     ) -> Self {
@@ -84,11 +92,7 @@ impl Run {
             ".adlc/config.json",
             &json!({
                 "signing":{"mode":"git","emailDomain":"example.org"},
-                "test":{"command": command.unwrap_or(if behavior_change {
-                    "cargo test --offline"
-                } else {
-                    "git --version"
-                })},
+                "test":test,
                 "staticChecks":static_checks
             })
             .to_string(),
@@ -329,6 +333,70 @@ impl Run {
             "verify must not call a model"
         );
         output
+    }
+}
+
+#[test]
+fn scoped_test_command_is_named_in_test_first_and_build_statements() {
+    if fixture::isolated("scoped_test_command_is_named_in_test_first_and_build_statements") {
+        return;
+    }
+    let scope = json!({"paths":["src/**","tests/**"],"command":"cargo test --offline"});
+    let run = Run::open_with(
+        true,
+        json!({
+            "command":"cargo test --offline --no-such-flag", "scopes":[scope.clone()]
+        }),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    let red = run.call(&["done"]);
+    assert_eq!(red["step"], "build", "{red}");
+    assert!(
+        red["notice"]
+            .as_str()
+            .unwrap()
+            .contains("Step `test-first` ran the scoped test command `cargo test --offline`."),
+        "{red}"
+    );
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    assert!(
+        built["notice"]
+            .as_str()
+            .unwrap()
+            .contains("Step `build` ran the scoped test command `cargo test --offline`."),
+        "{built}"
+    );
+    let chain = run.chain();
+    for step in ["test-first", "build"] {
+        let statement = &chain
+            .iter()
+            .find(|(_, st)| st.predicate.step == step)
+            .unwrap()
+            .1;
+        assert_eq!(statement.predicate.evidence.len(), 1);
+        let entry = &statement.predicate.evidence[0];
+        assert_eq!(entry.name, "test-scope");
+        let digest = entry.digest.strip_prefix("sha256:").unwrap();
+        let raw = git(
+            &run.repo.0,
+            &[
+                "show",
+                &format!(
+                    "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                    adlc_evidence::shard(&run.id),
+                    run.id
+                ),
+            ],
+        );
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), scope);
     }
 }
 

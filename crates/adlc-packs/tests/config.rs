@@ -2,6 +2,169 @@ mod support;
 use adlc_packs::config::test_command;
 
 #[test]
+fn test_scopes_reject_unknown_keys_and_bad_patterns() {
+    use serde_json::json;
+    let top = support::scratch("bad-test-scopes");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let entry = json!({"paths":["src/**"],"command":"git --version"});
+    let mut cases = vec![
+        (json!({"command":"git --version","scope":[]}), "test.scope"),
+        (
+            json!({"command":"git --version","scopes":{}}),
+            "test.scopes",
+        ),
+        (
+            json!({"command":null,"scopes":[entry.clone()]}),
+            "test.command",
+        ),
+        (json!({"scopes":[entry.clone()]}), "test.command"),
+    ];
+    for bad in [
+        json!({"path":["src/**"],"command":"git --version"}),
+        json!({"paths":[],"command":"git --version"}),
+        json!({"paths":"x","command":"git --version"}),
+        json!({"paths":["src/**"],"command":"  "}),
+        json!({"paths":["src/**"],"command":5}),
+        json!({"paths":["src/**"]}),
+        json!({"paths":["src/**"],"command":"git --version","extra":true}),
+    ] {
+        cases.push((
+            json!({"command":"git --version","scopes":[bad]}),
+            "test.scopes",
+        ));
+    }
+    for pattern in ["", "/abs", "./x", "a/../b", "a//b", "a\\b", "a:b"] {
+        cases.push((json!({"command":"git --version","scopes":[{"paths":[pattern],"command":"git --version"}]}), "test.scopes"));
+    }
+    for (test, key) in cases {
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":test}).to_string(),
+        )
+        .unwrap();
+        let error = test_command(&top).expect_err("invalid test config must refuse");
+        assert!(error.message.contains(".adlc/config.json"), "{error}");
+        assert!(error.message.contains(key), "{error}");
+        assert!(!error.next.trim().is_empty());
+    }
+}
+
+#[test]
+fn test_scope_selection_needs_one_entry_covering_every_file() {
+    use adlc_packs::config::select_test_command;
+    use serde_json::json;
+    let top = support::scratch("select-test-scope");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let gate = json!({"paths":["crates/gate/**"],"command":"gate"});
+    let other = json!({"paths":["crates/other/**"],"command":"other"});
+    for (scopes, files, expected) in [
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", "crates/gate/tests/new.rs"],
+            "gate",
+        ),
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", "crates/other/src/lib.rs"],
+            "full",
+        ),
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", "Cargo.lock"],
+            "full",
+        ),
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", ".adlc/changes/T-000/ticket.json"],
+            "gate",
+        ),
+        (
+            json!([gate, other]),
+            vec![".adlc/changes/T-000/ticket.json"],
+            "full",
+        ),
+        (json!([gate, other]), vec![], "full"),
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", ".adlc/changes/T/x/deep.json"],
+            "full",
+        ),
+        (
+            json!([gate,{"paths":["crates/**"],"command":"overlap"}]),
+            vec!["crates/gate/src/lib.rs"],
+            "full",
+        ),
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", ".adlc/config.json"],
+            "full",
+        ),
+    ] {
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":"full","scopes":scopes}}).to_string(),
+        )
+        .unwrap();
+        let selected = select_test_command(
+            &top,
+            &files.into_iter().map(String::from).collect::<Vec<_>>(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.command, expected);
+        assert_eq!(
+            selected.paths,
+            (expected == "gate").then(|| vec!["crates/gate/**".into()])
+        );
+    }
+}
+
+#[test]
+fn test_scopes_are_frozen_after_test_first() {
+    use adlc_packs::steps;
+    use serde_json::json;
+    let s =
+        support::TypeScriptScenario::new("frozen-test-scope", false, "git --version", json!({}));
+    let config = |command| json!({"test":{"command":"git --version","scopes":[{"paths":["src/**"],"command":command}]}});
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        config("git --version").to_string(),
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), steps::Verdict::Pass);
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        config("git --help").to_string(),
+    )
+    .unwrap();
+    support::refusal(steps::build(&s.ctx()), "Frozen test or config");
+}
+
+#[test]
+fn skipped_test_first_refuses_invalid_scopes_before_freezing() {
+    use adlc_packs::steps;
+    use serde_json::json;
+    for prepare in [false, true] {
+        let s = support::TypeScriptScenario::new(
+            "bad-skipped-test-scope",
+            false,
+            "git --version",
+            json!({}),
+        );
+        std::fs::write(s.top.join(".adlc/config.json"), json!({"test":{"command":"git --version","scopes":[{"paths":[],"command":"git --version"}]}}).to_string()).unwrap();
+        support::refusal(
+            if prepare {
+                steps::prepare_without_test_first(&s.ctx())
+            } else {
+                steps::test_first(&s.ctx())
+            },
+            "test.scopes",
+        );
+        assert!(!s.state.join("frozen.json").exists());
+    }
+}
+
+#[test]
 fn passing_static_checks_record_only_replacements_that_ran() {
     use adlc_packs::steps;
     use serde_json::json;
