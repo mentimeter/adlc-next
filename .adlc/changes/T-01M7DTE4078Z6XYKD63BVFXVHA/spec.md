@@ -9,10 +9,8 @@ only.
 
 ## Done when
 
-1. When `git patch-id --verbatim` fails during verify, the gate refuses with a next action that tells the person to
-   upgrade git to 2.39 or later, then retry verify, and does not tell them to fetch objects.
-2. `crates/adlc-gate/README.md` says that the rebase check needs git 2.39 or later for `git patch-id --verbatim`, and
-   that on older git the person should upgrade git to 2.39 or later, then retry verify.
+1. When `git patch-id --verbatim` fails during verify, the gate refuses with a next action that tells the person to upgrade git to 2.39 or later, then retry verify, and does not tell them to fetch objects.
+2. `crates/adlc-gate/README.md` says that the rebase check needs git 2.39 or later for `git patch-id --verbatim`, and that on older git the person should upgrade git to 2.39 or later, then retry verify.
 3. All other gate tests still pass, and the next actions for other failed git operations are unchanged.
 4. The change touches only files inside `crates/adlc-gate`, apart from this run's plan files.
 
