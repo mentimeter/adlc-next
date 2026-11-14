@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "adlc.lint-report/1",
+  "title": "Lint report",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema", "findings", "ignores", "listed", "skipped"],
+  "properties": {
+    "schema": {"const": "adlc.lint-report/1"},
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "ignores": {"type": "array", "items": {"$ref": "#/$defs/ignore"}},
+    "listed": {"type": "array", "items": {"$ref": "#/$defs/listed"}},
+    "skipped": {"type": "array", "items": {"$ref": "#/$defs/skipped"}}
+  },
+  "$defs": {
+    "finding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["rule", "severity", "path", "line", "column", "message", "fix"],
+      "properties": {
+        "rule": {"type": "string"}, "severity": {"enum": ["error", "advice"]},
+        "path": {"type": "string"}, "line": {"type": "integer"}, "column": {"type": "integer"},
+        "message": {"type": "string"}, "fix": {"type": "string"}
+      }
+    },
+    "ignore": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "line", "target", "scope", "rules", "reason", "used"],
+      "properties": {
+        "path": {"type": "string"}, "line": {"type": "integer"}, "target": {"type": "integer"},
+        "scope": {"enum": ["line", "file"]}, "rules": {"type": "array", "items": {"type": "string"}},
+        "reason": {"type": "string"}, "used": {"type": "boolean"}
+      }
+    },
+    "listed": {
+      "type": "object", "additionalProperties": false,
+      "required": ["rule", "path", "line"],
+      "properties": {"rule": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer"}}
+    },
+    "skipped": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "reason"],
+      "properties": {"path": {"type": "string"}, "reason": {"type": "string"}}
+    }
+  }
+}

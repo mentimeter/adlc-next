@@ -51,6 +51,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "adlc-lint"
+version = "0.0.0"
+dependencies = [
+ "adlc-mutator",
+ "adlc-paths",
+ "adlc-ticket",
+ "regex",
+ "serde",
+ "serde_json",
+ "tree-sitter",
+]
+
+[[package]]
 name = "adlc-models"
 version = "0.0.0"
 dependencies = [

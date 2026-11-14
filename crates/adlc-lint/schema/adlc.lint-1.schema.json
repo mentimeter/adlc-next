@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "adlc.lint/1",
+  "title": "Data-only lint rules",
+  "description": "The loader also checks matcher exclusivity, capture maps, globs, regular expressions and grammar queries.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "rules"],
+  "properties": {
+    "schema": {"const": "adlc.lint/1"},
+    "rules": {"type": "array", "items": {"$ref": "#/$defs/rule"}}
+  },
+  "$defs": {
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "relation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["relation", "query"],
+      "properties": {
+        "relation": {"enum": ["in-file", "inside", "contains", "before"]},
+        "query": {"type": "string", "minLength": 1},
+        "same": {"type": "object", "description": "Maps main capture names to context capture names. The loader checks every entry."}
+      }
+    },
+    "nesting": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kinds", "limit"],
+      "properties": {
+        "kinds": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "limit": {"type": "integer"},
+        "notUnder": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "value": {
+      "type": "object", "additionalProperties": false,
+      "required": ["capture"],
+      "properties": {
+        "capture": {"type": "string", "minLength": 1},
+        "minLength": {"type": "integer"},
+        "minEntropy": {"type": "number"},
+        "letterAndDigit": {"type": "boolean"},
+        "notMatch": {"type": "string"}
+      }
+    },
+    "rule": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "severity", "message", "fix"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+        "severity": {"enum": ["error", "advice"]},
+        "message": {"type": "string", "minLength": 1},
+        "fix": {"type": "string", "minLength": 1},
+        "files": {"$ref": "#/$defs/strings"},
+        "exclude": {"$ref": "#/$defs/strings"},
+        "tests": {"enum": ["include", "skip", "only"]},
+        "listed": {"type": "boolean"},
+        "query": {"type": "string", "minLength": 1},
+        "pattern": {"type": ["string", "array"], "minItems": 1, "items": {"type": "string"}},
+        "nesting": {"$ref": "#/$defs/nesting"},
+        "fileName": {"const": true},
+        "grammars": {"$ref": "#/$defs/strings"},
+        "requires": {"type": "array", "items": {"$ref": "#/$defs/relation"}},
+        "unless": {"type": "array", "items": {"$ref": "#/$defs/relation"}},
+        "scope": {"$ref": "#/$defs/strings"},
+        "multiline": {"type": "boolean"},
+        "block": {"type": "string"},
+        "unlessLine": {"type": "string"},
+        "unlessFile": {"type": "string"},
+        "value": {"$ref": "#/$defs/value"}
+      }
+    }
+  }
+}
