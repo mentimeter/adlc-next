@@ -87,12 +87,28 @@ pub struct Linter {
 }
 
 impl Linter {
+    /// Fully check every rule against every grammar it selects, without input filtering.
+    ///
+    /// # Panics
+    /// Panics if an internal grammar preparation invariant is broken.
     pub fn load(docs: Vec<Doc>) -> Result<Self, LintError> {
         Self::prepare(docs, None)
     }
 
-    /// Prepare only the grammars and queries needed by these paths and test flags.
-    /// `lint` may reuse them with new bytes or changed lines, but not new selectors.
+    /// Check grammar-independent data for every rule, including document and grammar globs.
+    /// Load grammar bytes and check queries, captures, `same` pairs, scope kinds and
+    /// nesting kinds only for the rules and grammars these paths and test flags need.
+    /// Unused grammar bytes are not read. [`Self::load`] remains the full check;
+    /// rule vectors run it on all built-in data.
+    ///
+    /// Within each document, all grammar-independent data is checked before any query
+    /// is compiled, so this can name a different first error than [`Self::load`]
+    /// for the same bad data.
+    /// [`Self::lint`] may reuse new bytes or changed lines, but not new path/test selectors.
+    ///
+    /// # Panics
+    /// Panics if a compiler worker cannot start or panics, or an internal grammar
+    /// preparation invariant is broken.
     pub fn load_for(docs: Vec<Doc>, inputs: &[Input]) -> Result<Self, LintError> {
         Self::prepare(docs, Some(inputs))
     }
@@ -119,18 +135,29 @@ impl Linter {
                         }
                         selected
                     });
-                    let grammars = doc
-                        .grammars
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, grammar)| {
-                            grammar::Entry::load(
-                                grammar,
-                                selected.as_ref().is_none_or(|s| !s[index].is_empty()),
-                            )
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let rules = rules::load(&doc.text, &grammars, selected.as_deref())?;
+                    let mut grammars: Vec<_> =
+                        doc.grammars.iter().map(grammar::Entry::new).collect();
+                    let rules = if let Some(selected) = selected {
+                        let mut rules = rules::load(&doc.text, &grammars, true)?;
+                        for (index, (entry, data)) in
+                            grammars.iter_mut().zip(doc.grammars).enumerate()
+                        {
+                            if rules.iter().any(|rule| {
+                                selected[index]
+                                    .iter()
+                                    .any(|input| rule.data.needs_grammar(input, &entry.name))
+                            }) {
+                                entry.loaded = Some(grammar::Loaded::load(data)?);
+                            }
+                        }
+                        rules::compile_selected(&mut rules, &grammars, &selected)?;
+                        rules
+                    } else {
+                        for (entry, data) in grammars.iter_mut().zip(doc.grammars) {
+                            entry.loaded = Some(grammar::Loaded::load(data)?);
+                        }
+                        rules::load(&doc.text, &grammars, false)?
+                    };
                     Ok(LoadedDoc {
                         files: doc.files,
                         grammars,
@@ -150,6 +177,8 @@ impl Linter {
         })
     }
 
+    // Public only so integration tests can observe selective preparation.
+    #[doc(hidden)]
     pub fn loaded_grammar_names(&self) -> Vec<&str> {
         self.docs
             .iter()
@@ -160,6 +189,8 @@ impl Linter {
     }
 
     /// Number of prepared main queries (not their relation queries).
+    // Public only so integration tests can observe selective preparation.
+    #[doc(hidden)]
     pub fn compiled_query_count(&self) -> usize {
         self.docs
             .iter()
@@ -176,13 +207,19 @@ impl Linter {
             .collect()
     }
 
+    /// Check inputs using the prepared rules and grammars.
+    ///
+    /// # Panics
+    /// Panics if any input's path and test flag were not prepared by [`Self::load_for`],
+    /// or an internal grammar/query preparation invariant is broken. Recreate the
+    /// linter with all input selectors before linting. [`Self::load`] has no input restriction.
     pub fn lint(&mut self, inputs: &[Input], known: &BTreeSet<String>, limits: &Limits) -> Report {
         if let Some(prepared) = &self.prepared {
             assert!(
                 inputs
                     .iter()
                     .all(|i| prepared.contains(&(i.path.clone(), i.test))),
-                "Lint inputs were not prepared. Call Linter::load_for with these inputs before linting."
+                "Lint input selection was not prepared. Call Linter::load_for with every path and test flag before linting."
             );
         }
         let known: BTreeSet<_> = known
@@ -217,7 +254,7 @@ impl Linter {
                     } else {
                         let tree = doc.grammars[grammar_index.expect("selected grammar")]
                             .loaded.as_mut().expect(
-                                "Grammar was not prepared. Call Linter::load_for with these inputs before linting."
+                                "Internal lint error: missing prepared grammar. Rebuild the linter with Linter::load_for and repeat linting."
                             )
                             .parse(&input.bytes, limits.parse);
                         incomplete |= tree.is_none();
@@ -239,7 +276,7 @@ impl Linter {
                         }
                         let result = if rule.data.query.is_some() {
                             let query = rule.queries[index].as_ref().expect(
-                                "Query was not prepared. Call Linter::load_for with these inputs before linting."
+                                "Internal lint error: missing prepared query. Rebuild the linter with Linter::load_for and repeat linting."
                             );
                             query.run(&rule.data, tree, input, &mut budget)
                         } else {

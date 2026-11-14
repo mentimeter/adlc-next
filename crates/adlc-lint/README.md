@@ -9,13 +9,19 @@ rule ids. `lint()` returns a [`Report`](src/report.rs); `passes()` means no erro
 finding. Advice does not fail a check. `known` can also name rules from documents
 that are not loaded, so their ignores are not treated as unknown ids.
 
-`Linter::load_for` validates all rule data but prepares only the grammars and queries needed by the supplied paths and test flags; `lint` asserts that later inputs use those same selectors.
+`Linter::load_for` checks grammar-independent data for every rule, including
+document and grammar globs. It loads grammar bytes and checks queries, captures,
+`same` pairs, scope kinds and nesting kinds only for the rules and grammars the
+supplied paths and test flags need. It does not read unused grammar bytes.
+`Linter::load` remains the full check; rule vectors run it on all built-in data.
+`lint` asserts that later inputs use prepared path/test selectors.
 
 ## Rule data
 
 The [rule schema](schema/adlc.lint-1.schema.json) describes `adlc.lint/1`.
-The loader checks the constraints that the schema cannot express, including
-exactly one matcher, valid capture names and queries on every selected grammar.
+Both loaders check grammar-independent constraints the schema cannot express,
+including exactly one matcher. `Linter::load` also checks valid capture names and
+queries on every grammar a rule selects; `load_for` checks only the needed pairs.
 Unknown fields fail at every level. Errors name the rule and the next action.
 
 ```json

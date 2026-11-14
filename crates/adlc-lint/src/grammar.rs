@@ -18,12 +18,12 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    pub fn load(input: Grammar, needed: bool) -> Result<Self, LintError> {
-        Ok(Self {
+    pub fn new(input: &Grammar) -> Self {
+        Self {
             name: input.name.clone(),
             files: input.files.clone(),
-            loaded: needed.then(|| Loaded::load(input)).transpose()?,
-        })
+            loaded: None,
+        }
     }
 }
 

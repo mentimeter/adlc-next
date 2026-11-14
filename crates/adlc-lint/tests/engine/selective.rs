@@ -57,9 +57,20 @@ fn selective_load_skips_rules_no_file_needs() {
     let d = typescript(vec![rule(
         json!({"query":"(identifier) @finding", "tests":"only"}),
     )]);
-    let linter = Linter::load_for(vec![d], &[ts_input()]).unwrap();
+    let inputs = [ts_input()];
+    let mut linter = Linter::load_for(vec![d.clone()], &inputs).unwrap();
     assert_eq!(linter.compiled_query_count(), 0);
+    assert!(linter.loaded_grammar_names().is_empty());
     assert!(linter.ids().contains("sample"));
+    let mut eager = Linter::load(vec![d]).unwrap();
+    assert_eq!(
+        linter
+            .lint(&inputs, &BTreeSet::new(), &Limits::default())
+            .to_json(),
+        eager
+            .lint(&inputs, &BTreeSet::new(), &Limits::default())
+            .to_json(),
+    );
 }
 
 #[test]
@@ -111,11 +122,11 @@ fn selective_load_honors_all_rule_filters() {
 }
 
 #[test]
-#[should_panic(expected = "Call Linter::load_for with these inputs before linting.")]
-fn selective_load_refuses_unprepared_inputs() {
-    let d = typescript(vec![rule(
-        json!({"query":"(identifier) @finding", "tests":"only"}),
-    )]);
+#[should_panic(
+    expected = "Lint input selection was not prepared. Call Linter::load_for with every path and test flag before linting."
+)]
+fn selective_load_refuses_unprepared_test_flags() {
+    let d = typescript(vec![rule(json!({"query":"(identifier) @finding"}))]);
     let mut linter = Linter::load_for(vec![d], &[ts_input()]).unwrap();
     let test = Input {
         test: true,
@@ -125,7 +136,25 @@ fn selective_load_refuses_unprepared_inputs() {
 }
 
 #[test]
-fn selective_load_validates_unused_rule_data_and_grammar_globs() {
+#[should_panic(
+    expected = "Lint input selection was not prepared. Call Linter::load_for with every path and test flag before linting."
+)]
+fn selective_load_refuses_unprepared_paths() {
+    let d = typescript(vec![rule(json!({"query":"(identifier) @finding"}))]);
+    let prepared = Input {
+        path: "src/a.ts".into(),
+        ..ts_input()
+    };
+    let mut linter = Linter::load_for(vec![d], &[prepared]).unwrap();
+    let other = Input {
+        path: "src/b.ts".into(),
+        ..ts_input()
+    };
+    linter.lint(&[other], &BTreeSet::new(), &Limits::default());
+}
+
+#[test]
+fn selective_load_checks_grammar_independent_data_and_all_globs() {
     for extra in [
         json!({"query":"(identifier) @finding", "tests":"only", "grammars":["missing.wasm"]}),
         json!({"query":"(identifier) @finding", "tests":"only", "requires":[{"relation":"before","query":"(identifier) @context"}]}),
@@ -150,7 +179,19 @@ struct Case {
 
 #[test]
 fn selective_report_matches_full_load() {
-    for name in ["common", "ignores", "rust", "typescript"] {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut vectors: Vec<_> = std::fs::read_dir(root.join("conformance/vectors/lint"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
+        .collect();
+    vectors.sort();
+    assert!(!vectors.is_empty(), "lint conformance vectors must exist");
+    for vector in vectors {
+        let name = vector.file_stem().unwrap().to_str().unwrap();
         let mut d = match name {
             "typescript" => typescript(vec![]),
             "rust" => doc(vec![], true),
@@ -158,7 +199,8 @@ fn selective_report_matches_full_load() {
                 vec![rule(json!({"id":"sample-call", "pattern":"BAD"}))],
                 false,
             ),
-            _ => doc(vec![], false),
+            "common" => doc(vec![], false),
+            _ => panic!("Add the rule document for lint vectors `{name}` to this test."),
         };
         if name == "common" {
             d.text = COMMON_RULES.into();
@@ -169,11 +211,7 @@ fn selective_report_matches_full_load() {
             ))
             .unwrap();
         }
-        let source = std::fs::read_to_string(format!(
-            "{}/../../conformance/vectors/lint/{name}.jsonl",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
+        let source = std::fs::read_to_string(&vector).unwrap();
         let mut eager = Linter::load(vec![d.clone()]).unwrap();
         // Bytes and changed lines do not affect preparation. Reuse each exact
         // path/test selector while still comparing every vector's report.
@@ -214,6 +252,52 @@ fn selective_report_matches_full_load() {
             }
         }
     }
+}
+
+#[test]
+fn selective_report_matches_full_load_for_mixed_inputs() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut ts = typescript(vec![]);
+    ts.files = vec!["src/**/*.ts".into(), "app/**/*.tsx".into()];
+    ts.text = std::fs::read_to_string(root.join("packs/typescript/lint.json")).unwrap();
+    let mut rust = doc(vec![], true);
+    rust.files = vec!["**/*.rs".into()];
+    rust.grammars[0].files = rust.files.clone();
+    rust.text = std::fs::read_to_string(root.join("packs/rust/lint.json")).unwrap();
+    let mut common = doc(vec![], false);
+    common.text = COMMON_RULES.into();
+    let docs = vec![ts, rust, common];
+    let inputs = [
+        Input {
+            path: "src/sample.test.ts".into(),
+            test: true,
+            ..input("test('sample', () => { document.querySelector('#sample'); });")
+        },
+        Input {
+            path: "app/page.tsx".into(),
+            ..input(
+                "export const Page = () => <div dangerouslySetInnerHTML={{__html: content}} />;",
+            )
+        },
+        input("fn sample() { let _ = std::process::Command::new(command); }"),
+        Input {
+            path: "docs/sample.md".into(),
+            ..input("# Sample\n\nA synthetic document.\n")
+        },
+    ];
+    let mut selective = Linter::load_for(docs.clone(), &inputs).unwrap();
+    let mut eager = Linter::load(docs).unwrap();
+    let known = BTreeSet::new();
+    let selected_report = selective.lint(&inputs, &known, &Limits::default());
+    let full_report = eager.lint(&inputs, &known, &Limits::default());
+    assert!(
+        !full_report.findings.is_empty(),
+        "mixed inputs must exercise lint rules"
+    );
+    assert_eq!(
+        serde_json::to_vec(&selected_report.to_json()).unwrap(),
+        serde_json::to_vec(&full_report.to_json()).unwrap(),
+    );
 }
 
 #[test]
