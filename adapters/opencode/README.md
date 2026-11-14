@@ -22,6 +22,21 @@ Use `/adlc-next <request>` to start and `/adlc-next` to resume. `settings` and `
 The `adlc_next` tool forwards `start`, `next`, `done`, `answer`, `status` and `why` to the core.
 The core supplies command text, write decisions and session-scoped nudges.
 
+On `start` and `next`, the shim reports harness naming separately from capabilities. It forwards the session's
+`model.providerID`, reports provider-prefix model naming and the `general` default agent. The core produces
+harness-ready `dispatch.model` and `dispatch.agent`; `gatewayModel` and `role` keep the workflow names. Pass the
+harness-ready fields and brief as given. Do not guess replacements. Follow `unmapped` actions before dispatching.
+
+If your session does not expose a provider, set the adapter's `modelProvider` plugin option in OpenCode config:
+
+```json
+{"plugins":[{"package":"/absolute/path/to/opencode/plugins/adlc-next","options":{"modelProvider":"bridge"}}]}
+```
+
+Use your configured provider id instead of `bridge`. The session provider takes precedence. With neither source,
+the core returns `model: null` and a repair action; it never assumes a provider. Call `next` after repair to replace
+the run's saved report. The dispatch fix has scripted coverage and is **pending a live re-run**.
+
 The plugin asks the core before every tool call, including child sessions. It reports
 `session.execution.succeeded` as a turn ending. Nudges use `session.synthetic` with `resume: true`;
 if delivery fails, the plugin queues a prompt in the same session. Cleanup aborts the event stream and stops the core.
@@ -55,11 +70,13 @@ See the [live OpenCode check](live-check.md) for the recorded model-backed adapt
 
 The fake context in [test/fake-context.mjs](test/fake-context.mjs) matches the Promise plugin API:
 tool hooks receive `input`; command executors receive `prompt` and `delivery`; events hold `data.sessionID`;
-`session.get` returns `parentID`. These shapes and the event name were checked against local plugin type definitions,
+`session.get` returns `parentID` and, when set, `model.providerID`; `ctx.options` holds adapter config.
+The existing hook shapes and event name were checked against local plugin type definitions,
 the OpenCode 2.2.7 executable, and the server plugin documentation. No model call is needed.
 
 ```sh
 cargo test -p adlc-core --test adapter_ops --test opencode_adapter --test doctor
+cargo test -p adlc-core --test adapter_ops dispatch_vectors
 cargo test -p adlc-conformance adapter_binary_missing
 ```
 

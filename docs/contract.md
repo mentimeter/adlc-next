@@ -359,14 +359,28 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   "position": [3, 8],
   "instruction": "Write a test that fails for the first done-when line. …",
   "mayWrite": ["**/*.test.ts"],
-  "dispatch": null,
+  "dispatch": {
+    "role": "builder",
+    "gatewayModel": "acme/builder",
+    "model": "bridge/acme/builder",
+    "agent": "general",
+    "effort": "high",
+    "brief": "Act as the builder for this run. Write the failing test. …",
+    "unmapped": null
+  },
   "questions": null,
   "waitingFor": "agent"
 }
 ```
 
-- `dispatch`, when present, names a role, a model, an effort level and a brief. The agent passes them to the harness's
-  subagent tool as given (**decided**, spike 4: the model can be named per dispatch in OpenCode).
+- `dispatch`, when present, keeps the workflow `role` and `gatewayModel` separate from the harness-ready `model`
+  and `agent`. Pass `model`, `agent`, `effort` and `brief` to the harness's subagent tool as given. The core maps
+  names from the adapter's `harness` report (§8); the agent never guesses a provider prefix or an agent name.
+  Use the role as `agent` when it is in `harness.agents`. Otherwise use `defaultAgent` and start `brief` with
+  `Act as the <role> for this run.` The brief still fits 300 words.
+  An unmappable field is `null`; `unmapped` lists `{field, reason, next}` for each missing `model` or `agent`.
+  When both map, `unmapped` is `null`. Repair the named mapping before dispatching. Without `modelPerDispatch`,
+  `gatewayModel` and `model` are `null`, with an explicit unmapped-model action, not a silent default.
 - `questions`, when present, is a list of `{ id, text, options }`. The agent relays them and submits each answer with
   `answer`. A reply that is not an answer keeps the question open (**decided**).
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`.
@@ -898,6 +912,25 @@ At `start` the adapter reports the harness's **capabilities**: `toolHook`, `suba
 `questions`, `notifications`, `commandExpansion`. A run on a harness that lacks one still runs. The certificate lists
 what was missing, and a policy can require capabilities where the gate enforces (**decided**).
 
+At `start` and `next`, the adapter may also report a top-level `harness` object, separate from boolean capabilities:
+
+```json
+{"harness":{"modelProvider":"bridge","modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"}}
+```
+
+`modelNaming` is `provider-prefix` (`<modelProvider>/<gatewayModel>`) or `gateway` (the gateway id unchanged).
+`agents` lists harness agent names. `modelProvider` and `defaultAgent` are optional; a reported default must appear
+in `agents`. Names must be non-empty and contain no whitespace; a provider has no slash. Unknown fields, bad types
+and invalid names refuse `bad-request` with an action to fix the report. An absent report remains compatible with
+older adapters and run state, but dispatch reports explicit `unmapped` actions to update the adapter.
+
+The adapter owns these naming facts. The core applies the mapping in one place. It holds no provider name and never
+puts a gateway id in `model` as a fallback. A missing provider for `provider-prefix` leaves `model` null and asks for
+adapter configuration or a session model with a provider. The OpenCode shim forwards the session's
+`model.providerID`, falling back only when absent to the plugin option `modelProvider`. It reports `general` as its
+default agent. A new report on `next` replaces the stored report, so an updated adapter can repair an open run.
+An omitted report on `next` keeps the stored one. This mapping does not check the harness's available-model list.
+
 ## 9. Statements and the certificate
 
 ### 9.1 Refs (**decided**: one ref per ticket; spike 3 tested the idea with other names)
@@ -1289,6 +1322,9 @@ strength to a model per provider and may set an effort level. Each step that onl
 provider (in parallel, with its cost counted) or through the harness, so that plan credits can be used.
 
 ## 13. A run's state
+
+- `state.json` stores the latest adapter `harness` report. Older state without it loads as no report. A valid report
+  on `next` replaces it before building the packet; an invalid report changes no run state.
 
 - **Proposed (#15).** `pull-request.json` (`adlc.pull-request/1`) records `number`, `url`, `headRef` and `headSha`
   after the pull-request check passes. The log adds a `pull-request` event with its number and URL. This is run

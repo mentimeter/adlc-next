@@ -50,6 +50,97 @@ fn opencode_shim_registers_tool_and_command() {
     );
 }
 #[test]
+fn opencode_invalid_provider_option_names_the_config_repair() {
+    for action in ["start", "next"] {
+        let repo = scratch_repo(&format!("shim-invalid-provider-{action}"));
+        if action == "next" {
+            let Some(started) = drive(
+                "seed-provider-repair",
+                Path::new(BIN),
+                &repo,
+                &[json!({"args":{"action":"start","request":"Synthetic request"}})],
+            ) else {
+                return;
+            };
+            assert_eq!(started[0]["result"]["ok"], true, "{started:?}");
+        }
+        let Some(replies) = drive(
+            "invalid-provider-option",
+            Path::new(BIN),
+            &repo,
+            &[
+                json!({"harness":{"config":{"modelProvider":""}},"args":{"action":action,"request":"Synthetic request"}}),
+            ],
+        ) else {
+            return;
+        };
+        let reply = &replies[0]["result"];
+        support::model::assert_refusal(reply, "bad-request");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        for text in [
+            "adapter",
+            "modelProvider option",
+            "without spaces or slashes",
+            "remove it",
+        ] {
+            assert!(next.contains(text), "{action}: {reply}");
+        }
+    }
+}
+
+#[test]
+fn opencode_reports_session_provider_and_default_agent() {
+    for (name, options, provider) in [
+        (
+            "session",
+            json!({"sessionModel":{"providerID":"session-provider"},"config":{"modelProvider":"config-provider"}}),
+            Some("session-provider"),
+        ),
+        (
+            "config",
+            json!({"config":{"modelProvider":"config-provider"}}),
+            Some("config-provider"),
+        ),
+        ("missing", json!({}), None),
+    ] {
+        let repo = scratch_repo(&format!("shim-harness-{name}"));
+        let Some(r) = drive(
+            name,
+            Path::new(BIN),
+            &repo,
+            &[
+                json!({"harness":options,"args":{"action":"start","request":"Synthetic request"}}),
+                json!({"args":{"action":"next"}}),
+            ],
+        ) else {
+            return;
+        };
+        for reply in &r {
+            assert_eq!(reply["decision"], "allow", "{r:?}");
+            assert_eq!(reply["result"]["dispatch"]["agent"], "general", "{r:?}");
+            let dispatch = &reply["result"]["dispatch"];
+            if let Some(provider) = provider {
+                assert_eq!(
+                    dispatch["model"],
+                    format!("{provider}/{}", dispatch["gatewayModel"].as_str().unwrap()),
+                    "{r:?}"
+                );
+            } else {
+                assert!(dispatch["model"].is_null(), "{r:?}");
+                assert_eq!(dispatch["unmapped"][0]["field"], "model", "{r:?}");
+            }
+        }
+        let path = repo
+            .join(".git/adlc-next/runs")
+            .join(r[0]["result"]["run"].as_str().unwrap())
+            .join("state.json");
+        let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["harness"]["modelProvider"], json!(provider));
+        assert_eq!(saved["harness"]["defaultAgent"], "general");
+        assert_eq!(saved["harness"]["modelNaming"], "provider-prefix");
+    }
+}
+#[test]
 fn opencode_shim_drives_a_run() {
     let repo = scratch_repo("shim-run");
     let Some(r) = drive(

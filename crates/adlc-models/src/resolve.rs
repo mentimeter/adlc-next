@@ -107,9 +107,15 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
 }
 
 impl Resolution {
-    /// The harness handoff has exactly the four fields from contract 7.2.
-    pub fn dispatch(&self, brief: &str) -> serde_json::Value {
-        serde_json::json!({"role":self.role.as_str(), "model":self.model.as_str(), "effort":self.effort, "brief":brief})
+    /// Map gateway and role names using only the adapter's report (contract 7.2).
+    pub fn dispatch(&self, brief: &str, harness: Option<&crate::Harness>) -> serde_json::Value {
+        crate::harness_dispatch(
+            harness,
+            &self.role.as_str(),
+            Some(self.model.as_str()),
+            self.effort.as_deref(),
+            brief,
+        )
     }
 }
 

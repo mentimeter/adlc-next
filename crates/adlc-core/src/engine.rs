@@ -105,6 +105,11 @@ impl Engine {
             ));
         }
         let repo = git::discover(&self.cwd)?;
+        let harness = if op == "next" {
+            adapter::parse_harness(obj.get("harness"))?.map(|harness| harness.to_value())
+        } else {
+            None
+        };
         if op == "start" {
             return self.start(&repo, obj, &session);
         }
@@ -118,6 +123,9 @@ impl Engine {
         self.table.check_binding(&dir)?;
         crate::signals::ids(&dir, &self.table)?;
         let original = st.clone();
+        if let Some(harness) = harness {
+            st.harness = Some(harness);
+        }
         let mut adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
         if adopted.is_some() {
             st.session = session;
@@ -242,6 +250,7 @@ impl Engine {
         session: &str,
     ) -> Result<Value, Refusal> {
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
+        let harness = adapter::parse_harness(obj.get("harness"))?.map(|harness| harness.to_value());
         let request = match obj.get("request").and_then(Value::as_str) {
             Some(r) if !r.trim().is_empty() => r.to_string(),
             _ => {
@@ -295,6 +304,7 @@ impl Engine {
             questions: Vec::new(),
             answers: Vec::new(),
             capabilities,
+            harness,
             nudges: BTreeMap::new(),
             signal_base: None,
             signals_sha256: None,
@@ -871,6 +881,7 @@ impl Engine {
         let dispatch = dispatch
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {
+                let harness = adapter::parse_harness(st.harness.as_ref())?;
                 let brief = d.brief_for(&st.run, &st.request, &state_dir.join("request.txt"));
                 if st.capabilities.get("modelPerDispatch") == Some(&true) {
                     let config = crate::models::load(&repo.top)?;
@@ -881,9 +892,15 @@ impl Engine {
                             "Use a supported model role for the step dispatch.",
                         )
                     })?;
-                    Ok(adlc_models::resolve(&config, &role).dispatch(&brief))
+                    Ok(adlc_models::resolve(&config, &role).dispatch(&brief, harness.as_ref()))
                 } else {
-                    Ok(json!({"role":d.role, "model":d.model, "effort":d.effort, "brief":brief}))
+                    Ok(adlc_models::harness_dispatch(
+                        harness.as_ref(),
+                        d.role,
+                        None,
+                        d.effort,
+                        &brief,
+                    ))
                 }
             })
             .transpose()?;

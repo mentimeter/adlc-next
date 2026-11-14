@@ -24,6 +24,75 @@ fn started(e: &Engine) -> Value {
     assert_eq!(r["ok"], true, "{r}");
     r
 }
+
+#[test]
+fn dispatch_vectors_include_explicit_model_settings() {
+    for line in include_str!("../../../conformance/vectors/adapter/dispatch.jsonl").lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        assert!(v["models"].is_object(), "{} needs models inputs", v["id"]);
+        let config = json!({"models":v["models"]});
+        adlc_models::ModelsConfig::from_config_json(Some(&config.to_string())).unwrap();
+    }
+}
+
+#[test]
+fn dispatch_vectors_pass() {
+    let vectors = include_str!("../../../conformance/vectors/adapter/dispatch.jsonl");
+    for line in vectors.lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let repo = scratch_repo(v["id"].as_str().unwrap());
+        // Match the old fixture's fixed planning table, without a Serve process.
+        let e = Engine::new(repo.clone(), steps::planning());
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        std::fs::write(
+            repo.join(".adlc/config.json"),
+            json!({"models":v["models"]}).to_string(),
+        )
+        .unwrap();
+        let mut request = json!({"request":"Synthetic change","capabilities":{"modelPerDispatch":v["modelPerDispatch"]}});
+        if let Some(harness) = v.get("harness") {
+            request["harness"] = harness.clone();
+        }
+        let reply = ask(&e, "s-1", "start", request);
+        assert_eq!(reply["ok"], true, "{v}: {reply}");
+        let dispatch = &reply["dispatch"];
+        let expected = &v["expect"];
+        for field in ["gatewayModel", "role", "model", "agent", "effort"] {
+            assert!(
+                dispatch.get(field).is_some(),
+                "{v}: missing {field}: {reply}"
+            );
+            assert_eq!(dispatch[field], expected[field], "{v}: {field}: {reply}");
+        }
+        assert_eq!(
+            dispatch["brief"]
+                .as_str()
+                .unwrap()
+                .starts_with("Act as the planner for this run. "),
+            expected["rolePrompt"].as_bool().unwrap(),
+            "{v}: {reply}"
+        );
+        let unmapped = dispatch["unmapped"].as_array();
+        let fields: Vec<_> = unmapped
+            .into_iter()
+            .flatten()
+            .map(|entry| {
+                for field in ["reason", "next"] {
+                    assert!(
+                        !entry[field].as_str().unwrap().trim().is_empty(),
+                        "{v}: {reply}"
+                    );
+                }
+                entry["field"].clone()
+            })
+            .collect();
+        assert_eq!(json!(fields), expected["unmappedFields"], "{v}: {reply}");
+        if fields.is_empty() {
+            assert!(dispatch["unmapped"].is_null(), "{v}: {reply}");
+        }
+    }
+}
+
 #[test]
 fn serve_adapter_vectors_pass() {
     core::run_serve_vectors(Path::new(BIN), Path::new(env!("CARGO_TARGET_TMPDIR")));
@@ -137,6 +206,99 @@ fn start_records_capabilities() {
         .join("state.json");
     let state: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(state["capabilities"], caps);
+}
+#[test]
+fn harness_report_maps_start_and_is_replaced_on_next() {
+    let (repo, e) = engine();
+    let harness = json!({"modelProvider":"bridge","modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"});
+    let r = ask(
+        &e,
+        "s-1",
+        "start",
+        json!({"request":"Synthetic change","capabilities":{"modelPerDispatch":true},"harness":harness}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["dispatch"]["agent"], "general", "{r}");
+    assert_eq!(
+        r["dispatch"]["model"],
+        format!("bridge/{}", r["dispatch"]["gatewayModel"].as_str().unwrap()),
+        "{r}"
+    );
+    let replacement =
+        json!({"modelNaming":"gateway","agents":["planner"],"defaultAgent":"planner"});
+    let next = ask(&e, "s-1", "next", json!({"harness":replacement}));
+    assert_eq!(next["dispatch"]["agent"], "planner", "{next}");
+    assert_eq!(next["dispatch"]["model"], r["dispatch"]["gatewayModel"]);
+    let path = repo
+        .join(".git/adlc-next/runs")
+        .join(r["run"].as_str().unwrap())
+        .join("state.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["harness"], replacement);
+    assert_eq!(
+        ask(&e, "s-1", "next", json!({}))["dispatch"],
+        next["dispatch"]
+    );
+}
+
+#[test]
+fn next_repairs_a_run_without_a_harness_report() {
+    let (_, e) = engine();
+    let r = ask(
+        &e,
+        "s-1",
+        "start",
+        json!({"request":"Synthetic change","capabilities":{"modelPerDispatch":true}}),
+    );
+    assert!(r["dispatch"]["model"].is_null(), "{r}");
+    assert!(r["dispatch"]["agent"].is_null(), "{r}");
+    assert_eq!(r["dispatch"]["unmapped"].as_array().unwrap().len(), 2);
+    let r = ask(
+        &e,
+        "s-1",
+        "next",
+        json!({"harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}),
+    );
+    assert_eq!(r["dispatch"]["model"], r["dispatch"]["gatewayModel"]);
+    assert_eq!(r["dispatch"]["agent"], "general");
+    assert!(r["dispatch"]["unmapped"].is_null());
+}
+
+#[test]
+fn bad_harness_reports_refuse_without_changing_state() {
+    for harness in [
+        json!(null),
+        json!([]),
+        json!({"modelNaming":"unknown","agents":[]}),
+        json!({"modelNaming":"gateway","agents":[false]}),
+        json!({"modelNaming":"gateway","agents":["general"],"defaultAgent":"missing"}),
+        json!({"modelNaming":"provider-prefix","modelProvider":" ","agents":[]}),
+        json!({"modelNaming":"gateway","agents":[],"typo":true}),
+    ] {
+        let (repo, e) = engine();
+        let refused = ask(
+            &e,
+            "s-1",
+            "start",
+            json!({"request":"Synthetic change","harness":harness}),
+        );
+        support::model::assert_refusal(&refused, "bad-request");
+        assert!(
+            refused["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("harness")
+        );
+        let r = started(&e);
+        let path = repo
+            .join(".git/adlc-next/runs")
+            .join(r["run"].as_str().unwrap())
+            .join("state.json");
+        let before = std::fs::read(&path).unwrap();
+        let refused = ask(&e, "s-2", "next", json!({"harness":harness}));
+        support::model::assert_refusal(&refused, "bad-request");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 }
 #[test]
 fn start_refuses_capabilities_that_are_not_booleans() {

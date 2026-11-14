@@ -46,6 +46,12 @@ pub fn parse_capabilities(value: Option<&Value>) -> Result<BTreeMap<String, bool
         .collect()
 }
 
+pub fn parse_harness(value: Option<&Value>) -> Result<Option<adlc_models::Harness>, Refusal> {
+    value.map(adlc_models::Harness::parse).transpose().map_err(|message| {
+        bad_request(&message, "Fix the adapter's harness report. If you set the adapter's modelProvider option, use a provider id without spaces or slashes, or remove it. Then repeat the request.")
+    })
+}
+
 impl Engine {
     pub(super) fn adapter_handle(
         &self,

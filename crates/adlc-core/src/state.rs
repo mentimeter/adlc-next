@@ -64,6 +64,8 @@ pub struct RunState {
     pub answers: Vec<Answer>,
     #[serde(default)]
     pub capabilities: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub harness: Option<Value>,
     /// Nudges sent, by step id. Older run files have none.
     #[serde(default)]
     pub nudges: BTreeMap<String, u32>,
@@ -299,6 +301,7 @@ mod tests {
                 text: "  word for word  ".into(),
             }],
             capabilities: BTreeMap::new(),
+            harness: None,
             nudges: BTreeMap::new(),
             signal_base: None,
             signals_sha256: None,

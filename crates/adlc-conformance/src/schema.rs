@@ -76,6 +76,55 @@ const TEST_REPO_FILE: &str = "mutator/<pack>-test-repo.jsonl";
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "adapter/dispatch.jsonl",
+        id_prefix: "dispatch.",
+        fields: &[
+            req("models", Ty::Obj),
+            opt("harness", Ty::Obj),
+            req("modelPerDispatch", Ty::Bool),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if let Some(harness) = v.get("harness") {
+                check_fields(
+                    harness,
+                    &[
+                        opt("modelProvider", Ty::NonEmptyStr),
+                        req("modelNaming", Ty::OneOf(&["provider-prefix", "gateway"])),
+                        req("agents", Ty::StrList),
+                        opt("defaultAgent", Ty::NonEmptyStr),
+                    ],
+                    "harness",
+                )?;
+            }
+            let expected = &v["expect"];
+            let nullable = |name| {
+                if expected[name].is_null() {
+                    Ty::Null
+                } else {
+                    Ty::NonEmptyStr
+                }
+            };
+            check_fields(
+                expected,
+                &[
+                    req("gatewayModel", nullable("gatewayModel")),
+                    req("role", Ty::NonEmptyStr),
+                    req("model", nullable("model")),
+                    req("agent", nullable("agent")),
+                    req("effort", nullable("effort")),
+                    req("rolePrompt", Ty::Bool),
+                    req("unmappedFields", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            for field in expected["unmappedFields"].as_array().into_iter().flatten() {
+                check_type(field, Ty::OneOf(&["model", "agent"]))?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/reviewers.jsonl",
         id_prefix: "reviewers.",
         fields: &[
@@ -889,6 +938,30 @@ fn check_serve(v: &Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dispatch_vectors_require_model_settings() {
+        let mut vector: serde_json::Value = serde_json::from_str(
+            include_str!("../../../conformance/vectors/adapter/dispatch.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        vector["models"] =
+            serde_json::json!({"roles":{"planner":{"model":"acme/planner","effort":"high"}}});
+        super::check_vector("adapter/dispatch.jsonl", &vector).unwrap();
+        for bad in [serde_json::Value::Null, serde_json::json!("not settings")] {
+            vector["models"] = bad;
+            assert!(super::check_vector("adapter/dispatch.jsonl", &vector).is_err());
+        }
+        vector.as_object_mut().unwrap().remove("models");
+        assert!(
+            super::check_vector("adapter/dispatch.jsonl", &vector)
+                .unwrap_err()
+                .contains("models")
+        );
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -41,12 +41,12 @@ fn dispatch_names_the_configured_planner_model() {
         "start",
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
     ));
-    assert_eq!(reply["dispatch"]["model"], "acme/planner", "{reply}");
+    assert_eq!(reply["dispatch"]["gatewayModel"], "acme/planner", "{reply}");
     assert_eq!(reply["dispatch"]["effort"], "high", "{reply}");
     let run = reply["run"].as_str().unwrap().to_owned();
     questions(&mut model, &run);
     assert_eq!(
-        model.one(Call::send("next"))["dispatch"]["model"],
+        model.one(Call::send("next"))["dispatch"]["gatewayModel"],
         "acme/planner"
     );
     answer(&mut model, "D1", "CSV");
@@ -64,7 +64,7 @@ fn dispatch_names_the_configured_planner_model() {
         reply["questions"][0]["id"].as_str().unwrap(),
         "Keep headers",
     );
-    assert_eq!(reply["dispatch"]["model"], "acme/planner", "{reply}");
+    assert_eq!(reply["dispatch"]["gatewayModel"], "acme/planner", "{reply}");
     assert_eq!(reply["dispatch"]["effort"], "high", "{reply}");
 }
 
@@ -246,7 +246,7 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
         let reply = model.one(Call::send("done"));
         assert_packet(&reply, step, position);
         assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
-        assert_eq!(reply["dispatch"]["model"], "acme/builder", "{reply}");
+        assert_eq!(reply["dispatch"]["gatewayModel"], "acme/builder", "{reply}");
         assert_eq!(reply["dispatch"]["effort"], "high", "{reply}");
     }
     let reply = model.one(Call::send("done"));
@@ -280,7 +280,7 @@ fn dispatch_uses_builtin_models_without_config() {
         &adlc_models::Role::Planner,
     );
     assert_eq!(
-        reply["dispatch"]["model"],
+        reply["dispatch"]["gatewayModel"],
         resolution.model.as_str(),
         "{reply}"
     );

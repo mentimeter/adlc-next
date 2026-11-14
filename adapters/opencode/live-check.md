@@ -381,7 +381,7 @@ After the third refusal the core handed the step to the owner (`handover-pull-re
 |---|---|
 | The plan brief does not show the ticket or spec shape | #173, fixed in #176 (merged as `e7c4742`) |
 | Plan files are never committed, so `test-first` cannot be recorded, and the guard refuses `git add` of them | #174: planning now requires scoped agent commits; see the scripted check below |
-| The dispatch packet names a model and role that OpenCode rejects | #175 (open; needs a contract decision) |
+| The dispatch packet names a model and role that OpenCode rejects | #175: harness-ready mapping has scripted coverage; pending a live re-run |
 | The `pull-request` refusal tells the agent to set `GH_TOKEN`, which only the owner can do, and the flail limit hands over after three identical refusals | not filed separately |
 
 ## Cost
@@ -405,3 +405,16 @@ planning step. Do not ask the owner to commit these files later in `test-first`.
 ## Cleanup
 
 The explicit servers were stopped and `$TMP` was removed. No credentials, raw transcripts or server passwords were kept or committed.
+
+## Dispatch mapping regression check
+
+Issue #175 adds [dispatch vectors](../../conformance/vectors/adapter/dispatch.jsonl), core lifecycle checks and a
+scripted shim check for the session provider, the adapter-config fallback and missing-provider actions. These are
+not a live model-backed run. The shim now forwards naming facts; the core returns separate `gatewayModel`/`role`
+and harness-ready `model`/`agent`, with the role at the start of the brief when the agent is `general`.
+
+**Pending a live re-run:** dispatch the packet as given. Confirm that the session exposes `model.providerID`, or set
+the plugin option `modelProvider` before the run. Check `planner` and `builder` packets use that provider prefix and
+`agent: general`, without a rejected first attempt or a guessed replacement. Resume with `next` after changing the
+adapter report and check the saved mapping is replaced. Keep the earlier live evidence above as history, not proof
+of this fix.

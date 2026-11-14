@@ -32,13 +32,15 @@ impl Dispatch {
         let path = request_file.to_string_lossy();
         let template = fill(self.brief, run).replace("{requestFile}", &path);
         let full = template.replace("{request}", request);
-        if word_count(&full) <= MAX_INSTRUCTION_WORDS {
+        // Reserve seven words for the harness mapping's role prompt.
+        let limit = MAX_INSTRUCTION_WORDS - 7;
+        if word_count(&full) <= limit {
             return full;
         }
 
         let marker = |count| format!("({label} cut at {count} words; full text in `{path}`)");
         let reserved = word_count(&template.replace("{request}", "")) + word_count(&marker(0));
-        let budget = MAX_INSTRUCTION_WORDS.saturating_sub(reserved);
+        let budget = limit.saturating_sub(reserved);
         let mut count = 0;
         let mut in_word = false;
         let end = request
