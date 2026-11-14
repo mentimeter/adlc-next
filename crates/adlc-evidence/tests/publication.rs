@@ -322,7 +322,12 @@ fn close_preserves_commit_and_program_key_action() {
     assert!(!report.pushed);
     assert!(report.message.contains("credential.helper"));
     assert!(report.next.contains("--global"));
-    assert!(report.next.contains("Then run `git push origin"));
+    assert!(
+        report
+            .next
+            .starts_with("Ask the owner to run `git push origin")
+    );
+    assert!(report.next.contains("`, then retry done."));
     assert!(git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
 }
 

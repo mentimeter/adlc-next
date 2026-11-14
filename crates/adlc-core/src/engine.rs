@@ -586,11 +586,7 @@ impl Engine {
                                 .lines()
                                 .any(|remote| remote == "origin"))
                     {
-                        return Err(Refusal::new(
-                            "evidence",
-                            report.message,
-                            format!("{} Then retry done.", report.next),
-                        ));
+                        return Err(Refusal::new("evidence", report.message, report.next));
                     }
                     if st.open + 1 >= remaining.len() {
                         st.status = RunStatus::Finished;

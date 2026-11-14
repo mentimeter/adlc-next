@@ -27,19 +27,14 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
         Ok(commit) => commit,
         Err(e) => return failed(e),
     };
-    let retry = evidence::refs(req.ticket)
+    let local_specs = evidence::refs(req.ticket)
         .map(|refs| {
-            let mut specs = refs
-                .iter()
+            refs.iter()
                 .filter(|r| git::resolve(req.repo, r).ok().flatten().is_some())
                 .map(|r| format!("{r}:{r}"))
-                .collect::<Vec<_>>();
-            if let Some(branch) = req.branch {
-                specs.push(format!("{head}:refs/heads/{branch}"));
-            }
-            format!("git push origin --atomic {}", specs.join(" "))
+                .collect::<Vec<_>>()
         })
-        .unwrap_or_else(|_| "Check the ticket id and retry.".into());
+        .unwrap_or_default();
     let publisher = match crate::program::Publisher::new(req.repo) {
         Ok(publisher) => publisher,
         Err(e) => {
@@ -48,7 +43,7 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
                 Some(commit),
                 false,
                 &e.message,
-                &format!("{} Then run `{retry}`.", e.next),
+                &format!("{} Owner setup: {}", retry(&local_specs), e.next),
             );
         }
     };
@@ -62,7 +57,7 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
             Some(commit),
             false,
             "Certificate refs are local; origin is not configured.",
-            &format!("Configure origin, then run `{retry}`."),
+            &format!("{} Configure origin first.", retry(&local_specs)),
         );
     }
     match evidence::publish_with(
@@ -86,20 +81,29 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
             },
             "Continue to the pull request.",
         ),
-        Err(e) => report(
-            "certificate",
-            Some(commit),
-            false,
-            &e.message,
-            // A branch conflict already names the owner's choices and the retry.
-            // Do not turn that refusal into an instruction to push over it.
-            &if e.next.ends_with("Then retry done.") {
-                e.next
-            } else {
-                format!("{} Then run `{retry}`.", e.next)
-            },
-        ),
+        Err(e) => {
+            let (e, next) = match e {
+                evidence::PublishError::BranchConflict(e)
+                | evidence::PublishError::AncestryCheck(e) => {
+                    let next = e.next.clone();
+                    (e, next)
+                }
+                evidence::PublishError::Push { error, specs } => (error, retry(&specs)),
+                evidence::PublishError::Preparation(e) => {
+                    let next = format!("{} Owner setup: {}", retry(&local_specs), e.next);
+                    (e, next)
+                }
+            };
+            report("certificate", Some(commit), false, &e.message, &next)
+        }
     }
+}
+
+fn retry(specs: &[String]) -> String {
+    format!(
+        "Ask the owner to run `git push origin --atomic {}`, then retry done.",
+        specs.join(" ")
+    )
 }
 
 fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
