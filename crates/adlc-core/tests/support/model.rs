@@ -132,9 +132,14 @@ impl Model {
                         request["session"] = json!(self.session);
                     }
                     let serve = self.serve.as_mut().expect("the process was killed");
-                    let reply = serve
+                    let mut reply = serve
                         .ask(&request.to_string(), REPLY)
                         .unwrap_or_else(|e| panic!("{e}"));
+                    if request["op"] == "done"
+                        && super::planning::commit_after_refusal(&self.repo, &reply)
+                    {
+                        reply = serve.ask(&request.to_string(), REPLY).unwrap();
+                    }
                     assert_eq!(reply["id"], request["id"], "the id must come back");
                     replies.push(reply);
                 }

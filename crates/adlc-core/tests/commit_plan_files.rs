@@ -83,7 +83,7 @@ fn agent_commits_planning_files_before_test_first() {
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(
         repo.join("Cargo.toml"),
-        "[package]\nname = \"planning-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "[workspace]\n[package]\nname = \"planning-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
     std::fs::write(

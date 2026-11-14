@@ -178,8 +178,19 @@ fn opencode_done_waits_for_the_turns_other_calls() {
     };
     assert_eq!(r[0]["result"]["refusal"]["code"], "not-ready", "{r:?}");
     assert_eq!(r[1][0]["decision"], "allow", "{r:?}");
-    assert_eq!(r[1][1]["result"]["ok"], true, "{r:?}");
-    assert_eq!(r[1][1]["result"]["step"], "questions", "{r:?}");
+    assert!(
+        support::planning::commit_after_refusal(&repo, &r[1][1]["result"]),
+        "{r:?}"
+    );
+    let r = drive(
+        "done-committed",
+        Path::new(BIN),
+        &repo,
+        &[json!({"args":{"action":"done"}})],
+    )
+    .unwrap();
+    assert_eq!(r[0]["result"]["ok"], true, "{r:?}");
+    assert_eq!(r[0]["result"]["step"], "questions", "{r:?}");
 }
 #[test]
 fn opencode_core_that_exits_blocks_writes() {

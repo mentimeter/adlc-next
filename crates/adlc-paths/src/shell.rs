@@ -1901,6 +1901,52 @@ pub(crate) fn read_only_programs(command: &str) -> bool {
     })
 }
 
+/// Planning alone may stage and commit literal pathspecs. Keep this separate
+/// from git(): ordinary commits still have unknown writes in other steps.
+pub(crate) fn planning_commit(command: &str) -> Option<Vec<String>> {
+    let tokens = tokenise(command).ok()?;
+    let words: Vec<_> = tokens
+        .into_iter()
+        .map(|token| match token {
+            Token::Word(word) => Some(word),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let (program, args) = words.split_first()?;
+    if program.literal().ok()? != "git" || program.assignment {
+        return None;
+    }
+    let paths = match args {
+        [add, end, paths @ ..] if add.text == "add" && end.text == "--" => paths,
+        [commit, message_flag, message, end, paths @ ..]
+            if commit.text == "commit"
+                && message_flag.text == "-m"
+                && message.literal().is_ok_and(|text| !text.is_empty())
+                && end.text == "--" =>
+        {
+            paths
+        }
+        _ => return None,
+    };
+    if paths.is_empty() {
+        return None;
+    }
+    paths
+        .iter()
+        .map(|word| {
+            let path = word.literal().ok()?;
+            // Git expands quoted globs too. Colons introduce pathspec magic;
+            // backslashes have different meanings on the supported platforms.
+            (!path.is_empty()
+                && !path.starts_with(['-', '/', '~'])
+                && !path.contains(['*', '?', '[', ']', '{', '}', ':', '\\'])
+                && !path.split('/').any(|part| part == "..")
+                && !word.ansi_escape)
+                .then(|| path.to_owned())
+        })
+        .collect()
+}
+
 /// The most working directories one command line may leave possible. A line
 /// with more `cd` commands than this is not worth reading.
 const MAX_DIRECTORIES: usize = 8;

@@ -228,9 +228,9 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | Step | The agent does | The core checks | When |
 |---|---|---|---|
 | `minimal` (**Proposed #5**) | Makes the change | The signals of the diff; new ones add steps | No signal |
-| `plan` | Writes the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run | Any signal |
-| `questions` | Relays the core's questions; submits the answers | Every answer is linked to a spec change or marked no change | `unclear-request`, or the planner needs a decision |
-| `plan-approval` | Shows the approval request | A `plan-approval` statement from `adlc-next approve` whose digest matches the covered text | Approval signals; technical ones go to an engineer when the owner is not one |
+| `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run; run folder clean after core updates | Any signal |
+| `questions` | Relays the core's questions; submits the answers; commits plan files | Every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
+| `plan-approval` | Shows the approval request; commits any changed plan files | A `plan-approval` statement from `adlc-next approve` whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
 | `test-first` | Writes the failing test | The test command fails; the test files are then frozen | `behavior-change` |
@@ -358,7 +358,7 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   "step": "test-first",
   "position": [3, 8],
   "instruction": "Write a test that fails for the first done-when line. …",
-  "mayWrite": ["**/*.test.ts", ".adlc/changes/T-01M9…/**"],
+  "mayWrite": ["**/*.test.ts"],
   "dispatch": null,
   "questions": null,
   "waitingFor": "agent"
@@ -383,6 +383,13 @@ Rules for `done` (**decided**, spike 6):
   is on disk is answered `not-ready`. It is never counted as a skipped step.
 - The adapter delivers `done` after the other tool calls of the same turn have returned, where the harness allows it.
 - `done` for a step that is already finished answers with the current open step. It is not an error.
+- In `plan`, `questions` and `plan-approval`, `done` runs the step check, updates and seals the ticket's run fields,
+  and saves signals before requiring `.adlc/changes/<run>/` to be clean. A dirty folder refuses with
+  `uncommitted-changes`, leaves the step open and does not count as a flail. The next action names
+  `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`, run separately from the
+  repository root, then `done` again. Repeating `done` produces the same ticket and signals bytes. Two calls are
+  normal when the first writes run fields. The agent commits, never the core. The approval digest covers the spec's
+  covered sections and decision answers, not HEAD or run fields, so this commit does not void approval.
 - `uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree. Its message lists up to
   five changed paths and the remaining count. Its next action is "Commit or remove these changes, then retry done."
   Hidden index flags instead name the action to clear skip-worktree and assume-unchanged on the listed paths.
@@ -557,7 +564,14 @@ Commands beyond the nesting cap of 8 are denied with a next action to flatten th
 stays allowed in a broad step. This is not a shell sandbox. A harness without `toolHook`, or a parser bypass, can still
 use the person's signing key.
 
-In the planning steps `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
+In `plan`, `questions` and `plan-approval`, the path guard also accepts only these planning commit forms:
+`git add -- <path>…` and `git commit -m <message> -- <path>…`. Run each command alone, from the repository root.
+Every path must be inside the step's `mayWrite`, with no frozen path at or below it. These forms require `--` and
+at least one literal relative path. Other options, globs (even quoted), pathspec magic, parent components,
+`git -C`, leading assignments, redirects and chained commands do not qualify. The signing denial still runs first.
+Ordinary `git commit -m x` stays unknown; `test-first` gains neither commands nor plan-file write permission.
+
+Otherwise, in `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
 list, with no git and no leading `NAME=value` assignments. Their working directory must resolve to the repository
 root. Git can run configured helpers even for inspection, so read tools replace git inspection in these steps.
 Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`. The normal path
@@ -637,7 +651,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   `pr` must be the first argument. Leading options or environment assignments, editor/browser flags (`-e`, `--editor`,
   `-w`, `--web`) and all other `gh` commands stay unknown. This includes `ready`, `comment`, `merge`, `checkout`, `api`
   and `close`. Narrow or frozen steps deny unknown commands; the existing broad-step rule remains unchanged.
-  Redirects still get normal path checks. Planning's separate read-only shell restriction also remains unchanged.
+   Redirects still get normal path checks. Planning's separate shell restriction still applies, apart from the scoped
+   planning commit forms above.
 - A broad step has a `mayWrite` pattern that matches every path and no frozen files. It may write only inside the
   worktree; writes outside the repository never pass. Unknown shell commands stay allowed in a broad step unless their
   text, including quoted text, contains a link command (`ln`, `link`, `mklink`, `ditto`, `cp -s`/`-l`, or a visible symlink call),

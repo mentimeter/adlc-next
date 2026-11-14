@@ -154,6 +154,11 @@ fn scenario(pack: &str, held: bool) {
         support::planning::SPEC.replace("cargo test", command),
     )
     .unwrap();
+    let first = ask(&mut serve, "done");
+    assert!(
+        support::planning::commit_after_refusal(&repo.0, &first),
+        "{first}"
+    );
     let planned = ask(&mut serve, "done");
     assert_eq!(planned["step"], "test-first", "{planned}");
     let ticket: Value =
@@ -164,7 +169,6 @@ fn scenario(pack: &str, held: bool) {
             .unwrap()
             .contains(&json!("pull-request"))
     );
-    commit(&repo.0);
     assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
     let strong = if pack == "rust" {
         "tests/strong.rs"

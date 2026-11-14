@@ -194,8 +194,14 @@ impl Run {
             command.env(key, value);
         }
         let output = command.output().unwrap();
-        serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+        let reply = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+        if args.first() == Some(&"done")
+            && support::planning::commit_after_refusal(&self.repo.0, &reply)
+        {
+            return self.call_with_env(args, extra);
+        }
+        reply
     }
     fn commit_all(&self) {
         git(&self.repo.0, &["add", "."]);
@@ -345,7 +351,6 @@ fn replaced_security_lint_is_named_and_its_command_is_stored() {
         "tests/expected.rs",
         "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
     );
-    run.commit_all();
     let failing = run.call(&["done"]);
     assert_eq!(failing["step"], "build", "{failing}");
     run.repo
@@ -406,7 +411,6 @@ fn replacement_run(static_checks: Value) -> Run {
         "tests/expected.rs",
         "#[test]\nfn expected() {\n    assert_eq!(synthetic_answer::answer(), 42);\n}\n",
     );
-    run.commit_all();
     let failing = run.call(&["done"]);
     assert_eq!(failing["step"], "build", "{failing}");
     run.repo

@@ -72,6 +72,11 @@ fn setup_with_table(table: steps::StepTable) -> (Engine, std::path::PathBuf, Str
         include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
     )
     .unwrap();
+    let first = ask(&engine, "done", json!({}));
+    assert!(
+        support::planning::commit_after_refusal(&repo, &first),
+        "{first}"
+    );
     assert_eq!(ask(&engine, "done", json!({}))["step"], "questions");
     let reply = ask(&engine, "done", json!({}));
     assert_eq!(reply["step"], "plan-approval");
