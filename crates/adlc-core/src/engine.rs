@@ -913,6 +913,22 @@ impl Engine {
                 }
             })
             .transpose()?;
+        if let Some(dispatch) = &dispatch
+            && let Some(id) = dispatch["role"]
+                .as_str()
+                .and_then(|role| role.strip_prefix("reviewer."))
+        {
+            let model = dispatch["model"]
+                .as_str()
+                .and_then(|_| dispatch["gatewayModel"].as_str());
+            adlc_review::step::record_harness_model(&state_dir, id, model).map_err(|message| {
+                Refusal::new(
+                    "review-state",
+                    message,
+                    "Make the run folder writable, then call next to dispatch the reviewer again.",
+                )
+            })?;
+        }
         Ok(json!({
             "ok": true,
             "run": st.run,

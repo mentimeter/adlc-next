@@ -11,8 +11,11 @@ use adlc_models::{ModelsConfig, Provider};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    io::Read,
     path::{Path, PathBuf},
 };
+
+pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -147,6 +150,48 @@ pub fn may_write_kind(dir: &Path, run: &str, kind: Kind) -> Result<Vec<String>> 
         }
         _ => vec![],
     })
+}
+pub fn frozen_kind(dir: &Path, run: &str, kind: Kind) -> Result<Vec<String>> {
+    Ok(state::load_kind(dir, kind)?
+        .map(|state| frozen_for(&state, run))
+        .unwrap_or_default())
+}
+fn frozen_for(state: &State, run: &str) -> Vec<String> {
+    let mut frozen = state.frozen.clone();
+    if matches!(state.phase, Phase::Verifying | Phase::Fixing) {
+        frozen.push(format!(".adlc/changes/{run}/review-r*-*.json"));
+    }
+    frozen
+}
+fn model_file(round: u8, id: &str) -> String {
+    format!("review-model-r{round}-{id}.json")
+}
+/// Record the mapped gateway model in the reviewer dispatch the core issued.
+pub fn record_harness_model(dir: &Path, id: &str, model: Option<&str>) -> Result<()> {
+    let Some(state) = state::load(dir)? else {
+        return Ok(());
+    };
+    if state.phase == Phase::Answering
+        && waiting_reviewers(&state)
+            .first()
+            .is_some_and(|current| current == id)
+        && crate::reviewers::all().iter().any(|spec| spec.id == id)
+    {
+        state::write(dir, &model_file(state.round, id), &model)?;
+    }
+    Ok(())
+}
+fn harness_model(dir: &Path, round: u8, id: &str) -> Result<Option<String>> {
+    match std::fs::read(dir.join(model_file(round, id))) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+            "Invalid reviewer model record. Restore the saved run state, then call done.".into()
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(
+            "Cannot read reviewer model record. Make the run folder readable, then call done."
+                .into(),
+        ),
+    }
 }
 fn verdict_file(ctx: &StepContext) -> PathBuf {
     ctx.top.join(format!(
@@ -416,7 +461,7 @@ fn start_harness(
         .iter()
         .any(|r| matches!(r.status, Status::Failed))
     {
-        return Err("This review round started through a provider. Set AI_GATEWAY_API_KEY again, then call done to retry its failed reviewers.".into());
+        return Err("This review round started through a provider. Set AI_GATEWAY_API_KEY again, then call done to retry its failed reviewers; otherwise ask the owner to stop this run and start a new one.".into());
     }
     // Prepare every full request before writing any packet file.
     let packets = ids
@@ -473,29 +518,78 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             }
             return Ok(Action::Continue);
         }
-        let bytes = std::fs::read(ctx.top.join(&path)).map_err(|_| format!("reviewer.{id} answer cannot be read. Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| format!("reviewer.{id} wrote invalid JSON. Dispatch reviewer.{id} again to rewrite {path} with the findings schema, commit it, then call done."))?;
-        let findings = crate::findings::parse_reply(&value, &packet, &id).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
-        let resolution = adlc_models::resolve_reviewer(
-            ctx.config,
-            &adlc_models::Role::Reviewer(id.clone()),
-            &builder,
-        );
+        let findings = read_answer(ctx, state.round, &packet, &id)?;
+        let model = harness_model(ctx.run_dir, state.round, &id)?;
+        let same_family = model.as_ref().is_none_or(|model| {
+            model
+                .split_once('/')
+                .is_none_or(|(family, _)| family == builder.family)
+        });
         state.results.retain(|r| r.id != id);
         state.results.push(run::ReviewResult {
             id,
-            model: resolution.model.as_str().into(),
-            same_family: resolution.same_family,
+            model: model.unwrap_or_else(|| "unknown".into()),
+            same_family,
             status: Status::Passed,
             findings,
             error: None,
         });
         accepted = true;
     }
+    // Earlier answers may have changed since their dispatch was accepted. Bind
+    // every result to the final answer files before advancing the reviewed tree.
+    for result in &mut state.results {
+        result.findings = read_answer(ctx, state.round, &packet, &result.id)?;
+    }
     state.results.sort_by(|a, b| a.id.cmp(&b.id));
     state.to = after.clone();
     pin_snapshot(ctx, state, &after)?;
     conclude(ctx, state)
+}
+fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Vec<Finding>> {
+    let path = answer_path(ctx.run, round, id);
+    let cannot_read = || {
+        format!(
+            "reviewer.{id} answer cannot be read. Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."
+        )
+    };
+    let file = std::fs::File::open(ctx.top.join(&path)).map_err(|_| cannot_read())?;
+    let mut bytes = Vec::new();
+    file.take((MAX_ANSWER_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| cannot_read())?;
+    if bytes.len() > MAX_ANSWER_BYTES {
+        return Err(format!(
+            "reviewer.{id} answer exceeds 64 KiB. Dispatch reviewer.{id} again to shorten {path} to at most 64 KiB, commit it, then call done."
+        ));
+    }
+    let invalid = || {
+        format!(
+            "reviewer.{id} wrote invalid JSON. Dispatch reviewer.{id} again to rewrite {path} with the findings schema, commit it, then call done."
+        )
+    };
+    let raw = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    let copied = || {
+        format!(
+            "reviewer.{id} copied a secret or diff into its answer. Dispatch reviewer.{id} again to rewrite {path} without them, commit it, then call done."
+        )
+    };
+    if crate::scrub::evidence_text(raw) != raw {
+        return Err(copied());
+    }
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    crate::findings::validate_reply_bytes(&bytes).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    let findings = crate::findings::parse_reply(&value, packet, id).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    // parse_reply validates the schema and scrubs decoded text. Refuse rather
+    // than silently blessing a different copy from the file in the branch.
+    if findings
+        .iter()
+        .zip(value["findings"].as_array().unwrap())
+        .any(|(finding, raw)| Some(finding.text.as_str()) != raw["text"].as_str())
+    {
+        return Err(copied());
+    }
+    Ok(findings)
 }
 fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     // Persist normalized, scrubbed answers only. Never archive arbitrary reply data
@@ -640,7 +734,12 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
 }
 fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     // Saved permissions cannot widen when the repository changes during a fix.
-    let after = crate::fix::check_fix(ctx.top, &state.to, &state.may_write, &state.frozen)?;
+    let after = crate::fix::check_fix(
+        ctx.top,
+        &state.to,
+        &state.may_write,
+        &frozen_for(state, ctx.run),
+    )?;
     if after == state.to {
         return Err(
             "The fixer made no change. Fix the confirmed findings inside mayWrite, then call done."

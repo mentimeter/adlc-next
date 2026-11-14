@@ -123,6 +123,124 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     );
 }
 
+fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expected: &str) {
+    let repo = Repo::default();
+    repo.write(".adlc/config.json", &json!({"signing":{"mode":"unsigned"},"models":{"strengths":{"mid":["acme/mid","other/mid"]}}}).to_string());
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let started = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"modelPerDispatch":model_per_dispatch},"harness":harness}));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
+    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    let mut reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    for id in ["correctness", "security", "tests"] {
+        assert_eq!(
+            reply["dispatch"]["role"],
+            format!("reviewer.{id}"),
+            "{reply}"
+        );
+        assert_eq!(
+            reply["dispatch"]["model"].is_null(),
+            expected == "unknown",
+            "{reply}"
+        );
+        repo.write(reply["mayWrite"][0].as_str().unwrap(), r#"{"findings":[]}"#);
+        commit(&repo);
+        reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    }
+    assert!(reply["step"].is_null(), "{reply}");
+    let chain = adlc_evidence::read_chain(&repo.top, run).unwrap();
+    let review = chain
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(bytes).unwrap())
+        .find(|s| s.predicate.step == "review")
+        .unwrap();
+    assert_eq!(review.predicate.reviewers.len(), 3);
+    assert!(
+        review
+            .predicate
+            .reviewers
+            .iter()
+            .all(|r| r.model == expected),
+        "{:?}",
+        review.predicate.reviewers
+    );
+    assert_eq!(
+        review.predicate.missing_capabilities,
+        if expected == "unknown" {
+            vec!["reviewer-other-family"]
+        } else {
+            vec![]
+        }
+    );
+}
+
+#[test]
+fn keyless_reviewer_without_model_per_dispatch_records_unknown_model() {
+    assert_harness_model_evidence(
+        false,
+        json!({"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}),
+        "unknown",
+    );
+}
+
+#[test]
+fn keyless_reviewer_without_harness_provider_records_unknown_model() {
+    assert_harness_model_evidence(
+        true,
+        json!({"modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"}),
+        "unknown",
+    );
+}
+
+#[test]
+fn keyless_mapped_reviewer_records_the_dispatched_model() {
+    assert_harness_model_evidence(
+        true,
+        json!({"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}),
+        "other/mid",
+    );
+}
+
+#[test]
+fn verifier_and_fixer_cannot_write_or_commit_round_answers() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    let root = adlc_core::git::discover(&repo.top).unwrap().top;
+    for phase in ["verifier", "fixer"] {
+        for round in [1, 2] {
+            let path = format!(".adlc/changes/{run}/review-r{round}-correctness.json");
+            let decision = write_decision(&engine, &repo, &path);
+            assert_eq!(decision["decision"], "deny", "{phase}: {decision}");
+            assert!(
+                decision["reason"].as_str().unwrap().contains("frozen"),
+                "{phase}: {decision}"
+            );
+            let decision = engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"bash","args":{"command":format!("git commit -m Review -- {path}"),"workdir":root}}));
+            assert_eq!(decision["decision"], "deny", "{phase}: {decision}");
+        }
+        if phase == "verifier" {
+            verdict(&repo, &run, "confirmed");
+            assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+        }
+    }
+}
+
 #[test]
 fn confirmed_finding_leads_to_fixer_dispatch() {
     let repo = Repo::default();

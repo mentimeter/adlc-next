@@ -223,8 +223,10 @@ on the fix's diff. The same packet, family rule, verifier, fixer and stop rule a
 at a time. Each reviewer reads only its prepared packet and writes a strict findings answer. The main agent commits
 only the answer paths, then calls `done`. The core validates the answers before the normal verifier and fixer loop.
 With a key, reviewers still run through the provider in parallel. The route stays fixed during a round. Second opinion
-and typed judgments do not gain a harness route here. The statement records the resolved model; the core cannot prove
-which model the harness used.
+and typed judgments do not gain a harness route here. A failed provider round needs its key restored; otherwise ask
+the owner to stop this run and start a new one. The statement records the mapped gateway model from the reviewer
+dispatch, or `unknown` with missing `reviewer-other-family` when no model was mapped. The core cannot prove which
+model the harness used.
 
 **Proposed (#5).** No signal gives the `minimal` step. A step that a signal switches on but this
 version lacks gets a `not-run` statement with its reason, and the run asks a person.
@@ -1355,7 +1357,15 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
   and scrubbed change packet. Every packet is size-checked before any packet file is written. Answers are flat files
   at `.adlc/changes/<run>/review-r<round>-<id>.json`; only the current answer is in `mayWrite`. Until every reviewer
   answers, `to` stays the packet tree and only this round's answers may differ from it. Refused answers leave saved
-  review state unchanged. Once all pass validation, the reviewed tree includes the answers and the normal loop resumes.
+  review state unchanged. Answer files are capped at 64 KiB. Raw or decoded finding text that the secret or diff-copy
+  scrubbers would change is refused, not silently normalized while the branch keeps the unsafe original. Duplicate
+  fields are refused by validating the original JSON against the strict findings schema. When the
+  last answer arrives, re-parse every answer from the final tree before accepting the round. Once all pass validation,
+  the reviewed tree includes the answers and the normal loop resumes. In `verifying` and `fixing`, the run's
+  `.adlc/changes/<run>/review-r*-*.json` answer files are frozen, including earlier rounds.
+  `review-model-r<round>-<id>.json` in the state folder records the mapped gateway model of each issued reviewer
+  dispatch, or `null` when its model was unmapped. A missing record also means unknown model and missing family
+  independence; it must not silently become the configured other-family model.
 
 - `state.json` stores the latest adapter `harness` report. Older state without it loads as no report. A valid report
   on `next` replaces it before building the packet; an invalid report changes no run state.
