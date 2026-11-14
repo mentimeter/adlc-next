@@ -27,6 +27,7 @@
         "properties": {
           "id": { "type": "string", "minLength": 1 },
           "command": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["format"] },
           "lint": { "type": "string", "minLength": 1 }
         }
       }

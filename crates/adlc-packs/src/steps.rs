@@ -221,7 +221,88 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
             ));
         }
     }
+    test_file_format_checks(ctx, packs, &tests, &frozen)?;
     frozen.save(ctx.top, ctx.run_dir)
+}
+
+fn test_file_format_checks(
+    ctx: &Ctx,
+    packs: &[manifest::Pack],
+    tests: &[String],
+    frozen: &freeze::Frozen,
+) -> Result<(), PackError> {
+    let overrides = config::static_checks(ctx.top, packs)?;
+    for pack in packs {
+        let files: Vec<_> = tests
+            .iter()
+            .filter(|file| ctx.top.join(file).is_file() && pack.is_test(file))
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        for check in pack.static_checks.iter().filter(|check| check.format) {
+            let key = format!("{}/{}", pack.id, check.id);
+            let command = overrides.get(&key).unwrap_or(&check.command);
+            let id = format!("{}-{}", pack.id, check.id);
+            let before = changes::snapshot(ctx.top, ctx.run_dir)?;
+            let limit = limits(ctx, "test-first", &id)?;
+            let ran = command::run_args(ctx.top, command, &files, &limit);
+            let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
+            if !paths.is_empty() {
+                return Err(code_changed("A format check", &paths));
+            }
+            if !freeze::drift(ctx.top, frozen).is_empty() {
+                return Err(PackError::new(
+                    "Test files or config changed while a format check ran.",
+                    "Restore the tests and config, remove the self-editing behaviour, then call done again.",
+                ));
+            }
+            // A missing program belongs to static-checks, but spent time never
+            // grants a fresh budget or permission to freeze unchecked tests.
+            limits(ctx, "test-first", &id)?;
+            let Ok(ran) = ran else {
+                continue;
+            };
+            if ran.passed() {
+                continue;
+            }
+            let log = limit.log.as_ref().expect("step limits always set a log");
+            let output = std::fs::read(log).map_err(|e| {
+                PackError::new(
+                    format!("Cannot read format check output `{}`: {e}.", log.display()),
+                    "Make the command log readable, then call done again.",
+                )
+            })?;
+            let output = String::from_utf8_lossy(&output).replace('\\', "/");
+            if !files.iter().any(|file| {
+                output.match_indices(file.as_str()).any(|(at, _)| {
+                    at == 0
+                        || output[..at]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c == '/' || c.is_whitespace())
+                })
+            }) {
+                continue;
+            }
+            let exit = match ran.exit {
+                Exit::Code(code) => format!("exit code {code}"),
+                Exit::Signal => "a signal".into(),
+                Exit::TimedOut => "a timeout".into(),
+            };
+            return Err(PackError::new(
+                format!(
+                    "Static check `{key}` (`{command}`) failed with {exit}.\n{}",
+                    ran.tail
+                ),
+                format!(
+                    "Format the test files named above so `{command}` passes (for cargo fmt --check, run cargo fmt and commit only the test-file changes), then call done."
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {

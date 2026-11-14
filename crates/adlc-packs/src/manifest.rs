@@ -14,6 +14,7 @@ pub struct StaticCheck {
     pub id: String,
     pub command: String,
     pub lint: Option<String>,
+    pub format: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Grammar {
@@ -119,12 +120,18 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 "/staticChecks/{id} must name exactly one of command and lint."
             )));
         }
+        if lint.is_some() && check.get("kind").is_some() {
+            return Err(error(format!(
+                "/staticChecks/{id}: a lint check cannot set kind. Remove kind or use a command check."
+            )));
+        }
         checks.push(StaticCheck {
             id: id.into(),
             command: command
                 .map(String::from)
                 .unwrap_or_else(|| format!("adlc-lint {}", lint.unwrap())),
             lint: lint.map(String::from),
+            format: check["kind"] == "format",
         });
     }
     if !safe_id(source) {

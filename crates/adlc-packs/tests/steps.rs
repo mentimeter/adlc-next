@@ -208,12 +208,57 @@ fn test_first_refuses_a_format_check_that_changes_files() {
 
 #[cfg(unix)]
 #[test]
-fn skipped_test_first_runs_no_format_check() {
-    let s = Scenario::new("skip-format", false, "git --version");
-    s.script("printf '%s\\n' ran > .git/format-ran\nexit 1");
+fn test_first_reads_format_paths_from_the_log_and_expands_only_tests() {
+    for (path, refuses) in [("a\\tests\\new.rs", true), ("other-tests/new.rs", false)] {
+        let s = Scenario::new("format-output-path", true, "test -f missing");
+        s.script(&format!(
+            "[ \"$#\" = 1 ] && [ \"$1\" = tests/new.rs ] || exit 2\nprintf '%s\\n' '{path}'\ni=0\nwhile [ \"$i\" -lt 500 ]; do\n  printf '%s\\n' 'synthetic padding'\n  i=$((i + 1))\ndone\nexit 1"
+        ));
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check {files}"}}).to_string(),
+        ).unwrap();
+        std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+        std::fs::write(s.top.join("src/changed.rs"), "// Synthetic change.\n").unwrap();
+        let verdict = steps::test_first(&s.ctx());
+        if refuses {
+            refusal(verdict, "rust/format");
+            assert!(!s.state.join("frozen.json").exists());
+        } else {
+            assert_eq!(verdict, Verdict::Pass);
+        }
+        let log =
+            std::fs::read_to_string(s.state.join("output/test-first/rust-format.log")).unwrap();
+        assert!(log.starts_with(path) && log.len() > 4096, "{log}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_an_exhausted_format_budget_without_freezing() {
+    let s = Scenario::new("format-budget", true, "test -f missing");
+    s.script("sleep 2");
     std::fs::write(
         s.top.join(".adlc/config.json"),
-        json!({"test":{"command":"git --version"},"staticChecks":{"rust/format":"./check"}})
+        json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check"}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+    refusal(
+        steps::test_first(&s.budget(Duration::from_secs(1))),
+        "budget",
+    );
+    assert!(s.state.join("output/test-first/rust-format.log").exists());
+    assert!(!s.state.join("frozen.json").exists());
+}
+
+#[test]
+fn skipped_test_first_runs_no_format_check() {
+    let s = Scenario::new("skip-format", false, "git --version");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"git --version"},"staticChecks":{"rust/format":"git diff --no-index --output=.git/format-ran -- tests/new.rs Cargo.toml"}})
             .to_string(),
     )
     .unwrap();
