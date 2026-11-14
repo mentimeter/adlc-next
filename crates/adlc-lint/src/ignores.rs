@@ -8,7 +8,7 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
     let parsed: Vec<_> = lines.iter().map(|line| marker(line)).collect();
     let mut out = Vec::new();
     for (index, entry) in parsed.iter().enumerate() {
-        let Some((at, body)) = entry else {
+        let Some((at, body, mark)) = entry else {
             continue;
         };
         let (file, body) = if let Some(rest) = body.strip_prefix("adlc-lint-ignore-file") {
@@ -20,12 +20,12 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
                     .expect("ignore marker"),
             )
         };
-        let body = body
-            .split_once("*/")
-            .map_or(body, |(body, _)| body)
-            .trim()
-            .trim_end_matches("-->")
-            .trim();
+        let body = if *mark == "/*" {
+            body.split_once("*/").map_or(body, |(body, _)| body)
+        } else {
+            body
+        };
+        let body = body.trim().trim_end_matches("-->").trim();
         let (rules, reason) = body.split_once(" -- ").unwrap_or((body, ""));
         let rules = rules
             .split(',')
@@ -39,7 +39,7 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
             (index + 1..lines.len())
                 .find(|i| {
                     !lines[*i].trim().is_empty()
-                        && !parsed[*i].is_some_and(|(at, _)| lines[*i][..at].trim().is_empty())
+                        && !parsed[*i].is_some_and(|(at, _, _)| lines[*i][..at].trim().is_empty())
                 })
                 .map_or(lines.len() + 1, |i| i + 1)
         };
@@ -56,24 +56,26 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
     out
 }
 
-fn marker(line: &str) -> Option<(usize, &str)> {
+fn marker(line: &str) -> Option<(usize, &str, &'static str)> {
     for (at, _) in line.char_indices() {
         for mark in ["//", "#", "/*", "<!--", "--", ";"] {
             if let Some(rest) = line[at..].strip_prefix(mark) {
                 // A braced block comment can stand alone among element children.
                 let prefix = line[..at].trim_end();
-                let start = if mark == "/*" && prefix.ends_with('{') {
-                    let start = prefix.len() - 1;
-                    if !line[..start]
+                let brace = (mark == "/*" && prefix.ends_with('{')).then(|| prefix.len() - 1);
+                if brace.is_some_and(|start| line[..start].ends_with('`')) {
+                    continue;
+                }
+                let start = if let Some(start) = brace.filter(|start| {
+                    line[..*start]
                         .chars()
                         .next_back()
                         .is_none_or(|c| c.is_whitespace() || c == '>')
-                    {
-                        continue;
-                    }
+                }) {
                     start
                 } else {
                     if at > 0
+                        && brace.is_none()
                         && !line[..at]
                             .chars()
                             .next_back()
@@ -88,7 +90,7 @@ fn marker(line: &str) -> Option<(usize, &str)> {
                     if rest.strip_prefix(prefix).is_some_and(|tail| {
                         tail.is_empty() || tail.starts_with(char::is_whitespace)
                     }) {
-                        return Some((start, rest));
+                        return Some((start, rest, mark));
                     }
                 }
             }

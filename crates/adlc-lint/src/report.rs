@@ -82,15 +82,37 @@ impl Report {
 
     pub(crate) fn sort(&mut self) {
         self.findings.sort_by(|a, b| {
-            (&a.path, a.line, a.column, &a.rule).cmp(&(&b.path, b.line, b.column, &b.rule))
+            (
+                &a.path,
+                a.line,
+                a.column,
+                &a.rule,
+                a.severity == Severity::Advice,
+                &a.message,
+            )
+                .cmp(&(
+                    &b.path,
+                    b.line,
+                    b.column,
+                    &b.rule,
+                    b.severity == Severity::Advice,
+                    &b.message,
+                ))
         });
         self.findings.dedup_by(|a, b| {
-            a.path == b.path && a.line == b.line && a.column == b.column && a.rule == b.rule
+            a.path == b.path
+                && a.line == b.line
+                && a.column == b.column
+                && a.rule == b.rule
+                && a.severity == b.severity
+                && a.message == b.message
         });
         self.ignores
             .sort_by(|a, b| (&a.path, a.line, &a.rules).cmp(&(&b.path, b.line, &b.rules)));
         self.listed
             .sort_by(|a, b| (&a.path, a.line, &a.rule).cmp(&(&b.path, b.line, &b.rule)));
+        self.listed
+            .dedup_by(|a, b| a.path == b.path && a.line == b.line && a.rule == b.rule);
         self.skipped
             .sort_by(|a, b| (&a.path, &a.reason).cmp(&(&b.path, &b.reason)));
         self.skipped
