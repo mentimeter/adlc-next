@@ -79,9 +79,12 @@ fn input(path: String, bytes: Vec<u8>, changed: Option<BTreeSet<usize>>, packs: 
     }
 }
 
-pub(crate) fn run(top: &Path, base: &str, docs: Vec<Doc>) -> Result<Report, PackError> {
+pub(crate) fn run(
+    top: &Path,
+    snapshot: &mut ChangeSnapshot<'_>,
+    docs: Vec<Doc>,
+) -> Result<Report, PackError> {
     let packs = manifest::builtin()?;
-    let mut snapshot = ChangeSnapshot::read(top, base)?;
     let mut inputs = Vec::new();
     'files: for path in snapshot.paths.clone() {
         let mut full = top.to_path_buf();

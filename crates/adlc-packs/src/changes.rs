@@ -9,6 +9,11 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SNAPSHOT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn trusted_git(top: &Path) -> Result<Command, PackError> {
     adlc_evidence::git_read_command(top)
         .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))
@@ -269,6 +274,8 @@ pub(crate) struct ChangeSnapshot<'a> {
 
 impl<'a> ChangeSnapshot<'a> {
     pub(crate) fn read(top: &'a Path, base: &str) -> Result<Self, PackError> {
+        #[cfg(test)]
+        SNAPSHOT_READS.set(SNAPSHOT_READS.get() + 1);
         let snapshot = signal_snapshot(top, base)?;
         let mut changed = signal_paths(snapshot.diff);
         if let Some(plain) = snapshot.plain {

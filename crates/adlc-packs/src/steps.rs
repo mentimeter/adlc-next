@@ -311,14 +311,17 @@ pub fn record_minimal(ctx: &Ctx) -> Verdict {
     })())
 }
 fn build_check(ctx: &Ctx) -> Result<(), PackError> {
-    let built = build_checked(ctx)?;
+    let (built, _) = build_checked(ctx)?;
     changes::save_built(ctx.run_dir, &built)
 }
-fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
+fn build_checked<'a>(
+    ctx: &Ctx<'a>,
+) -> Result<(serde_json::Value, changes::ChangeSnapshot<'a>), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify_at(ctx)?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
-    let selected = selected_test(ctx.top, &changed(ctx)?)?;
+    let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+    let selected = selected_test(ctx.top, &changed.paths)?;
     let label = selected.paths.as_ref().map_or_else(
         || "Test command".into(),
         |paths| format!("Test command (scope `{}`)", paths.join(", ")),
@@ -342,19 +345,21 @@ fn build_checked(ctx: &Ctx) -> Result<serde_json::Value, PackError> {
     }));
     // Still run every command when one program is missing. Keep coverage errors
     // too, so removing a Check cannot turn a broken Appendix into a pass.
-    let before = changes::snapshot(ctx.top, ctx.run_dir)?;
+    let before = changed.snapshot()?;
     let result = run_checks(ctx, "build", checks);
     frozen.verify_at(ctx)?;
     if issues.is_empty() {
         result?;
-        let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
+        let after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+        let paths = changes::differ(&before, &after.snapshot()?);
         if !paths.is_empty() {
             return Err(code_changed(
                 "The test command or a done-when check",
                 &paths,
             ));
         }
-        Ok(before)
+        // Only the fresh post-command read may feed the following static checks.
+        Ok((before, after))
     } else {
         let mut error = problems(issues);
         if let Err(failed) = result {
@@ -474,13 +479,16 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     // Keep validating the cache format, but never let its contents skip checks.
     changes::load_built(ctx.run_dir)?;
-    let mut built = changes::snapshot(ctx.top, ctx.run_dir)?;
-    if built_snapshot_moved(ctx)? {
-        built = build_checked(ctx)?;
+    let (built, mut changed) = if built_snapshot_moved(ctx)? {
+        let (built, changed) = build_checked(ctx)?;
         changes::save_built(ctx.run_dir, &built)?;
-    }
-    let plan = static_check_plan(ctx.top, &changed(ctx)?)?;
-    let report = crate::lint::run(ctx.top, &changes::base(ctx.run_dir)?, plan.lint)?;
+        (built, changed)
+    } else {
+        let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+        (changed.snapshot()?, changed)
+    };
+    let plan = static_check_plan(ctx.top, &changed.paths)?;
+    let report = crate::lint::run(ctx.top, &mut changed, plan.lint)?;
     let mut result = run_checks(ctx, "static-checks", plan.checks);
     std::fs::write(ctx.run_dir.join("lint.json"), report.to_json().to_string()).map_err(|e| {
         PackError::new(
