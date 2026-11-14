@@ -9,22 +9,24 @@ use crate::refusal::Refusal;
 use crate::state;
 use crate::steps::StepTable;
 use adlc_paths::config;
-use adlc_paths::decide::{RunLookup, StepContext};
-use std::{collections::BTreeSet, path::Path};
+use adlc_paths::decide::{Decision, RunLookup, StepContext};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 /// The only harness the path rules support.
 const HARNESS: &str = "opencode";
 
 /// Looks runs up in the store of `repo`, for one call.
 ///
-/// The harness names the parent of the calling session on the request. The
-/// core also reads the links it recorded on earlier calls, so a subagent of a
-/// subagent is followed up to a session that belongs to the run.
+/// The harness supplies the caller's parent. Recorded links complete its whole
+/// chain. Binding and decision share one snapshot of every intersecting run.
 pub struct StoreLookup<'a> {
     repo: &'a Repo,
     table: &'a StepTable,
     session: &'a str,
-    parent: Option<&'a str>,
+    runs: Result<Vec<state::RunState>, Decision>,
 }
 
 impl<'a> StoreLookup<'a> {
@@ -34,57 +36,80 @@ impl<'a> StoreLookup<'a> {
         session: &'a str,
         parent: Option<&'a str>,
     ) -> Self {
+        // Cache absent links too: shared ancestors cost one read per call.
+        let mut parents = BTreeMap::new();
+        let mut parent_of = |current: &str| {
+            parents
+                .entry(current.to_string())
+                .or_insert_with(|| {
+                    if current == session && parent.is_some() {
+                        parent.map(str::to_string)
+                    } else {
+                        state::parent_of(&repo.common_dir, current)
+                    }
+                })
+                .clone()
+        };
+        let runs = adlc_paths::decide::session_chain(session, &mut parent_of).map(|chain| {
+            let mut seen = BTreeSet::new();
+            let mut runs = state::open_runs(&repo.common_dir);
+            runs.retain(|run| {
+                !chain.is_disjoint(&run.session_members(&mut parent_of))
+                    && seen.insert(run.run.clone())
+            });
+            runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
+            runs
+        });
         Self {
             repo,
             table,
             session,
-            parent,
+            runs,
         }
     }
 
     /// A wrong table must refuse, not look like a missing run (which allows writes).
     pub fn check_table_binding(&self) -> Result<(), Refusal> {
-        let mut session = self.session.to_string();
-        for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
-            let runs = state::find_open_runs_of(&self.repo.common_dir, &session);
-            if !runs.is_empty() {
-                for run in runs {
-                    let dir = state::run_dir(&self.repo.common_dir, &run.run);
-                    adlc_packs::freeze::frozen_paths(&dir)
-                        .map_err(|e| Refusal::new("state-unreadable", e.message, e.next))?;
-                    self.table.check_binding(&dir)?;
+        let Ok(runs) = &self.runs else {
+            // The decision returns the caller-chain denial unchanged.
+            return Ok(());
+        };
+        for run in runs {
+            let dir = state::run_dir(&self.repo.common_dir, &run.run);
+            let checked = adlc_packs::freeze::frozen_paths(&dir)
+                .map_err(|e| Refusal::new("state-unreadable", e.message, e.next))
+                .and_then(|_| self.table.check_binding(&dir));
+            if let Err(mut refusal) = checked {
+                if runs.len() > 1 {
+                    refusal.message = format!("Run {}: {}", run.run, refusal.message);
                 }
-                return Ok(());
+                return Err(refusal);
             }
-            let Some(parent) = self.parent_of(&session) else {
-                break;
-            };
-            session = parent;
         }
-        // Missing parents, loops and excess depth still go through the path rules.
         Ok(())
+    }
+
+    /// A fresh single-run lookup for callers inspecting one run's current phase.
+    pub fn step_of(&self, session: &str) -> Option<StepContext> {
+        let run = state::find_open_run_of(&self.repo.common_dir, session)?;
+        self.context(&run)
     }
 }
 
 impl RunLookup for StoreLookup<'_> {
-    fn parent_of(&self, session: &str) -> Option<String> {
-        if session == self.session
-            && let Some(parent) = self.parent
-        {
-            return Some(parent.to_string());
+    fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision> {
+        if session != self.session {
+            return StoreLookup::new(self.repo, self.table, session, None)
+                .runs_for_session(session);
         }
-        state::parent_of(&self.repo.common_dir, session)
-    }
-
-    fn step_of(&self, session: &str) -> Option<StepContext> {
-        let run = state::find_open_run_of(&self.repo.common_dir, session)?;
-        self.context(&run)
-    }
-
-    fn steps_of(&self, session: &str) -> Vec<StepContext> {
-        state::find_open_runs_of(&self.repo.common_dir, session)
+        self.runs.as_ref().map_err(Clone::clone)?
             .iter()
-            .filter_map(|run| self.context(run))
+            .map(|run| {
+                self.context(run).map(|ctx| (run.run.clone(), ctx)).ok_or_else(|| Decision::Deny {
+                    reason: format!("Cannot find the open step of run {}.", run.run),
+                    next: "Restore the run state and its original step table, then repeat the request.".into(),
+                })
+            })
             .collect()
     }
 }
@@ -325,7 +350,6 @@ mod tests {
         let repo = crate::git::discover(&top).unwrap();
         let table = steps::build_steps();
         let lookup = super::StoreLookup::new(&repo, &table, "child", None);
-        use adlc_paths::decide::RunLookup;
         let args = json!({"filePath":"src/lib.rs", "content":"x"});
         let expected =
             adlc_paths::decide::decide(&lookup.step_of("child").unwrap(), "write", &args).to_json();

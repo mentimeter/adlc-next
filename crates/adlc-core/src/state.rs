@@ -102,6 +102,30 @@ impl RunState {
                 .chain(std::iter::once(self.session.as_str()))
                 .any(|member| session_chain(common_dir, member).contains(session))
     }
+
+    /// The guard supplies a cached parent reader shared by all runs and members.
+    pub(crate) fn session_members(
+        &self,
+        parent_of: &mut impl FnMut(&str) -> Option<String>,
+    ) -> BTreeSet<String> {
+        let mut members = self.sessions.clone();
+        members.insert(self.session.clone());
+        for seed in members.clone() {
+            let mut current = seed;
+            let mut seen = BTreeSet::new();
+            for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
+                if !seen.insert(current.clone()) {
+                    break;
+                }
+                members.insert(current.clone());
+                let Some(parent) = parent_of(&current) else {
+                    break;
+                };
+                current = parent;
+            }
+        }
+        members
+    }
 }
 
 /// `<git common dir>/adlc-next/runs`.
@@ -299,6 +323,16 @@ pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
 /// All matching open runs, including ancestors learned since the last adoption.
 /// Current holders come first, then newer runs, so denials have a stable order.
 pub fn find_open_runs_of(common_dir: &Path, session: &str) -> Vec<RunState> {
+    let mut runs: Vec<_> = open_runs(common_dir)
+        .into_iter()
+        .filter(|state| state.includes_session(common_dir, session))
+        .collect();
+    runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
+    runs
+}
+
+/// Reads each run state once. Callers apply their own session selection.
+pub(crate) fn open_runs(common_dir: &Path) -> Vec<RunState> {
     let mut runs = Vec::new();
     let Ok(entries) = std::fs::read_dir(runs_dir(common_dir)) else {
         return runs;
@@ -311,12 +345,11 @@ pub fn find_open_runs_of(common_dir: &Path, session: &str) -> Vec<RunState> {
         let Ok(state) = load(common_dir, &name) else {
             continue;
         };
-        if state.status != RunStatus::Open || !state.includes_session(common_dir, session) {
+        if state.status != RunStatus::Open {
             continue;
         }
         runs.push(state);
     }
-    runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
     runs
 }
 

@@ -929,8 +929,9 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per step. On resume the core adopts the new
   session. Every holder, its recorded ancestors, and their subagents stay guarded until the run finishes or stops.
-  Ancestors learned later count too. The guard walks to the first session that belongs to any open run and checks
-  every open run it belongs to. All must allow the call; the first denial supplies the reason and next action.
+  Ancestors learned later count too. The guard checks every distinct open run that any session in the caller's whole
+  parent chain belongs to. All must allow the call; the first denial supplies the reason and next action. With several
+  runs, a denial names the run that denied it. A loop or more than 32 parent links denies the call.
 - "A turn ended" is a capability, not an event name. The adapter maps it per harness version (**decided**, spike 4:
   OpenCode lists an idle event and never emits it).
 - **When the binary is missing, reads pass and writes are blocked**, with a message that says how to install it

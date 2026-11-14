@@ -13,12 +13,17 @@ struct Fake {
 }
 
 impl RunLookup for Fake {
-    fn parent_of(&self, session: &str) -> Option<String> {
-        self.parents.get(session).cloned()
-    }
-
-    fn step_of(&self, session: &str) -> Option<StepContext> {
-        self.runs.borrow().get(session).cloned()
+    fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision> {
+        let chain = adlc_paths::decide::session_chain(session, |session| {
+            self.parents.get(session).cloned()
+        })?;
+        Ok(self
+            .runs
+            .borrow()
+            .iter()
+            .filter(|(member, _)| chain.contains(*member))
+            .map(|(run, ctx)| (run.clone(), ctx.clone()))
+            .collect())
     }
 }
 
