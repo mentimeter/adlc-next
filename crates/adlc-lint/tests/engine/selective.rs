@@ -301,18 +301,38 @@ fn selective_report_matches_full_load_for_mixed_inputs() {
 }
 
 #[test]
-fn parallel_compile_names_the_first_failing_rule() {
-    let d = doc(
-        vec![
-            rule(json!({"id":"first", "query":"(missing_first) @finding"})),
-            rule(json!({"id":"second", "query":"(missing_second) @finding"})),
-        ],
-        true,
+fn selective_load_refuses_unknown_needed_nesting_kinds() {
+    let d = typescript(vec![rule(json!({
+        "nesting": {"kinds": ["no_such_kind"], "limit": 2}
+    }))]);
+    let error = Linter::load_for(vec![d], &[ts_input()])
+        .err()
+        .expect("needed nesting kinds must be checked");
+    assert_eq!(
+        error.message,
+        "synthetic: Rule `sample`: unknown node kind `no_such_kind` in typescript.wasm."
     );
+}
+
+#[test]
+fn parallel_compile_names_the_first_failing_rule() {
+    // Give the first worker a successful query before it picks up later failures.
+    // Without sorting, its later error can hide the earlier error on another worker.
+    // Repeated simple patterns add compile work without relying on sleeps or parsing.
+    let query = "(identifier) @finding\n".repeat(256);
+    let mut rules = vec![rule(json!({"id":"valid", "query":query}))];
+    for index in 0..12 {
+        rules.push(rule(json!({
+            "id": format!("failure-{index}"),
+            "query": query,
+            "requires": [{"relation":"in-file", "query":"(missing_context) @context"}]
+        })));
+    }
+    let d = doc(rules, true);
     for _ in 0..20 {
         let error = Linter::load_for(vec![d.clone()], &[input("fn sample() {}")])
             .err()
             .expect("bad queries fail");
-        assert!(error.message.contains("Rule `first`"), "{error}");
+        assert!(error.message.contains("Rule `failure-0`"), "{error}");
     }
 }
