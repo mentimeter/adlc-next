@@ -1,0 +1,66 @@
+{
+  "test": {
+    "command": "cargo test --workspace --offline",
+    "scopes": [
+      {
+        "paths": ["crates/adlc-conformance/**"],
+        "command": "cargo test --offline -p adlc-conformance"
+      },
+      {
+        "paths": ["crates/adlc-core/**"],
+        "command": "cargo test --offline -p adlc-core"
+      },
+      {
+        "paths": ["crates/adlc-evidence/**"],
+        "command": "cargo test --offline -p adlc-evidence"
+      },
+      {
+        "paths": ["crates/adlc-gate/**"],
+        "command": "cargo test --offline -p adlc-gate"
+      },
+      {
+        "paths": ["crates/adlc-lint/**"],
+        "command": "cargo test --offline -p adlc-lint"
+      },
+      {
+        "paths": ["crates/adlc-models/**"],
+        "command": "cargo test --offline -p adlc-models"
+      },
+      {
+        "paths": ["crates/adlc-mutator/**"],
+        "command": "cargo test --offline -p adlc-mutator"
+      },
+      {
+        "paths": ["crates/adlc-packs/**"],
+        "command": "cargo test --offline -p adlc-packs"
+      },
+      {
+        "paths": ["crates/adlc-paths/**"],
+        "command": "cargo test --offline -p adlc-paths"
+      },
+      {
+        "paths": ["crates/adlc-review/**"],
+        "command": "cargo test --offline -p adlc-review"
+      },
+      {
+        "paths": ["crates/adlc-signals/**"],
+        "command": "cargo test --offline -p adlc-signals"
+      },
+      {
+        "paths": ["crates/adlc-ticket/**"],
+        "command": "cargo test --offline -p adlc-ticket"
+      }
+    ]
+  },
+  "signing": {
+    "mode": "git",
+    "emailDomain": "mentimeter.com"
+  },
+  "models": {
+    "strengths": {
+      "cheap": "openai/gpt-6-luna",
+      "mid": ["openai/gpt-6.1-sol", "anthropic/claude-sonnet-5.5"],
+      "frontier": "anthropic/claude-opus-5.5"
+    }
+  }
+}

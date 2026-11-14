@@ -1,0 +1,137 @@
+mod support;
+
+use adlc_evidence::Signer;
+use adlc_models::{ModelsConfig, Role, resolve, resolve_reviewer};
+use adlc_packs::config::{select_test_command, static_checks, test_command};
+use std::{collections::BTreeSet, path::Path, process::Command};
+
+#[test]
+fn repository_config_is_accepted_by_every_reader() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(".adlc/config.json"))
+        .expect("restore the repository's .adlc/config.json");
+    let full_command = "cargo test --workspace --offline";
+    assert_eq!(test_command(&root).unwrap().as_deref(), Some(full_command));
+
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let scopes = value["test"]["scopes"].as_array().unwrap();
+    let crates: Vec<_> = std::fs::read_dir(root.join("crates"))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .collect();
+    assert_eq!(scopes.len(), crates.len());
+    for entry in crates {
+        let manifest = std::fs::read_to_string(entry.path().join("Cargo.toml")).unwrap();
+        let mut in_package = false;
+        let package = manifest
+            .lines()
+            .find_map(|line| {
+                let line = line.trim();
+                if line.starts_with('[') {
+                    in_package = line == "[package]";
+                }
+                if in_package {
+                    let (key, value) = line.split_once('=')?;
+                    if key.trim() == "name" {
+                        return Some(value.trim().trim_matches('"'));
+                    }
+                }
+                None
+            })
+            .expect("set name in the crate's [package] table");
+        let paths =
+            serde_json::json!([format!("crates/{}/**", entry.file_name().to_str().unwrap())]);
+        let matching: Vec<_> = scopes
+            .iter()
+            .filter(|scope| scope["paths"] == paths)
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "expected exactly one scope for {package}"
+        );
+        assert_eq!(
+            matching[0]["command"],
+            format!("cargo test --offline -p {package}")
+        );
+    }
+
+    let scoped = select_test_command(
+        &root,
+        &[
+            "crates/adlc-gate/src/git.rs".into(),
+            "crates/adlc-gate/tests/gate.rs".into(),
+        ],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(scoped.command, "cargo test --offline -p adlc-gate");
+    assert_eq!(scoped.paths.unwrap(), ["crates/adlc-gate/**"]);
+    for files in [
+        vec![
+            "crates/adlc-gate/src/git.rs".into(),
+            "crates/adlc-core/src/main.rs".into(),
+        ],
+        vec!["Cargo.toml".into()],
+        vec![".adlc/config.json".into()],
+    ] {
+        let selected = select_test_command(&root, &files).unwrap().unwrap();
+        assert_eq!(selected.command, full_command);
+        assert!(selected.paths.is_none());
+    }
+    assert!(
+        static_checks(&root, adlc_packs::manifest::builtin().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+
+    let signing = adlc_evidence::signing_settings(&text).unwrap();
+    assert!(matches!(signing.signer, Signer::Git));
+    assert_eq!(
+        format!("{:?}", signing.domain),
+        r#"Some(Domain("mentimeter.com"))"#
+    );
+
+    let models = ModelsConfig::from_config_json(Some(&text)).unwrap();
+    assert_eq!(
+        models.families(),
+        BTreeSet::from(["anthropic".into(), "openai".into()])
+    );
+    let builder = resolve(&models, &Role::Builder);
+    assert_eq!(builder.model.as_str(), "openai/gpt-6.1-sol");
+    let reviewer = resolve_reviewer(&models, &Role::Reviewer("correctness".into()), &builder);
+    assert_eq!(reviewer.family, "anthropic");
+    assert!(!reviewer.same_family);
+
+    adlc_review::config::parse(&value).unwrap();
+    adlc_signals::RepoRules::from_config_json(Some(&text)).unwrap();
+    assert!(
+        adlc_paths::config::harness_owned(Some(&text))
+            .unwrap()
+            .is_empty()
+    );
+
+    let snapshot = support::scratch_repo("repo-config");
+    std::fs::create_dir(snapshot.join(".adlc")).unwrap();
+    std::fs::write(snapshot.join(".adlc/config.json"), &text).unwrap();
+    for args in [
+        vec!["add", ".adlc/config.json"],
+        vec!["commit", "--quiet", "-m", "Repository config fixture"],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&snapshot)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let policy = adlc_gate::policy::BasePolicy::read(&snapshot, "HEAD", None).unwrap();
+    assert!(matches!(policy.signing.signer, Signer::Git));
+    assert_eq!(
+        format!("{:?}", policy.signing.domain),
+        r#"Some(Domain("mentimeter.com"))"#
+    );
+}
