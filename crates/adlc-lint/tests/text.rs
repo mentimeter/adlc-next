@@ -1,0 +1,131 @@
+mod support;
+use adlc_lint::Limits;
+use serde_json::json;
+use support::*;
+
+#[test]
+fn line_patterns_arrays_and_multiline_groups() {
+    assert_eq!(
+        lines(&run(
+            vec![rule(json!({"pattern":"hit"}))],
+            "miss\nhit",
+            false
+        )),
+        vec![2]
+    );
+    assert_eq!(
+        lines(&run(
+            vec![rule(json!({"pattern":["hit", "other"]}))],
+            "hit\nother",
+            false
+        )),
+        vec![1, 2]
+    );
+    assert_eq!(
+        lines(&run(
+            vec![rule(
+                json!({"pattern":"^start:\\n +(?P<finding>hit)","multiline":true})
+            )],
+            "start:\n  hit",
+            false
+        )),
+        vec![2]
+    );
+}
+
+#[test]
+fn blocks_include_header_tail_and_deeper_lines_not_siblings() {
+    let r = rule(json!({"pattern":"hit", "block":"^\\s*run:"}));
+    assert_eq!(
+        lines(&run(
+            vec![r],
+            "run: hit\nrun: |\n  hit\n\n  hit\nnext: hit",
+            false
+        )),
+        vec![1, 3, 5]
+    );
+}
+
+#[test]
+fn exclusions() {
+    let r = rule(json!({"pattern":"hit", "unlessLine":"allowed"}));
+    assert_eq!(lines(&run(vec![r], "hit allowed\nhit", false)), vec![2]);
+    let r = rule(json!({"pattern":"hit", "unlessFile":"allowed"}));
+    assert!(run(vec![r], "hit\nallowed", false).findings.is_empty());
+}
+
+#[test]
+fn each_value_condition() {
+    for (condition, yes, no) in [
+        (json!({"minLength":5}), "abcdef", "abc"),
+        (json!({"minEntropy":2.5}), "abcdefgh", "aaaaaaaa"),
+        (json!({"letterAndDigit":true}), "abc123", "abcdef"),
+        (json!({"notMatch":"^placeholder$"}), "actual", "placeholder"),
+    ] {
+        let mut value = json!({"capture":"value"});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(condition.as_object().unwrap().clone());
+        let r = rule(json!({"pattern":"=(?P<value>\\w+)", "value":value}));
+        assert_eq!(
+            run(vec![r.clone()], &format!("={yes}"), false)
+                .findings
+                .len(),
+            1
+        );
+        assert!(run(vec![r], &format!("={no}"), false).findings.is_empty());
+    }
+}
+
+#[test]
+fn file_name_and_changed_line_one() {
+    let d = doc(vec![rule(json!({"fileName":true}))], false);
+    let mut i = input("one\ntwo");
+    i.changed = Some([2].into());
+    assert!(
+        lint(vec![d.clone()], i.clone(), &Limits::default())
+            .findings
+            .is_empty()
+    );
+    i.changed = Some([1].into());
+    assert_eq!(
+        lines(&lint(vec![d.clone()], i.clone(), &Limits::default())),
+        vec![1]
+    );
+    i.changed = None;
+    assert_eq!(lines(&lint(vec![d], i, &Limits::default())), vec![1]);
+}
+
+#[test]
+fn doc_and_rule_files_excludes_and_test_modes() {
+    for (extra, path, test, expected) in [
+        (json!({"files":["src/**"]}), "other/a", false, 0),
+        (json!({"exclude":["src/**"]}), "src/a", false, 0),
+        (json!({"tests":"skip"}), "src/a", true, 0),
+        (json!({"tests":"only"}), "src/a", false, 0),
+        (json!({"tests":"only"}), "src/a", true, 1),
+        (json!({"tests":"include"}), "src/a", true, 1),
+    ] {
+        let mut r = rule(json!({"pattern":"hit"}));
+        r.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut i = input("hit");
+        i.path = path.into();
+        i.test = test;
+        assert_eq!(
+            lint(vec![doc(vec![r], false)], i, &Limits::default())
+                .findings
+                .len(),
+            expected
+        );
+    }
+    let mut d = doc(vec![rule(json!({"pattern":"hit"}))], false);
+    d.files = vec!["other/**".into()];
+    assert!(
+        lint(vec![d], input("hit"), &Limits::default())
+            .findings
+            .is_empty()
+    );
+}
