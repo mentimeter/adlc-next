@@ -1,16 +1,42 @@
 {
-  "schema": "adlc.ticket/1",
-  "id": "T-01M7DTE4078Z6XYKD63BVFXVHA",
-  "title": "Tell the person to upgrade git when git patch-id --verbatim fails",
-  "request": {
-    "text": "Fix the \"Old git\" item of issue #103 in this repository (mentimeter/adlc-next). `git patch-id --verbatim` needs git 2.39 or later. On older git, the gate's rebase check in `crates/adlc-gate` fails closed with an error whose next action tells the person to fetch the required objects, which is the wrong action. When `git patch-id --verbatim` fails, the gate's error must tell the person to upgrade git to 2.39 or later, then retry verify. Say the same in `crates/adlc-gate/README.md`. Add a test under `crates/adlc-gate/tests` that proves the error names upgrading git. Keep the whole change inside `crates/adlc-gate`, and leave the other items of #103 alone.",
-    "source": { "kind": "text", "ref": null }
-  },
-  "scope": ["crates/adlc-gate/**"],
-  "signals": [],
-  "steps": ["plan"],
-  "size": "standard",
   "decisions": [],
-  "tests": { "required": true, "skipReason": null },
-  "links": { "issue": null, "stack": { "parent": null } }
+  "id": "T-01M7DTE4078Z6XYKD63BVFXVHA",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Fix the \"Old git\" item of issue #103 in this repository (mentimeter/adlc-next). `git patch-id --verbatim` needs git 2.39 or later. On older git, the gate's rebase check in `crates/adlc-gate` fails closed with an error whose next action tells the person to fetch the required objects, which is the wrong action. When `git patch-id --verbatim` fails, the gate's error must tell the person to upgrade git to 2.39 or later, then retry verify. Say the same in `crates/adlc-gate/README.md`. Add a test under `crates/adlc-gate/tests` that proves the error names upgrading git. Keep the whole change inside `crates/adlc-gate`, and leave the other items of #103 alone."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-gate/**"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge: The request changes the gate’s error message and next action when `git patch-id --verbatim` fails, and asks for a test of that behavior."
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Tell the person to upgrade git when git patch-id --verbatim fails"
 }
