@@ -103,13 +103,19 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             }
         }
     }
-    if matches!(
-        ctx.step.as_str(),
-        "plan" | "questions" | "plan-approval" | "review" | "second-opinion"
-    ) && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+    // Build steps without a narrow scope or frozen files keep the broad rule.
+    let needs_scoped_commit = is_narrow(&ctx.may_write)
+        || !ctx.frozen.is_empty()
+        || matches!(
+            ctx.step.as_str(),
+            "plan" | "questions" | "plan-approval" | "review" | "second-opinion"
+        );
+    if scoped_commit_step(&ctx.step)
+        && needs_scoped_commit
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(paths) = args["command"].as_str().and_then(shell::planning_commit)
     {
-        return decide_planning_commit(ctx, args, &paths);
+        return decide_scoped_commit(ctx, args, &paths);
     }
     if matches!(ctx.step.as_str(), "questions" | "plan-approval")
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -619,8 +625,23 @@ fn root_workdir(root: &str, args: &Value) -> bool {
     crate::normalise::normalise(root, Some(cwd), ".").is_ok_and(|path| path.is_empty())
 }
 
-fn decide_planning_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> Decision {
-    let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths>, separately from the repository root, using only unfrozen paths in this step's mayWrite.";
+fn scoped_commit_step(step: &str) -> bool {
+    matches!(
+        step,
+        "plan"
+            | "questions"
+            | "plan-approval"
+            | "test-first"
+            | "build"
+            | "static-checks"
+            | "mutation"
+            | "review"
+            | "second-opinion"
+    )
+}
+
+fn decide_scoped_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> Decision {
+    let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths>, separately from the repository root, using only unfrozen paths in this step's mayWrite. Name changed files, not a folder that holds a frozen file.";
     if !root_workdir(&ctx.root, args) {
         return deny(
             "Scoped commits must run from the repository root.".into(),
@@ -649,11 +670,11 @@ fn decide_planning_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> 
             }
         }
         for path in &resolved.written {
-            if !ctx
-                .may_write
-                .iter()
-                .any(|pattern| glob::matches(pattern, path) || glob::covers_below(pattern, path))
-            {
+            let is_dir = std::fs::symlink_metadata(std::path::Path::new(&ctx.root).join(path))
+                .is_ok_and(|metadata| metadata.is_dir());
+            if !ctx.may_write.iter().any(|pattern| {
+                (!is_dir && glob::matches(pattern, path)) || glob::covers_below(pattern, path)
+            }) {
                 return deny(
                     format!(
                         "Step `{}` may commit only {}; `{path}` is outside it.",

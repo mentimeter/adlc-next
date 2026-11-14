@@ -251,6 +251,13 @@ fn path_rules_tool_before() {
             {
                 return Some("a denial needs a non-empty reason and next".into());
             }
+            if let Some(reason) = case.get("expect")["reasonContains"].as_str()
+                && !reply["reason"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(reason))
+            {
+                return Some(format!("reason should contain {reason:?}"));
+            }
             None
         },
     );

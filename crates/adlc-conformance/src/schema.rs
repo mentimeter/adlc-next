@@ -746,7 +746,11 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
         "context",
     )?;
     check_request(&v["request"])?;
-    check_fields(&v["expect"], &[req("decision", DECISION)], "expect")
+    check_fields(
+        &v["expect"],
+        &[req("decision", DECISION), opt("reasonContains", Ty::Str)],
+        "expect",
+    )
 }
 
 /// Fixture entries stay inside scratch; link targets start at the link's parent.

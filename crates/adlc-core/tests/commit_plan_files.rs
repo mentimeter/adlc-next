@@ -76,6 +76,30 @@ fn finish_dirty(serve: &mut Serve, repo: &Path, run: &str, step: &str) -> Value 
     packet
 }
 
+fn build_commit(serve: &mut Serve, repo: &Path, packet: &Value, message: &str, path: &str) {
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert!(instruction.contains("git add -- <paths>"), "{packet}");
+    assert!(
+        instruction.contains("git commit -m \"<message>\" -- <paths>"),
+        "{packet}"
+    );
+    for (command, args) in [
+        (format!("git add -- {path}"), vec!["add", "--", path]),
+        (
+            format!("git commit -m \"{message}\" -- {path}"),
+            vec!["commit", "-m", message, "--", path],
+        ),
+    ] {
+        let allowed = ask(
+            serve,
+            "tool-before",
+            json!({"tool":"bash","args":{"command":command,"workdir":repo}}),
+        );
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
+        git(repo, &args);
+    }
+}
+
 #[test]
 fn agent_commits_planning_files_before_test_first() {
     let repo = support::scratch_repo("commit-plan-files");
@@ -97,6 +121,13 @@ fn agent_commits_planning_files_before_test_first() {
         r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline"}}"#,
     )
     .unwrap();
+    // Keep generated files in the base, before the agent's governed steps.
+    let lock = Command::new("cargo")
+        .current_dir(&repo)
+        .args(["generate-lockfile", "--offline"])
+        .output()
+        .unwrap();
+    assert!(lock.status.success());
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "Synthetic base"]);
     let verdict = json!({"verdicts":[
@@ -186,35 +217,44 @@ fn agent_commits_planning_files_before_test_first() {
         "#[test]\nfn doubles() {\n    assert_eq!(planning_fixture::double(2), 4);\n}\n",
     )
     .unwrap();
-    // Test commits are outside this issue's narrow planning-command guard.
-    git(&repo, &["add", "--", "tests/double.rs"]);
-    git(
-        &repo,
-        &[
-            "commit",
-            "-m",
-            "Failing synthetic test",
-            "--",
-            "tests/double.rs",
-        ],
-    );
-    // Cargo's generated lockfile must not make the checked step dirty.
-    git(
-        &repo,
-        &["config", "--local", "status.showUntrackedFiles", "all"],
-    );
-    let lock = Command::new("cargo")
-        .current_dir(&repo)
-        .args(["generate-lockfile", "--offline"])
-        .output()
-        .unwrap();
-    assert!(lock.status.success());
-    git(&repo, &["add", "--", "Cargo.lock"]);
-    git(
-        &repo,
-        &["commit", "-m", "Synthetic lockfile", "--", "Cargo.lock"],
-    );
-    let built = ask(&mut serve, "done", json!({"step":"test-first"}));
-    assert_eq!(built["step"], "build", "{built}");
+    build_commit(&mut serve, &repo, &packet, "Test", "tests/double.rs");
+    packet = ask(&mut serve, "done", json!({"step":"test-first"}));
+    assert_eq!(packet["step"], "build", "{packet}");
+    for command in [
+        "git commit -m \"Build\" -- tests/double.rs",
+        "git add -- tests",
+    ] {
+        let denied = ask(
+            &mut serve,
+            "tool-before",
+            json!({"tool":"bash","args":{"command":command,"workdir":repo}}),
+        );
+        assert_eq!(denied["decision"], "deny", "{denied}");
+        assert!(
+            denied["reason"]
+                .as_str()
+                .unwrap()
+                .contains("is frozen or may contain frozen paths"),
+            "{denied}"
+        );
+        assert!(
+            denied["next"]
+                .as_str()
+                .unwrap()
+                .contains("Name changed files"),
+            "{denied}"
+        );
+    }
+    std::fs::write(
+        repo.join("src/lib.rs"),
+        "pub fn double(x: i32) -> i32 { x * 2 }\n",
+    )
+    .unwrap();
+    let dirty = ask(&mut serve, "done", json!({"step":"build"}));
+    assert_eq!(dirty["refusal"]["code"], "uncommitted-changes", "{dirty}");
+    build_commit(&mut serve, &repo, &packet, "Build", "src/lib.rs");
+    packet = ask(&mut serve, "done", json!({"step":"build"}));
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert!(git(&repo, &["status", "--porcelain"]).is_empty());
     assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
 }

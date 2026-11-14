@@ -84,6 +84,16 @@ fn tool_before_vectors_pass() {
                 }
             }
         }
+        if let Some(reason) = case.get("expect")["reasonContains"].as_str()
+            && !reply["reason"]
+                .as_str()
+                .is_some_and(|text| text.contains(reason))
+        {
+            failures.push(format!(
+                "{}: reason should contain {reason:?}. Reply: {reply}",
+                case.at()
+            ));
+        }
     }
     report(failures, cases.len());
 }

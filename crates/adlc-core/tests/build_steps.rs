@@ -4,6 +4,47 @@ use support::model::assert_refusal;
 use support::scenario::Scenario;
 
 #[test]
+fn commit_packets_name_the_scoped_commit_forms() {
+    let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let ctx = adlc_core::steps::CheckCtx {
+        top,
+        run: "T-00000000000000000000000000",
+        state_dir: top,
+        answers: &[],
+        on_done: false,
+    };
+    let table = adlc_core::steps::build_steps();
+    for step in table.steps() {
+        let mut texts = vec![step.instruction.to_string()];
+        if let Some(dispatch) = step.dispatch {
+            texts.push(dispatch(&ctx).unwrap().brief_for(
+                ctx.run,
+                "Synthetic change",
+                &top.join("request.md"),
+            ));
+        }
+        for text in texts {
+            for required in [
+                "git add -- <paths>",
+                "git commit -m \"<message>\" -- <paths>",
+                "alone from the repository root",
+                "Commit the change, then call done",
+            ] {
+                assert!(
+                    text.contains(required),
+                    "{} missing {required}: {text}",
+                    step.id
+                );
+            }
+            assert!(
+                adlc_core::steps::word_count(&text) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn dispatch_briefs_name_the_ticket_tests_and_config_frozen_at_test_first() {
     let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     let ctx = adlc_core::steps::CheckCtx {
