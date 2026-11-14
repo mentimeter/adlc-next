@@ -30,6 +30,30 @@ fn repository_root(model: &Model) -> String {
 }
 
 #[test]
+fn a_parent_learned_after_start_guards_its_other_children() {
+    let mut model = Model::new("tool-before-late-parent");
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap();
+    let state_path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&state_path).unwrap();
+    let log_before = model.log(run);
+    let linked = tool_before(&mut model, "s-1", Some("root"), "src/lib.rs");
+    assert_eq!(linked["decision"], "deny", "{linked}");
+    for (session, parent) in [
+        ("root", None),
+        ("sibling", Some("root")),
+        ("descendant", Some("sibling")),
+    ] {
+        let reply = tool_before(&mut model, session, parent, "src/lib.rs");
+        assert_eq!(reply["decision"], "deny", "{session}: {reply}");
+    }
+    assert_eq!(std::fs::read(state_path).unwrap(), before);
+    assert_eq!(model.log(run), log_before);
+}
+
+#[test]
 fn a_step_decides_what_the_session_and_its_subagents_may_write() {
     let mut model = Model::new("tool-before-step");
     let started = model.one(Call::send_with("start", json!({ "request": "Add a note" })));

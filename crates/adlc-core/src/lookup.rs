@@ -164,6 +164,122 @@ mod tests {
     use crate::{engine::Engine, steps, testutil::temp_repo};
     use serde_json::json;
 
+    fn shared_root_runs(label: &str) -> (Engine, crate::git::Repo, [String; 2]) {
+        let top = temp_repo(label);
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let mut runs = Vec::new();
+        for (branch, holder, frozen) in [
+            ("first", "h1", "tests/first.rs"),
+            ("second", "h2", "tests/second.rs"),
+        ] {
+            crate::git::git(
+                &top,
+                &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
+            )
+            .unwrap();
+            let linked = engine.handle(&json!({"session":holder, "parentSession":"root", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
+            assert_eq!(linked["decision"], "allow", "{linked}");
+            let started =
+                engine.handle(&json!({"session":holder, "op":"start", "request":"Add a check"}));
+            assert_eq!(started["ok"], true, "{started}");
+            let run = started["run"].as_str().unwrap().to_string();
+            let repo = crate::git::discover(&top).unwrap();
+            let dir = crate::state::run_dir(&repo.common_dir, &run);
+            let mut state = crate::state::load(&repo.common_dir, &run).unwrap();
+            state.open = 1;
+            crate::state::save_atomic(&dir, &state).unwrap();
+            std::fs::create_dir_all(top.join("tests")).unwrap();
+            std::fs::write(top.join(frozen), "synthetic frozen test").unwrap();
+            adlc_packs::freeze::freeze(&top, &[frozen.into()])
+                .unwrap()
+                .save(&top, &dir)
+                .unwrap();
+            runs.push(run);
+        }
+        (
+            engine,
+            crate::git::discover(&top).unwrap(),
+            runs.try_into().unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_shared_root_and_its_sibling_obey_every_open_run() {
+        let (engine, repo, runs) = shared_root_runs("shared-root-guards");
+        assert!(runs[0] < runs[1], "the first run must be older");
+        for session in ["root", "sibling", "h1", "h2"] {
+            for path in ["tests/first.rs", "tests/second.rs", "src/lib.rs"] {
+                let reply = engine.handle(&json!({"session":session, "parentSession":(session == "sibling").then_some("root"), "op":"tool-before", "tool":"write", "args":{"filePath":path, "content":"x"}}));
+                let denied = match session {
+                    "h1" => path == "tests/first.rs",
+                    "h2" => path == "tests/second.rs",
+                    _ => path.starts_with("tests/"),
+                };
+                assert_eq!(
+                    reply["decision"],
+                    if denied { "deny" } else { "allow" },
+                    "{session}, {path}: {reply}"
+                );
+            }
+        }
+        for (run, holder) in runs.into_iter().zip(["h1", "h2"]) {
+            let state = crate::state::load(&repo.common_dir, &run).unwrap();
+            assert_eq!(state.session, holder);
+        }
+    }
+
+    #[test]
+    fn a_holder_also_obeys_other_runs_it_belongs_to() {
+        let (engine, repo, runs) = shared_root_runs("holder-other-run");
+        let mut state = crate::state::load(&repo.common_dir, &runs[1]).unwrap();
+        state.sessions.insert("h1".into());
+        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, &runs[1]), &state)
+            .unwrap();
+        let reply = engine.handle(&json!({"session":"h1", "op":"tool-before", "tool":"write", "args":{"filePath":"tests/second.rs", "content":"x"}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+    }
+
+    #[test]
+    fn every_shared_run_has_its_table_binding_checked() {
+        let (engine, repo, runs) = shared_root_runs("shared-root-bindings");
+        steps::stubs()
+            .bind(&crate::state::run_dir(&repo.common_dir, &runs[0]))
+            .unwrap();
+        let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["reason"].as_str().unwrap().contains("step table"),
+            "{reply}"
+        );
+    }
+
+    #[test]
+    fn table_binding_is_checked_at_the_session_depth_limit() {
+        let top = temp_repo("binding-depth-limit");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"s32", "op":"start", "request":"Add a check"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        steps::stubs()
+            .bind(&crate::state::run_dir(&repo.common_dir, run))
+            .unwrap();
+        for depth in 1..32 {
+            crate::state::record_parent(
+                &repo.common_dir,
+                &format!("s{depth}"),
+                &format!("s{}", depth + 1),
+            )
+            .unwrap();
+        }
+        let reply = engine.handle(&json!({"session":"s0", "parentSession":"s1", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["reason"].as_str().unwrap().contains("step table"),
+            "{reply}"
+        );
+    }
+
     #[test]
     fn a_sibling_of_the_holder_cannot_commit_a_frozen_test() {
         let top = temp_repo("sibling-frozen-commit");

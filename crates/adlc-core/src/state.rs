@@ -391,6 +391,44 @@ mod tests {
     }
 
     #[test]
+    fn recorded_ancestors_are_members_without_another_state_write() {
+        let common = temp_dir("state-late-ancestors");
+        let mut state = sample();
+        state.sessions.insert("earlier-holder".into());
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        save_atomic(&dir, &state).unwrap();
+        record_parent(&common, "s-1", "root").unwrap();
+        record_parent(&common, "earlier-holder", "other-root").unwrap();
+        record_parent(&common, "root", "grandparent").unwrap();
+        record_parent(&common, "grandparent", "root").unwrap();
+        for ancestor in ["root", "other-root", "grandparent"] {
+            assert_eq!(
+                find_open_run_of(&common, ancestor),
+                Some(state.clone()),
+                "{ancestor}"
+            );
+        }
+        assert!(find_open_run_of(&common, "stranger").is_none());
+        assert_eq!(load(&common, &state.run).unwrap(), state);
+    }
+
+    #[test]
+    fn recorded_ancestor_lookup_stops_at_the_depth_limit() {
+        let common = temp_dir("state-ancestor-depth");
+        let mut state = sample();
+        state.session = "s0".into();
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        save_atomic(&dir, &state).unwrap();
+        for depth in 0..33 {
+            record_parent(&common, &format!("s{depth}"), &format!("s{}", depth + 1)).unwrap();
+        }
+        assert_eq!(find_open_run_of(&common, "s32"), Some(state));
+        assert!(find_open_run_of(&common, "s33").is_none());
+    }
+
+    #[test]
     fn older_state_has_no_acknowledged_publication() {
         let mut value = serde_json::to_value(sample()).unwrap();
         value.as_object_mut().unwrap().remove("published_refs");
