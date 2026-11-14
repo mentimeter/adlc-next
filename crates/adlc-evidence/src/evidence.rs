@@ -144,24 +144,59 @@ pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Er
 /// Publishes the run's differing refs once. Local-only repositories need no push.
 pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
     let publisher = crate::program::Publisher::new(repo)?;
-    publish_with(repo, ticket, &publisher)
+    publish_with(repo, ticket, None, &publisher)
+        .map(|_| ())
+        .map_err(PublishError::into_error)
 }
 
+pub(crate) enum PublishError {
+    Preparation(Error),
+    Push { error: Error, specs: Vec<String> },
+    BranchConflict(Error),
+    AncestryCheck(Error),
+}
+
+impl PublishError {
+    fn into_error(self) -> Error {
+        match self {
+            Self::Preparation(error)
+            | Self::Push { error, .. }
+            | Self::BranchConflict(error)
+            | Self::AncestryCheck(error) => error,
+        }
+    }
+}
+
+impl From<Error> for PublishError {
+    fn from(error: Error) -> Self {
+        Self::Preparation(error)
+    }
+}
+
+/// Returns whether the closing publication includes the run's branch.
 pub(crate) fn publish_with(
     repo: &Path,
     ticket: &str,
+    branch: Option<(&str, &str)>,
     publisher: &crate::program::Publisher,
-) -> Result<(), Error> {
+) -> Result<bool, PublishError> {
     if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
-        return Ok(());
+        return Ok(false);
     }
     let local = local_refs(repo, ticket)?;
     if local.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     // ls-remote origin reads the fetch URL, which may not be the push target.
     let (destinations, _) = push_destinations(publisher, "origin")?;
+    let branch = match branch {
+        Some((name, oid)) if !is_default_branch(repo, name, &destinations, publisher)? => {
+            Some((name, oid, format!("refs/heads/{name}")))
+        }
+        _ => None,
+    };
     let mut differing = std::collections::BTreeSet::new();
+    let mut branch_differs = false;
     for destination in destinations.lines() {
         let upload_pack = if crate::program::local_url(destination) {
             Some(format!(
@@ -177,27 +212,124 @@ pub(crate) fn publish_with(
         }
         args.extend(["--refs", "--", destination]);
         args.extend(local.iter().map(|(reference, _)| reference.as_str()));
+        if let Some((_, _, reference)) = &branch {
+            args.push(reference);
+        }
         let remote = publisher.text(&args)?;
         let remote: BTreeMap<_, _> = remote
             .lines()
             .filter_map(|line| line.split_once('\t'))
             .map(|(oid, reference)| (reference, oid))
             .collect();
+        if let Some((name, certified, reference)) = &branch {
+            match remote.get(reference.as_str()).copied() {
+                Some(oid) if oid == *certified => {}
+                Some(oid) => {
+                    let out = git::output(
+                        repo,
+                        &[
+                            "merge-base",
+                            "--is-ancestor",
+                            "--end-of-options",
+                            oid,
+                            certified,
+                        ],
+                        &[],
+                    )
+                    .map_err(|error| ancestry_error(name, &error.message))?;
+                    if !out.status.success() && out.status.code() != Some(1) {
+                        return Err(ancestry_error(
+                            name,
+                            String::from_utf8_lossy(&out.stderr).trim(),
+                        ));
+                    }
+                    if out.status.code() == Some(1) {
+                        return Err(PublishError::BranchConflict(Error::new(
+                            format!(
+                                "origin's `{name}` is at `{oid}`, which the certified commit `{certified}` does not contain."
+                            ),
+                            format!(
+                                "Ask the owner to replace origin's `{name}` by hand if its commits are obsolete, or start a new run on a new branch. Then retry done."
+                            ),
+                        )));
+                    }
+                    branch_differs = true;
+                }
+                _ => branch_differs = true,
+            }
+        }
         for (reference, oid) in &local {
             if remote.get(reference.as_str()).copied() != Some(oid.as_str()) {
                 differing.insert(reference.as_str());
             }
         }
     }
-    let specs: Vec<_> = local
+    let mut specs: Vec<_> = local
         .iter()
         .filter(|(reference, _)| differing.contains(reference.as_str()))
         .map(|(reference, _)| format!("{reference}:{reference}"))
         .collect();
-    if !specs.is_empty() {
-        push_specs(publisher, "origin", &specs)?;
+    if let Some((_, certified, reference)) = &branch
+        && branch_differs
+    {
+        specs.push(format!("{certified}:{reference}"));
     }
-    Ok(())
+    if !specs.is_empty() {
+        push_specs(publisher, "origin", &specs)
+            .map_err(|error| PublishError::Push { error, specs })?;
+    }
+    Ok(branch.is_some())
+}
+
+fn ancestry_error(branch: &str, detail: &str) -> PublishError {
+    PublishError::AncestryCheck(Error::new(
+        format!(
+            "Could not check whether the certified commit contains origin's `{branch}`: {detail}."
+        ),
+        format!("Fetch origin's `{branch}` (unshallow the clone if needed), then retry done."),
+    ))
+}
+
+fn is_default_branch(
+    repo: &Path,
+    branch: &str,
+    destinations: &str,
+    publisher: &crate::program::Publisher,
+) -> Result<bool, Error> {
+    let mut is_default = false;
+    if git::resolve(repo, "refs/remotes/origin/HEAD")?.is_some() {
+        is_default = git::text(
+            repo,
+            &[
+                "rev-parse",
+                "--symbolic-full-name",
+                "refs/remotes/origin/HEAD",
+            ],
+            &[],
+        )? == format!("refs/remotes/origin/{branch}");
+    }
+    // One atomic push targets every push URL. If any destination calls this its
+    // default branch, leave it out of the shared refspecs for all destinations.
+    for destination in destinations.lines() {
+        let upload_pack = if crate::program::local_url(destination) {
+            Some(format!(
+                "--upload-pack={}",
+                publisher.pack("upload-pack", destination)?
+            ))
+        } else {
+            None
+        };
+        let mut args = vec!["ls-remote"];
+        if let Some(upload_pack) = &upload_pack {
+            args.push(upload_pack);
+        }
+        args.extend(["--symref", "--", destination, "HEAD"]);
+        let remote = publisher.text(&args)?;
+        is_default |= remote
+            .lines()
+            .any(|line| line == format!("ref: refs/heads/{branch}\tHEAD"));
+    }
+    Ok(is_default)
 }
 
 /// Pushes only the named run's existing refs, with no force or wildcard.

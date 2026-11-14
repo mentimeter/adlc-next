@@ -15,6 +15,51 @@ fn prepared() -> (Repo, std::path::PathBuf) {
     (repo, remote)
 }
 
+#[cfg(unix)]
+#[test]
+fn branch_publication_runs_no_hooks() {
+    let (repo, remote) = prepared();
+    git(&repo.0, &["checkout", "-q", "-b", "feature"]);
+    let source_marker = repo.0.join(".git/planted-source-hook-ran");
+    let destination_marker = remote.join("planted-destination-hook-ran");
+    write_executable(
+        &repo.0.join(".git/hooks/pre-push"),
+        &format!("#!/bin/sh\n: > '{}'\nexit 1\n", source_marker.display()),
+        0o755,
+    );
+    for hook in ["pre-receive", "update"] {
+        write_executable(
+            &remote.join("hooks").join(hook),
+            &format!(
+                "#!/bin/sh\n: > '{}'\nexit 1\n",
+                destination_marker.display()
+            ),
+            0o755,
+        );
+    }
+    let report = close_run(&CloseRun {
+        repo: &repo.0,
+        ticket: TICKET,
+        branch: Some("feature"),
+        signals: &[],
+        signer: &Signer::Unsigned,
+    });
+    assert!(!source_marker.exists(), "source hook ran");
+    assert!(!destination_marker.exists(), "destination hook ran");
+    assert!(report.pushed, "{report:?}");
+    assert_eq!(
+        git(&remote, &["rev-parse", "refs/heads/feature"]),
+        git(&repo.0, &["rev-parse", "HEAD"])
+    );
+    assert!(
+        !git(
+            &remote,
+            &["for-each-ref", &format!("refs/adlc/cert/{TICKET}")]
+        )
+        .is_empty()
+    );
+}
+
 fn config_hooks_supported(repo: &std::path::Path) -> bool {
     let output = output(
         repo,
@@ -277,7 +322,12 @@ fn close_preserves_commit_and_program_key_action() {
     assert!(!report.pushed);
     assert!(report.message.contains("credential.helper"));
     assert!(report.next.contains("--global"));
-    assert!(report.next.contains("Then run `git push origin"));
+    assert!(
+        report
+            .next
+            .starts_with("Ask the owner to run `git push origin")
+    );
+    assert!(report.next.contains("`, then retry done."));
     assert!(git(&remote, &["for-each-ref", "refs/adlc/"]).is_empty());
 }
 

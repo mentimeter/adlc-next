@@ -283,7 +283,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             return Ok(not_ready(
                 "The pull request head differs from the certified commit.",
                 format!(
-                    "Run `git push origin {branch}` to publish the certified commit {certified}, then call done."
+                    "Ask the owner to restore origin's `{branch}` at `{certified}` with a push, then call done."
                 ),
             ));
         }

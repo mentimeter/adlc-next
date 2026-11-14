@@ -206,7 +206,9 @@ and the run asks a person.
 
 ## 6. Steps
 
-**Proposed (#15).** `certificate` is the core's closing action, not an agent step. After it, `pull-request`
+**Proposed (#15).** `certificate` is the core's closing action, not an agent step.
+`certificate` puts the run's branch on origin at the certified commit, unless it is origin's default branch (§9.3), in the same atomic push as the run's refs, so `gh pr create --head <branch>` needs no push by hand.
+After it, `pull-request`
 runs last when available, unless personal `pullRequest.hold` is true. Its read-only check requires an open pull
 request, including a draft, whose head repository matches the selected repository (ignoring case), whose head branch
 is the run's branch, whose head commit is the certified commit, and whose description is not blank. HEAD and the run
@@ -248,7 +250,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `mutation` | Strengthens tests that mutants survive | No surviving mutant on the changed lines, or each one is explained | With `test-first` |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
-| `certificate` | Nothing | Writes and signs the final statement, pushes the refs | Always (a minimal one with no signals) |
+| `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Before freezing, `test-first` runs each `"kind": "format"` static check of a pack whose `testFiles` match a changed test
@@ -1081,6 +1083,8 @@ writing a statement, even when the check itself reports failure. Planning checks
   successfully published ref tips; a failed publication leaves them unchanged, so unchecked retries still publish.
   A checked step's retry still attempts publication. Unchanged refs need no push. This lets
   the host see each statement commit and record its verification before certification.
+- At close, the push also sets `refs/heads/<run branch>` to the certified commit, unless origin's default branch is the run's branch. Earlier publications never push the branch, and run state's published tips cover only `refs/adlc/…`. The branch is never forced. When origin's branch exists and the certified commit does not contain it, publication pushes nothing and names the conflict. A rebase changes the certified change, so the owner either replaces origin's branch by hand or starts a new run on a new branch.
+- Read the default branch from `refs/remotes/origin/HEAD` and from each push URL's HEAD with `ls-remote --symref`. Either one counts: if any names the run's branch, leave it out of every push. A failed query refuses publication before anything is pushed.
 - The first supported host is GitHub. Another host needs its own verification adapter.
 - Publication's remote queries, config preflight, `ls-remote` and push use trusted git with its filtered PATH, not git
   from the clone. Keep the person's environment and system/global config. Pin `GIT_ALLOW_PROTOCOL=file:git:http:https:ssh`,

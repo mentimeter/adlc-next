@@ -106,6 +106,13 @@ fn no_remote_is_logged_and_run_finishes() {
     assert_eq!(log.len(), 1);
     assert_eq!(log[0]["pushed"], false);
     assert!(log[0]["next"].as_str().unwrap().contains("git push origin"));
+    assert!(
+        log[0]["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Ask the owner")
+    );
+    assert!(!log[0]["next"].as_str().unwrap().contains("refs/heads/"));
 }
 
 #[test]
@@ -134,7 +141,7 @@ fn push_failure_refuses_done_and_retry_publishes() {
         reply["refusal"]["next"]
             .as_str()
             .unwrap()
-            .contains("Then retry done.")
+            .contains("`, then retry done.")
     );
     assert_eq!(ask(&engine, "status")["finished"], false);
     let log = events(&repo, &run);
@@ -346,4 +353,373 @@ fn retry_after_pushed_certificate_with_unsaved_state_reuses_the_chain() {
     assert_eq!(git(&repo.0, &["rev-list", "--count", &reference]), "1");
     ask(&engine, "done");
     assert_eq!(ask(&engine, "status")["finished"], true);
+}
+
+fn feature_repo() -> (Repo, std::path::PathBuf) {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    git(&repo.0, &["checkout", "-q", "-b", "feature"]);
+    (repo, remote)
+}
+
+#[test]
+fn certificate_pushes_run_branch_at_certified_commit() {
+    let (repo, remote) = feature_repo();
+    let head = repo.commit("feature.txt", "synthetic feature\n");
+    let engine = tail_engine(&repo);
+    let started = ask(&engine, "start");
+    let run = started["run"].as_str().unwrap();
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["step"], "pull-request", "{reply}");
+    let st: Value = serde_json::from_str(&git(
+        &remote,
+        &["show", &format!("refs/adlc/cert/{run}:statement.json")],
+    ))
+    .unwrap();
+    assert_eq!(st["subject"][0]["digest"]["gitCommit"], head);
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), head);
+    assert_eq!(git(&repo.0, &["rev-parse", "HEAD"]), head);
+    assert_eq!(events(&repo, run).last().unwrap()["pushed"], true);
+    assert!(
+        events(&repo, run).last().unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("branch `feature` were pushed")
+    );
+    assert!(
+        !fixtures::output(&repo.0, &["config", "--get", "branch.feature.remote"], &[])
+            .status
+            .success()
+    );
+    assert!(
+        !fixtures::output(&repo.0, &["config", "--get", "branch.feature.merge"], &[])
+            .status
+            .success()
+    );
+    let state = adlc_core::state::load(&repo.0.join(".git"), run).unwrap();
+    let state = serde_json::to_value(state).unwrap();
+    assert!(!state.to_string().contains("refs/heads/feature"));
+}
+
+#[test]
+fn start_does_not_push_the_run_branch() {
+    let (repo, remote) = feature_repo();
+    let engine = tail_engine(&repo);
+    assert_eq!(ask(&engine, "start")["ok"], true);
+    assert!(git(&remote, &["for-each-ref", "refs/heads/feature"]).is_empty());
+}
+
+#[test]
+fn certificate_fast_forwards_older_remote_branch() {
+    let (repo, remote) = feature_repo();
+    git(&repo.0, &["push", "origin", "feature"]);
+    let head = repo.commit("feature.txt", "synthetic feature\n");
+    let engine = tail_engine(&repo);
+    ask(&engine, "start");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["step"], "pull-request", "{reply}");
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), head);
+}
+
+#[test]
+fn diverged_remote_branch_refuses_and_pushes_nothing() {
+    let (repo, remote) = feature_repo();
+    git(&repo.0, &["checkout", "-q", "-b", "sibling"]);
+    let sibling = repo.commit("sibling.txt", "synthetic sibling\n");
+    git(&repo.0, &["push", "origin", "HEAD:refs/heads/feature"]);
+    git(&repo.0, &["checkout", "-q", "feature"]);
+    let head = repo.commit("feature.txt", "synthetic feature\n");
+    let engine = tail_engine(&repo);
+    let started = ask(&engine, "start");
+    let run = started["run"].as_str().unwrap();
+    let before = git(&remote, &["for-each-ref", "refs/adlc/"]);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert_eq!(next.matches("Then retry done.").count(), 1, "{reply}");
+    for text in ["feature", "new run", "Then retry done"] {
+        assert!(next.contains(text), "{reply}");
+    }
+    assert!(!next.contains("git push"), "{reply}");
+    assert!(!next.contains("rebase"), "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("origin's `feature` is at `{sibling}`")),
+        "{reply}"
+    );
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), sibling);
+    assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), before);
+    assert!(git(&remote, &["for-each-ref", &format!("refs/adlc/cert/{run}")]).is_empty());
+    assert_eq!(ask(&engine, "status")["finished"], false);
+    git(&remote, &["update-ref", "-d", "refs/heads/feature"]);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["step"], "pull-request", "{reply}");
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), head);
+}
+
+#[test]
+fn remote_branch_ahead_of_certificate_refuses() {
+    let (repo, remote) = feature_repo();
+    git(&repo.0, &["checkout", "-q", "-b", "ahead"]);
+    let ahead = repo.commit("ahead.txt", "synthetic ahead\n");
+    git(&repo.0, &["push", "origin", "HEAD:refs/heads/feature"]);
+    git(&repo.0, &["checkout", "-q", "feature"]);
+    let engine = tail_engine(&repo);
+    let started = ask(&engine, "start");
+    let run = started["run"].as_str().unwrap();
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), ahead);
+    assert!(git(&remote, &["for-each-ref", &format!("refs/adlc/cert/{run}")]).is_empty());
+}
+
+#[test]
+fn retry_republishes_branch_when_it_differs() {
+    let (repo, remote) = feature_repo();
+    let head = repo.commit("feature.txt", "synthetic feature\n");
+    let engine = tail_engine(&repo);
+    let started = ask(&engine, "start");
+    let run = started["run"].as_str().unwrap();
+    let common = repo.0.join(".git");
+    let before = adlc_core::state::load(&common, run).unwrap();
+    assert_eq!(ask(&engine, "done")["step"], "pull-request");
+    let reference = format!("refs/adlc/cert/{run}");
+    let tip = git(&remote, &["rev-parse", &reference]);
+    // Simulate owner intervention after publication but before state was saved.
+    git(
+        &repo.0,
+        &["push", "origin", "main:refs/heads/feature", "--force"],
+    );
+    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, run), &before).unwrap();
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["step"], "pull-request", "{reply}");
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), head);
+    assert_eq!(git(&remote, &["rev-parse", &reference]), tip);
+    assert_eq!(git(&repo.0, &["rev-list", "--count", &reference]), "1");
+}
+
+fn default_branch_is_left_out(origin_head: bool) {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    let main = git(&repo.0, &["rev-parse", "HEAD"]);
+    git(&repo.0, &["push", "origin", "main"]);
+    if origin_head {
+        git(
+            &repo.0,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+    }
+    repo.commit("local.txt", "synthetic local change\n");
+    let engine = tail_engine(&repo);
+    let started = ask(&engine, "start");
+    let run = started["run"].as_str().unwrap();
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["step"], "pull-request", "{reply}");
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"]), main);
+    assert!(!git(&remote, &["for-each-ref", &format!("refs/adlc/cert/{run}")]).is_empty());
+    assert_eq!(events(&repo, run).last().unwrap()["pushed"], true);
+    let message = events(&repo, run).last().unwrap()["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        message.contains("left out") && message.contains("default branch"),
+        "{message}"
+    );
+}
+
+#[test]
+fn default_branch_is_not_pushed() {
+    default_branch_is_left_out(true);
+}
+
+#[test]
+fn default_branch_without_origin_head_is_not_pushed() {
+    default_branch_is_left_out(false);
+}
+
+#[test]
+fn stale_origin_head_still_excludes_destinations_default_branch() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    git(&repo.0, &["push", "origin", "main:main", "main:other"]);
+    git(
+        &repo.0,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/other",
+        ],
+    );
+    let main = git(&remote, &["rev-parse", "main"]);
+    repo.commit("change.txt", "synthetic change\n");
+    let engine = tail_engine(&repo);
+    ask(&engine, "start");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["step"], "pull-request", "{reply}");
+    assert_eq!(git(&remote, &["rev-parse", "main"]), main);
+}
+
+fn rejected_push_retry(branch: &str) {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    git(&repo.0, &["push", "origin", "main"]);
+    git(
+        &repo.0,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    if branch != "main" {
+        git(&repo.0, &["checkout", "-q", "-b", branch]);
+    }
+    repo.commit("change.txt", "synthetic change\n");
+    let engine = tail_engine(&repo);
+    let start = ask(&engine, "start");
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.starts_with("Ask the owner to run `git push origin"),
+        "{reply}"
+    );
+    assert_eq!(
+        next.contains(&format!("refs/heads/{branch}")),
+        branch != "main",
+        "{reply}"
+    );
+    let log = events(&repo, start["run"].as_str().unwrap());
+    assert!(
+        log.last().unwrap()["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Ask the owner")
+    );
+}
+
+#[test]
+fn failed_default_branch_push_retry_excludes_branch() {
+    rejected_push_retry("main");
+}
+
+#[test]
+fn failed_feature_branch_push_retry_includes_branch() {
+    rejected_push_retry("feature");
+}
+
+#[test]
+fn missing_remote_commit_names_ancestry_check_failure() {
+    let (repo, remote) = feature_repo();
+    let other = Repo::new();
+    other.commit("remote.txt", "synthetic remote change\n");
+    git(
+        &other.0,
+        &["push", remote.to_str().unwrap(), "HEAD:refs/heads/feature"],
+    );
+    let engine = tail_engine(&repo);
+    ask(&engine, "start");
+    let before = git(&remote, &["for-each-ref", "refs/adlc/"]);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Could not check whether the certified commit contains origin's `feature`:"),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Fetch origin's `feature` (unshallow the clone if needed), then retry done."
+    );
+    assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), before);
+}
+
+#[test]
+fn shallow_clone_names_missing_ancestry_and_pushes_nothing() {
+    let (source, remote) = feature_repo();
+    let ancestor = git(&source.0, &["rev-parse", "HEAD"]);
+    source.commit("feature.txt", "synthetic feature\n");
+    git(&source.0, &["push", "origin", "feature"]);
+    let clone = Repo(source.0.join(".git/shallow-clone"));
+    git(
+        &source.0,
+        &[
+            "clone",
+            "--quiet",
+            "--no-local",
+            "--depth",
+            "1",
+            "--branch",
+            "feature",
+            remote.to_str().unwrap(),
+            clone.0.to_str().unwrap(),
+        ],
+    );
+    for (key, value) in [
+        ("user.name", "Test Author"),
+        ("user.email", "author@example.org"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&clone.0, &["config", key, value]);
+    }
+    assert_eq!(
+        git(&clone.0, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    let engine = tail_engine(&clone);
+    ask(&engine, "start");
+    git(&remote, &["update-ref", "refs/heads/feature", &ancestor]);
+    let before = git(&remote, &["for-each-ref", "refs/adlc/"]);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert!(
+        reply["refusal"]["message"].as_str().unwrap().starts_with(
+            "Could not check whether the certified commit contains origin's `feature`:"
+        ),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Fetch origin's `feature` (unshallow the clone if needed), then retry done."
+    );
+    assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), before);
+    assert_eq!(git(&remote, &["rev-parse", "feature"]), ancestor);
+}
+
+#[test]
+fn unavailable_destination_fails_closed_even_with_local_default_branch() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    git(&repo.0, &["push", "origin", "main"]);
+    git(
+        &repo.0,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    let engine = tail_engine(&repo);
+    ask(&engine, "start");
+    let moved = remote.with_file_name("offline.git");
+    std::fs::rename(&remote, &moved).unwrap();
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.starts_with("Ask the owner to run `git push origin"),
+        "{reply}"
+    );
+    assert!(!next.contains("refs/heads/main"), "{reply}");
+    assert!(git(&moved, &["for-each-ref", "refs/adlc/"]).is_empty());
 }
