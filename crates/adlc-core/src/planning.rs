@@ -47,7 +47,7 @@ pub fn table() -> StepTable {
 }
 fn planner(_: &CheckCtx) -> Option<Dispatch> {
     Some(Dispatch {
-        role: "planner",
+        role: "planner".into(),
         model: None,
         effort: None,
         brief: BRIEF,
@@ -65,7 +65,7 @@ fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
         .collect();
     let change = adlc_ticket::approval::active_planner_change(ctx.state_dir, &answers)?;
     Some(Dispatch {
-        role: "planner",
+        role: "planner".into(),
         model: None,
         effort: None,
         brief: CHANGE_BRIEF,

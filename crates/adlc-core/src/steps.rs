@@ -13,7 +13,7 @@ pub struct DispatchInput {
 }
 
 pub struct Dispatch {
-    pub role: &'static str,
+    pub role: String,
     pub model: Option<&'static str>,
     pub effort: Option<&'static str>,
     pub brief: &'static str,

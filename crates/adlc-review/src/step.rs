@@ -86,8 +86,9 @@ pub struct Terminal {
     pub notice: Option<String>,
 }
 pub struct Handoff {
-    pub role: &'static str,
+    pub role: String,
     pub brief: String,
+    pub file: PathBuf,
 }
 pub fn dispatch(dir: &Path) -> Result<Option<Handoff>> {
     dispatch_kind(dir, Kind::Review)
@@ -96,6 +97,20 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
     let Some(state) = state::load_kind(dir, kind)? else {
         return Ok(None);
     };
+    if state.phase == Phase::Answering {
+        let Some(id) = waiting_reviewers(&state).into_iter().next() else {
+            return Ok(None);
+        };
+        let file = dir.join(format!("review-packet-{id}.txt"));
+        return Ok(Some(Handoff {
+            role: format!("reviewer.{id}"),
+            brief: run::HARNESS_BRIEF
+                .replace("{packet}", &file.display().to_string())
+                .replace("{round}", &state.round.to_string())
+                .replace("{id}", &id),
+            file,
+        }));
+    }
     let (role, brief) = match state.phase {
         Phase::Verifying => ("verifier", verify::BRIEF),
         Phase::Fixing => ("fixer", crate::fix::BRIEF),
@@ -105,12 +120,13 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         .replace("review-findings.json", &kind.file("-findings.json"))
         .replace("review-verdicts.json", &kind.file("-verdicts.json"));
     Ok(Some(Handoff {
-        role,
+        role: role.into(),
         brief: format!(
             "{brief}\nRead findings from `{}`. Write verifier output to `.adlc/changes/{{run}}/{}`, not the core state folder.",
             dir.join(kind.file("-findings.json")).display(),
             kind.file("-verdicts.json")
         ),
+        file: dir.join(kind.file("-findings.json")),
     }))
 }
 pub fn may_write(dir: &Path, run: &str) -> Result<Vec<String>> {
@@ -118,6 +134,10 @@ pub fn may_write(dir: &Path, run: &str) -> Result<Vec<String>> {
 }
 pub fn may_write_kind(dir: &Path, run: &str, kind: Kind) -> Result<Vec<String>> {
     Ok(match state::load_kind(dir, kind)? {
+        Some(state) if state.phase == Phase::Answering => waiting_reviewers(&state)
+            .first()
+            .map(|id| vec![answer_path(run, state.round, id)])
+            .unwrap_or_default(),
         Some(state) if state.phase == Phase::Fixing => state.may_write,
         Some(state) if state.phase == Phase::Verifying => {
             vec![format!(
@@ -204,6 +224,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
                 .unwrap_or_else(|| format!("{} needs an owner decision.", ctx.kind.title())),
         ),
         Phase::Reviewing => review(ctx, &mut state)?,
+        Phase::Answering => answer(ctx, &mut state)?,
         Phase::Verifying => verify(ctx, &mut state)?,
         Phase::Fixing => fix(ctx, &mut state)?,
     };
@@ -217,14 +238,14 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
     Ok(action)
 }
 fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
-    let Some(provider) = ctx.provider else {
+    if ctx.provider.is_none() && ctx.kind == Kind::SecondOpinion {
         state.phase = Phase::NotRun;
         state.not_run_reason = Some(format!(
             "No {} provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one.",
             ctx.kind.id()
         ));
         return Ok(Action::NotRun);
-    };
+    }
     if crate::snapshot::tree(ctx.top)? != state.to {
         return Err(format!(
             "The change moved during {}. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.",
@@ -324,17 +345,10 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         )
         .map_err(|e| e.to_string())?,
     );
-    let ids = state
-        .reviewers
-        .iter()
-        .filter(|id| {
-            !state
-                .results
-                .iter()
-                .any(|r| &r.id == *id && matches!(r.status, Status::Passed))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    let ids = waiting_reviewers(state);
+    let Some(provider) = ctx.provider else {
+        return start_harness(ctx, state, &packet, &ids);
+    };
     let results = if let Some((resolution, families)) = resolution {
         if ids.is_empty() {
             vec![]
@@ -369,6 +383,121 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             ),
         );
     }
+    conclude(ctx, state)
+}
+fn waiting_reviewers(state: &State) -> Vec<String> {
+    state
+        .reviewers
+        .iter()
+        .filter(|id| {
+            !state
+                .results
+                .iter()
+                .any(|r| &r.id == *id && matches!(r.status, Status::Passed))
+        })
+        .cloned()
+        .collect()
+}
+fn answer_path(run: &str, round: u8, id: &str) -> String {
+    format!(".adlc/changes/{run}/review-r{round}-{id}.json")
+}
+fn start_harness(
+    ctx: &StepContext,
+    state: &mut State,
+    packet: &Packet,
+    ids: &[String],
+) -> Result<Action> {
+    if ids.is_empty() {
+        return conclude(ctx, state);
+    }
+    // Only provider rounds save failed results. Keep retries on that route.
+    if state
+        .results
+        .iter()
+        .any(|r| matches!(r.status, Status::Failed))
+    {
+        return Err("This review round started through a provider. Set AI_GATEWAY_API_KEY again, then call done to retry its failed reviewers.".into());
+    }
+    // Prepare every full request before writing any packet file.
+    let packets = ids
+        .iter()
+        .map(|id| run::harness_packet(ctx.config, packet, id))
+        .collect::<Result<Vec<_>>>()?;
+    for (id, packet) in ids.iter().zip(packets) {
+        std::fs::write(ctx.run_dir.join(format!("review-packet-{id}.txt")), packet).map_err(
+            |_| {
+                "Cannot write reviewer packet. Make the run folder writable and retry done."
+                    .to_string()
+            },
+        )?;
+    }
+    state.phase = Phase::Answering;
+    Ok(Action::Continue)
+}
+fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
+    let after = crate::snapshot::tree(ctx.top)?;
+    let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
+    let waiting = waiting_reviewers(state);
+    let current = waiting.first().ok_or_else(|| {
+        "No reviewer is waiting. Restore the saved review state, then call done.".to_string()
+    })?;
+    let current_path = answer_path(ctx.run, state.round, current);
+    let allowed = state
+        .reviewers
+        .iter()
+        .map(|id| answer_path(ctx.run, state.round, id))
+        .collect::<BTreeSet<_>>();
+    if let Some(path) = changed.iter().find(|path| !allowed.contains(*path)) {
+        return Err(format!(
+            "Files changed outside the reviewer answers: {path}. Restore them, keep only {current_path}, commit, then call done."
+        ));
+    }
+    let packet = Packet::between(
+        ctx.top,
+        ctx.base,
+        &state.from,
+        &state.to,
+        ctx.run,
+        state.round,
+        &state.documents_from,
+    )?;
+    let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
+    let mut accepted = false;
+    for id in waiting {
+        let path = answer_path(ctx.run, state.round, &id);
+        if !changed.contains(&path) {
+            if !accepted {
+                return Err(format!(
+                    "reviewer.{id} has not answered. Dispatch it as given, commit {path}, then call done."
+                ));
+            }
+            return Ok(Action::Continue);
+        }
+        let bytes = std::fs::read(ctx.top.join(&path)).map_err(|_| format!("reviewer.{id} answer cannot be read. Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| format!("reviewer.{id} wrote invalid JSON. Dispatch reviewer.{id} again to rewrite {path} with the findings schema, commit it, then call done."))?;
+        let findings = crate::findings::parse_reply(&value, &packet, &id).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+        let resolution = adlc_models::resolve_reviewer(
+            ctx.config,
+            &adlc_models::Role::Reviewer(id.clone()),
+            &builder,
+        );
+        state.results.retain(|r| r.id != id);
+        state.results.push(run::ReviewResult {
+            id,
+            model: resolution.model.as_str().into(),
+            same_family: resolution.same_family,
+            status: Status::Passed,
+            findings,
+            error: None,
+        });
+        accepted = true;
+    }
+    state.results.sort_by(|a, b| a.id.cmp(&b.id));
+    state.to = after.clone();
+    pin_snapshot(ctx, state, &after)?;
+    conclude(ctx, state)
+}
+fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     // Persist normalized, scrubbed answers only. Never archive arbitrary reply data
     // that could echo the packet's diff (including invalid replies).
     let answer = json!({"round":state.round,"reviewers":state.results});

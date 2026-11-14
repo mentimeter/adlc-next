@@ -141,7 +141,7 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
         input: Some(DispatchInput {
             label: "second-opinion handoff",
             text: handoff.brief.replace("{run}", ctx.run),
-            file: ctx.state_dir.join("second-opinion-findings.json"),
+            file: handoff.file,
         }),
     })
 }

@@ -126,7 +126,7 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_rereview_uses_harness(
 fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
     for case in ["missing", "invalid", "unchanged", "outside"] {
         let repo = Repo::default();
-        repo.write("src/a.rs", "changed\n");
+        repo.write("src/a.rs", "original\nchanged\n");
         let config = ModelsConfig::builtin();
         let ctx = context(&repo, &config);
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
@@ -141,7 +141,7 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
                 &repo,
                 1,
                 "correctness",
-                json!({"findings":[{"severity":"medium","path":"src/a.rs","line":99,"text":"Wrong line"}]}),
+                json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Unchanged line"}]}),
             ),
             "outside" => {
                 answer(&repo, 1, "correctness", json!({"findings":[]}));
@@ -211,4 +211,31 @@ fn provider_route_writes_no_harness_packet() {
     assert_eq!(provider.requests.lock().unwrap().len(), 2);
     assert!(!repo.dir.join("review-packet-correctness.txt").exists());
     assert!(!repo.dir.join("review-packet-tests.txt").exists());
+}
+
+#[test]
+fn failed_provider_round_keeps_its_route_when_the_key_disappears() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let config = ModelsConfig::builtin();
+    let provider = StandIn {
+        fail_tests: true,
+        ..Default::default()
+    };
+    let mut ctx = context(&repo, &config);
+    ctx.provider = Some(&provider);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Failed);
+    let before = std::fs::read(repo.dir.join("review.json")).unwrap();
+    ctx.provider = None;
+    let error = step::advance(&ctx).unwrap_err();
+    assert!(
+        error.contains("AI_GATEWAY_API_KEY") && error.contains("call done"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(repo.dir.join("review.json")).unwrap(), before);
+    assert!(!repo.dir.join("review-packet-tests.txt").exists());
+    let clean = StandIn::default();
+    ctx.provider = Some(&clean);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+    assert_eq!(clean.requests.lock().unwrap().len(), 1);
 }

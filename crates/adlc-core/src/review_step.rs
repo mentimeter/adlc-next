@@ -7,7 +7,7 @@ use adlc_review::step::{self, Action, Context};
 pub fn step() -> Step {
     Step {
         id: "review",
-        instruction: "Call done to run the parallel reviewers. Dispatch the verifier or fresh-context fixer exactly as given. Commit the reviewed changes, including review-verdicts.json and any fix, before calling done. If review is waiting for a commit, commit those changes and call done again. Relay any owner question without deciding it yourself.",
+        instruction: "Call done to start the review. When done returns a dispatch, run it exactly as given in a fresh-context subagent: a reviewer, the verifier or the fixer. Commit only the mayWrite paths it changed, with `git add -- <paths>` and then `git commit -m \"Review\" -- <paths>`, each run alone from the repository root. Call done again, and repeat until the review passes. If done reports uncommitted-changes, commit those paths the same way and call done again. Relay any owner question without deciding it yourself.",
         may_write: &[],
         why: "Independent reviewers check the change; confirmed findings are fixed and only the fix is re-reviewed.",
         check,
@@ -91,7 +91,7 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
         input: Some(DispatchInput {
             label: "review handoff",
             text: handoff.brief.replace("{run}", ctx.run),
-            file: ctx.state_dir.join("review-findings.json"),
+            file: handoff.file,
         }),
     })
 }

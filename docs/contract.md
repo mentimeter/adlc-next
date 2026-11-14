@@ -219,6 +219,13 @@ the run, waiting for the owner. There is no merge path or merge setting. An unav
 reviewers and each choice's reasons in `review.json`. Later rounds run only reviewers that raised confirmed findings,
 on the fix's diff. The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
 
+**Proposed (#200).** Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness
+at a time. Each reviewer reads only its prepared packet and writes a strict findings answer. The main agent commits
+only the answer paths, then calls `done`. The core validates the answers before the normal verifier and fixer loop.
+With a key, reviewers still run through the provider in parallel. The route stays fixed during a round. Second opinion
+and typed judgments do not gain a harness route here. The statement records the resolved model; the core cannot prove
+which model the harness used.
+
 **Proposed (#5).** No signal gives the `minimal` step. A step that a signal switches on but this
 version lacks gets a `not-run` statement with its reason, and the run asks a person.
 
@@ -237,7 +244,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
 | `static-checks` | Nothing | Fast static checks of the language packs, security lint included | Always |
 | `mutation` | Strengthens tests that mutants survive | No surviving mutant on the changed lines, or each one is explained | With `test-first` |
-| `review` | Nothing; the fixer fixes confirmed findings | Reviewers run in parallel; a verifier confirms or dismisses each finding | By signal |
+| `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
@@ -492,7 +499,7 @@ to a pass in a median of 8 turns for 9 cents; the strongest model also passed, i
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
 | `investigator` | Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change |
-| `reviewer.<id>` | Direct call, in parallel | mid, from a model family other than the builder's | A provider, or the harness | One review angle on a packet |
+| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
@@ -578,12 +585,13 @@ Commands beyond the nesting cap of 8 are denied with a next action to flatten th
 stays allowed in a broad step. This is not a shell sandbox. A harness without `toolHook`, or a parser bypass, can still
 use the person's signing key.
 
-In `plan`, `questions` and `plan-approval`, the path guard also accepts only these planning commit forms:
-`git add -- <path>…` and `git commit -m <message> -- <path>…`. Run each command alone, from the repository root.
+In `plan`, `questions`, `plan-approval`, `review` and `second-opinion`, the path guard also accepts these scoped commit
+forms: `git add -- <path>…` and `git commit -m <message> -- <path>…`. Run each command alone, from the repository root.
 Every path must be inside the step's `mayWrite`, with no frozen path at or below it. These forms require `--` and
 at least one literal relative path. Other options, globs (even quoted), pathspec magic, parent components,
 `git -C`, leading assignments, redirects and chained commands do not qualify. The signing denial still runs first.
 Ordinary `git commit -m x` stays unknown; `test-first` gains neither commands nor plan-file write permission.
+Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
 
 These forms run repository hooks (`git commit`) and clean filters (`git add`), so the read-only rule for other shell
 calls in these steps does not cover them.
@@ -1341,6 +1349,13 @@ strength to a model per provider and may set an effort level. Each step that onl
 provider (in parallel, with its cost counted) or through the harness, so that plan credits can be used.
 
 ## 13. A run's state
+
+- **Proposed (#200).** `review.json` adds phase `answering`, with no new fields. The first reviewer without a passed
+  result is current. Each `<state dir>/review-packet-<id>.txt` holds the full prepared instructions, response schema
+  and scrubbed change packet. Every packet is size-checked before any packet file is written. Answers are flat files
+  at `.adlc/changes/<run>/review-r<round>-<id>.json`; only the current answer is in `mayWrite`. Until every reviewer
+  answers, `to` stays the packet tree and only this round's answers may differ from it. Refused answers leave saved
+  review state unchanged. Once all pass validation, the reviewed tree includes the answers and the normal loop resumes.
 
 - `state.json` stores the latest adapter `harness` report. Older state without it loads as no report. A valid report
   on `next` replaces it before building the packet; an invalid report changes no run state.

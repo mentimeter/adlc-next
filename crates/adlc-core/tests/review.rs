@@ -92,9 +92,17 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
         }])
         .unwrap(),
     );
-    let run = start(&repo, &engine);
-    let report = engine.handle(&json!({"session":"review-fixture","op":"next","capabilities":{"modelPerDispatch":true},"harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}));
+    let report = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"modelPerDispatch":true},"harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}));
     assert_eq!(report["ok"], true, "{report}");
+    let run = report["run"].as_str().unwrap();
+    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
+    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    adlc_packs::freeze::accept_planner_ticket(
+        &repo.top,
+        run,
+        &repo.top.join(format!(".git/adlc-next/runs/{run}")),
+    )
+    .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
