@@ -1,3 +1,4 @@
+use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
 
@@ -23,6 +24,41 @@ fn build_context(step: &str, root: &str) -> StepContext {
         frozen: vec!["tests/old.rs".into(), "tests".into(), "".into()],
         harness_owned: vec![],
     }
+}
+
+#[test]
+fn scoped_commits_require_may_write_to_cover_folders() {
+    let scratch = Scratch::new(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        "scoped-commit-folders",
+    )
+    .unwrap();
+    let root = scratch.path.canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("tests/x.rs")).unwrap();
+    std::fs::write(root.join("tests/x.rs/notes.txt"), "notes").unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    let mut ctx = build_context("test-first", root.to_str().unwrap());
+    ctx.may_write = vec!["tests/**/*.rs".into()];
+    for command in ["git add -- tests/x.rs", "git commit -m m -- tests/x.rs"] {
+        let decision = decide(&ctx, "bash", &json!({"command": command}));
+        let Decision::Deny { next, .. } = decision else {
+            panic!("{command}: {decision:?}");
+        };
+        assert!(next.contains("Name changed files"), "{command}: {next}");
+    }
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command": "git add -- tests/x.rs/a.rs"})
+        ),
+        Decision::Allow
+    );
+    let ctx = build_context("build", root.to_str().unwrap());
+    assert_eq!(
+        decide(&ctx, "bash", &json!({"command": "git add -- src"})),
+        Decision::Allow
+    );
 }
 
 #[test]

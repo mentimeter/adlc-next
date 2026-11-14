@@ -231,7 +231,17 @@ fn agent_commits_planning_files_before_test_first() {
         );
         assert_eq!(denied["decision"], "deny", "{denied}");
         assert!(
-            denied["reason"].as_str().unwrap().contains("frozen"),
+            denied["reason"]
+                .as_str()
+                .unwrap()
+                .contains("is frozen or may contain frozen paths"),
+            "{denied}"
+        );
+        assert!(
+            denied["next"]
+                .as_str()
+                .unwrap()
+                .contains("Name changed files"),
             "{denied}"
         );
     }

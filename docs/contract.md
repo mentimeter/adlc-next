@@ -604,7 +604,8 @@ at least one literal relative path. Other options, globs (even quoted), pathspec
 Ordinary `git commit -m x` stays unknown; `test-first` gains no other commands and no plan-file write permission;
 its `mayWrite` holds only test files.
 Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
-Build steps need these forms because a step with frozen files is not broad, so it denies other git commands.
+A folder path qualifies only when `mayWrite` covers everything below it.
+Build steps need these forms because a narrow step, or one with frozen files, is not broad, so it denies other git commands.
 
 These forms run repository hooks (`git commit`) and clean filters (`git add`), so the read-only rule for other shell
 calls in these steps does not cover them.

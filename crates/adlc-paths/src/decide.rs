@@ -670,11 +670,11 @@ fn decide_scoped_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> De
             }
         }
         for path in &resolved.written {
-            if !ctx
-                .may_write
-                .iter()
-                .any(|pattern| glob::matches(pattern, path) || glob::covers_below(pattern, path))
-            {
+            let is_dir = std::fs::symlink_metadata(std::path::Path::new(&ctx.root).join(path))
+                .is_ok_and(|metadata| metadata.is_dir());
+            if !ctx.may_write.iter().any(|pattern| {
+                (!is_dir && glob::matches(pattern, path)) || glob::covers_below(pattern, path)
+            }) {
                 return deny(
                     format!(
                         "Step `{}` may commit only {}; `{path}` is outside it.",
