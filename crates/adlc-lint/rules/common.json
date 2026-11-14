@@ -1,1 +1,188 @@
-{"schema":"adlc.lint/1","rules":[]}
+{
+  "schema": "adlc.lint/1",
+  "rules": [
+    {
+      "id": "secret-token-format",
+      "severity": "error",
+      "message": "This text has the shape of a private credential.",
+      "fix": "Remove the credential, revoke it if real, and load it from a secret store.",
+      "pattern": "(?P<value>\\b(?:(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|xox[abprs]-[A-Za-z0-9-]{10,}|[rs]k_live_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{35}|npm_[A-Za-z0-9]{36}|sntry[su]_[A-Za-z0-9_-]{30,}|sk-(?:ant-[a-z]+[0-9]*-|proj-|svcacct-|admin-)[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|vcp_[A-Za-z0-9]{24,}|vercel_blob_rw_[A-Za-z0-9]{16}_[A-Za-z0-9]{20,})|https://hooks\\.slack\\.com/services/[A-Za-z0-9/]{20,}|-{5}BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-{5}(?:[ \\t]*$|(?:\\\\r)?\\\\n[A-Za-z0-9+/]|[ \\t]+[A-Za-z0-9+/]{16})|-{5}BEGIN PGP PRIVATE KEY BLOCK-{5})",
+      "value": {"capture": "value", "notMatch": "(?i)example|x{8,}"},
+      "exclude": ["**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"]
+    },
+    {
+      "id": "secret-assigned-value",
+      "severity": "error",
+      "message": "A credential-named setting contains a high-entropy literal.",
+      "fix": "Remove the literal and load the value from a secret store.",
+      "tests": "skip",
+      "pattern": [
+        "(?i)\\b[A-Za-z0-9_]*(?:api_?key|secret|token|password|passwd|access_key|private_key|auth)[\"']?\\s*[:=]\\s*[\"'](?P<value>[^\"'\\r\\n]+)[\"']",
+        "(?i)^\\s*(?:export\\s+)?[A-Z_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|ACCESS_KEY|PRIVATE_KEY|AUTH)\\s*=\\s*(?P<value>[^\\s\"']+)\\s*$",
+        "(?i)\\benv\\.[A-Z_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|ACCESS_KEY|PRIVATE_KEY|AUTH)\\s*(?:\\?\\?|\\|\\|)\\s*[\"'](?P<value>[^\"'\\r\\n]+)[\"']",
+        "(?i)^\\s*[A-Za-z_]*(?:api_?key|secret|token|password|passwd|access_key|private_key|auth)\\s*:\\s*(?P<value>[^\\s\"']+)\\s*$"
+      ],
+      "value": {"capture": "value", "minLength": 20, "minEntropy": 3.5, "letterAndDigit": true, "notMatch": "(?i)^[a-f0-9]+$|://|^(?:/|\\./)|[.\\s\\\\$]|\\{\\{|<|example|changeme|placeholder|xxx|dummy|fake|redacted|your_|\\*\\*\\*|(?-i:^[a-z]+(?:-[a-z]+)*(?:-[0-9]+)?$)"},
+      "unlessLine": "(?i)(NEXT_PUBLIC_|PUBLIC_|VITE_PUBLIC_|EXPO_PUBLIC_|PUBLISHABLE)|(?:design_?token|color_?token|theme)[A-Za-z0-9_]*[\"']?\\s*[:=]",
+      "exclude": ["**/*.json", "**/*.lock", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"]
+    },
+    {
+      "id": "url-with-password",
+      "severity": "error",
+      "message": "A URL contains a password.",
+      "fix": "Remove the password from the URL and use a secret-backed authentication setting.",
+      "tests": "skip",
+      "pattern": "https?://[^\\s/:@]+:(?P<value>[^\\s/@]+)@[^\\s/]+",
+      "value": {"capture": "value", "notMatch": "(?i)^(password|passwd|pass|pwd|secret|token|x+|\\*+|<[^>]*>|\\.\\.\\.)$|(?-i:^\\$[A-Z_][A-Z0-9_]*$)|^\\$\\{[^}]+\\}$|\\{\\{|^#?\\{[^}]*\\}$|^%[a-z]$"},
+      "exclude": ["**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb"]
+    },
+    {
+      "id": "secret-named-file",
+      "severity": "error",
+      "message": "This file name commonly holds private credentials.",
+      "fix": "Keep private credential files out of the change; commit a public example instead.",
+      "fileName": true,
+      "files": ["**/.env*.bak", "**/.env*.backup", "**/.env*.old", "**/.env*.orig", "**/.env*.save", "**/.env*.swp", "**/.env*.tmp", "**/.env*.local", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519", "**/*.p12", "**/*.pfx", "**/*.jks", "**/*.keystore"]
+    },
+    {
+      "id": "action-not-pinned",
+      "severity": "error",
+      "message": "A remote action is not pinned to a full commit hash.",
+      "fix": "Pin the action to the reviewed forty-character commit hash.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml", "**/action.yml", "**/action.yaml"],
+      "pattern": "\\buses:\\s*[\"']?[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[^\\s\"'#]+",
+      "unlessLine": "\\buses:\\s*[\"']?(?:actions/|github/|[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[a-fA-F0-9]{40}(?:[\\s\"'#]|$))"
+    },
+    {
+      "id": "workflow-write-all",
+      "severity": "error",
+      "message": "The workflow grants every write permission.",
+      "fix": "Grant only the permissions each job needs.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml"],
+      "pattern": "^\\s*permissions:\\s*[\"']?write-all\\b"
+    },
+    {
+      "id": "workflow-top-write-scope",
+      "severity": "advice",
+      "message": "A write permission applies to every job.",
+      "fix": "Move write permissions to the jobs that need them.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml"],
+      "multiline": true,
+      "block": "^permissions:",
+      "pattern": "^[ \\t]+(?P<finding>[A-Za-z-]+:[ \\t]*write)\\b"
+    },
+    {
+      "id": "workflow-no-permissions",
+      "severity": "advice",
+      "message": "This workflow has no explicit top-level permissions.",
+      "fix": "Set top-level permissions to an empty or read-only set and grant writes per job.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml"],
+      "pattern": "^jobs:",
+      "unlessFile": "(?m)^permissions:"
+    },
+    {
+      "id": "workflow-expr-in-script",
+      "severity": "error",
+      "message": "Event text is substituted directly into script source.",
+      "fix": "Pass event text through an environment variable and quote its use in the script.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml", "**/action.yml", "**/action.yaml"],
+      "block": "^\\s*(?:-\\s+)?(?:run|script):",
+      "pattern": "\\$\\{\\{[^}]*\\bgithub\\.(?:event\\.(?:(?:issue|pull_request|discussion)\\.(?:title|body)|(?:comment|review|review_comment)\\.body|pull_request\\.head\\.(?:ref|label)|head_commit\\.(?:message|author\\.(?:name|email))|commits|pages|workflow_run\\.(?:head_branch|head_commit\\.message))|head_ref)\\b[^}]*\\}\\}"
+    },
+    {
+      "id": "workflow-input-in-script",
+      "severity": "advice",
+      "message": "An input is substituted directly into script source.",
+      "fix": "Pass inputs through environment variables and quote their use in the script.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml", "**/action.yml", "**/action.yaml"],
+      "block": "^\\s*(?:-\\s+)?(?:run|script):",
+      "pattern": "\\$\\{\\{[^}]*\\b(?:github\\.event\\.)?inputs\\.[A-Za-z_][A-Za-z0-9_-]*[^}]*\\}\\}"
+    },
+    {
+      "id": "checkout-keeps-token",
+      "severity": "advice",
+      "message": "The checkout may leave its authentication token in local configuration.",
+      "fix": "Set persist-credentials to false unless later steps need the stored credential.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml", "**/action.yml", "**/action.yaml"],
+      "pattern": "\\buses:\\s*[\"']?actions/checkout@",
+      "unlessFile": "persist-credentials:\\s*false\\b"
+    },
+    {
+      "id": "download-piped-to-shell",
+      "severity": "error",
+      "message": "Downloaded content runs directly in an interpreter.",
+      "fix": "Download the file, verify its integrity, and inspect it before execution.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml", "**/action.yml", "**/action.yaml", "**/*.sh", "**/*.bash", "**/*.zsh", "**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile", "**/Containerfile", "**/Containerfile.*"],
+      "multiline": true,
+      "pattern": [
+        "\\b(?:curl|wget)\\b(?:[^\\r\\n|\\\\]|\\\\[^\\r\\n]|\\\\\\r?\\n)*\\|\\s*(?:sudo(?:\\s+-[A-Za-z]+)*\\s+)?(?:(?:/usr)?/bin/)?(?:sh|bash|zsh|dash|ksh)\\b",
+        "\\b(?:curl|wget)\\b(?:[^\\r\\n|\\\\]|\\\\[^\\r\\n]|\\\\\\r?\\n)*\\|\\s*(?:sudo(?:\\s+-[A-Za-z]+)*\\s+)?(?:(?:/usr)?/bin/)?(?:python3?(?:\\.[0-9]+)?|node|perl|ruby)(?:[ \\t]+-(?:[ \\t]|$)|[ \\t]*(?:$|[;&|)\"'#]))",
+        "(?:^|[\\s;&|(])(?:(?:/usr)?/bin/)?(?:sh|bash|zsh|dash|ksh)[ \\t]+(?:-[A-Za-z]+[ \\t]+)*(?:-[A-Za-z]*c[ \\t]+[\"']?\\$\\(|<\\()[ \\t]*(?:curl|wget)\\b"
+      ],
+      "unlessLine": "^\\s*#"
+    },
+    {
+      "id": "download-unverified",
+      "severity": "error",
+      "message": "An archive or binary is downloaded without a visible integrity check.",
+      "fix": "Verify the downloaded file against a trusted checksum or signature before using it.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml", "**/action.yml", "**/action.yaml", "**/*.sh", "**/*.bash", "**/*.zsh", "**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile", "**/Containerfile", "**/Containerfile.*"],
+      "pattern": "\\b(?:curl|wget)\\b[^\\r\\n]*https?://[^\\s/\"']+/[^\\s\"']*\\.(?:tar(?:\\.(?:gz|bz2|xz|zst))?|tgz|tbz2|txz|zip|gz|bz2|xz|zst|7z|deb|rpm|dmg|pkg|exe|msi|bin|wasm|so|dll|dylib)(?:[?#][^\\s\"']*)?(?:[\\s\"']|$)",
+      "unlessLine": "^\\s*#|\\bcurl\\b[^\\r\\n]*\\s(?:-[A-Za-z]*T|--upload-file)\\s",
+      "unlessFile": "\\b(?:sha256sum|sha512sum|shasum|md5sum|minisign)\\b|gpg\\s+--verify|cosign\\s+verify|--checksum|openssl\\s+dgst"
+    },
+    {
+      "id": "docker-add-url-unchecked",
+      "severity": "error",
+      "message": "A remote file is added to the image without a checksum.",
+      "fix": "Set a trusted checksum for the remote file.",
+      "files": ["**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile", "**/Containerfile", "**/Containerfile.*"],
+      "pattern": "(?i)^\\s*ADD\\s+.*https?://",
+      "unlessLine": "--checksum="
+    },
+    {
+      "id": "runner-package-unpinned",
+      "severity": "advice",
+      "message": "A package runner uses an unpinned package reference.",
+      "fix": "Pin the package version or source commit before running it.",
+      "files": [".github/workflows/*.yml", ".github/workflows/*.yaml", "**/action.yml", "**/action.yaml", "**/*.sh", "**/*.bash", "**/*.zsh"],
+      "exclude": [".adlc/changes/**"],
+      "pattern": [
+        "\\b(?:npx\\s+(?:-y|--yes)\\s+|npx\\s+@|(?:pnpm|yarn)\\s+dlx\\s+|bunx\\s+)(?P<value>[^\\s;|&\"']+)",
+        "\\bnpx\\s+(?P<value>github:[^\\s;|&\"']+)"
+      ],
+      "value": {"capture": "value", "notMatch": "(?:[^/@]@|#[^\\s]+)|^\\.|^-"},
+      "unlessLine": "^\\s*#"
+    },
+    {
+      "id": "lint-off-blanket",
+      "severity": "error",
+      "message": "This directive disables an entire set of checks.",
+      "fix": "Keep checks enabled or name individual rules with a justified local exception.",
+      "listed": true,
+      "multiline": true,
+      "pattern": [
+        "(?:^|[ \\t{])(?://|/\\*|<!--)[ \\t]*(?P<value>(?:eslint|oxlint)-disable(?:-next-line|-line)?(?:[ \\t]*(?:\\*/|-->|$)|[ \\t]+--[ \\t])|@ts-nocheck\\b)",
+        "(?P<value>#!\\s*\\[\\s*allow\\s*\\(\\s*(?:warnings|clippy\\s*::\\s*all)\\s*(?:,(?:[^)\"]|\"(?:[^\"\\\\]|\\\\.)*\")*)?\\)\\s*\\])"
+      ],
+      "exclude": ["**/*.md", "**/*.mdx"],
+      "unlessFile": "\\A(?:[^\\n]*\\n){0,4}[^\\n]*(?:@generated\\b|DO NOT EDIT|[Aa]uto-generated|[Cc]ode generated)"
+    },
+    {
+      "id": "lint-off-comment",
+      "severity": "advice",
+      "message": "This directive disables a named check and needs review.",
+      "fix": "Review the exception and keep it only when its reason holds.",
+      "listed": true,
+      "multiline": true,
+      "pattern": [
+        "(?:^|[ \\t{])(?://|/\\*|<!--)[ \\t]*(?P<value>(?:eslint|oxlint)-disable(?:-next-line|-line)?[ \\t]+[A-Za-z@][A-Za-z0-9_/@., -]*)",
+        "(?:^|[ \\t{])(?://|/\\*|<!--)[ \\t]*(?P<value>biome-ignore[ \\t]+[A-Za-z][^\\r\\n]*|@ts-(?:ignore|expect-error)\\b[^\\r\\n]*)",
+        "(?P<value>#!?[ \\t]*\\[[ \\t]*allow[ \\t]*\\([^)]*\\)[ \\t]*\\])",
+        "#[ \\t]*(?P<value>noqa[ \\t]*:[ \\t]*[A-Za-z0-9, ]+|type:[ \\t]*ignore\\[[^]\\r\\n]+\\])"
+      ],
+      "value": {"capture": "value", "notMatch": "(?s)^#!?\\s*\\[\\s*allow\\s*\\([^)]*\\breason\\s*=|^#!\\s*\\[\\s*allow\\s*\\(\\s*(?:warnings|clippy\\s*::\\s*all)\\s*(?:,|\\))"},
+      "exclude": ["**/*.md", "**/*.mdx"]
+    }
+  ]
+}

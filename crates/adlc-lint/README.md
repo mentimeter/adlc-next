@@ -166,8 +166,11 @@ changed file. Findings of `listed` rules also appear in `listed`, even when a
 valid own ignore suppresses them.
 
 `listing()` needs no grammars. It returns own ignores and changed findings of
-`listed` common rules for a review packet. [`rules/common.json`](rules/common.json)
-ships empty in this change. The library has no CLI or exit codes.
+`listed` [common rules](rules/common.json) for a review packet. Blanket disable
+directives are errors; named exceptions are advice. Both are listed. A named Rust
+`allow` attribute with a `reason =` argument produces neither advice nor listing
+entries. A blanket Rust allowance remains an error even with a reason.
+The library has no CLI or exit codes.
 
 ## Tests
 
@@ -186,3 +189,25 @@ The redirect rule does not cover `ctx` receivers or sources. A bare
 `startsWith('/')` check does not validate a redirect target's origin.
 SQL concatenation needs a string operand containing recognizable SQL; assembling
 SQL keywords across separate strings is outside these rules.
+
+The staged [Rust rules](rules/rust.json) use the pack's grammar. Shell checks need
+an explicit `Command::new` shell literal at the start of the receiver chain;
+aliases, comments inside that constructor and separately built commands need review.
+The positional-argument exemption covers sh-style `-c` forms only, not command text passed with `/C` or `-Command`.
+The shell rule treats SCREAMING_CASE identifiers as constants and does not inspect their definitions.
+Formatting checks do not expand macros. For `write!` and `writeln!`, the writer
+expression can have up to six top-level named tokens before the first string.
+Nested token trees count as one token. More complex writer expressions need review.
+Safety notes can span consecutive sibling line comments immediately before the
+unsafe block. A block comment or a note before intervening code does not exempt it.
+
+Shared checks use text, not a workflow or shell parser. A checksum command anywhere
+in a file exempts that file's downloads. A disabled checkout credential anywhere
+in a file exempts its checkouts. Script input types and per-job permissions are
+not resolved. Package runners are checked only in workflows, actions and shell
+scripts. Credential literals in JSON need the token-format check; the named-value
+heuristic excludes JSON because it cannot carry a local reasoned ignore.
+File-name findings count only when line 1 changes (or the file is new). Edits to
+other lines in an existing secret-named file do not produce a file-name finding.
+Blanket disable comments are skipped in generated files only when a generated-file marker appears in the first five lines.
+Markdown and MDX are not checked for disable comments, so `<!-- eslint-disable -->` in Markdown is not reported.
