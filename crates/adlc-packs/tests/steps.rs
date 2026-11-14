@@ -137,6 +137,93 @@ fn refusal(verdict: Verdict, text: &str) -> String {
 }
 
 #[test]
+fn test_first_ignores_format_failures_outside_test_files() {
+    if !support::isolate_cargo("test_first_ignores_format_failures_outside_test_files") {
+        return;
+    }
+    let s = Scenario::new(
+        "format-outside-tests",
+        true,
+        &support::file_check("missing"),
+    );
+    let path = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&path).unwrap() + "\npub fn extra( )->u32{1}\n";
+    std::fs::write(path, source).unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.red();
+    assert!(s.state.join("output/test-first/rust-format.log").exists());
+}
+
+#[test]
+fn test_first_uses_the_format_replacement() {
+    for command in [
+        "git --version",
+        "git diff --no-index -- tests/new.rs Cargo.toml",
+        "missing-synthetic-formatter",
+    ] {
+        let s = Scenario::new("format-replacement", true, &support::file_check("missing"));
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{"command":support::file_check("missing")},"staticChecks":{"rust/format":command}}).to_string(),
+        ).unwrap();
+        std::fs::write(
+            s.top.join("tests/new.rs"),
+            "#[test] fn missing( ){panic!(\"missing\");}\n",
+        )
+        .unwrap();
+        let verdict = steps::test_first(&s.ctx());
+        if command.starts_with("git diff") {
+            let message = refusal(verdict, command);
+            assert!(
+                message.contains("rust/format") && message.contains("tests/new.rs"),
+                "{message}"
+            );
+            assert!(!s.state.join("frozen.json").exists());
+        } else {
+            assert_eq!(verdict, Verdict::Pass);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_a_format_check_that_changes_files() {
+    let s = Scenario::new("format-changes-code", true, "test -f missing");
+    s.script("printf '%s\\n' '// Changed by the formatter.' > src/lib.rs");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check"}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+    let message = refusal(
+        steps::test_first(&s.ctx()),
+        "A format check changed the code",
+    );
+    assert!(message.contains("src/lib.rs"), "{message}");
+    assert!(!s.state.join("frozen.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn skipped_test_first_runs_no_format_check() {
+    let s = Scenario::new("skip-format", false, "git --version");
+    s.script("printf '%s\\n' ran > .git/format-ran\nexit 1");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"git --version"},"staticChecks":{"rust/format":"./check"}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(s.top.join("tests/new.rs"), "#[test] fn unformatted( ){}\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert!(!s.top.join(".git/format-ran").exists());
+    assert!(!s.state.join("output/test-first/rust-format.log").exists());
+}
+
+#[test]
 fn missing_freeze_cannot_disable_build_or_static_checks() {
     if !support::isolate_cargo("missing_freeze_cannot_disable_build_or_static_checks") {
         return;
