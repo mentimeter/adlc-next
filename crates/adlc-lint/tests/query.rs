@@ -90,6 +90,17 @@ fn before_requires_the_same_nearest_scope_and_order() {
 }
 
 #[test]
+fn before_holds_at_top_level_with_the_root_in_scope() {
+    let r = rule(
+        json!({"query":"(function_item) @finding", "scope":["source_file"], "requires":[{"relation":"before", "query":"(use_declaration) @context"}]}),
+    );
+    assert_eq!(
+        lines(&run(vec![r], "use module::work;\nfn sample() {}", true)),
+        vec![2]
+    );
+}
+
+#[test]
 fn recovered_parse_errors_and_character_columns() {
     let r = rule(json!({"query":"((identifier) @finding (#eq? @finding \"hit\"))"}));
     let report = run(vec![r], "fn f() { é; hit; let = ; }", true);

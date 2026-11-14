@@ -1,6 +1,7 @@
 mod support;
 use adlc_lint::{Limits, Linter, listing};
 use serde_json::json;
+use std::time::Duration;
 use support::*;
 
 const REASON: &str = "This sample exercises the documented fallback behavior";
@@ -26,6 +27,54 @@ fn trailing_standalone_stacked_and_file_ignores() {
 }
 
 #[test]
+fn standalone_ignore_targets_code_with_a_trailing_ignore() {
+    let report = run(
+        vec![
+            rule(json!({"pattern":"hit"})),
+            rule(json!({"id":"other", "pattern":"other"})),
+        ],
+        &format!(
+            "// adlc-lint-ignore sample -- {REASON}\nhit(); // adlc-lint-ignore other -- {REASON}\nhit();"
+        ),
+        false,
+    );
+    assert_eq!(report.ignores[0].target, 2);
+    assert!(report.ignores[0].used);
+    let samples: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "sample")
+        .map(|f| f.line)
+        .collect();
+    assert_eq!(samples, vec![3]);
+}
+
+#[test]
+fn incomplete_checks_cannot_be_ignored() {
+    let report = lint(
+        vec![doc(
+            vec![rule(json!({"query":"(identifier) @finding"}))],
+            true,
+        )],
+        input(&format!(
+            "// adlc-lint-ignore-file lint-incomplete -- {REASON}\nfn sample() {{}}"
+        )),
+        &Limits {
+            parse: Duration::ZERO,
+            ..Limits::default()
+        },
+    );
+    let errors: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.severity == adlc_lint::Severity::Error)
+        .map(|f| f.rule.as_str())
+        .collect();
+    assert_eq!(errors, vec!["ignore-needs-reason", "lint-incomplete"]);
+    assert!(!report.passes());
+}
+
+#[test]
 fn all_comment_marks_and_closing_marks() {
     for (start, end) in [
         ("//", ""),
@@ -48,7 +97,9 @@ fn invalid_reasons_and_ids_cannot_suppress() {
     for suffix in [
         "sample",
         "sample -- false positive",
-        "sample -- three lengthy words",
+        "sample -- unquestionably harmless placeholder",
+        "sample -- this is a false positive",
+        "sample -- it is really just intended here",
         "absent -- This sample exercises the documented fallback behavior",
         "ignore-needs-reason -- This sample exercises the documented fallback behavior",
     ] {
@@ -81,6 +132,17 @@ fn unused_advice_can_be_ignored_but_reason_errors_cannot() {
             .any(|f| f.rule == "ignore-needs-reason")
     );
     assert!(report.findings.iter().any(|f| f.rule == "sample"));
+}
+
+#[test]
+fn file_ignore_cannot_suppress_its_own_unused_advice() {
+    let report = check(&format!(
+        "// adlc-lint-ignore-file ignore-unused -- {REASON}\nmiss"
+    ));
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].rule, "ignore-unused");
+    assert_eq!(report.findings[0].line, 1);
+    assert!(!report.ignores[0].used);
 }
 
 #[test]

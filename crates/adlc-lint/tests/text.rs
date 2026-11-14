@@ -34,6 +34,41 @@ fn line_patterns_arrays_and_multiline_groups() {
 }
 
 #[test]
+fn crlf_line_endings_work_for_line_and_multiline_patterns() {
+    for multiline in [false, true] {
+        let r = rule(json!({"pattern":"hit$", "multiline":multiline}));
+        assert_eq!(lines(&run(vec![r], "hit\r\nhit", false)), vec![1, 2]);
+    }
+}
+
+#[test]
+fn crlf_block_headers_and_line_exclusions_trim_carriage_returns() {
+    let r = rule(json!({"pattern":"hit$", "block":"^run:$", "unlessLine":"allowed$"}));
+    assert_eq!(
+        lines(&run(
+            vec![r],
+            "run:\r\n  allowed hit\r\n  hit\r\nnext: hit",
+            false
+        )),
+        vec![2, 3]
+    );
+    let r = rule(json!({"pattern":"hit", "unlessLine":"allowed$"}));
+    assert!(run(vec![r], "hit allowed\r\n", false).findings.is_empty());
+}
+
+#[test]
+fn overlapping_patterns_report_each_start_byte_once() {
+    let r = rule(json!({"pattern":["hit", "h.t"]}));
+    assert_eq!(lines(&run(vec![r], "hit", false)), vec![1]);
+}
+
+#[test]
+fn nested_blocks_report_each_start_byte_once() {
+    let r = rule(json!({"pattern":"hit", "block":"^\\s*run:"}));
+    assert_eq!(lines(&run(vec![r], "run: |\n  run: hit", false)), vec![2]);
+}
+
+#[test]
 fn blocks_include_header_tail_and_deeper_lines_not_siblings() {
     let r = rule(json!({"pattern":"hit", "block":"^\\s*run:"}));
     assert_eq!(
