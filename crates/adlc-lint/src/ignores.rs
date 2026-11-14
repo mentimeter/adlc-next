@@ -21,9 +21,9 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
             )
         };
         let body = body
+            .split_once("*/")
+            .map_or(body, |(body, _)| body)
             .trim()
-            .trim_end_matches("*/}")
-            .trim_end_matches("*/")
             .trim_end_matches("-->")
             .trim();
         let (rules, reason) = body.split_once(" -- ").unwrap_or((body, ""));
@@ -63,7 +63,15 @@ fn marker(line: &str) -> Option<(usize, &str)> {
                 // A braced block comment can stand alone among element children.
                 let prefix = line[..at].trim_end();
                 let start = if mark == "/*" && prefix.ends_with('{') {
-                    prefix.len() - 1
+                    let start = prefix.len() - 1;
+                    if !line[..start]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| c.is_whitespace() || c == '>')
+                    {
+                        continue;
+                    }
+                    start
                 } else {
                     if at > 0
                         && !line[..at]

@@ -113,15 +113,26 @@ must declare the group; a match without that optional group is dropped.
 
 Comment marks are `//`, `#`, `/*`, `<!--`, `--` and `;`, at the start of a line
 or after whitespace. A block comment can also follow `{`, with optional whitespace,
-so `{/* adlc-lint-ignore sample-call -- This fixture checks trusted server markup */}`
-can stand alone among element children. A mark immediately after a backtick does not count. Closing
-`*/`, `*/}` and `-->` are stripped from the reason. An ignore in a string can count;
+when the brace starts the line or follows whitespace or `>`.
+A mark immediately after a backtick, including a backtick before `{/*`, does not count.
+A block comment's reason ends at the first `*/`; a closing `-->` is also stripped.
+An ignore in a string can count;
 the review listing makes it visible.
 
 A trailing comment targets its own line. A standalone comment targets the next
 nonblank line that is not another standalone ignore, so ignores can stack. `-file` covers
 the whole file. There is no wildcard. Other tools' disable comments never
 suppress a finding here.
+
+In JSX, `{/* … */}` targets the next line, not the whole element. Put an ignore
+right above the flagged attribute line, using `/* … */` between attributes:
+
+```tsx
+const view = <div
+  /* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */
+  dangerouslySetInnerHTML={{ __html: markup }}
+/>;
+```
 
 A reason needs at least four words containing letters or digits and at least
 twenty characters. A stock phrase repeated or padded only with filler words does not count.
@@ -171,5 +182,7 @@ declaration or assignment to a later call in the same function or program.
 They do not cross functions or callbacks. Structural descent in request expressions,
 wrapped path bindings and recursive merge calls stops after six syntax edges.
 Guards are syntactic: a preceding check need not protect every branch.
+The redirect rule does not cover `ctx` receivers or sources. A bare
+`startsWith('/')` check does not validate a redirect target's origin.
 SQL concatenation needs a string operand containing recognizable SQL; assembling
 SQL keywords across separate strings is outside these rules.

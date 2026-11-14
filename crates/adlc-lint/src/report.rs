@@ -84,6 +84,9 @@ impl Report {
         self.findings.sort_by(|a, b| {
             (&a.path, a.line, a.column, &a.rule).cmp(&(&b.path, b.line, b.column, &b.rule))
         });
+        self.findings.dedup_by(|a, b| {
+            a.path == b.path && a.line == b.line && a.column == b.column && a.rule == b.rule
+        });
         self.ignores
             .sort_by(|a, b| (&a.path, a.line, &a.rules).cmp(&(&b.path, b.line, &b.rules)));
         self.listed
