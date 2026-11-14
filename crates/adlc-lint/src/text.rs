@@ -14,7 +14,7 @@ impl Compiled {
         let compile = |source: &str, multiline: bool| {
             RegexBuilder::new(source)
                 .multi_line(multiline)
-                .crlf(true)
+                .crlf(multiline)
                 .size_limit(1 << 20)
                 .build()
                 .map_err(|e| rule.error(format!("invalid regex: {e}")))

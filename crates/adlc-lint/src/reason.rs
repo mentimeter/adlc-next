@@ -33,7 +33,7 @@ pub(crate) fn valid(reason: &str) -> bool {
         .any(|phrase| words(phrase) == meaningful)
 }
 
-fn words(text: &str) -> Vec<String> {
+fn words(text: &str) -> std::collections::BTreeSet<String> {
     text.split_whitespace()
         .map(|word| {
             word.trim_matches(|c: char| !c.is_alphanumeric())

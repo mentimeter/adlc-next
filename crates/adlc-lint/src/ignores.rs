@@ -134,7 +134,7 @@ pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, rep
             report.findings.push(hit.finding);
         }
     }
-    // Unused-ignore advice may be suppressed, but not by its own ignore.
+    // Only an ignore already used by another finding may suppress unused advice.
     let mut unused_suppressed = vec![false; ignores.len()];
     let unused: Vec<_> = ignores
         .iter()
@@ -144,13 +144,12 @@ pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, rep
         .map(|(index, (ignore, _))| (index, ignore.line))
         .collect();
     for (index, line) in unused {
-        for (suppressor, (ignore, valid)) in ignores.iter_mut().zip(&valid).enumerate() {
-            if suppressor != index
-                && *valid
+        for (ignore, valid) in ignores.iter().zip(&valid) {
+            if *valid
+                && ignore.used
                 && ignore.rules.iter().any(|id| id == "ignore-unused")
                 && (ignore.scope == "file" || ignore.target == line)
             {
-                ignore.used = true;
                 unused_suppressed[index] = true;
             }
         }

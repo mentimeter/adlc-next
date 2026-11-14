@@ -81,6 +81,10 @@ without establishing which branch executes. These cases need review.
 
 ## Text options
 
+`multiline`, `block` and `unlessLine` need `pattern`; `unlessFile` needs `pattern`
+or `fileName`; `grammars` needs `query` or `nesting`; and `scope` needs a `before`
+relation; other combinations are refused.
+
 Text rules use byte regexes. Regex compilation has a 1 MiB program-size limit.
 By default patterns run separately on each line. `multiline: true` runs them on
 the whole file with multiline anchors enabled; use `(?s)` to let `.` cross lines.
@@ -118,12 +122,13 @@ the whole file. There is no wildcard. Other tools' disable comments never
 suppress a finding here.
 
 A reason needs at least four words containing letters or digits and at least
-twenty characters. A stock phrase padded only with filler words does not count.
+twenty characters. A stock phrase repeated or padded only with filler words does not count.
 Missing or weak reasons, unknown rule ids and attempts to ignore
 `ignore-needs-reason` or `lint-incomplete` produce `ignore-needs-reason`.
 Neither error can be suppressed.
 Invalid ignores do not suppress findings. A valid ignore that suppresses nothing
-produces `ignore-unused` advice. An ignore cannot suppress its own unused advice.
+produces `ignore-unused` advice. Only an ignore already used by another finding
+can suppress unused advice; unused advice alone cannot mark an ignore as used.
 Ignore problems count only on changed comment
 lines. Usage is computed against all findings, before changed-line filtering.
 
