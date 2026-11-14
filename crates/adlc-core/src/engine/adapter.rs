@@ -82,7 +82,7 @@ impl Engine {
         let Some(mut st) = state::find_open_run_of(&repo.common_dir, session) else {
             return Ok(silent);
         };
-        if st.waiting_for != WaitingFor::Agent {
+        if st.session != session || st.waiting_for != WaitingFor::Agent {
             return Ok(silent);
         }
         let Some(step) = self.open_step(&st, &repo) else {

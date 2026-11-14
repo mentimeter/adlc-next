@@ -1,5 +1,5 @@
-//! `tool-before` against a real run: the step of the session that holds the
-//! run decides what that session and its subagents may write.
+//! `tool-before` against a real run: the open step decides what the run's
+//! whole session tree may write, regardless of its current holder.
 
 mod support;
 

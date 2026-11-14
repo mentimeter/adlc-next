@@ -18,7 +18,7 @@ use crate::{glob, shell};
 use serde_json::{Value, json};
 
 /// The deepest chain of parent sessions that [`decide_for_session`] follows.
-const MAX_SESSION_DEPTH: usize = 32;
+pub const MAX_SESSION_DEPTH: usize = 32;
 
 /// What the core knows about the open step of a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1007,13 +1007,13 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
 pub trait RunLookup {
     /// The session that started `session`, if any.
     fn parent_of(&self, session: &str) -> Option<String>;
-    /// The open step of the run held by `session`. `Some` only for the
-    /// session that holds the run.
+    /// The open step of the run that `session` belongs to. Includes earlier
+    /// holders and their known ancestors, not just the current holder.
     fn step_of(&self, session: &str) -> Option<StepContext>;
 }
 
-/// Decides a call from `session`, or from the nearest ancestor that holds a
-/// run. A session with no run in its chain is not governed: allow. A chain
+/// Decides a call from `session`, or from the nearest ancestor that belongs to
+/// a run. A session with no run in its chain is not governed: allow. A chain
 /// that loops or is deeper than 32 sessions is denied.
 pub fn decide_for_session(
     runs: &impl RunLookup,

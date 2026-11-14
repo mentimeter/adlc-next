@@ -128,6 +128,9 @@ impl Engine {
         }
         let mut adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
         if adopted.is_some() {
+            // Older states have no membership list. Keep their holder too.
+            st.include_session(&repo.common_dir, &st.session.clone());
+            st.include_session(&repo.common_dir, &session);
             st.session = session;
         }
         let refresh_approval = matches!(op, "next" | "done")
@@ -312,6 +315,7 @@ impl Engine {
             previous_signals_sha256: None,
             published_refs: vec![],
         };
+        st.include_session(&repo.common_dir, session);
         if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
             let path = dir.join("request.txt");
             std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;

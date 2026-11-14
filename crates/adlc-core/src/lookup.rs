@@ -1,6 +1,5 @@
 //! The run store seen through its sessions (contract 8): the core's side of
-//! [`RunLookup`], so a subagent is held to the step of the session that holds
-//! the run.
+//! [`RunLookup`], so the run's whole session tree is held to its open step.
 //!
 //! The trait lives in `adlc-paths`, which does not know the core. The core
 //! depends on it and implements the trait here, over the state on disk.
@@ -20,7 +19,7 @@ const HARNESS: &str = "opencode";
 ///
 /// The harness names the parent of the calling session on the request. The
 /// core also reads the links it recorded on earlier calls, so a subagent of a
-/// subagent is followed up to the session that holds the run.
+/// subagent is followed up to a session that belongs to the run.
 pub struct StoreLookup<'a> {
     repo: &'a Repo,
     table: &'a StepTable,

@@ -53,6 +53,7 @@ pub struct RunState {
     pub request: String,
     pub branch: Option<String>,
     pub session: String,
+    /// Every holder and its known ancestors. Older runs count `session` alone.
     #[serde(default)]
     pub sessions: BTreeSet<String>,
     /// Index of the open step. Equals the number of steps when finished.
@@ -83,6 +84,24 @@ pub struct RunState {
     /// Last successfully published local ref tips. Older runs retry any refs.
     #[serde(default)]
     pub published_refs: Vec<(String, String)>,
+}
+
+impl RunState {
+    /// Keeps a holder and its known ancestors guarded after the next adoption.
+    pub fn include_session(&mut self, common_dir: &Path, session: &str) {
+        let mut current = session.to_string();
+        let mut seen = BTreeSet::new();
+        for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
+            if !seen.insert(current.clone()) {
+                break;
+            }
+            self.sessions.insert(current.clone());
+            let Some(parent) = parent_of(common_dir, &current) else {
+                break;
+            };
+            current = parent;
+        }
+    }
 }
 
 /// `<git common dir>/adlc-next/runs`.
@@ -255,8 +274,8 @@ pub fn parent_of(common_dir: &Path, session: &str) -> Option<String> {
         .filter(|parent| !parent.is_empty())
 }
 
-/// The open run held by `session`: the newest, if the session holds several.
-/// A finished or stopped run is not held, so its session is not governed.
+/// The open run that `session` belongs to: prefer its current run, else the newest.
+/// Finished and stopped runs no longer govern their sessions.
 pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
     let mut best: Option<RunState> = None;
     for entry in std::fs::read_dir(runs_dir(common_dir)).ok()?.flatten() {
@@ -267,10 +286,13 @@ pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
         let Ok(state) = load(common_dir, &name) else {
             continue;
         };
-        if state.status != RunStatus::Open || state.session != session {
+        if state.status != RunStatus::Open
+            || (state.session != session && !state.sessions.contains(session))
+        {
             continue;
         }
-        if best.as_ref().is_none_or(|b| state.run > b.run) {
+        let rank = |s: &RunState| (s.session == session, s.run.clone());
+        if best.as_ref().is_none_or(|b| rank(&state) > rank(b)) {
             best = Some(state);
         }
     }

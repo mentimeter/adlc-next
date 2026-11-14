@@ -928,7 +928,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 
   Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per step. On resume the core adopts the new
-  session.
+  session. Every session that has held the run, its known ancestors, and all of their subagents stay guarded by the open
+  step until the run finishes or stops.
 - "A turn ended" is a capability, not an event name. The adapter maps it per harness version (**decided**, spike 4:
   OpenCode lists an idle event and never emits it).
 - **When the binary is missing, reads pass and writes are blocked**, with a message that says how to install it
