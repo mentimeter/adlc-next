@@ -2,6 +2,33 @@ use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
 
 #[test]
+fn windows_planning_commits_deny_unquoted_backslashes() {
+    for step in ["plan", "questions", "plan-approval"] {
+        let ctx = StepContext {
+            harness: "opencode".into(),
+            root: "C:/work/repo".into(),
+            step: step.into(),
+            may_write: vec![".adlc/changes/T-x/**".into()],
+            frozen: vec![".adlc/changes/T-x/ticket.json".into()],
+            harness_owned: vec![],
+        };
+        for command in [
+            r"git add -- .adlc/changes/T-x/..\..\..\src",
+            r"git commit -m m -- .adlc/changes/T-x/..\..\..\src",
+            r"git add -- .adlc/changes/T-x/sub\..\ticket.json",
+        ] {
+            assert!(
+                matches!(
+                    decide(&ctx, "bash", &json!({"command": command})),
+                    Decision::Deny { .. }
+                ),
+                "{step}: {command}"
+            );
+        }
+    }
+}
+
+#[test]
 fn planning_commits_accept_only_literal_scoped_forms() {
     for step in ["plan", "questions", "plan-approval"] {
         let ctx = StepContext {
