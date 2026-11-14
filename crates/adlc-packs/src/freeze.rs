@@ -155,6 +155,92 @@ impl Record {
         }
         Ok(())
     }
+
+    /// Build checks anchor the cache to immutable test-first objects. Mutation
+    /// retains its existing in-call record checks without Git reads before baseline.
+    pub(crate) fn verify_at(&self, ctx: &crate::steps::Ctx) -> Result<(), PackError> {
+        let (top, run_dir) = (ctx.top, ctx.run_dir);
+        if let Some(commit) = ctx.frozen_at.as_deref() {
+            let base = ctx.frozen_base.as_deref().ok_or_else(|| {
+                error("The frozen test base is missing from the checked run state.")
+            })?;
+            if crate::changes::base(run_dir)? != base {
+                return Err(error("The run base differs from the checked run start."));
+            }
+            if base == commit {
+                return Err(error("The frozen test base must precede test-first."));
+            }
+            // Runs started before the first commit use a tree, not an ancestor commit.
+            if base != crate::changes::empty_tree(top)? {
+                frozen_git(top, &["merge-base", "--is-ancestor", base, commit])
+                    .map_err(|_| error("The frozen test base is not an ancestor of test-first."))?;
+            }
+            let diff = adlc_signals::diff_between(top, base, commit)
+                .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
+            let globs = crate::steps::may_write_test_first();
+            let mut paths: Vec<_> = diff
+                .files
+                .iter()
+                .filter(|file| {
+                    file.status != adlc_signals::Status::Deleted
+                        && globs
+                            .iter()
+                            .any(|glob| adlc_paths::glob::matches(glob, &file.path))
+                })
+                .map(|file| file.path.clone())
+                .collect();
+            if paths.is_empty() {
+                return Err(error(
+                    "No changed frozen test at test-first; write the failing test and restart the run.",
+                ));
+            }
+            let config = frozen_git(
+                top,
+                &["ls-tree", "--name-only", commit, "--", ".adlc/config.json"],
+            )?;
+            if !config.is_empty() {
+                paths.push(".adlc/config.json".into());
+            } else if top.join(".adlc/config.json").exists() {
+                return Err(error(
+                    "Frozen test or config `.adlc/config.json` was added after test-first.",
+                ));
+            }
+            for path in paths {
+                let cached = self.frozen.files.iter().find(|file| file.path == path)
+                    .ok_or_else(|| error(format!("Frozen file `{path}` is missing from frozen.json; test-first recorded it.")))?;
+                let bytes = frozen_git(top, &["cat-file", "blob", &format!("{commit}:{path}")])?;
+                if format!("{:x}", Sha256::digest(&bytes)) != cached.sha256 {
+                    // Statement blobs use Git's canonical bytes. Keep the same
+                    // personal CRLF checkout exception as clean statements.
+                    let (_, autocrlf) =
+                        adlc_evidence::GitReader::open_with_checkout(top).map_err(|e| {
+                            error(format!("Cannot read frozen checkout settings: {e}."))
+                        })?;
+                    if !autocrlf || !adlc_evidence::crlf_checkout(&bytes, &read(top, &path)?) {
+                        return Err(error(format!(
+                            "Frozen file `{path}` in frozen.json differs from the test-first statement."
+                        )));
+                    }
+                }
+            }
+        }
+        self.verify(top, run_dir)
+    }
+}
+
+fn frozen_git(top: &Path, args: &[&str]) -> Result<Vec<u8>, PackError> {
+    let out = adlc_evidence::git_read_command(top)
+        .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))?
+        .args(args)
+        .output()
+        .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
+    if !out.status.success() {
+        return Err(error(format!(
+            "Cannot read frozen test objects: {}.",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(out.stdout)
 }
 
 fn ticket_path(run: &str) -> String {

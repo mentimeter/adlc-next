@@ -54,3 +54,47 @@ fn saved_base_errors_ask_the_owner_to_restart_the_run() {
     let error = record_base(&top, &state.join("missing")).unwrap_err();
     assert!(error.next.contains("restart the run"), "{error}");
 }
+
+#[test]
+fn edited_flagged_files_are_refused_with_the_update_index_fix() {
+    for (flag, undo) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        let top = support::scratch("flagged-edited");
+        std::fs::write(top.join("file"), "before").unwrap();
+        support::commit(&top);
+        let base = support::git(&top, &["rev-parse", "HEAD"]);
+        support::git(&top, &["update-index", flag, "file"]);
+        std::fs::write(top.join("file"), "after").unwrap();
+        let error = changed_files(&top, &base).unwrap_err();
+        assert!(error.to_string().contains("git update-index"), "{error}");
+        assert!(error.to_string().contains(undo), "{error}");
+    }
+}
+
+#[test]
+fn flagged_files_matching_the_index_still_count_against_the_base() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let top = support::scratch("flagged-matches-index");
+        std::fs::write(top.join("file"), "before").unwrap();
+        support::commit(&top);
+        let base = support::git(&top, &["rev-parse", "HEAD"]);
+        std::fs::write(top.join("file"), "after").unwrap();
+        support::commit(&top);
+        support::git(&top, &["update-index", flag, "file"]);
+        assert_eq!(changed_files(&top, &base).unwrap(), ["file"]);
+    }
+}
+
+#[test]
+fn absent_sparse_entry_passes() {
+    let top = support::scratch("sparse-absent");
+    support::git(&top, &["config", "core.sparseCheckout", "true"]);
+    std::fs::write(top.join("file"), "before").unwrap();
+    support::commit(&top);
+    let base = support::git(&top, &["rev-parse", "HEAD"]);
+    support::git(&top, &["update-index", "--skip-worktree", "file"]);
+    std::fs::remove_file(top.join("file")).unwrap();
+    assert!(changed_files(&top, &base).unwrap().is_empty());
+}

@@ -30,10 +30,10 @@ fn dispatch(brief: &'static str) -> Option<Dispatch> {
     })
 }
 fn test_first(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::test_first)
+    check(ctx, "test-first", steps::test_first)
 }
 fn build(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::build)
+    check(ctx, "build", steps::build)
 }
 fn static_checks(ctx: &CheckCtx) -> Outcome {
     if ctx.on_done {
@@ -52,7 +52,11 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
                 && !state.derived.steps.iter().any(|step| step == "build")
         });
         if minimal {
-            match steps::built_snapshot_moved(&pack_context(ctx)) {
+            let mut pack = pack_context(ctx);
+            if let Err(outcome) = statement_state(ctx, &mut pack) {
+                return outcome;
+            }
+            match steps::built_snapshot_moved(&pack) {
                 Ok(true) => match crate::signals::minimal(ctx) {
                     Outcome::Pass => {}
                     other => return other,
@@ -65,18 +69,33 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
                     };
                 }
             }
+            // Minimal has no build statement or plan. Its checked refresh above
+            // supplies the current tree until the closing minimal statement.
+            pack.built_tree = match adlc_evidence::subject(ctx.top, "HEAD", None) {
+                Ok(subject) => Some(subject.git_tree),
+                Err(error) => {
+                    return Outcome::NotReady {
+                        message: error.message,
+                        next: error.next,
+                    };
+                }
+            };
+            return match steps::static_checks(&pack) {
+                Verdict::Pass => Outcome::Pass,
+                Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
+            };
         }
     }
-    check(ctx, steps::static_checks)
+    check(ctx, "static-checks", steps::static_checks)
 }
 pub fn record_minimal(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::record_minimal)
+    check(ctx, "minimal", steps::record_minimal)
 }
 pub fn prepare_without_test_first(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::prepare_without_test_first)
+    check(ctx, "prepare", steps::prepare_without_test_first)
 }
 fn mutation(ctx: &CheckCtx) -> Outcome {
-    check(ctx, steps::mutation)
+    check(ctx, "mutation", steps::mutation)
 }
 fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
     let mut dispatch = dispatch(MUTATION_BRIEF)?;
@@ -90,7 +109,7 @@ fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
         });
     Some(dispatch)
 }
-fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
+fn check(ctx: &CheckCtx, step: &str, run: fn(&Ctx) -> Verdict) -> Outcome {
     if !ctx.on_done {
         return Outcome::NotReady {
             message: "The core runs this check on done.".into(),
@@ -107,6 +126,37 @@ fn check(ctx: &CheckCtx, run: fn(&Ctx) -> Verdict) -> Outcome {
             };
         }
     };
+    if matches!(step, "test-first" | "build" | "static-checks") {
+        if let Err(outcome) = statement_state(ctx, &mut pack) {
+            return outcome;
+        }
+        let scheduled = match crate::signals::load(ctx.state_dir) {
+            Ok(signals) => signals.map(|signals| {
+                signals
+                    .derived
+                    .steps
+                    .iter()
+                    .any(|step| step == "test-first")
+            }),
+            Err(refusal) => {
+                return Outcome::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                };
+            }
+        };
+        // Fixed lifecycle fixtures do not emit statements. Real runs always
+        // have checked signals, including their scheduled test-first step.
+        if step != "test-first"
+            && scheduled.is_some_and(|scheduled| pack.tests_required || scheduled)
+            && pack.frozen_at.is_none()
+        {
+            return Outcome::NotReady {
+                message: "This run has no passing test-first statement.".into(),
+                next: "Restore the passing test-first statement ref, or ask the owner to restart the run with /adlc-next and finish test-first before build.".into(),
+            };
+        }
+    }
     match run(&pack) {
         Verdict::Pass => Outcome::Pass,
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
@@ -119,12 +169,266 @@ fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         run_dir: ctx.state_dir,
         deadline: std::time::Instant::now() + steps::STEP_BUDGET,
         tests_required: false,
+        frozen_at: None,
+        frozen_base: None,
+        built_tree: None,
     }
+}
+fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
+    let failure = |error: adlc_evidence::Error| Outcome::NotReady {
+        message: error.message,
+        next: error.next,
+    };
+    // tests_required validates this chain first. Minimal's refresh also uses
+    // this adapter, so validate there rather than trusting parsed JSON alone.
+    adlc_evidence::chain_signals(ctx.top, ctx.run).map_err(failure)?;
+    for (_, bytes) in adlc_evidence::read_chain(ctx.top, ctx.run).map_err(failure)? {
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&bytes).map_err(|error| Outcome::NotReady {
+                message: format!("Cannot read the run's statement: {error}."),
+                next: "Restore the original certificate ref, then call done again.".into(),
+            })?;
+        if statement.predicate.result != adlc_evidence::StepResult::Pass {
+            continue;
+        }
+        let digest = &statement.subject[0].digest;
+        match statement.predicate.step.as_str() {
+            "test-first" => pack.frozen_at = Some(digest.git_commit.clone()),
+            "build" | "minimal" => pack.built_tree = Some(digest.git_tree.clone()),
+            _ => {}
+        }
+    }
+    if pack.frozen_at.is_some() {
+        pack.frozen_base =
+            crate::signals::frozen_base(ctx.top, ctx.run, ctx.state_dir).map_err(|refusal| {
+                Outcome::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                }
+            })?;
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn empty_repository_run_passes_build_and_static_checks_but_refuses_a_forged_base() {
+        let top = crate::testutil::temp_repo("empty-repository-build");
+        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let started = engine.handle(
+            &json!({"session":"empty-repository", "op":"start", "request":"Synthetic change"}),
+        );
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let empty_base = adlc_packs::changes::base(&dir).unwrap();
+        let signals = json!({
+            "base":null,"startHead":null,"signals":[],
+            "steps":["test-first","build","static-checks"],
+            "notRun":[],"reviewers":[],"size":"standard"
+        })
+        .to_string();
+        std::fs::write(dir.join("signals.json"), &signals).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: None,
+            start_head: None,
+        });
+        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(signals.as_bytes())));
+        crate::state::save_atomic(&dir, &state).unwrap();
+        let changes = top.join(format!(".adlc/changes/{run}"));
+        std::fs::create_dir_all(&changes).unwrap();
+        let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
+            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(run);
+        std::fs::write(changes.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(changes.join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({
+                "test":{"command":"git diff --no-index --quiet -- .git/red-a .git/red-b"},
+                "staticChecks":{"rust/clippy":"git --version","rust/format":"git --version"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(top.join(".git/red-a"), "red").unwrap();
+        std::fs::write(top.join(".git/red-b"), "green").unwrap();
+        std::fs::create_dir_all(top.join("tests")).unwrap();
+        std::fs::write(top.join("tests/new.rs"), "// frozen test\n").unwrap();
+        adlc_packs::freeze::accept_planner_ticket(&top, run, &dir).unwrap();
+        crate::git::git(&top, &["add", "."]).unwrap();
+        crate::git::git(&top, &["commit", "--quiet", "-m", "Synthetic tests"]).unwrap();
+        let ctx = CheckCtx {
+            top: &top,
+            run,
+            state_dir: &dir,
+            answers: &[],
+            on_done: true,
+        };
+        assert!(matches!(test_first(&ctx), Outcome::Pass));
+        let subject = adlc_evidence::subject(&top, "HEAD", None).unwrap();
+        let frozen_at = subject.git_commit.clone();
+        adlc_evidence::append_local(
+            &top,
+            run,
+            adlc_evidence::Statement {
+                _type: adlc_evidence::STATEMENT_TYPE.into(),
+                predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+                subject: vec![adlc_evidence::Subject {
+                    name: "change".into(),
+                    digest: subject,
+                }],
+                predicate: adlc_evidence::Predicate {
+                    ticket: run.into(),
+                    step: "test-first".into(),
+                    result: adlc_evidence::StepResult::Pass,
+                    signals: vec![],
+                    reviewers: vec![],
+                    missing_capabilities: vec![],
+                    evidence: vec![],
+                    tool: adlc_evidence::Tool {
+                        version: "fixture".into(),
+                        policy: None,
+                    },
+                    previous: None,
+                    time: adlc_evidence::timestamp(),
+                },
+            },
+            &adlc_evidence::Signer::Unsigned,
+        )
+        .unwrap();
+        std::fs::write(top.join(".git/red-b"), "red").unwrap();
+        let outcome = build(&ctx);
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+        let outcome = static_checks(&ctx);
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+        assert_eq!(
+            crate::signals::frozen_base(&top, run, &dir).unwrap(),
+            Some(empty_base)
+        );
+        std::fs::write(dir.join("base"), frozen_at).unwrap();
+        for outcome in [build(&ctx), static_checks(&ctx)] {
+            assert!(
+                matches!(outcome, Outcome::NotReady { ref message, .. }
+                    if message.contains("saved signal baseline")),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn frozen_base_uses_the_saved_run_start_and_refuses_a_changed_cache() {
+        let top = crate::testutil::temp_repo("checked-frozen-base");
+        let commit = || {
+            assert!(
+                std::process::Command::new("git")
+                    .args(["commit", "--allow-empty", "--quiet", "-m", "fixture"])
+                    .current_dir(&top)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            adlc_evidence::subject(&top, "HEAD", None)
+                .unwrap()
+                .git_commit
+        };
+        let base = commit();
+        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let started = engine
+            .handle(&json!({"session":"checked-base", "op":"start", "request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let start = commit();
+        let signals = json!({
+            "base":base,"startHead":start,"signals":[],"steps":["test-first","build"],
+            "notRun":[],"reviewers":[],"size":"standard"
+        })
+        .to_string();
+        std::fs::write(dir.join("signals.json"), &signals).unwrap();
+        std::fs::write(dir.join("base"), &start).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: Some(base.clone()),
+            start_head: Some(start.clone()),
+        });
+        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(signals.as_bytes())));
+        crate::state::save_atomic(&dir, &state).unwrap();
+        assert_eq!(
+            crate::signals::frozen_base(&top, run, &dir).unwrap(),
+            Some(start)
+        );
+        std::fs::write(dir.join("base"), base).unwrap();
+        let refusal = crate::signals::frozen_base(&top, run, &dir).unwrap_err();
+        assert!(
+            refusal.message.contains("saved signal baseline"),
+            "{refusal:?}"
+        );
+        assert!(refusal.next.contains("new run"), "{refusal:?}");
+    }
+
+    #[test]
+    fn build_refuses_a_missing_passing_test_first_statement() {
+        let top = crate::testutil::temp_repo("missing-test-first-statement");
+        assert!(
+            std::process::Command::new("git")
+                .args(["commit", "--allow-empty", "--quiet", "-m", "fixture"])
+                .current_dir(&top)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let started = engine.handle(
+            &json!({"session":"missing-statement", "op":"start", "request":"Synthetic change"}),
+        );
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let signals = json!({
+            "base":null,"signals":[],"steps":["test-first","build"],
+            "notRun":[],"reviewers":[],"size":"standard"
+        })
+        .to_string();
+        std::fs::write(dir.join("signals.json"), &signals).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: None,
+            start_head: None,
+        });
+        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(signals.as_bytes())));
+        crate::state::save_atomic(&dir, &state).unwrap();
+        adlc_evidence::not_run(&adlc_evidence::NotRun {
+            repo: &top,
+            ticket: run,
+            step: "test-first",
+            reason: "Synthetic pending step",
+            signals: &[],
+            signer: &adlc_evidence::Signer::Unsigned,
+        })
+        .unwrap();
+        let outcome = build(&CheckCtx {
+            top: &top,
+            run,
+            state_dir: &dir,
+            answers: &[],
+            on_done: true,
+        });
+        assert!(
+            matches!(outcome, Outcome::NotReady { ref message, ref next }
+            if message.contains("passing test-first statement") && next.contains("test-first")),
+            "{outcome:?}"
+        );
+    }
 
     #[test]
     fn prepare_without_test_first_cannot_override_a_behavior_signal() {

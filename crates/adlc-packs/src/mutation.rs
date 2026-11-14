@@ -456,6 +456,9 @@ pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf
         run_dir: state,
         deadline: Instant::now(),
         tests_required: false,
+        frozen_at: None,
+        frozen_base: None,
+        built_tree: None,
     };
     let survivors = unexplained(&ctx, &result).ok()?;
     if survivors.is_empty() {

@@ -59,6 +59,9 @@ impl Scenario {
             run_dir: &self.state,
             deadline: Instant::now() + budget,
             tests_required: self.required,
+            frozen_at: None,
+            frozen_base: None,
+            built_tree: None,
         }
     }
     fn spec(&self, one: &str, two: &str) {

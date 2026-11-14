@@ -93,6 +93,9 @@ impl Scenario {
             run_dir: &self.state,
             deadline: Instant::now() + crate::steps::STEP_BUDGET,
             tests_required: true,
+            frozen_at: None,
+            frozen_base: None,
+            built_tree: None,
         }
     }
     fn check(&self, mixed: bool) -> Verdict {

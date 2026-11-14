@@ -36,7 +36,7 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
         "rev-parse",
         "--verify",
         "--end-of-options",
-        &format!("{base}^{{commit}}"),
+        &format!("{base}^{{tree}}"),
     ])?)
     .map_err(io::Error::other)?;
     let head = String::from_utf8(read(&[
