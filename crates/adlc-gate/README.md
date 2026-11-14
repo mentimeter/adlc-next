@@ -59,6 +59,8 @@ subject is missing or no longer an ancestor does the gate search
 stable patch id. If the old subject still resolves, the candidate must also match
 its whitespace-exact `git patch-id --verbatim`. Each diff uses that commit's own
 merge base with base. The search takes the first candidate satisfying both checks.
+This rebase check needs git 2.39 or later for `git patch-id --verbatim`. On older
+versions, upgrade git to 2.39 or later, then retry verify.
 This rule applies to every step. A pruned subject is bound only by the
 whitespace-insensitive patch id: accepting a whitespace-only rewrite in that case
 is a known limit. No recorded patch id or no match gives `Wrong subject`. Frozen
