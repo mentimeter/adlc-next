@@ -29,14 +29,15 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
     };
     let retry = evidence::refs(req.ticket)
         .map(|refs| {
-            format!(
-                "git push origin --atomic {}",
-                refs.iter()
-                    .filter(|r| git::resolve(req.repo, r).ok().flatten().is_some())
-                    .map(|r| format!("{r}:{r}"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )
+            let mut specs = refs
+                .iter()
+                .filter(|r| git::resolve(req.repo, r).ok().flatten().is_some())
+                .map(|r| format!("{r}:{r}"))
+                .collect::<Vec<_>>();
+            if let Some(branch) = req.branch {
+                specs.push(format!("{head}:refs/heads/{branch}"));
+            }
+            format!("git push origin --atomic {}", specs.join(" "))
         })
         .unwrap_or_else(|_| "Check the ticket id and retry.".into());
     let publisher = match crate::program::Publisher::new(req.repo) {
@@ -64,12 +65,25 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
             &format!("Configure origin, then run `{retry}`."),
         );
     }
-    match evidence::publish_with(req.repo, req.ticket, &publisher) {
-        Ok(()) => report(
+    match evidence::publish_with(
+        req.repo,
+        req.ticket,
+        req.branch.map(|b| (b, head.as_str())),
+        &publisher,
+    ) {
+        Ok(branch_published) => report(
             "certificate",
             Some(commit),
             true,
-            "Certificate refs were pushed.",
+            &match req.branch {
+                Some(branch) if branch_published => {
+                    format!("Certificate refs and branch `{branch}` were pushed.")
+                }
+                Some(branch) => format!(
+                    "Certificate refs were pushed; branch `{branch}` was left out because it is origin's default branch."
+                ),
+                None => "Certificate refs were pushed.".into(),
+            },
             "Continue to the pull request.",
         ),
         Err(e) => report(
@@ -77,7 +91,13 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
             Some(commit),
             false,
             &e.message,
-            &format!("{} Then run `{retry}`.", e.next),
+            // A branch conflict already names the owner's choices and the retry.
+            // Do not turn that refusal into an instruction to push over it.
+            &if e.next.ends_with("Then retry done.") {
+                e.next
+            } else {
+                format!("{} Then run `{retry}`.", e.next)
+            },
         ),
     }
 }
