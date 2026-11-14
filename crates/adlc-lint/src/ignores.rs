@@ -22,6 +22,7 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
         };
         let body = body
             .trim()
+            .trim_end_matches("*/}")
             .trim_end_matches("*/")
             .trim_end_matches("-->")
             .trim();
@@ -57,22 +58,29 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
 
 fn marker(line: &str) -> Option<(usize, &str)> {
     for (at, _) in line.char_indices() {
-        if at > 0
-            && !line[..at]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_whitespace)
-        {
-            continue;
-        }
         for mark in ["//", "#", "/*", "<!--", "--", ";"] {
             if let Some(rest) = line[at..].strip_prefix(mark) {
+                // A braced block comment can stand alone among element children.
+                let prefix = line[..at].trim_end();
+                let start = if mark == "/*" && prefix.ends_with('{') {
+                    prefix.len() - 1
+                } else {
+                    if at > 0
+                        && !line[..at]
+                            .chars()
+                            .next_back()
+                            .is_some_and(char::is_whitespace)
+                    {
+                        continue;
+                    }
+                    at
+                };
                 let rest = rest.trim_start();
                 for prefix in ["adlc-lint-ignore-file", "adlc-lint-ignore"] {
                     if rest.strip_prefix(prefix).is_some_and(|tail| {
                         tail.is_empty() || tail.starts_with(char::is_whitespace)
                     }) {
-                        return Some((at, rest));
+                        return Some((start, rest));
                     }
                 }
             }

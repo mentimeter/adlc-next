@@ -112,8 +112,10 @@ must declare the group; a match without that optional group is dropped.
 ```
 
 Comment marks are `//`, `#`, `/*`, `<!--`, `--` and `;`, at the start of a line
-or after whitespace. A mark immediately after a backtick does not count. Closing
-`*/` and `-->` are stripped from the reason. An ignore in a string can count;
+or after whitespace. A block comment can also follow `{`, with optional whitespace,
+so `{/* adlc-lint-ignore sample-call -- This fixture checks trusted server markup */}`
+can stand alone among element children. A mark immediately after a backtick does not count. Closing
+`*/`, `*/}` and `-->` are stripped from the reason. An ignore in a string can count;
 the review listing makes it visible.
 
 A trailing comment targets its own line. A standalone comment targets the next
@@ -159,3 +161,15 @@ ships empty in this change. The library has no CLI or exit codes.
 ## Tests
 
 Engine tests share [one integration test binary](tests/engine/main.rs); later rule tests join this binary.
+
+The staged [TypeScript and TSX rules](rules/typescript.json) are read only by
+[their tests](tests/engine/typescript_rules.rs). A later change moves them into
+the language pack and runs them during static checks.
+
+These rules do not prove data flow. Request bindings are followed through one
+declaration or assignment to a later call in the same function or program.
+They do not cross functions or callbacks. Structural descent in request expressions,
+wrapped path bindings and recursive merge calls stops after six syntax edges.
+Guards are syntactic: a preceding check need not protect every branch.
+SQL concatenation needs a string operand containing recognizable SQL; assembling
+SQL keywords across separate strings is outside these rules.
