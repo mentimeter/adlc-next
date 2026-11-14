@@ -5,7 +5,7 @@ The owner's decisions for the project website and for how the repository holds m
 ## Workspace
 
 - **The repository stays one monorepo.** Rust stays a Cargo workspace under `crates/`. JavaScript packages join a pnpm
-  workspace when the second one arrives, which is the Claude Code adapter: `adapters/*`, `apps/site` and
+  workspace when the second one arrives, which is the site or the next adapter: `adapters/*`, `apps/site` and
   `release/npm/*`.
 - **No Turborepo yet.** The slow work is `cargo`, which Turborepo does not cache well, and `pnpm -r` is enough for a
   few JavaScript packages. Revisit Turborepo when there are about six JavaScript packages that depend on each other,
