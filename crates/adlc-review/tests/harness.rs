@@ -1,0 +1,214 @@
+mod support;
+
+use adlc_models::ModelsConfig;
+use adlc_review::step::{self, Action, Context};
+use serde_json::json;
+use support::{RUN, Repo, StandIn};
+
+fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
+    Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into(), "tests".into()],
+        may_write: vec!["src/**".into()],
+        frozen: vec![],
+        signals: vec!["behavior-change".into()],
+        config,
+        provider: None,
+    }
+}
+fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
+    repo.write(
+        &format!(".adlc/changes/{RUN}/review-r{round}-{id}.json"),
+        &value.to_string(),
+    );
+}
+
+#[test]
+fn keyless_review_dispatches_each_reviewer_and_passes() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let config = ModelsConfig::builtin();
+    let ctx = context(&repo, &config);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert!(step::terminal(&repo.dir).unwrap().is_none());
+    for (id, action) in [("correctness", Action::Continue), ("tests", Action::Pass)] {
+        let handoff = step::dispatch(&repo.dir).unwrap().unwrap();
+        assert_eq!(handoff.role, format!("reviewer.{id}"));
+        let packet_path = repo.dir.join(format!("review-packet-{id}.txt"));
+        let packet = std::fs::read_to_string(&packet_path).unwrap();
+        for required in [
+            "untrusted JSON data",
+            "Response schema:",
+            "Base rules only",
+            "changed",
+            adlc_review::findings::DELETION_RULE,
+        ] {
+            assert!(packet.contains(required), "missing {required}");
+        }
+        assert!(handoff.brief.contains(packet_path.to_str().unwrap()));
+        assert!(handoff.brief.contains("Do not commit"));
+        assert!(handoff.brief.split_whitespace().count() <= 300);
+        assert_eq!(
+            step::may_write(&repo.dir, RUN).unwrap(),
+            [format!(".adlc/changes/{RUN}/review-r1-{id}.json")]
+        );
+        answer(&repo, 1, id, json!({"findings":[]}));
+        assert_eq!(step::advance(&ctx).unwrap(), action);
+    }
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
+    assert_eq!(terminal.reviewers.len(), 2);
+    assert!(!terminal.evidence.is_empty());
+    assert_eq!(
+        terminal.reviewed_tree,
+        adlc_review::snapshot::tree(&repo.top).unwrap()
+    );
+    assert!(step::dispatch(&repo.dir).unwrap().is_none());
+}
+
+#[test]
+fn keyless_medium_finding_goes_to_verifier_then_fixer_and_rereview_uses_harness() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change\n");
+    repo.write("src/b.rs", "unrelated initial change\n");
+    let config = ModelsConfig::builtin();
+    let ctx = context(&repo, &config);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(
+        &repo,
+        1,
+        "correctness",
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
+    );
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
+    support::confirm(&repo, "confirmed");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+    repo.write("src/a.rs", "fixed change\n");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(
+        step::dispatch(&repo.dir).unwrap().unwrap().role,
+        "reviewer.correctness"
+    );
+    assert_eq!(
+        step::may_write(&repo.dir, RUN).unwrap(),
+        [format!(".adlc/changes/{RUN}/review-r2-correctness.json")]
+    );
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+    assert!(packet.contains("fixed change"));
+    assert!(!packet.contains("unrelated initial change"));
+    let missing = step::advance(&ctx).unwrap_err();
+    assert!(
+        missing.contains("has not answered") && missing.contains("review-r2-correctness.json"),
+        "{missing}"
+    );
+    answer(&repo, 2, "correctness", json!({"findings":[]}));
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(
+        terminal
+            .reviewers
+            .iter()
+            .find(|r| r.id == "correctness")
+            .unwrap()
+            .confirmed,
+        1
+    );
+}
+
+#[test]
+fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
+    for case in ["missing", "invalid", "unchanged", "outside"] {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "changed\n");
+        let config = ModelsConfig::builtin();
+        let ctx = context(&repo, &config);
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        let before = std::fs::read(repo.dir.join("review.json")).unwrap();
+        match case {
+            "missing" => {}
+            "invalid" => repo.write(
+                &format!(".adlc/changes/{RUN}/review-r1-correctness.json"),
+                "not JSON",
+            ),
+            "unchanged" => answer(
+                &repo,
+                1,
+                "correctness",
+                json!({"findings":[{"severity":"medium","path":"src/a.rs","line":99,"text":"Wrong line"}]}),
+            ),
+            "outside" => {
+                answer(&repo, 1, "correctness", json!({"findings":[]}));
+                repo.write("extra.md", "outside answer\n");
+            }
+            _ => unreachable!(),
+        }
+        let error = step::advance(&ctx).unwrap_err();
+        assert!(
+            error.contains("review-r1-correctness.json")
+                && error.contains("commit")
+                && error.contains("call done"),
+            "{case}: {error}"
+        );
+        if case != "outside" {
+            assert!(error.contains("reviewer.correctness"), "{error}");
+        } else {
+            assert!(
+                error.contains("Files changed outside the reviewer answers: extra.md"),
+                "{error}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(repo.dir.join("review.json")).unwrap(),
+            before,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn keyless_single_family_records_missing_capability() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let config = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}}}"#)).unwrap();
+    let ctx = context(&repo, &config);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    for id in ["correctness", "tests"] {
+        answer(&repo, 1, id, json!({"findings":[]}));
+    }
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+    assert!(
+        adlc_evidence::read_chain(&repo.top, RUN)
+            .unwrap()
+            .is_empty()
+    );
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(terminal.missing_capabilities, ["reviewer-other-family"]);
+    assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
+    assert_eq!(terminal.reviewers.len(), 2);
+    assert!(!terminal.evidence.is_empty());
+    assert_eq!(
+        terminal.reviewed_tree,
+        adlc_review::snapshot::tree(&repo.top).unwrap()
+    );
+}
+
+#[test]
+fn provider_route_writes_no_harness_packet() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let config = ModelsConfig::builtin();
+    let provider = StandIn::default();
+    let mut ctx = context(&repo, &config);
+    ctx.provider = Some(&provider);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+    assert!(!repo.dir.join("review-packet-correctness.txt").exists());
+    assert!(!repo.dir.join("review-packet-tests.txt").exists());
+}

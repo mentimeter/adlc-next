@@ -1996,16 +1996,24 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
             .join(format!(".git/adlc-next/runs/{id}/mutation/result.json"))
             .is_file()
     );
-    r.key.clear(); // This fixture tests static checks, not a live review provider.
-    let waiting = r.call(&["done"]);
-    assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
-    assert_eq!(waiting["questions"][0]["id"], "not-run-review");
+    r.key.clear(); // Use harness answers instead of a live review provider.
+    let mut finished = r.call(&["done"]);
+    while finished["dispatch"]["role"]
+        .as_str()
+        .is_some_and(|role| role.starts_with("reviewer."))
+    {
+        let path = finished["mayWrite"][0].as_str().unwrap();
+        std::fs::write(r.repo.join(path), r#"{"findings":[]}"#).unwrap();
+        r.commit_all();
+        finished = r.call(&["done"]);
+    }
     assert_eq!(
-        r.chain(id).last().unwrap()["predicate"]["result"],
-        "not-run"
+        r.chain(id)
+            .iter()
+            .find(|s| s["predicate"]["step"] == "review")
+            .unwrap()["predicate"]["result"],
+        "pass"
     );
-    r.call(&["answer", "not-run-review", "continue"]);
-    let finished = r.call(&["done"]);
     assert_eq!(finished["ok"], true, "{finished}");
     assert!(finished["step"].is_null(), "{finished}");
     assert_eq!(
@@ -2041,16 +2049,19 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
     assert_eq!(checked["step"], "static-checks", "{checked}");
     assert_eq!(r.call(&["done"])["step"], "mutation");
     assert_eq!(r.call(&["done"])["step"], "review");
-    r.key.clear(); // The review is now a real step; skip only with an owner answer.
-    let waiting = r.call(&["done"]);
-    assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
-    assert_eq!(waiting["questions"][0]["id"], "not-run-review");
-    assert_eq!(
-        r.chain(id).last().unwrap()["predicate"]["result"],
-        "not-run"
-    );
-    r.call(&["answer", "not-run-review", "continue"]);
-    assert_eq!(r.call(&["done"])["step"], "second-opinion");
+    r.key.clear(); // Review runs through the harness; second opinion stays separate.
+    let mut reviewed = r.call(&["done"]);
+    while reviewed["dispatch"]["role"]
+        .as_str()
+        .is_some_and(|role| role.starts_with("reviewer."))
+    {
+        let path = reviewed["mayWrite"][0].as_str().unwrap();
+        std::fs::write(r.repo.join(path), r#"{"findings":[]}"#).unwrap();
+        r.commit_all();
+        reviewed = r.call(&["done"]);
+    }
+    assert_eq!(r.chain(id).last().unwrap()["predicate"]["result"], "pass");
+    assert_eq!(reviewed["step"], "second-opinion");
     let waiting = r.call(&["done"]);
     assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
     assert_eq!(waiting["questions"][0]["id"], "not-run-second-opinion");

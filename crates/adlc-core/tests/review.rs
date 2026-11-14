@@ -80,6 +80,42 @@ fn commit(repo: &Repo) {
     );
 }
 #[test]
+fn keyless_reviewer_dispatch_uses_family_rule_model() {
+    let repo = Repo::default();
+    let policy = json!({"signing":{"mode":"unsigned"},"models":{"strengths":{"mid":["acme/mid","other/mid"]}}});
+    repo.write(".adlc/config.json", &policy.to_string());
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let run = start(&repo, &engine);
+    let report = engine.handle(&json!({"session":"review-fixture","op":"next","capabilities":{"modelPerDispatch":true},"harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}));
+    assert_eq!(report["ok"], true, "{report}");
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
+    let config = adlc_models::ModelsConfig::from_config_json(Some(&policy.to_string())).unwrap();
+    let role = adlc_models::Role::Reviewer("correctness".into());
+    let expected = adlc_models::resolve_reviewer(
+        &config,
+        &role,
+        &adlc_models::resolve(&config, &adlc_models::Role::Builder),
+    );
+    assert_eq!(reply["dispatch"]["gatewayModel"], expected.model.as_str());
+    assert_ne!(expected.model, adlc_models::resolve(&config, &role).model);
+    assert_eq!(reply["dispatch"]["model"], expected.model.as_str());
+    assert_eq!(
+        reply["mayWrite"],
+        json!([format!(".adlc/changes/{run}/review-r1-correctness.json")])
+    );
+}
+
+#[test]
 fn confirmed_finding_leads_to_fixer_dispatch() {
     let repo = Repo::default();
     let engine = engine(&repo);
