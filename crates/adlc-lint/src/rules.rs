@@ -436,12 +436,37 @@ fn compile_selected(
             }
         }
     }
-    let compiled = jobs
-        .into_iter()
-        .map(|(ri, gi, rule, grammar)| {
-            query::Compiled::new(rule, grammar).map(|query| (ri, gi, query))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4);
+    let compiled = std::thread::scope(|scope| {
+        let handles: Vec<_> = jobs
+            .chunks(jobs.len().div_ceil(workers))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|&(ri, gi, rule, grammar)| {
+                            query::Compiled::new(rule, grammar).map(|query| (ri, gi, query))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        // Joining and flattening in document order keeps the first error stable,
+        // regardless of which query finishes first. No worker mutates a grammar.
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle.join().expect(
+                    "Lint query compiler panicked. Report this failure and repeat the request.",
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
     for (rule, grammar, query) in compiled {
         rules[rule].queries[grammar] = Some(query);
     }
