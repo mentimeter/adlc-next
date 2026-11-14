@@ -17,6 +17,8 @@ struct Scenario {
 impl Scenario {
     fn new() -> Self {
         let top = support::scratch("forged-state");
+        support::git(&top, &["config", "user.name", "Fixture"]);
+        support::git(&top, &["config", "user.email", "fixture@example.invalid"]);
         std::fs::write(top.join("note"), "base").unwrap();
         support::commit(&top);
         let state = top.join(".git/run");
