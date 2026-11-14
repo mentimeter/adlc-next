@@ -53,7 +53,7 @@
         "exclude": {"$ref": "#/$defs/strings"},
         "tests": {"enum": ["include", "skip", "only"]},
         "listed": {"type": "boolean"},
-        "query": {"type": "string"},
+        "query": {"type": "string", "minLength": 1},
         "pattern": {"type": ["string", "array"], "minItems": 1, "items": {"type": "string"}},
         "nesting": {"$ref": "#/$defs/nesting"},
         "fileName": {"const": true},

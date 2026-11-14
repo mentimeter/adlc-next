@@ -14,6 +14,7 @@ impl Compiled {
         let compile = |source: &str, multiline: bool| {
             RegexBuilder::new(source)
                 .multi_line(multiline)
+                .crlf(true)
                 .size_limit(1 << 20)
                 .build()
                 .map_err(|e| rule.error(format!("invalid regex: {e}")))
@@ -103,6 +104,7 @@ impl Compiled {
             line_ranges(&input.bytes)
         };
         let mut out = Vec::new();
+        let mut reported = std::collections::BTreeSet::new();
         for range in ranges {
             let bytes = &input.bytes[range.clone()];
             for pattern in &self.patterns {
@@ -137,6 +139,7 @@ impl Compiled {
                         .iter()
                         .position(|b| *b == b'\n')
                         .map_or(input.bytes.len(), |n| start + n);
+                    let line_end = trim_cr(&input.bytes, line_start, line_end);
                     if self
                         .unless_line
                         .as_ref()
@@ -145,7 +148,9 @@ impl Compiled {
                         continue;
                     }
                     // A text finding counts only on its own line, even for a multiline match.
-                    out.push(rule.hit(input, start, start));
+                    if reported.insert(start) {
+                        out.push(rule.hit(input, start, start));
+                    }
                 }
             }
         }
@@ -174,12 +179,20 @@ fn line_ranges(bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     for (end, b) in bytes.iter().enumerate() {
         if *b == b'\n' {
-            ranges.push(start..end);
+            ranges.push(start..trim_cr(bytes, start, end));
             start = end + 1;
         }
     }
-    ranges.push(start..bytes.len());
+    ranges.push(start..trim_cr(bytes, start, bytes.len()));
     ranges
+}
+
+fn trim_cr(bytes: &[u8], start: usize, end: usize) -> usize {
+    if end > start && bytes[end - 1] == b'\r' {
+        end - 1
+    } else {
+        end
+    }
 }
 
 fn block_ranges(block: &Regex, bytes: &[u8]) -> Vec<std::ops::Range<usize>> {

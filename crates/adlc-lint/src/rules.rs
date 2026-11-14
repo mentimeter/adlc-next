@@ -236,8 +236,30 @@ pub(crate) fn load(source: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>,
         .map_err(|e| LintError::new(format!("Invalid rule data: {e}")))?;
     if let Some(rules) = value["rules"].as_array() {
         for rule in rules {
-            serde_json::from_value::<Rule>(rule.clone())
+            let data = serde_json::from_value::<Rule>(rule.clone())
                 .map_err(|e| LintError::new(format!("Rule {}: {e}", rule["id"])))?;
+            let before = data
+                .requires
+                .iter()
+                .chain(&data.unless)
+                .any(|r| matches!(r.relation, RelationKind::Before));
+            for (field, allowed) in [
+                ("multiline", data.pattern.is_some()),
+                ("block", data.pattern.is_some()),
+                ("unlessLine", data.pattern.is_some()),
+                (
+                    "unlessFile",
+                    data.pattern.is_some() || data.file_name == Some(true),
+                ),
+                ("grammars", data.query.is_some() || data.nesting.is_some()),
+                ("scope", before),
+            ] {
+                if rule.get(field).is_some() && !allowed {
+                    return Err(data.error(format!(
+                        "{field} does not apply to this matcher or its relations."
+                    )));
+                }
+            }
         }
     }
     let doc: Document = serde_json::from_value(value).map_err(|e| LintError::new(e.to_string()))?;

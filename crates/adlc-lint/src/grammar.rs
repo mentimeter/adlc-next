@@ -14,21 +14,27 @@ pub(crate) struct Loaded {
 
 impl Loaded {
     pub fn load(input: Grammar) -> Result<Self, LintError> {
-        let symbol =
-            adlc_mutator::wasm::inspect(&input.bytes).map_err(|e| LintError::new(e.message))?;
+        let error = |message| LintError {
+            message: format!("Cannot load grammar `{}`: {message}", input.name),
+            next: format!(
+                "Rebuild grammar `{}` as a sandboxed tree-sitter WebAssembly module, then repeat the request.",
+                input.name
+            ),
+        };
+        let symbol = adlc_mutator::wasm::inspect(&input.bytes).map_err(|e| error(e.message))?;
         static ENGINE: OnceLock<tree_sitter::wasmtime::Engine> = OnceLock::new();
         let engine = ENGINE.get_or_init(tree_sitter::wasmtime::Engine::default);
-        let mut store = WasmStore::new(engine).map_err(|e| LintError::new(e.to_string()))?;
+        let mut store = WasmStore::new(engine).map_err(|e| error(e.to_string()))?;
         let language = store
             .load_language(&symbol, &input.bytes)
-            .map_err(|e| LintError::new(format!("Cannot load grammar {}: {e}", input.name)))?;
+            .map_err(|e| error(e.to_string()))?;
         let mut parser = Parser::new();
         parser
             .set_wasm_store(store)
-            .map_err(|e| LintError::new(e.to_string()))?;
+            .map_err(|e| error(e.to_string()))?;
         parser
             .set_language(&language)
-            .map_err(|e| LintError::new(e.to_string()))?;
+            .map_err(|e| error(e.to_string()))?;
         Ok(Self {
             name: input.name,
             files: input.files,

@@ -107,8 +107,9 @@ impl Linter {
                         rules,
                     })
                 };
-                load().map_err(|e: LintError| {
-                    LintError::new(format!("{}: {}", doc.source, e.message))
+                load().map_err(|mut e: LintError| {
+                    e.message = format!("{}: {}", doc.source, e.message);
+                    e
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;

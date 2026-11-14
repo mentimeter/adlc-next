@@ -36,7 +36,10 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
             index + 1
         } else {
             (index + 1..lines.len())
-                .find(|i| !lines[*i].trim().is_empty() && parsed[*i].is_none())
+                .find(|i| {
+                    !lines[*i].trim().is_empty()
+                        && !parsed[*i].is_some_and(|(at, _)| lines[*i][..at].trim().is_empty())
+                })
                 .map_or(lines.len() + 1, |i| i + 1)
         };
         out.push(Ignore {
@@ -105,7 +108,7 @@ pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, rep
                 && ignore
                     .rules
                     .iter()
-                    .all(|id| id != "ignore-needs-reason" && known.contains(id))
+                    .all(|id| !cannot_ignore(id) && known.contains(id))
         })
         .collect();
     for hit in hits {
@@ -119,7 +122,7 @@ pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, rep
         let mut suppressed = false;
         for (ignore, valid) in ignores.iter_mut().zip(&valid) {
             if *valid
-                && hit.finding.rule != "ignore-needs-reason"
+                && !cannot_ignore(&hit.finding.rule)
                 && ignore.rules.contains(&hit.finding.rule)
                 && (ignore.scope == "file" || ignore.target == hit.finding.line)
             {
@@ -131,8 +134,7 @@ pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, rep
             report.findings.push(hit.finding);
         }
     }
-    // The reason error is never suppressible. Unused-ignore advice is an ordinary
-    // engine finding; account for its suppressions before emitting diagnostics.
+    // Unused-ignore advice may be suppressed, but not by its own ignore.
     let mut unused_suppressed = vec![false; ignores.len()];
     let unused: Vec<_> = ignores
         .iter()
@@ -142,8 +144,9 @@ pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, rep
         .map(|(index, (ignore, _))| (index, ignore.line))
         .collect();
     for (index, line) in unused {
-        for (ignore, valid) in ignores.iter_mut().zip(&valid) {
-            if *valid
+        for (suppressor, (ignore, valid)) in ignores.iter_mut().zip(&valid).enumerate() {
+            if suppressor != index
+                && *valid
                 && ignore.rules.iter().any(|id| id == "ignore-unused")
                 && (ignore.scope == "file" || ignore.target == line)
             {
@@ -168,4 +171,8 @@ pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, rep
             report.ignores.push(ignore);
         }
     }
+}
+
+fn cannot_ignore(id: &str) -> bool {
+    matches!(id, "ignore-needs-reason" | "lint-incomplete")
 }

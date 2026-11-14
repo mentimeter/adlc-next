@@ -113,15 +113,18 @@ or after whitespace. A mark immediately after a backtick does not count. Closing
 the review listing makes it visible.
 
 A trailing comment targets its own line. A standalone comment targets the next
-nonblank line that is not another ignore, so ignores can stack. `-file` covers
+nonblank line that is not another standalone ignore, so ignores can stack. `-file` covers
 the whole file. There is no wildcard. Other tools' disable comments never
 suppress a finding here.
 
 A reason needs at least four words containing letters or digits and at least
-twenty characters. A stock phrase alone does not count. Missing or weak reasons,
-unknown rule ids and attempts to ignore `ignore-needs-reason` produce that error.
+twenty characters. A stock phrase padded only with filler words does not count.
+Missing or weak reasons, unknown rule ids and attempts to ignore
+`ignore-needs-reason` or `lint-incomplete` produce `ignore-needs-reason`.
+Neither error can be suppressed.
 Invalid ignores do not suppress findings. A valid ignore that suppresses nothing
-produces `ignore-unused` advice. Ignore problems count only on changed comment
+produces `ignore-unused` advice. An ignore cannot suppress its own unused advice.
+Ignore problems count only on changed comment
 lines. Usage is computed against all findings, before changed-line filtering.
 
 ## Changed lines, limits and reports
@@ -131,8 +134,8 @@ means every line. A query or nesting finding counts when any line in its node
 range changed. A text or file-name finding counts only on its own line.
 
 Default limits are five seconds per parse, a shared five-second query budget
-per file, and 4 MiB for text rules. Query cancellation and match-limit exhaustion
-produce an error `lint-incomplete` at line 1 of a changed file. A non-UTF-8 file
+per file, and 4 MiB for text rules. Query cancellation produces an error
+`lint-incomplete` at line 1 of a changed file. A non-UTF-8 file
 that needs a syntax check does too. An oversized text file produces advice and
 a `skipped` entry. The fix names splitting the file. These engine findings count
 when any line changed, not just line 1.
