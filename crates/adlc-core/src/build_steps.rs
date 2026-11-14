@@ -215,6 +215,115 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn empty_repository_run_passes_build_and_static_checks_but_refuses_a_forged_base() {
+        let top = crate::testutil::temp_repo("empty-repository-build");
+        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let started = engine.handle(
+            &json!({"session":"empty-repository", "op":"start", "request":"Synthetic change"}),
+        );
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let empty_base = adlc_packs::changes::base(&dir).unwrap();
+        let signals = json!({
+            "base":null,"startHead":null,"signals":[],
+            "steps":["test-first","build","static-checks"],
+            "notRun":[],"reviewers":[],"size":"standard"
+        })
+        .to_string();
+        std::fs::write(dir.join("signals.json"), &signals).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: None,
+            start_head: None,
+        });
+        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(signals.as_bytes())));
+        crate::state::save_atomic(&dir, &state).unwrap();
+        let changes = top.join(format!(".adlc/changes/{run}"));
+        std::fs::create_dir_all(&changes).unwrap();
+        let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
+            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(run);
+        std::fs::write(changes.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(changes.join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({
+                "test":{"command":"git diff --no-index --quiet -- .git/red-a .git/red-b"},
+                "staticChecks":{"rust/clippy":"git --version","rust/format":"git --version"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(top.join(".git/red-a"), "red").unwrap();
+        std::fs::write(top.join(".git/red-b"), "green").unwrap();
+        std::fs::create_dir_all(top.join("tests")).unwrap();
+        std::fs::write(top.join("tests/new.rs"), "// frozen test\n").unwrap();
+        adlc_packs::freeze::accept_planner_ticket(&top, run, &dir).unwrap();
+        crate::git::git(&top, &["add", "."]).unwrap();
+        crate::git::git(&top, &["commit", "--quiet", "-m", "Synthetic tests"]).unwrap();
+        let ctx = CheckCtx {
+            top: &top,
+            run,
+            state_dir: &dir,
+            answers: &[],
+            on_done: true,
+        };
+        assert!(matches!(test_first(&ctx), Outcome::Pass));
+        let subject = adlc_evidence::subject(&top, "HEAD", None).unwrap();
+        let frozen_at = subject.git_commit.clone();
+        adlc_evidence::append_local(
+            &top,
+            run,
+            adlc_evidence::Statement {
+                _type: adlc_evidence::STATEMENT_TYPE.into(),
+                predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+                subject: vec![adlc_evidence::Subject {
+                    name: "change".into(),
+                    digest: subject,
+                }],
+                predicate: adlc_evidence::Predicate {
+                    ticket: run.into(),
+                    step: "test-first".into(),
+                    result: adlc_evidence::StepResult::Pass,
+                    signals: vec![],
+                    reviewers: vec![],
+                    missing_capabilities: vec![],
+                    evidence: vec![],
+                    tool: adlc_evidence::Tool {
+                        version: "fixture".into(),
+                        policy: None,
+                    },
+                    previous: None,
+                    time: adlc_evidence::timestamp(),
+                },
+            },
+            &adlc_evidence::Signer::Unsigned,
+        )
+        .unwrap();
+        std::fs::write(top.join(".git/red-b"), "red").unwrap();
+        let outcome = build(&ctx);
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+        let outcome = static_checks(&ctx);
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+        assert_eq!(
+            crate::signals::frozen_base(&top, run, &dir).unwrap(),
+            Some(empty_base)
+        );
+        std::fs::write(dir.join("base"), frozen_at).unwrap();
+        for outcome in [build(&ctx), static_checks(&ctx)] {
+            assert!(
+                matches!(outcome, Outcome::NotReady { ref message, .. }
+                    if message.contains("saved signal baseline")),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[test]
     fn frozen_base_uses_the_saved_run_start_and_refuses_a_changed_cache() {
         let top = crate::testutil::temp_repo("checked-frozen-base");
         let commit = || {
