@@ -302,6 +302,126 @@ impl Run {
 }
 
 #[test]
+fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
+    let run = Run::new(unavailable, false);
+    let mut reply = run.call("done");
+    let premature = run.call("done");
+    assert_eq!(premature["refusal"]["code"], "not-ready", "{premature}");
+    assert!(
+        premature["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("has not answered"),
+        "{premature}"
+    );
+    for id in ["correctness", "security", "tests"] {
+        assert_eq!(
+            reply["dispatch"]["role"],
+            format!("reviewer.{id}"),
+            "{reply}"
+        );
+        let path = format!(".adlc/changes/{}/review-r1-{id}.json", run.id);
+        assert_eq!(reply["mayWrite"], json!([path]));
+        let root = adlc_core::git::discover(&run.repo.top).unwrap().top;
+        let decide = |tool: &str, args: Value| {
+            run.engine.handle(
+                &json!({"session":"review-statement","op":"tool-before","tool":tool,"args":args}),
+            )
+        };
+        assert_eq!(
+            decide("write", json!({"filePath":root.join(&path),"content":"{}"}))["decision"],
+            "allow"
+        );
+        assert_eq!(
+            decide(
+                "write",
+                json!({"filePath":root.join("guide.md"),"content":"outside"})
+            )["decision"],
+            "deny"
+        );
+        for command in [
+            format!("git add -- {path}"),
+            format!("git commit -m Review -- {path}"),
+        ] {
+            let decision = decide("bash", json!({"command":command,"workdir":root}));
+            assert_eq!(decision["decision"], "allow", "{decision}");
+        }
+        assert_eq!(
+            decide(
+                "bash",
+                json!({"command":"git commit -m Review -- guide.md","workdir":root})
+            )["decision"],
+            "deny"
+        );
+        run.repo.write(&path, &json!({"findings":[]}).to_string());
+        assert_eq!(run.call("done")["refusal"]["code"], "uncommitted-changes");
+        run.commit();
+        reply = run.call("done");
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    assert!(reply["step"].is_null(), "{reply}");
+    run.assert_rich(StepResult::Pass);
+}
+
+#[test]
+fn keyless_confirmed_finding_goes_to_verifier_fixer_and_harness_rereview() {
+    let run = Run::new(unavailable, false);
+    let mut reply = run.call("done");
+    for id in ["correctness", "security", "tests"] {
+        assert_eq!(
+            reply["dispatch"]["role"],
+            format!("reviewer.{id}"),
+            "{reply}"
+        );
+        let findings = if id == "correctness" {
+            json!([{"severity":"medium","path":"guide.md","line":1,"text":"Synthetic claim"}])
+        } else {
+            json!([])
+        };
+        run.repo.write(
+            &format!(".adlc/changes/{}/review-r1-{id}.json", run.id),
+            &json!({"findings":findings}).to_string(),
+        );
+        run.commit();
+        reply = run.call("done");
+    }
+    assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+    run.write_verdicts("confirmed");
+    run.commit();
+    assert_eq!(run.call("done")["dispatch"]["role"], "fixer");
+    run.repo.write("guide.md", "# Fixed synthetic guide\n");
+    run.commit();
+    let reply = run.call("done");
+    assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
+    assert_eq!(
+        reply["mayWrite"],
+        json!([format!(
+            ".adlc/changes/{}/review-r2-correctness.json",
+            run.id
+        )])
+    );
+    assert_eq!(run.call("done")["refusal"]["code"], "not-ready");
+    run.repo.write(
+        &format!(".adlc/changes/{}/review-r2-correctness.json", run.id),
+        &json!({"findings":[]}).to_string(),
+    );
+    run.commit();
+    let reply = run.call("done");
+    assert!(reply["step"].is_null(), "{reply}");
+    let statement = run.assert_rich(StepResult::Pass);
+    assert_eq!(
+        statement
+            .predicate
+            .reviewers
+            .iter()
+            .find(|r| r.id == "correctness")
+            .unwrap()
+            .confirmed,
+        1
+    );
+}
+
+#[test]
 fn clean_pass_writes_exactly_one_rich_review_statement() {
     let run = Run::new(clean, false);
     let reply = run.call("done");
@@ -637,6 +757,14 @@ fn changed_worktree_after_review_is_refused_without_statement() {
 #[test]
 fn not_run_is_recorded_once_and_owner_continuation_never_promotes_it_to_pass() {
     let run = Run::new(unavailable, false);
+    run.call("done");
+    // An older binary saved an unavailable review when no key was configured.
+    let path = run.dir().join("review.json");
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    legacy["phase"] = json!("notrun");
+    legacy["not_run_reason"] =
+        json!("No review provider key. Configure the provider, then start a new run.");
+    std::fs::write(path, legacy.to_string()).unwrap();
     let reply = run.call("done");
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
     let before = run.reviews();

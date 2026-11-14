@@ -6,6 +6,7 @@ use std::{io::Write, path::Path};
 #[serde(rename_all = "lowercase")]
 pub enum Phase {
     Reviewing,
+    Answering,
     Verifying,
     Fixing,
     Owner,

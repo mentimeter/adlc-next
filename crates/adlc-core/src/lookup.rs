@@ -89,11 +89,11 @@ impl RunLookup for StoreLookup<'_> {
         if crate::second_opinion_step::review_like(step.id) {
             frozen.extend(crate::review_step::frozen_paths(&run.run));
             frozen.extend(
-                crate::second_opinion_step::load(
+                adlc_review::step::frozen_kind(
                     &state::run_dir(&self.repo.common_dir, &run.run),
-                    step.id,
+                    &run.run,
+                    adlc_review::step::Kind::for_step(step.id),
                 )
-                .map(|state| state.map_or_else(Vec::new, |state| state.frozen))
                 .unwrap_or_else(|_| vec!["**".into()]),
             );
         }

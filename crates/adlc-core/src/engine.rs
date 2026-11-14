@@ -885,18 +885,27 @@ impl Engine {
                 let brief = d.brief_for(&st.run, &st.request, &state_dir.join("request.txt"));
                 if st.capabilities.get("modelPerDispatch") == Some(&true) {
                     let config = crate::models::load(&repo.top)?;
-                    let role = adlc_models::Role::parse(d.role).map_err(|message| {
+                    let role = adlc_models::Role::parse(&d.role).map_err(|message| {
                         Refusal::new(
                             "config",
                             message,
                             "Use a supported model role for the step dispatch.",
                         )
                     })?;
-                    Ok(adlc_models::resolve(&config, &role).dispatch(&brief, harness.as_ref()))
+                    let resolution = if matches!(role, adlc_models::Role::Reviewer(_)) {
+                        adlc_models::resolve_reviewer(
+                            &config,
+                            &role,
+                            &adlc_models::resolve(&config, &adlc_models::Role::Builder),
+                        )
+                    } else {
+                        adlc_models::resolve(&config, &role)
+                    };
+                    Ok(resolution.dispatch(&brief, harness.as_ref()))
                 } else {
                     Ok(adlc_models::harness_dispatch(
                         harness.as_ref(),
-                        d.role,
+                        &d.role,
                         None,
                         d.effort,
                         &brief,
@@ -904,6 +913,22 @@ impl Engine {
                 }
             })
             .transpose()?;
+        if let Some(dispatch) = &dispatch
+            && let Some(id) = dispatch["role"]
+                .as_str()
+                .and_then(|role| role.strip_prefix("reviewer."))
+        {
+            let model = dispatch["model"]
+                .as_str()
+                .and_then(|_| dispatch["gatewayModel"].as_str());
+            adlc_review::step::record_harness_model(&state_dir, id, model).map_err(|message| {
+                Refusal::new(
+                    "review-state",
+                    message,
+                    "Make the run folder writable, then call next to dispatch the reviewer again.",
+                )
+            })?;
+        }
         Ok(json!({
             "ok": true,
             "run": st.run,

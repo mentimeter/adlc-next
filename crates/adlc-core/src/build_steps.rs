@@ -22,7 +22,7 @@ fn builder(_: &CheckCtx) -> Option<Dispatch> {
 }
 fn dispatch(brief: &'static str) -> Option<Dispatch> {
     Some(Dispatch {
-        role: "builder",
+        role: "builder".into(),
         model: None,
         effort: None,
         brief,

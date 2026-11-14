@@ -34,6 +34,16 @@ pub struct Finding {
     pub line: u32,
     pub text: String,
 }
+/// Check the original JSON too: a Value discards duplicate fields and can hide
+/// text that would otherwise be refused in a committed harness answer.
+pub fn validate_reply_bytes(bytes: &[u8]) -> Result<()> {
+    serde_json::from_slice::<Reply>(bytes)
+        .map(|_| ())
+        .map_err(|_| {
+            "Invalid reviewer reply. Retry this reviewer with the strict findings schema."
+                .to_string()
+        })
+}
 pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec<Finding>> {
     let reply: Reply = serde_json::from_value(value.clone()).map_err(|_| {
         "Invalid reviewer reply. Retry this reviewer with the strict findings schema.".to_string()

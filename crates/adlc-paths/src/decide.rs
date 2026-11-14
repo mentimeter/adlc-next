@@ -103,8 +103,10 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             }
         }
     }
-    if matches!(ctx.step.as_str(), "plan" | "questions" | "plan-approval")
-        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+    if matches!(
+        ctx.step.as_str(),
+        "plan" | "questions" | "plan-approval" | "review" | "second-opinion"
+    ) && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(paths) = args["command"].as_str().and_then(shell::planning_commit)
     {
         return decide_planning_commit(ctx, args, &paths);
@@ -618,10 +620,10 @@ fn root_workdir(root: &str, args: &Value) -> bool {
 }
 
 fn decide_planning_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> Decision {
-    let next = "Run git add -- <plan paths> or git commit -m \"Plan files\" -- <plan paths>, separately from the repository root, using only unfrozen paths in this step's mayWrite.";
+    let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths>, separately from the repository root, using only unfrozen paths in this step's mayWrite.";
     if !root_workdir(&ctx.root, args) {
         return deny(
-            "Planning commits must run from the repository root.".into(),
+            "Scoped commits must run from the repository root.".into(),
             next.into(),
         );
     }
