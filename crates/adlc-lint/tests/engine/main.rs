@@ -1,9 +1,12 @@
 mod changed_lines;
+mod common_rules;
 mod ignores;
 mod load;
 mod nesting;
 mod query;
 mod report;
+mod rule_cases;
+mod rust_rules;
 mod support;
 mod text;
 mod typescript_rules;

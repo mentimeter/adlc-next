@@ -1,0 +1,85 @@
+{
+  "schema": "adlc.lint/1",
+  "rules": [
+    {
+      "id": "shell-command-from-values",
+      "severity": "error",
+      "message": "A shell command includes a value built at run time.",
+      "fix": "Run the program directly and pass values as separate arguments.",
+      "query": "((call_expression function: (field_expression value: (_) @receiver field: (field_identifier) @method) arguments: (arguments . [(identifier) @value (field_expression) (call_expression) (macro_invocation macro: (identifier) @mac) (reference_expression value: [(identifier) @value (field_expression) (call_expression) (macro_invocation) (index_expression) (unary_expression)])])) @finding (#eq? @method \"arg\") (#not-match? @value \"^[A-Z][A-Z0-9_]*$\") (#not-eq? @mac \"vec\") (#match? @receiver \"^([A-Za-z_][A-Za-z0-9_]*[[:space:]]*::[[:space:]]*)*Command[[:space:]]*::[[:space:]]*new[[:space:]]*[(][[:space:]]*(r#*)?\\\"((.*/)?(sh|bash|zsh|dash|cmd([.]exe)?|powershell([.]exe)?|pwsh))\\\"#*[[:space:]]*[)]\") (#not-match? @receiver \"^([A-Za-z_][A-Za-z0-9_]*[[:space:]]*::[[:space:]]*)*Command[[:space:]]*::[[:space:]]*new[[:space:]]*[(][[:space:]]*(r#*)?\\\"((.*/)?(sh|bash|zsh|dash))\\\"#*[[:space:]]*[)](?s:.*)[.][[:space:]]*arg[[:space:]]*[(][[:space:]]*\\\"(-[a-z]*c)\\\"[[:space:]]*[)][[:space:]]*[.][[:space:]]*arg[[:space:]]*[(][[:space:]]*r?#*\\\"\") (#not-match? @receiver \"^([A-Za-z_][A-Za-z0-9_]*[[:space:]]*::[[:space:]]*)*Command[[:space:]]*::[[:space:]]*new[[:space:]]*[(][[:space:]]*(r#*)?\\\"((.*/)?(sh|bash|zsh|dash))\\\"#*[[:space:]]*[)](?s:.*)[.][[:space:]]*args[[:space:]]*[(][[:space:]]*&?[[:space:]]*(vec![[:space:]]*)?\\\\[[[:space:]]*\\\"(-[a-z]*c)\\\"[[:space:]]*,[[:space:]]*r?#*\\\"\"))\n((call_expression function: (field_expression value: (_) @receiver field: (field_identifier) @method) arguments: (arguments . [(identifier) @value (field_expression) (call_expression) (reference_expression value: [(identifier) @value (field_expression) (call_expression)]) (array_expression (_) @value) (reference_expression value: (array_expression (_) @value)) (macro_invocation macro: (identifier) @vec (token_tree (_) @value)) (macro_invocation macro: (identifier) @macro)]) @arguments) @finding (#eq? @method \"args\") (#eq? @vec \"vec\") (#not-eq? @macro \"vec\") (#not-match? @value \"^(r?#*\\\"|[A-Z][A-Z0-9_]*$)\") (#not-match? @finding \"^([A-Za-z_][A-Za-z0-9_]*[[:space:]]*::[[:space:]]*)*Command[[:space:]]*::[[:space:]]*new[[:space:]]*[(][[:space:]]*(r#*)?\\\"((.*/)?(sh|bash|zsh|dash))\\\"#*[[:space:]]*[)](?s:.*)[.][[:space:]]*args[[:space:]]*[(][[:space:]]*&?[[:space:]]*(vec![[:space:]]*)?\\\\[[[:space:]]*\\\"(-[a-z]*c)\\\"[[:space:]]*,[[:space:]]*r?#*\\\"\") (#match? @receiver \"^([A-Za-z_][A-Za-z0-9_]*[[:space:]]*::[[:space:]]*)*Command[[:space:]]*::[[:space:]]*new[[:space:]]*[(][[:space:]]*(r#*)?\\\"((.*/)?(sh|bash|zsh|dash|cmd([.]exe)?|powershell([.]exe)?|pwsh))\\\"#*[[:space:]]*[)]\"))",
+      "requires": [{
+        "relation": "contains",
+        "query": "((call_expression function: (scoped_identifier path: (_) @owner name: (identifier) @constructor) arguments: (arguments . [(string_literal) (raw_string_literal)] @shell)) @context (#match? @owner \"(^|::)Command$\") (#eq? @constructor \"new\") (#match? @shell \"^r?[^a-zA-Z]*\\\"((.*/)?(sh|bash|zsh|dash|cmd([.]exe)?|powershell([.]exe)?|pwsh))\\\"#*$\"))"
+      }]
+    },
+    {
+      "id": "sql-built-from-values",
+      "severity": "error",
+      "message": "SQL text includes a formatted value.",
+      "fix": "Bind values through query parameters instead of formatting them into SQL.",
+      "query": "((macro_invocation macro: (_) @name (token_tree . [(string_literal) (raw_string_literal)] @format)) @finding (#match? @name \"(^|::)format$\") (#match? @format \"(?s)(SELECT.+FROM|INSERT[[:space:]]+INTO|UPDATE.+SET|DELETE[[:space:]]+FROM|MERGE[[:space:]]+INTO|(CREATE|ALTER|DROP)[[:space:]]+(TABLE|VIEW|INDEX))\") (#match? @format \"(^|[^{])([{][{])*[{][^{}]*[}]\"))\n((macro_invocation macro: (_) @name (token_tree . [(identifier) (token_tree) (mutable_specifier)] . [(identifier) (token_tree) (mutable_specifier)]? . [(identifier) (token_tree) (mutable_specifier)]? . [(identifier) (token_tree) (mutable_specifier)]? . [(identifier) (token_tree) (mutable_specifier)]? . [(identifier) (token_tree) (mutable_specifier)]? . [(string_literal) (raw_string_literal)] @format)) @finding (#match? @name \"(^|::)write(ln)?$\") (#match? @format \"(?s)(SELECT.+FROM|INSERT[[:space:]]+INTO|UPDATE.+SET|DELETE[[:space:]]+FROM|MERGE[[:space:]]+INTO|(CREATE|ALTER|DROP)[[:space:]]+(TABLE|VIEW|INDEX))\") (#match? @format \"(^|[^{])([{][{])*[{][^{}]*[}]\"))"
+    },
+    {
+      "id": "sql-all-columns",
+      "severity": "advice",
+      "message": "This query selects every column.",
+      "fix": "Name the columns the caller needs.",
+      "tests": "skip",
+      "query": "([(string_literal) (raw_string_literal)] @finding (#match? @finding \"(^|[^A-Za-z])SELECT[[:space:]]+(DISTINCT[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*[.])?[*][[:space:]]+FROM([^A-Za-z]|$)\"))"
+    },
+    {
+      "id": "secret-equality-compare",
+      "severity": "error",
+      "message": "Credential values are compared with a variable-time operator.",
+      "fix": "Use a constant-time comparison for credential values.",
+      "query": "((binary_expression left: [(identifier) @left (field_expression field: (field_identifier) @left)] operator: [\"==\" \"!=\"] right: [(identifier) @right (field_expression field: (field_identifier) @right)]) @finding (#match? @left \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#match? @right \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#not-match? @left \"^[A-Z]|(?i:(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)_?tokens?$|tokens?_?(type|kind|count|length|name)$)\") (#not-match? @right \"^[A-Z]|(?i:(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)_?tokens?$|tokens?_?(type|kind|count|length|name)$)\"))"
+    },
+    {
+      "id": "jwt-read-unverified",
+      "severity": "error",
+      "message": "Token data is read without checking its signature.",
+      "fix": "Verify the signature and expected claims before using token data.",
+      "query": "((call_expression function: (field_expression field: (field_identifier) @name)) @finding (#eq? @name \"insecure_disable_signature_validation\"))\n((call_expression function: [(identifier) @name (scoped_identifier name: (identifier) @name)]) @finding (#match? @name \"^dangerous_insecure_decode\"))\n((call_expression function: (generic_function function: [(identifier) @name (scoped_identifier name: (identifier) @name)])) @finding (#match? @name \"^dangerous_insecure_decode\"))"
+    },
+    {
+      "id": "tls-checks-off",
+      "severity": "error",
+      "message": "A transport identity check is disabled.",
+      "fix": "Keep certificate and host verification enabled.",
+      "query": "((call_expression function: (field_expression field: (field_identifier) @name) arguments: (arguments . (boolean_literal) @value)) @finding (#any-of? @name \"danger_accept_invalid_certs\" \"danger_accept_invalid_hostnames\") (#eq? @value \"true\"))"
+    },
+    {
+      "id": "self-call-no-depth",
+      "severity": "advice",
+      "message": "A recursive call has no visible depth or visited-state parameter.",
+      "fix": "Bound recursion with a depth budget or visited-state parameter.",
+      "tests": "skip",
+      "query": "((call_expression function: [(identifier) @name (scoped_identifier path: (_) @owner name: (identifier) @name)]) @finding (#eq? @owner \"Self\"))",
+      "requires": [{"relation": "inside", "query": "(function_item name: (identifier) @owner) @context", "same": {"name": "owner"}}],
+      "unless": [{"relation": "inside", "query": "((function_item parameters: (parameters (parameter pattern: (identifier) @parameter))) @context (#match? @parameter \"^(depth|level|levels|limit|remaining|budget|max_depth|hops|ttl|nesting|seen|visited|ancestors)$\"))"}]
+    },
+    {
+      "id": "nesting-limit",
+      "severity": "advice",
+      "message": "This control flow reaches five nested levels.",
+      "fix": "Split the nested work into smaller functions or use early returns.",
+      "tests": "skip",
+      "nesting": {"kinds": ["function_item", "closure_expression", "if_expression", "for_expression", "while_expression", "loop_expression", "match_expression"], "limit": 5, "notUnder": ["else_clause"]}
+    },
+    {
+      "id": "dropped-error",
+      "severity": "advice",
+      "message": "An error is discarded without handling it.",
+      "fix": "Handle or propagate the error, or explain why discarding it is safe.",
+      "query": "((expression_statement (call_expression function: (field_expression field: (field_identifier) @method) arguments: (arguments) @args)) @finding (#eq? @method \"ok\") (#match? @args \"^[(][[:space:]]*[)]$\"))\n((match_arm pattern: (match_pattern (tuple_struct_pattern type: (identifier) @variant \"_\")) value: (block) @body) @finding (#eq? @variant \"Err\") (#match? @body \"^[{][[:space:]]*[}]$\"))"
+    },
+    {
+      "id": "unsafe-without-safety-note",
+      "severity": "advice",
+      "message": "An unsafe block has no preceding safety note.",
+      "fix": "Add a preceding line comment explaining the safety invariant.",
+      "query": "(unsafe_block) @finding",
+      "unless": [{"relation": "inside", "query": "((_ (line_comment) @note . (line_comment)* . [(unsafe_block) @context (expression_statement (unsafe_block) @context) (let_declaration value: (unsafe_block) @context)]) (#match? @note \"SAFETY:\"))"}]
+    }
+  ]
+}
