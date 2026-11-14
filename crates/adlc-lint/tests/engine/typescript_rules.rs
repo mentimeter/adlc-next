@@ -283,6 +283,51 @@ fn block_comment_reasons_stop_before_following_code() {
 }
 
 #[test]
+fn inline_braces_do_not_hide_block_comment_ignores() {
+    let mut linter = Linter::load(vec![document()]).unwrap();
+    for text in [
+        "run({ /* adlc-lint-ignore code-from-string -- This fixture exercises trusted generated code */ a: eval(source) });",
+        "{a}{/* adlc-lint-ignore code-from-string -- This fixture exercises trusted generated code */ eval(source);}",
+        "title={/* adlc-lint-ignore code-from-string -- This fixture exercises trusted generated code */ a: eval(source) };",
+    ] {
+        let report = linter.lint(
+            &[Input {
+                path: "src/run.ts".into(),
+                bytes: text.as_bytes().to_vec(),
+                changed: None,
+                test: false,
+            }],
+            &BTreeSet::new(),
+            &Limits::default(),
+        );
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert_eq!(report.ignores.len(), 1);
+        assert!(report.ignores[0].used);
+        assert_eq!(
+            report.ignores[0].reason,
+            "This fixture exercises trusted generated code"
+        );
+    }
+}
+
+#[test]
+fn line_comment_reasons_keep_glob_text() {
+    let mut linter = Linter::load(vec![document()]).unwrap();
+    let report = linter.lint(&[Input {
+        path: "src/run.ts".into(),
+        bytes: b"// adlc-lint-ignore code-from-string -- Files under src/**/generated contain trusted generated code\neval(source);".to_vec(),
+        changed: None, test: false,
+    }], &BTreeSet::new(), &Limits::default());
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.ignores.len(), 1);
+    assert!(report.ignores[0].used);
+    assert_eq!(
+        report.ignores[0].reason,
+        "Files under src/**/generated contain trusted generated code"
+    );
+}
+
+#[test]
 fn repeated_captures_report_one_finding_but_distinct_columns_stay_distinct() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     let report = linter.lint(

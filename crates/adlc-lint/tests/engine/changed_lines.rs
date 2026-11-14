@@ -70,3 +70,37 @@ fn limits_and_non_utf8_are_visible() {
     assert_eq!(report.findings[0].rule, "lint-incomplete");
     assert_eq!(report.skipped.len(), 1);
 }
+
+#[test]
+fn syntax_and_text_limits_keep_both_incomplete_findings() {
+    let report = lint(
+        vec![doc(
+            vec![
+                rule(json!({"id":"syntax-sample", "query":"(identifier) @finding"})),
+                rule(json!({"id":"text-sample", "pattern":"hit"})),
+            ],
+            true,
+        )],
+        input("fn hit() {}"),
+        &Limits {
+            parse: Duration::ZERO,
+            text_bytes: 0,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(report.findings.len(), 2, "{:?}", report.findings);
+    assert!(report.findings.iter().all(|f| f.rule == "lint-incomplete"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.severity == adlc_lint::Severity::Error)
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.severity == adlc_lint::Severity::Advice)
+    );
+    assert!(!report.passes());
+}
