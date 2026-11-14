@@ -1,5 +1,5 @@
 use super::{rule_cases::Text, support::*};
-use adlc_lint::{COMMON_RULES, Doc, Grammar, Input, Limits, Linter};
+use adlc_lint::{COMMON_RULES, Doc, Grammar, Input, Limits, Linter, SelectionPlanner};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -213,9 +213,8 @@ fn selective_report_matches_full_load() {
         }
         let source = std::fs::read_to_string(&vector).unwrap();
         let mut eager = Linter::load(vec![d.clone()]).unwrap();
-        // Bytes and changed lines do not affect preparation. Reuse each exact
-        // path/test selector while still comparing every vector's report.
-        let mut prepared = BTreeMap::new();
+        let planner = SelectionPlanner::new(std::slice::from_ref(&d)).unwrap();
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
         for line in source.lines() {
             let case: Case = serde_json::from_str(line).unwrap();
             let mut paths = vec![case.file.clone()];
@@ -223,7 +222,7 @@ fn selective_report_matches_full_load() {
                 paths.push(format!("{}x", case.file));
             }
             for path in paths {
-                let inputs = [Input {
+                let input = Input {
                     test: path.contains(".test.")
                         || path.contains(".spec.")
                         || path.starts_with("tests/")
@@ -231,23 +230,39 @@ fn selective_report_matches_full_load() {
                     path,
                     bytes: case.text.joined(&case.id).into_bytes(),
                     changed: case.changed.clone(),
-                }];
-                let selective = prepared
-                    .entry((inputs[0].path.clone(), inputs[0].test))
-                    .or_insert_with(|| Linter::load_for(vec![d.clone()], &inputs).unwrap());
+                };
+                let plan = planner.plan(std::slice::from_ref(&input));
+                groups
+                    .entry(plan)
+                    .or_default()
+                    .push((case.id.clone(), input));
+            }
+        }
+        println!("{name}: {} distinct selection plans", groups.len());
+        for (plan, cases) in groups {
+            let inputs: Vec<_> = cases.iter().map(|(_, input)| input.clone()).collect();
+            let combined = planner.plan(&inputs);
+            assert_eq!(
+                combined, plan,
+                "{name}: a group's union must preserve its plan"
+            );
+            let mut selective = Linter::load_for(vec![d.clone()], &inputs).unwrap();
+            for (id, input) in cases {
+                let inputs = std::slice::from_ref(&input);
+                // Each case alone must prepare exactly the group's artifacts,
+                // not merely a subset of an over-prepared linter.
+                assert_eq!(planner.plan(inputs), combined, "{name}: {id}");
                 let known = BTreeSet::from(["inactive".into()]);
                 assert_eq!(
                     serde_json::to_vec(
-                        &selective
-                            .lint(&inputs, &known, &Limits::default())
-                            .to_json()
+                        &selective.lint(inputs, &known, &Limits::default()).to_json()
                     )
                     .unwrap(),
-                    serde_json::to_vec(&eager.lint(&inputs, &known, &Limits::default()).to_json())
+                    serde_json::to_vec(&eager.lint(inputs, &known, &Limits::default()).to_json())
                         .unwrap(),
                     "{}: {}",
                     name,
-                    case.id
+                    id
                 );
             }
         }

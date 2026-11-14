@@ -409,29 +409,23 @@ fn compile(rule: &Rule, grammar: &Loaded) -> Result<Option<query::Compiled>, Lin
 }
 
 /// # Panics
-/// Panics if a needed grammar is not loaded, or a compiler worker cannot start or panics.
+/// Panics if the selection references an invalid rule/grammar or an unloaded grammar,
+/// or a compiler worker cannot start or panics.
 pub(crate) fn compile_selected(
     rules: &mut [LoadedRule],
     grammars: &[Entry],
-    selected: &[Vec<&Input>],
+    pairs: &[(usize, usize)],
 ) -> Result<(), LintError> {
     let mut jobs = Vec::new();
-    for (rule_index, rule) in rules.iter().enumerate() {
-        for (grammar_index, entry) in grammars.iter().enumerate() {
-            if selected[grammar_index]
-                .iter()
-                .any(|input| rule.data.needs_grammar(input, &entry.name))
-            {
-                jobs.push((
-                    rule_index,
-                    grammar_index,
-                    &rule.data,
-                    entry.loaded.as_ref().expect(
-                        "Internal lint error: selected grammar is missing. Report this failure and repeat loading."
-                    ),
-                ));
-            }
-        }
+    for &(rule_index, grammar_index) in pairs {
+        jobs.push((
+            rule_index,
+            grammar_index,
+            &rules[rule_index].data,
+            grammars[grammar_index].loaded.as_ref().expect(
+                "Internal lint error: selected grammar is missing. Report this failure and repeat loading."
+            ),
+        ));
     }
     if jobs.is_empty() {
         return Ok(());

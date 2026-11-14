@@ -86,6 +86,92 @@ pub struct Linter {
     prepared: Option<BTreeSet<(String, bool)>>,
 }
 
+/// Prepared grammar coordinates and structural (document, rule, grammar) coordinates.
+/// Text matchers are always prepared and do not depend on input selection.
+/// Coordinates are relative to the same document list.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SelectionPlan {
+    grammars: BTreeSet<(usize, usize)>,
+    rules: BTreeSet<(usize, usize, usize)>,
+}
+
+impl SelectionPlan {
+    fn select_doc(
+        &mut self,
+        document: usize,
+        files: &[String],
+        grammars: &[grammar::Entry],
+        rules: &[rules::LoadedRule],
+        inputs: &[Input],
+    ) {
+        for input in inputs {
+            if !adlc_paths::glob::any_match(files, &input.path) {
+                continue;
+            }
+            let Some(index) = grammars
+                .iter()
+                .position(|g| adlc_paths::glob::any_match(&g.files, &input.path))
+            else {
+                continue;
+            };
+            for (rule_index, rule) in rules.iter().enumerate() {
+                if rule.data.needs_grammar(input, &grammars[index].name) {
+                    self.grammars.insert((document, index));
+                    self.rules.insert((document, rule_index, index));
+                }
+            }
+        }
+    }
+}
+
+/// Validate grammar-independent data once, then cheaply plan different inputs.
+/// Does not read grammar bytes or compile tree-sitter queries.
+#[doc(hidden)]
+pub struct SelectionPlanner {
+    docs: Vec<LoadedDoc>,
+}
+
+impl SelectionPlanner {
+    pub fn new(docs: &[Doc]) -> Result<Self, LintError> {
+        let docs = docs
+            .iter()
+            .map(|doc| {
+                let load = || {
+                    let grammars = grammar_entries(doc)?;
+                    let rules = rules::load(&doc.text, &grammars, true)?;
+                    Ok(LoadedDoc {
+                        files: doc.files.clone(),
+                        grammars,
+                        rules,
+                    })
+                };
+                load().map_err(|mut e: LintError| {
+                    e.message = format!("{}: {}", doc.source, e.message);
+                    e
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { docs })
+    }
+
+    pub fn plan(&self, inputs: &[Input]) -> SelectionPlan {
+        let mut plan = SelectionPlan::default();
+        for (index, doc) in self.docs.iter().enumerate() {
+            plan.select_doc(index, &doc.files, &doc.grammars, &doc.rules, inputs);
+        }
+        plan
+    }
+}
+
+fn grammar_entries(doc: &Doc) -> Result<Vec<grammar::Entry>, LintError> {
+    rules::globs(&doc.files)?;
+    for grammar in &doc.grammars {
+        rules::globs(&grammar.files)?;
+    }
+    Ok(doc.grammars.iter().map(grammar::Entry::new).collect())
+}
+
 impl Linter {
     /// Fully check every rule against every grammar it selects, without input filtering.
     ///
@@ -116,41 +202,28 @@ impl Linter {
     fn prepare(docs: Vec<Doc>, inputs: Option<&[Input]>) -> Result<Self, LintError> {
         let docs = docs
             .into_iter()
-            .map(|doc| {
+            .enumerate()
+            .map(|(document, doc)| {
+                let source = doc.source.clone();
                 let load = || {
-                    rules::globs(&doc.files)?;
-                    for grammar in &doc.grammars {
-                        rules::globs(&grammar.files)?;
-                    }
-                    let selected = inputs.map(|inputs| {
-                        let mut selected = vec![Vec::new(); doc.grammars.len()];
-                        for input in inputs {
-                            if adlc_paths::glob::any_match(&doc.files, &input.path)
-                                && let Some(index) = doc.grammars.iter().position(|g| {
-                                    adlc_paths::glob::any_match(&g.files, &input.path)
-                                })
-                            {
-                                selected[index].push(input);
-                            }
-                        }
-                        selected
-                    });
-                    let mut grammars: Vec<_> =
-                        doc.grammars.iter().map(grammar::Entry::new).collect();
-                    let rules = if let Some(selected) = selected {
+                    let mut grammars = grammar_entries(&doc)?;
+                    let rules = if let Some(inputs) = inputs {
                         let mut rules = rules::load(&doc.text, &grammars, true)?;
+                        let mut plan = SelectionPlan::default();
+                        plan.select_doc(document, &doc.files, &grammars, &rules, inputs);
                         for (index, (entry, data)) in
                             grammars.iter_mut().zip(doc.grammars).enumerate()
                         {
-                            if rules.iter().any(|rule| {
-                                selected[index]
-                                    .iter()
-                                    .any(|input| rule.data.needs_grammar(input, &entry.name))
-                            }) {
+                            if plan.grammars.contains(&(document, index)) {
                                 entry.loaded = Some(grammar::Loaded::load(data)?);
                             }
                         }
-                        rules::compile_selected(&mut rules, &grammars, &selected)?;
+                        let pairs: Vec<_> = plan
+                            .rules
+                            .iter()
+                            .map(|&(_, rule, grammar)| (rule, grammar))
+                            .collect();
+                        rules::compile_selected(&mut rules, &grammars, &pairs)?;
                         rules
                     } else {
                         for (entry, data) in grammars.iter_mut().zip(doc.grammars) {
@@ -165,7 +238,7 @@ impl Linter {
                     })
                 };
                 load().map_err(|mut e: LintError| {
-                    e.message = format!("{}: {}", doc.source, e.message);
+                    e.message = format!("{}: {}", source, e.message);
                     e
                 })
             })
