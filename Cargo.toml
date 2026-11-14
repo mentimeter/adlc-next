@@ -16,6 +16,11 @@ unsafe_code = "deny"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Third-party crates keep line tables only, so backtraces still show file and line. Full debug info for
+# wasmtime and cranelift in every Linux test binary filled the CI runner's disk.
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
 [profile.dev.package.cranelift-codegen]
 opt-level = 2
 [profile.dev.package.regalloc2]
