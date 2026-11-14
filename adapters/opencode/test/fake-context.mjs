@@ -10,13 +10,14 @@ export function fakeContext(directory, options = {}) {
   const gates = new Map();
   const ctx = {
     location: { directory },
+    options: options.config ?? {},
     tool: {
       hook: async (name, callback) => { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); return registration; },
       transform: async callback => { callback({ add: tool => tools.set(tool.name, tool) }); return registration; },
     },
     command: { transform: async callback => { callback({ add: command => commands.set(command.name, command) }); return registration; } },
     session: {
-      get: async ({ sessionID }) => ({ id: sessionID, parentID: parents.get(sessionID) }),
+      get: async ({ sessionID }) => ({ id: sessionID, parentID: parents.get(sessionID), model: options.sessionModel }),
       prompt: async input => { prompts.push({ kind: "prompt", ...input }); },
       synthetic: async input => { if (options.syntheticFails) throw new Error("synthetic delivery failed"); prompts.push({ kind: "synthetic", ...input }); },
     },

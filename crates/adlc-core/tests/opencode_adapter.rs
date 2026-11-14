@@ -50,6 +50,58 @@ fn opencode_shim_registers_tool_and_command() {
     );
 }
 #[test]
+fn opencode_reports_session_provider_and_default_agent() {
+    for (name, options, provider) in [
+        (
+            "session",
+            json!({"sessionModel":{"providerID":"session-provider"},"config":{"modelProvider":"config-provider"}}),
+            Some("session-provider"),
+        ),
+        (
+            "config",
+            json!({"config":{"modelProvider":"config-provider"}}),
+            Some("config-provider"),
+        ),
+        ("missing", json!({}), None),
+    ] {
+        let repo = scratch_repo(&format!("shim-harness-{name}"));
+        let Some(r) = drive(
+            name,
+            Path::new(BIN),
+            &repo,
+            &[
+                json!({"harness":options,"args":{"action":"start","request":"Synthetic request"}}),
+                json!({"args":{"action":"next"}}),
+            ],
+        ) else {
+            return;
+        };
+        for reply in &r {
+            assert_eq!(reply["decision"], "allow", "{r:?}");
+            assert_eq!(reply["result"]["dispatch"]["agent"], "general", "{r:?}");
+            let dispatch = &reply["result"]["dispatch"];
+            if let Some(provider) = provider {
+                assert_eq!(
+                    dispatch["model"],
+                    format!("{provider}/{}", dispatch["gatewayModel"].as_str().unwrap()),
+                    "{r:?}"
+                );
+            } else {
+                assert!(dispatch["model"].is_null(), "{r:?}");
+                assert_eq!(dispatch["unmapped"][0]["field"], "model", "{r:?}");
+            }
+        }
+        let path = repo
+            .join(".git/adlc-next/runs")
+            .join(r[0]["result"]["run"].as_str().unwrap())
+            .join("state.json");
+        let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["harness"]["modelProvider"], json!(provider));
+        assert_eq!(saved["harness"]["defaultAgent"], "general");
+        assert_eq!(saved["harness"]["modelNaming"], "provider-prefix");
+    }
+}
+#[test]
 fn opencode_shim_drives_a_run() {
     let repo = scratch_repo("shim-run");
     let Some(r) = drive(
