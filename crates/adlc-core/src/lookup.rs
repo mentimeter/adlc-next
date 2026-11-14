@@ -166,6 +166,42 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_sibling_of_the_holder_cannot_commit_a_frozen_test() {
+        let top = temp_repo("sibling-frozen-commit");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"root", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let run_dir = crate::state::run_dir(&repo.common_dir, run);
+        let linked = engine.handle(&json!({"session":"holder", "parentSession":"root", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
+        assert_eq!(linked["decision"], "allow", "{linked}");
+        let adopted = engine.handle(&json!({"session":"holder", "op":"next"}));
+        assert_eq!(adopted["ok"], true, "{adopted}");
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.open = 1;
+        crate::state::save_atomic(&run_dir, &state).unwrap();
+        std::fs::create_dir_all(top.join("tests")).unwrap();
+        std::fs::write(top.join("tests/frozen.rs"), "synthetic frozen test").unwrap();
+        adlc_packs::freeze::freeze(&top, &["tests/frozen.rs".into()])
+            .unwrap()
+            .save(&top, &run_dir)
+            .unwrap();
+        for command in [
+            "git add -- tests/frozen.rs",
+            "git commit -m x -- tests/frozen.rs",
+        ] {
+            let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
+            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+            assert!(
+                reply["reason"].as_str().unwrap().contains("frozen"),
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
     fn tool_before_denies_shell_deletion_of_run_state() {
         let top = temp_repo("protect-run-state");
         let engine = Engine::new(top.clone(), steps::build_steps());

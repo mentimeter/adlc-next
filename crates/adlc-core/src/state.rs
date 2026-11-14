@@ -4,7 +4,7 @@
 use crate::refusal::Refusal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -53,6 +53,8 @@ pub struct RunState {
     pub request: String,
     pub branch: Option<String>,
     pub session: String,
+    #[serde(default)]
+    pub sessions: BTreeSet<String>,
     /// Index of the open step. Equals the number of steps when finished.
     pub open: usize,
     pub status: RunStatus,
@@ -287,6 +289,7 @@ mod tests {
             request: "do a thing".into(),
             branch: Some("main".into()),
             session: "s-1".into(),
+            sessions: BTreeSet::new(),
             open: 1,
             status: RunStatus::Open,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
@@ -326,6 +329,43 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["state.json".to_string()], "no temporary file");
+    }
+
+    #[test]
+    fn older_state_counts_its_session_as_a_member() {
+        let common = temp_dir("state-older-session");
+        let mut value = serde_json::to_value(sample()).unwrap();
+        value.as_object_mut().unwrap().remove("sessions");
+        let state: RunState = serde_json::from_value(value.clone()).unwrap();
+        assert!(state.sessions.is_empty());
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(STATE_FILE), value.to_string()).unwrap();
+        assert_eq!(find_open_run_of(&common, "s-1"), Some(state));
+        assert!(find_open_run_of(&common, "stranger").is_none());
+    }
+
+    #[test]
+    fn find_open_run_of_prefers_the_holder_then_the_newest() {
+        let common = temp_dir("state-session-priority");
+        let mut older = sample();
+        older.sessions = BTreeSet::from(["member".into(), "s-1".into()]);
+        let mut newer = older.clone();
+        newer.run = "T-0000000000000000000000000B".into();
+        newer.session = "other-holder".into();
+        for state in [&older, &newer] {
+            let dir = run_dir(&common, &state.run);
+            std::fs::create_dir_all(&dir).unwrap();
+            save_atomic(&dir, state).unwrap();
+        }
+        assert_eq!(find_open_run_of(&common, "s-1"), Some(older.clone()));
+        assert_eq!(find_open_run_of(&common, "member"), Some(newer.clone()));
+        newer.status = RunStatus::Finished;
+        save_atomic(&run_dir(&common, &newer.run), &newer).unwrap();
+        assert_eq!(find_open_run_of(&common, "member"), Some(older.clone()));
+        older.status = RunStatus::Stopped;
+        save_atomic(&run_dir(&common, &older.run), &older).unwrap();
+        assert!(find_open_run_of(&common, "member").is_none());
     }
 
     #[test]

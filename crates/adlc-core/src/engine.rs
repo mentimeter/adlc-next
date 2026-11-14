@@ -297,6 +297,7 @@ impl Engine {
             request,
             branch: Some(branch.clone()),
             session: session.to_string(),
+            sessions: Default::default(),
             open: 0,
             status: RunStatus::Open,
             flail: BTreeMap::new(),
