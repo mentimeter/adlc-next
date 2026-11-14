@@ -551,8 +551,15 @@ fn check_inner(
             ));
         }
     }
-    let command = config::test_command(ctx.top)?
-        .ok_or_else(|| error("Set test.command before running mutation."))?;
+    let files = before["files"]
+        .as_array()
+        .expect("snapshot files")
+        .iter()
+        .map(|file| file["path"].as_str().expect("snapshot path").to_owned())
+        .collect::<Vec<_>>();
+    let command = config::select_test_command(ctx.top, &files)?
+        .ok_or_else(|| error("Set test.command before running mutation."))?
+        .command;
     let mut hash = Sha256::new();
     for value in [
         // Reuse the integrity snapshot: reading it again repeats the signals

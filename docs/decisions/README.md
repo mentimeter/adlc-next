@@ -13,5 +13,6 @@ here says why. A newer record replaces an older one where they disagree.
 - [Clean statements and publication](0126-clean-statements-and-publication.md)
 - [Commit plan files during planning](0174-commit-plan-files.md)
 - [Harness-ready dispatch names](0175-harness-dispatch-names.md)
+- [Scoped test commands](0202-scoped-test-commands.md)
 - [M1: early adopters](m1-early-adopters.md)
 - [Honest mutation outcomes](0078-honest-mutation-outcomes.md)

@@ -255,7 +255,7 @@ first mutant because of time spent in the baseline or setup.
 
 The per-mutant limit is `max(60000, 5 * baselineMs)` milliseconds. `result.json` saves `baselineMs` under the same cache
 key as the outcomes, so later `done` calls reuse the passing baseline. The key includes the binary version, source
-snapshot, test command and pack assets. Each attempted mutant records `timeoutMs`, the limit it received. A `timeout`
+snapshot, selected test command (§11.1) and pack assets. Each attempted mutant records `timeoutMs`, the limit it received. A `timeout`
 counts as caught only after the **full** per-mutant limit; a timeout caused by a shorter remaining batch budget stays
 pending. The test command and any classification check share that limit.
 
@@ -988,6 +988,10 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   `mutation`, `review`, `second-opinion`), then `certificate`, which closes the run. A change with no signal gets one
   statement of step `minimal` (**decided**).
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit (**decided**).
+- **Proposed (#202).** A `test-first` or `build` statement that ran a scoped test command has one `test-scope`
+  evidence entry. Its digest pins scrubbed raw JSON with `command` and `paths`. The core rebuilds it from the verified
+  frozen config and changed files, not a saved choice, and gives a notice naming the step and command. No selected
+  scope means no entry or notice; statements for runs without scopes stay unchanged.
 - A `static-checks` statement has one evidence entry named `replaced:<pack>/<check-id>` for each check that ran with a
   repository replacement command. Its digest pins scrubbed raw JSON evidence with `check` (`pack/check-id`) and
   `command` strings. The entry name contains no command. The core also gives a notice naming each replaced check.
@@ -1222,6 +1226,13 @@ The manifest:
 ```
 
 - `test.command` is `null` in the shipped pack; the repository sets it. Results are read as JUnit XML or TAP.
+- **Proposed (#202).** Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step
+  selects from its checked tree using the packs' changed-file reader, including deleted and renamed-away paths.
+  Drop run data exempted by §5. If exactly one entry's relative path globs cover every remaining file, run its command.
+  With no remaining files, no covering entry or several covering entries, run `test.command`. Do not save the choice
+  in run state. Mutation selects from the same snapshot its cache key hashes; the selected command is in that key.
+  The whole config still freezes at test-first. Done-when checks, budgets and limits do not change. Commands run
+  without a shell. See [the decision and limits](decisions/0202-scoped-test-commands.md).
 - Static commands run without a shell. A standalone `{files}` argument expands to that pack's changed files that still
   exist, one argument per path. Without it, the command runs once for the project. Repository `.adlc/config.json`
   `staticChecks` maps `pack/check-id` to replacement commands; unknown keys are refused. This config freezes after `test-first`.
@@ -1270,6 +1281,12 @@ A named set of checks and prose that a directory can turn on, such as accessibil
 `REVIEW.md` and goes to the planner, the builder and the reviewers for the directories a change touches (**decided**).
 
 ## 12. Settings and policy
+
+**Proposed (#202).** Repository `test` accepts only `command` and `scopes`. Each scope accepts exactly `paths`, a
+nonempty list of repository-relative globs, and `command`, a nonempty string. Patterns follow the other path settings:
+no empty, dot or parent components, leading slash, backslashes, colons or NUL. `scopes` requires a nonempty
+`test.command`. Test-first, including a skipped test-first, validates before freezing. Invalid settings refuse with
+`.adlc/config.json`, the key and the action to fix it.
 
 **Proposed (#23).** `review.reviewers` accepts `contract.paths` and `accessibility.paths` arrays of repository-relative
 glob strings, and `spec-diff.files` and `spec-diff.modules` integers from 1 to 10000. Unknown keys refuse with the key

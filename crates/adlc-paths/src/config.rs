@@ -84,6 +84,21 @@ fn check_pattern(pattern: &str) -> Result<(), ConfigError> {
     )))
 }
 
+/// Validate a repository-relative glob with slash separators.
+pub fn relative_pattern(pattern: &str) -> Result<(), ConfigError> {
+    check_pattern(pattern)?;
+    if pattern.contains(['\\', ':', '\0'])
+        || pattern
+            .split('/')
+            .any(|part| part.is_empty() || part == ".")
+    {
+        return Err(error(format!(
+            "{FILE}: write {pattern:?} as a relative path glob with slash separators."
+        )));
+    }
+    Ok(())
+}
+
 /// Reads a nested list of repository-relative patterns. Missing keys hold no patterns.
 pub fn patterns_at(config_json: Option<&str>, keys: &[&str]) -> Result<Vec<String>, ConfigError> {
     let Some(text) = config_json else {
@@ -114,16 +129,7 @@ pub fn patterns_at(config_json: Option<&str>, keys: &[&str]) -> Result<Vec<Strin
                     keys.join(".")
                 ))
             })?;
-            check_pattern(pattern)?;
-            if pattern.contains(['\\', ':', '\0'])
-                || pattern
-                    .split('/')
-                    .any(|part| part.is_empty() || part == ".")
-            {
-                return Err(error(format!(
-                    "{FILE}: write {pattern:?} as a relative path glob with slash separators."
-                )));
-            }
+            relative_pattern(pattern)?;
             Ok(pattern.to_string())
         })
         .collect()

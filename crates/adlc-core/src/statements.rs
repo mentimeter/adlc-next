@@ -450,6 +450,44 @@ fn record_replaced_checks(
     Ok(())
 }
 
+fn record_test_scope(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(scope) = adlc_packs::steps::statement_test_scope(
+        &repo.top,
+        &state::run_dir(&repo.common_dir, &st.run),
+    )
+    .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    let bytes = serde_json::to_vec(&scope).map_err(|e| {
+        Refusal::new(
+            "evidence",
+            format!("Cannot encode the scoped test command: {e}."),
+            "Call done to rerun the step.",
+        )
+    })?;
+    let mut entry = adlc_evidence::put_evidence(
+        &repo.top,
+        &st.run,
+        adlc_evidence::EvidenceKind::TestOutput,
+        &bytes,
+    )
+    .map_err(failure)?;
+    entry.name = "test-scope".into();
+    evidence.push(entry);
+    let command = scope["command"].as_str().expect("selected test command");
+    notices.push(format!(
+        "Step `{step}` ran the scoped test command `{command}`."
+    ));
+    Ok(())
+}
+
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
 pub fn record(
@@ -567,6 +605,9 @@ pub fn record(
     );
     if step == "static-checks" {
         record_replaced_checks(repo, st, &mut evidence, &mut notices)?;
+    }
+    if matches!(step, "test-first" | "build") {
+        record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;

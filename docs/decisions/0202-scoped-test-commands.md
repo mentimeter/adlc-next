@@ -1,0 +1,29 @@
+# Scoped test commands
+
+Issue #202. The rules are in [contract §11.1](../contract.md#111-language-pack) and
+[§12](../contract.md#12-settings-and-policy).
+
+The whole test suite takes 300–473 seconds. One `done` has 540 seconds for its commands. Build must also run the
+done-when checks; mutation needs a baseline and mutants. Keep those budgets and limits. Let a repository name a
+smaller test command for changes wholly inside known paths.
+
+`test.scopes` lists `{paths, command}` entries next to the full `test.command`. Select exactly one entry covering the
+whole change, after dropping run data under the §5 exemption. Deleted and renamed-away paths count. No files, no
+covering entry or several covering entries means the full command. Do not combine commands: that creates a new suite
+with unclear coverage and runtime. Do not take the first match: reordering config must not silently choose coverage.
+
+Each step selects from the tree it checks. Nothing saves the choice in run state, following
+[0059](0059-forged-run-state.md). The existing whole-config freeze protects the commands. Mutation selects from its
+already-hashed snapshot, not another Git read before the baseline. Its cache key includes the selected command.
+
+Test-first and build statements name a selected scope in one `test-scope` evidence entry. It pins scrubbed JSON with
+`command` and `paths`, rebuilt from verified frozen config and changed files. A notice names the step and command.
+Runs without scopes keep their existing statements. Done-when checks still run in full. Commands run without a shell.
+
+## Known limits
+
+- Dependents' tests do not run in a scoped run. Workspace-wide `cargo clippy --all-targets` and
+  `cargo check --all-targets` still catch compile breaks; CI runs the full suite.
+- Overlapping entries that both cover the whole change fall back to the full command.
+- A new test outside the entry during mutation falls back to the full command, with a new baseline and cache key.
+- A falling-back change may not fit the budget. Split the change rather than raise the budget.
