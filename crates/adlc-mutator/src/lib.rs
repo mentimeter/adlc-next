@@ -48,6 +48,8 @@ pub struct Mutant {
     pub replacement: String,
     pub outcome: String,
     pub ms: u128,
+    #[serde(default, rename = "timeoutMs")]
+    pub timeout_ms: u128,
     #[serde(skip)]
     pub start: usize,
     #[serde(skip)]
@@ -88,7 +90,11 @@ pub enum RunResult {
     Passed,
     Failed,
     TimedOut,
+    Unviable,
 }
 pub trait Runner {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError>;
+    fn run_mutant(&mut self, _file: &str, timeout: Duration) -> Result<RunResult, MutatorError> {
+        self.run(timeout)
+    }
 }

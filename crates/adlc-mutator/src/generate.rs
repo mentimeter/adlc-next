@@ -103,6 +103,7 @@ impl Mutator {
                     replacement,
                     outcome: "pending".into(),
                     ms: 0,
+                    timeout_ms: 0,
                     start,
                     end,
                 };

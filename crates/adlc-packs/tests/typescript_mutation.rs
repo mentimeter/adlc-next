@@ -298,13 +298,14 @@ fn recorded_grammar_checksums_and_sandbox_imports() {
 
 #[test]
 fn fixture_hollow_and_strong_mutation_vectors() {
-    if !support::needs_node("fixture_hollow_and_strong_mutation_vectors", false) {
+    if !support::needs_node("fixture_hollow_and_strong_mutation_vectors", true) {
         return;
     }
     // The binary conformance runner also checks these in adlc-core/tests.
     for (test, survivors) in [("hollow", true), ("strong", false)] {
         let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), test).unwrap();
-        for file in ["package.json", "src/shipping.ts"] {
+        support::typescript_tools(&scratch.path);
+        for file in ["package.json", "tsconfig.json", "src/shipping.ts"] {
             let dest = scratch.path.join(file);
             std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
             std::fs::copy(support::typescript_repo().join(file), dest).unwrap();
@@ -346,4 +347,48 @@ fn fixture_hollow_and_strong_mutation_vectors() {
             mutants.iter().filter(|m| m["outcome"] == "invalid").count()
         );
     }
+}
+
+#[test]
+fn type_only_failure_is_still_killed_with_no_check_syntax_check() {
+    if !support::needs_node(
+        "type_only_failure_is_still_killed_with_no_check_syntax_check",
+        true,
+    ) {
+        return;
+    }
+    let scratch = Scratch::new(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        "typescript-type-only",
+    )
+    .unwrap();
+    support::typescript_tools(&scratch.path);
+    for file in ["package.json", "tsconfig.json"] {
+        std::fs::copy(
+            support::typescript_repo().join(file),
+            scratch.path.join(file),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir(scratch.path.join("src")).unwrap();
+    std::fs::write(
+        scratch.path.join("src/value.ts"),
+        "export function value(): number { return 1; }\n",
+    )
+    .unwrap();
+    let reply = mutation::mutate_reply(
+        &serde_json::json!({"id":"type-only-limit","repo":scratch.path,"pack":"typescript","testCommand":"node node_modules/typescript/bin/tsc --noEmit","changed":[{"file":"src/value.ts","lines":null}]}),
+    );
+    let mutants = reply["mutants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"));
+    let mutant = mutants
+        .iter()
+        .find(|m| m["rule"] == "return-undefined")
+        .unwrap();
+    assert_eq!(
+        mutant["outcome"], "killed",
+        "known limit: --noCheck cannot distinguish a type-only error"
+    );
+    assert!(mutants.iter().all(|m| m["outcome"] != "unviable"));
 }

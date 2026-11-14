@@ -11,3 +11,4 @@ here says why. A newer record replaces an older one where they disagree.
 - [Trusted programs outside enclosing checkouts](0123-trusted-program-checkouts.md)
 - [Clean statements and publication](0126-clean-statements-and-publication.md)
 - [M1: early adopters](m1-early-adopters.md)
+- [Honest mutation outcomes](0078-honest-mutation-outcomes.md)

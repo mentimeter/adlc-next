@@ -114,6 +114,12 @@ An approval covers the text of `Done when` and `Out of scope` plus the answers i
 (**decided**). An edit elsewhere in the spec does not void it. An edit inside a covered section does, and the next
 approval request shows only what changed.
 
+**Known limit (#78):** the ticket's `tests.required` and `tests.skipReason` are not covered by that approval digest.
+The core derives them from signals and seals the whole ticket. Mutation verifies that seal before reading
+`tests.required`; verified run evidence may add a later test requirement, never waive the sealed one.
+The pinning check is `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
+[`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs). Binding these fields to approval is deferred to #145.
+
 ## 5. Signals
 
 **Proposed (#23).** Until the contract-change, wide-change and ui-change signals exist, rules add reviewers to an
@@ -237,14 +243,49 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 `test-first` freezes the whole ticket, tests and repository config. Build preparation without `test-first` freezes the
-ticket and config too. Mutation reads the core's verified `tests_required` context, not the ticket's planning-time
-`tests.required`. A late test requirement still runs mutation when the frozen planning ticket records a skip.
+ticket and config too. Mutation requires tests when either the sealed ticket's `tests.required` or the core's verified
+`tests_required` context requires them. A late test requirement still runs mutation when the frozen planning ticket
+records a skip. Editing the ticket to waive tests is refused before a cache or skip can be used.
 
 The mutation step's batch budget is a soft deadline. A call with pending mutants runs its first pending mutant with
 the **full per-mutant timeout**, even if the batch deadline has already expired, and then stops when the budget is
 spent. It may overrun the batch budget by at most one mutant timeout. Later mutants use only the remaining budget;
 a budget-cut later mutant stays pending for the next call. This guarantees progress without falsely timing out the
 first mutant because of time spent in the baseline or setup.
+
+The per-mutant limit is `max(60000, 5 * baselineMs)` milliseconds. `result.json` saves `baselineMs` under the same cache
+key as the outcomes, so later `done` calls reuse the passing baseline. The key includes the binary version, source
+snapshot, test command and pack assets. Each attempted mutant records `timeoutMs`, the limit it received. A `timeout`
+counts as caught only after the **full** per-mutant limit; a timeout caused by a shorter remaining batch budget stays
+pending. The test command and any classification check share that limit.
+
+Outcomes are `killed` (tests fail and either report a test failure or the pack's `syntaxCheck` passes), `survived`
+(tests pass), `invalid` (the mutated source does not parse), `unviable` (tests fail without a reported test failure and
+`syntaxCheck` fails), and `timeout`. A reported test failure proves the mutant compiled: accept libtest's failed-test
+count above zero or Node's TAP/spec assertion diagnostic within a failing test record. A TAP `not ok` alone can be a
+build/import failure and is not enough. Read only the current command's captured output; unknown or truncated reports
+fall back to `syntaxCheck`. This is pinned by `reported_assertions_skip_classification_but_build_failures_do_not` in
+[`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs). `unviable` is counted separately,
+not as a fault caught by tests. Only unexplained survivors block a completed mutation step. The Rust
+[`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that distinction.
+
+Before writing a mutant, `restore.json` records `originalSha256` and `mutantSha256`, and `restore.bin` saves the original
+bytes. The original bytes and their directory entry are synced before publishing the synced journal by rename
+(directory syncing where supported). Mutant writes and restores atomically rename a same-folder temporary file, then
+set the final file's timestamp. Recovery refuses a `restore.bin` that does not match `originalSha256` with a next action
+and leaves the source untouched. Recovery
+restores only when the source still matches that mutant. If it already matches the original, recovery only clears
+the journal. Any other content is refused with a next action so later edits are not overwritten. A restored file's
+last-modified time is the real current time, not the future time used to invalidate build caches for a mutant.
+
+**Known limits (#78):** the TypeScript pack's `syntaxCheck` uses `--noCheck`, so a type-only failure still counts as
+`killed`, not `unviable`. A mutant whose rebuild alone exceeds the full limit is recorded as `timeout`; that is not
+proof that a test assertion caught it. When tests fail and classification exhausts the shared limit, the full-limit
+`timeout` counts as caught without a viability decision, never as a compile failure. This is pinned by
+`slow_classification_counts_as_timeout_without_a_viability_decision` in
+[`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs). The other limits are pinned by `type_only_failure_is_still_killed_with_no_check_syntax_check`
+in [`typescript_mutation.rs`](../crates/adlc-packs/tests/typescript_mutation.rs) and `recorded_timeout_uses_the_full_limit`
+in [`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs).
 
 Smaller steps named in the signal table (`consumer-list`, `rollback-note`, `removal-check`, `advisory-check`,
 `visual-check`, `split-offer`, `consent`) follow the same shape.
@@ -1145,6 +1186,13 @@ The manifest:
   compare raw working-tree bytes with the base blob, so even a smudge-only difference counts as changed. For other
   paths, changed-line reads normalize CRLF when `core.autocrlf`, `text` or `eol` calls for it; `-text` keeps raw bytes.
   They do not apply `ident` or `working-tree-encoding`. See [the decision and limits](decisions/0077-filtered-pack-changes.md).
+- For a pack with generated mutants, the unmutated baseline must pass `syntaxCheck` before mutation starts. After a
+  mutant's test command fails without a reported test failure (§6), its owning pack's `syntaxCheck` classifies it as
+  `killed` or `unviable`. A reported test failure skips this extra check. These
+  commands also run without a shell; `{files}` expands to the pack's mutation-target files for the baseline, and the
+  one mutant file for classification. A missing check or tool, a spawn error or a classification check killed by a
+  signal refuses the result with a next action. A classification timeout uses the remainder of the mutant's limit;
+  it is never treated as a compile failure. Pack authors must choose a check that covers their language's viability.
 - Each grammar is a WebAssembly file, sandboxed and the same on every platform (**decided**, spike 2).
 - `grammars` maps file patterns to grammars, because one language can need more than one, such as TypeScript and
   TSX (**decided**). A file uses the first entry whose pattern matches it. A file that matches `files` but no grammar

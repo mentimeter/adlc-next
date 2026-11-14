@@ -95,10 +95,11 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
                             mutants.iter().filter(|m| m["outcome"] == outcome).count()
                         };
                         eprintln!(
-                            "{}: total={}, invalid={}, survived={}, killed={}, timeout={}",
+                            "{}: total={}, invalid={}, unviable={}, survived={}, killed={}, timeout={}",
                             case.id(),
                             mutants.len(),
                             count("invalid"),
+                            count("unviable"),
                             count("survived"),
                             count("killed"),
                             count("timeout")
@@ -136,13 +137,21 @@ fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
     if mutants.iter().any(|m| {
         !matches!(
             m["outcome"].as_str(),
-            Some("killed" | "survived" | "invalid")
+            Some("killed" | "survived" | "invalid" | "unviable")
         )
     }) {
         return Some("every mutant must finish without a timeout".into());
     }
     let expect = case.get("expect");
     let count = |key: &str| expect[key].as_u64().map(|n| n as usize);
+    let unviable = mutants.iter().filter(|m| outcome(m) == "unviable").count();
+    if let Some(min) = count("unviableMin")
+        && unviable < min
+    {
+        return Some(format!(
+            "{unviable} unviable mutants; at least {min} expected"
+        ));
+    }
     if let Some(min) = count("mutantsMin")
         && total < min
     {

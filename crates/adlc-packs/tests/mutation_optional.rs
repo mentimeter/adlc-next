@@ -88,6 +88,14 @@ fn all_builtin_manifests_and_named_assets_are_embedded_in_folder_order() {
 fn built_change(mixed: bool) -> (PathBuf, PathBuf) {
     let top = support::scratch("optional-mutation-step");
     support::fixture(&top);
+    support::typescript_tools(&top);
+    std::fs::copy(
+        support::typescript_repo().join("tsconfig.json"),
+        top.join("tsconfig.json"),
+    )
+    .unwrap();
+    std::fs::write(top.join(".gitignore"), "/target\n/node_modules\n").unwrap();
+    support::commit(&top);
     let state = top.join(".git/adlc-next/runs").join(RUN);
     std::fs::create_dir_all(&state).unwrap();
     changes::record_base(&top, &state).unwrap();
@@ -139,6 +147,12 @@ fn result(state: &Path) -> Value {
 
 #[test]
 fn mutation_step_requires_typescript_survivor_explanations_and_reuses_outcomes() {
+    if !support::needs_node(
+        "mutation_step_requires_typescript_survivor_explanations_and_reuses_outcomes",
+        true,
+    ) {
+        return;
+    }
     let (top, state) = built_change(false);
     let Verdict::NotReady { message, .. } = steps::mutation(&ctx(&top, &state)) else {
         panic!("TypeScript mutants must require tests or explanations")
@@ -170,6 +184,12 @@ fn mutation_step_requires_typescript_survivor_explanations_and_reuses_outcomes()
 
 #[test]
 fn mixed_mutation_requires_rust_and_typescript_survivor_explanations() {
+    if !support::needs_node(
+        "mixed_mutation_requires_rust_and_typescript_survivor_explanations",
+        true,
+    ) {
+        return;
+    }
     let (top, state) = built_change(true);
     let Verdict::NotReady { message, .. } = steps::mutation(&ctx(&top, &state)) else {
         panic!("supported mutants must still require tests or explanations")

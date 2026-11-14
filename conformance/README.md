@@ -11,6 +11,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/signals/steps.jsonl`](vectors/signals/steps.jsonl) | Optional pull-request tail order and silent absence (contract 6, issue #15) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
+| [`vectors/mutator/rust-test-repo.jsonl`](vectors/mutator/rust-test-repo.jsonl) | A type-error mutant is `unviable`, not killed; `unviableMin` is a lower bound on that separate outcome (contract 6 and 11.1, issue #78) |
 | [`vectors/mutator/typescript-test-repo.jsonl`](vectors/mutator/typescript-test-repo.jsonl) | Hollow and strong mutation runs, changed lines and comment-only changes (contract 11.1 and 6, issue #22) |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, and person approval (contract 9.3 and 12, issue #11) |
@@ -49,6 +50,10 @@ They use the library runner, not a binary conformance area. A binary area can fo
 TypeScript pack scenarios run with `cargo test -p adlc-packs`. Install Node 24 and run
 `npm ci --ignore-scripts --no-audit --no-fund` in `packs/typescript/test-repo` (relative to this folder).
 Tests never install tools: missing Node or fixture dependencies print a named skip locally and fail when `CI` is set.
+Mutation baselines and failed mutants without a recognized test failure run the owning pack's `syntaxCheck`.
+Install the TypeScript fixture dependencies before running binary mutation vectors too. TypeScript's check uses
+`--noCheck`; a type-only failure still counts as killed. Pack tests pin this known limit, sealed-ticket test
+requirements, full timeout recording, baseline reuse, version-based cache misses and recovery that preserves later edits.
 
 The replacement-record tests in [`adlc-packs/tests/config.rs`](../crates/adlc-packs/tests/config.rs) use the portable
 `git --version` no-op. They pin passing replacements, inactive overrides, an empty replacement list, and stale-record

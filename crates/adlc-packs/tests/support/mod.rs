@@ -55,7 +55,13 @@ pub fn commit(top: &Path) {
 pub fn fixture(top: &Path) {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/rust/test-repo");
-    for path in ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/passing.rs"] {
+    for path in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "src/lib.rs",
+        "examples/unviable.rs",
+        "tests/passing.rs",
+    ] {
         let target = top.join(path);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         copy_fixture_text(&source.join(path), &target);
@@ -200,23 +206,7 @@ impl TypeScriptScenario {
             format!("# Checks\n\n## Intent\nCheck shipping.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `{first}`\nCheck 2: `{second}`\n")).unwrap();
     }
     pub fn tools(&self) {
-        let source = typescript_repo()
-            .join("node_modules")
-            .canonicalize()
-            .unwrap();
-        let target = self.top.join("node_modules");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(source, target).unwrap();
-        #[cfg(windows)]
-        assert!(
-            Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(target)
-                .arg(source)
-                .status()
-                .unwrap()
-                .success()
-        );
+        typescript_tools(&self.top);
     }
     pub fn change_source(&self, suffix: &str) {
         let source = std::fs::read_to_string(typescript_repo().join("src/shipping.ts")).unwrap();
@@ -232,6 +222,26 @@ impl TypeScriptScenario {
             adlc_packs::steps::Verdict::Pass
         );
     }
+}
+
+pub fn typescript_tools(top: &Path) {
+    let source = typescript_repo()
+        .join("node_modules")
+        .canonicalize()
+        .unwrap();
+    let target = top.join("node_modules");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(source, target).unwrap();
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(target)
+            .arg(source)
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
 pub fn refusal(verdict: adlc_packs::steps::Verdict, text: &str) -> String {
