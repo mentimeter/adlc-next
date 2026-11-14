@@ -50,3 +50,54 @@ fn sorted_json_and_passes() {
     );
     assert!(run(vec![], "hit", false).passes());
 }
+
+#[test]
+fn distinct_severities_and_messages_survive_deduplication() {
+    let documents = [
+        ("error", "First sample message."),
+        ("advice", "First sample message."),
+        ("error", "Second sample message."),
+        ("error", "First sample message."),
+    ]
+    .into_iter()
+    .map(|(severity, message)| {
+        doc(
+            vec![rule(json!({
+                "pattern":"hit", "severity":severity, "message":message,
+            }))],
+            false,
+        )
+    })
+    .collect();
+    let report = lint(documents, input("hit"), &Limits::default());
+    assert_eq!(report.findings.len(), 3, "{:?}", report.findings);
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|f| f.severity == adlc_lint::Severity::Error)
+            .count(),
+        2
+    );
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|f| f.message == "First sample message.")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn repeated_listed_findings_are_deduplicated() {
+    let document = doc(vec![rule(json!({"pattern":"hit", "listed":true}))], false);
+    let report = lint(
+        vec![document.clone(), document],
+        input("hit"),
+        &Limits::default(),
+    );
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.listed.len(), 1);
+    assert_eq!(report.listed[0].rule, "sample");
+}

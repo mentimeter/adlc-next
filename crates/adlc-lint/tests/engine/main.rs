@@ -6,3 +6,4 @@ mod query;
 mod report;
 mod support;
 mod text;
+mod typescript_rules;
