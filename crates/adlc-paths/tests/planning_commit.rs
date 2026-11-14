@@ -1,6 +1,132 @@
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
 
+fn build_context(step: &str, root: &str) -> StepContext {
+    let mut may_write = match step {
+        "build" | "static-checks" => vec!["**"],
+        _ => vec![
+            "tests/**/*.rs",
+            "**/tests/**/*.rs",
+            "**/*.test.ts",
+            "**/*.spec.ts",
+            "**/__tests__/**",
+        ],
+    };
+    if step == "mutation" {
+        may_write.push(".adlc/changes/T-x/mutation.json");
+    }
+    StepContext {
+        harness: "opencode".into(),
+        root: root.into(),
+        step: step.into(),
+        may_write: may_write.into_iter().map(String::from).collect(),
+        frozen: vec!["tests/old.rs".into(), "tests".into(), "".into()],
+        harness_owned: vec![],
+    }
+}
+
+#[test]
+fn build_steps_accept_only_literal_scoped_forms() {
+    for step in ["test-first", "build", "static-checks", "mutation"] {
+        let ctx = build_context(step, "/work/repo");
+        let own = match step {
+            "test-first" => "tests/double.rs",
+            "mutation" => ".adlc/changes/T-x/mutation.json",
+            _ => "src/lib.rs README.md",
+        };
+        for command in [
+            format!("git add -- {own}"),
+            format!("git commit -m 'Step files' -- {own}"),
+        ] {
+            assert_eq!(
+                decide(
+                    &ctx,
+                    "bash",
+                    &json!({"command": command, "workdir": ctx.root})
+                ),
+                Decision::Allow,
+                "{step}: {command}"
+            );
+        }
+        for command in [
+            "git add .",
+            "git add --",
+            "git add -A -- tests/new.rs",
+            "git add -f -- tests/new.rs",
+            "git add tests/new.rs",
+            "git add -- 'tests/*'",
+            "git add -- 'tests/[ts]*'",
+            "git add -- :/",
+            "git add -- tests/../tests/new.rs",
+            "git add -- 'tests/:(top)'",
+            "git commit -m x",
+            "git commit -m x --",
+            "git commit -a -m x -- tests/new.rs",
+            "git commit --amend -m x -- tests/new.rs",
+            "git commit -F message -- tests/new.rs",
+            "git commit --no-verify -m x -- tests/new.rs",
+            "git commit -S -m x -- tests/new.rs",
+            "git -C . add -- tests/new.rs",
+            "X=y git add -- tests/new.rs",
+            "git add -- tests/new.rs; true",
+            "git add -- tests/new.rs && git commit -m x -- tests/new.rs",
+            "git add -- tests/new.rs > tests/log",
+            "git add -- $VAR",
+            "git add -- tests/old.rs",
+            "git commit -m x -- tests/old.rs",
+            "git add -- tests",
+            "git commit -m x -- tests",
+            "git commit -m x -- .git/config",
+        ] {
+            assert!(
+                matches!(
+                    decide(&ctx, "bash", &json!({"command": command})),
+                    Decision::Deny { .. }
+                ),
+                "{step}: {command}"
+            );
+        }
+        assert!(matches!(
+            decide(
+                &ctx,
+                "bash",
+                &json!({"command": format!("git add -- {own}"), "workdir": "/outside"})
+            ),
+            Decision::Deny { .. }
+        ));
+        if matches!(step, "test-first" | "mutation") {
+            assert!(matches!(
+                decide(
+                    &ctx,
+                    "bash",
+                    &json!({"command": "git commit -m x -- src/lib.rs"})
+                ),
+                Decision::Deny { .. }
+            ));
+        }
+    }
+}
+
+#[test]
+fn windows_build_commits_deny_unquoted_backslashes() {
+    for step in ["test-first", "build", "static-checks", "mutation"] {
+        let ctx = build_context(step, "C:/work/repo");
+        for command in [
+            r"git add -- tests\new.rs",
+            r"git commit -m m -- tests\new.rs",
+            r"git add -- tests/sub\..\old.rs",
+        ] {
+            assert!(
+                matches!(
+                    decide(&ctx, "bash", &json!({"command": command})),
+                    Decision::Deny { .. }
+                ),
+                "{step}: {command}"
+            );
+        }
+    }
+}
+
 #[test]
 fn windows_planning_commits_deny_unquoted_backslashes() {
     for step in ["plan", "questions", "plan-approval"] {
