@@ -14,7 +14,7 @@ fn document() -> Doc {
 fn common_rules_compile_match_exactly_and_cover_the_table() {
     super::rule_cases::check(
         document(),
-        include_str!("../cases/common.jsonl"),
+        include_str!("../../../../conformance/vectors/lint/common.jsonl"),
         &[
             "secret-token-format",
             "secret-assigned-value",
@@ -129,6 +129,9 @@ fn committed_cases_and_rules_do_not_hold_credential_shapes() {
         root.join("rules"),
         root.join("tests"),
         root.join("README.md"),
+        root.join("../../conformance/vectors/lint"),
+        root.join("../../packs/typescript/lint.json"),
+        root.join("../../packs/rust/lint.json"),
     ];
     while let Some(path) = paths.pop() {
         if path.is_dir() {

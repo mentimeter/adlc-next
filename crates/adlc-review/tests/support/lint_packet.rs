@@ -20,7 +20,7 @@ fn lint_listing_is_rebuilt_from_the_reviewed_tree_and_scrubbed() {
         entries[0]["reason"]
             .as_str()
             .unwrap()
-            .contains("[REDACTED]")
+            .contains("<redacted:token>")
     );
     assert_eq!(entries[1]["kind"], "other-tool");
     assert!(
@@ -56,4 +56,19 @@ fn empty_lint_keeps_packet_bytes_and_hash() {
         .and_then(serde_json::from_value)
         .unwrap();
     assert_eq!(old.render().unwrap(), original);
+}
+
+#[test]
+fn lint_lists_are_capped_and_count_the_remaining_entries() {
+    let repo = Repo::default();
+    repo.write(
+        "notes.txt",
+        &"// eslint-disable-next-line x\ncall();\n".repeat(205),
+    );
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(packet).unwrap();
+    assert_eq!(value["lint"]["ignores"].as_array().unwrap().len(), 200);
+    assert_eq!(value["lint"]["advice"].as_array().unwrap().len(), 200);
+    assert_eq!(value["lint"]["ignoresMore"], 5);
+    assert_eq!(value["lint"]["adviceMore"], 5);
 }

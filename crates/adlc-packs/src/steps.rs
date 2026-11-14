@@ -403,11 +403,15 @@ pub fn may_write_mutation() -> &'static [&'static str] {
 struct StaticCheckPlan {
     checks: Vec<(String, String, String, Option<Vec<String>>)>,
     replaced: Vec<serde_json::Value>,
+    lint: Vec<adlc_lint::Doc>,
+    lint_checks: Vec<String>,
 }
 
 fn static_check_plan(top: &Path, files: &[String]) -> Result<StaticCheckPlan, PackError> {
     let mut checks = Vec::new();
     let mut replaced = Vec::new();
+    let mut lint = Vec::new();
+    let mut lint_checks = Vec::new();
     let packs = manifest::builtin()?;
     let overrides = config::static_checks(top, packs)?;
     for pack in packs {
@@ -421,6 +425,10 @@ fn static_check_plan(top: &Path, files: &[String]) -> Result<StaticCheckPlan, Pa
                 let key = format!("{}/{}", pack.id, check.id);
                 if let Some(command) = overrides.get(&key) {
                     replaced.push(serde_json::json!({"check":key,"command":command}));
+                } else if let Some(file) = &check.lint {
+                    lint.push(crate::lint::document(pack, file)?);
+                    lint_checks.push(key);
+                    continue;
                 }
                 checks.push((
                     format!("{}-{}", pack.id, check.id),
@@ -431,10 +439,25 @@ fn static_check_plan(top: &Path, files: &[String]) -> Result<StaticCheckPlan, Pa
             }
         }
     }
-    Ok(StaticCheckPlan { checks, replaced })
+    Ok(StaticCheckPlan {
+        checks,
+        replaced,
+        lint,
+        lint_checks,
+    })
 }
 
 fn static_check(ctx: &Ctx) -> Result<(), PackError> {
+    match std::fs::remove_file(ctx.run_dir.join("lint.json")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(PackError::new(
+                format!("Cannot remove the old lint.json: {e}."),
+                "Make the run folder writable, then call done to rerun static checks.",
+            ));
+        }
+    }
     let record_path = ctx.run_dir.join("static-checks.json");
     match std::fs::remove_file(&record_path) {
         Ok(()) => {}
@@ -457,7 +480,30 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
         changes::save_built(ctx.run_dir, &built)?;
     }
     let plan = static_check_plan(ctx.top, &changed(ctx)?)?;
-    let result = run_checks(ctx, "static-checks", plan.checks);
+    let report = crate::lint::run(ctx.top, &changes::base(ctx.run_dir)?, plan.lint)?;
+    let mut result = run_checks(ctx, "static-checks", plan.checks);
+    std::fs::write(ctx.run_dir.join("lint.json"), report.to_json().to_string()).map_err(|e| {
+        PackError::new(
+            format!("Cannot write lint.json: {e}."),
+            "Make the run folder writable, then call done to rerun static checks.",
+        )
+    })?;
+    if let Some(message) = crate::lint::failure(&report) {
+        let message = if plan.lint_checks.is_empty() {
+            message
+        } else {
+            format!("{message}\nStatic checks: {}", plan.lint_checks.join(", "))
+        };
+        match &mut result {
+            Err(error) => error.message.push_str(&format!("\n{message}")),
+            Ok(()) => {
+                result = Err(PackError::new(
+                    message,
+                    "Dispatch the builder to fix every failed check, then call done. The core runs every check itself.",
+                ))
+            }
+        }
+    }
     frozen.verify_at(ctx)?;
     let paths = changes::differ(&built, &changes::snapshot(ctx.top, ctx.run_dir)?);
     if !paths.is_empty() {

@@ -109,6 +109,8 @@ struct Expected {
 #[serde(deny_unknown_fields)]
 struct Case {
     id: String,
+    section: String,
+    issue: u64,
     #[serde(rename = "for")]
     rule: String,
     file: String,
@@ -143,6 +145,8 @@ pub fn check(doc: Doc, source: &str, ids: &[&str], advice: &[&str]) {
     let mut failures = Vec::new();
     for line in source.lines() {
         let case: Case = serde_json::from_str(line).expect("valid synthetic case");
+        assert_eq!(case.section, "11.3");
+        assert_eq!(case.issue, 182);
         assert!(seen.insert(case.id.clone()), "duplicate {}", case.id);
         assert!(ids.contains(&case.rule), "unknown rule {}", case.rule);
         let count = counts.entry(case.rule.clone()).or_default();
@@ -182,4 +186,37 @@ pub fn check(doc: Doc, source: &str, ids: &[&str], advice: &[&str]) {
         assert!(count.0 >= 2 && count.1 >= 2, "{id}: {count:?}");
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn ignore_vectors_match_engine_behavior() {
+    let mut linter = Linter::load(vec![Doc {
+        source: "synthetic ignores".into(),
+        text: serde_json::json!({"schema":"adlc.lint/1","rules":[{"id":"sample-call","severity":"error","message":"Check this operation.","fix":"Use checked input.","pattern":"BAD"}]}).to_string(),
+        files: vec!["**".into()], grammars: vec![],
+    }]).unwrap();
+    for line in include_str!("../../../../conformance/vectors/lint/ignores.jsonl").lines() {
+        let case: Case = serde_json::from_str(line).unwrap();
+        assert_eq!(case.section, "11.3");
+        assert_eq!(case.issue, 182);
+        let report = linter.lint(
+            &[Input {
+                path: case.file,
+                bytes: case.text.joined(&case.id).into_bytes(),
+                changed: case.changed,
+                test: false,
+            }],
+            &BTreeSet::from(["inactive".into()]),
+            &Limits::default(),
+        );
+        let actual: BTreeSet<_> = report
+            .findings
+            .into_iter()
+            .map(|f| Expected {
+                rule: f.rule,
+                line: f.line,
+            })
+            .collect();
+        assert_eq!(actual, case.expect, "{}", case.id);
+    }
 }

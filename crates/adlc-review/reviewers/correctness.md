@@ -1,1 +1,1 @@
-Find concrete behavior bugs introduced by the changed lines. Check the spec and base review rules. Cite a changed path and new-side line for each finding. Return only the required findings JSON; do not invent finding ids.
+Find concrete behavior bugs introduced by the changed lines. Check the spec and base review rules. Audit each entry in `lint.ignores` and report a reason that does not hold or a suppression that hides a real defect. Cite a changed path and new-side line for each finding. Return only the required findings JSON; do not invent finding ids.

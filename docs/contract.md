@@ -244,7 +244,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
 | `test-first` | Writes the failing test | The test command fails; the test files are then frozen | `behavior-change` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
-| `static-checks` | Nothing | Fast static checks of the language packs, security lint included | Always |
+| `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
 | `mutation` | Strengthens tests that mutants survive | No surviving mutant on the changed lines, or each one is explained | With `test-first` |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
@@ -1214,6 +1214,7 @@ A folder (**decided**; the rule format comes from spike 2):
 - `pack.json`: the manifest below.
 - One or more `*.wasm` files: the tree-sitter grammars, named in the manifest.
 - `rules.json`: the mutation rules.
+- `lint.json`: lint rules, when a static check names them.
 - `LICENSE`: the grammars' licences.
 - `test-repo/`: the test repository that the pack must pass.
 
@@ -1226,7 +1227,7 @@ The manifest:
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/__tests__/**"],
   "test": { "command": null, "results": "junit" },
-  "staticChecks": [{ "id": "security-lint", "command": "…" }],
+  "staticChecks": [{ "id": "security-lint", "lint": "lint.json" }],
   "syntaxCheck": "…",
   "grammars": [
     { "files": ["**/*.tsx"], "wasm": "tsx.wasm" },
@@ -1245,6 +1246,8 @@ The manifest:
   in run state. Mutation selects from the same snapshot its cache key hashes; the selected command is in that key.
   The whole config still freezes at test-first. Done-when checks, budgets and limits do not change. Commands run
   without a shell. See [the decision and limits](decisions/0202-scoped-test-commands.md).
+- A static check names exactly one of `command` and `lint`. A `lint` check runs inside the core with the pack's
+  embedded rule data and grammars. It can be replaced like any check; its command label is `adlc-lint <file>`.
 - Static commands run without a shell. A standalone `{files}` argument expands to that pack's changed files that still
   exist, one argument per path. Without it, the command runs once for the project. Repository `.adlc/config.json`
   `staticChecks` maps `pack/check-id` to replacement commands; unknown keys are refused. This config freezes after `test-first`.
@@ -1291,6 +1294,59 @@ live regions, heading order, reduced motion and target size, with WCAG 2.2 AA as
 
 A named set of checks and prose that a directory can turn on, such as accessibility. Same tiers. Team prose stays in
 `REVIEW.md` and goes to the planner, the builder and the reviewers for the directories a change touches (**decided**).
+
+### 11.3 Lint rules
+
+The `adlc.lint/1` format is data, never executable code. The
+[schema](../crates/adlc-lint/schema/adlc.lint-1.schema.json) defines rule ids, severities, messages, fixes, file globs,
+test-file selection and matchers. A rule chooses exactly one of a tree-sitter query, a text pattern, a nesting limit
+or a file-name match. The loader refuses unknown fields, invalid globs, unsupported predicates and queries that do
+not compile on every selected grammar. Queries capture `@finding`; relation queries capture `@context`.
+
+`requires` and `unless` express four relations: `in-file` finds context anywhere in the file; `inside` puts the finding
+inside context; `contains` puts context inside the finding; `before` puts context earlier in the same nearest `scope`.
+Optional `same` pairs compare captured text. Queries allow only the ten text predicates: `eq?`, `not-eq?`, `any-eq?`,
+`any-not-eq?`, `match?`, `not-match?`, `any-match?`, `any-not-match?`, `any-of?` and `not-any-of?`. They cannot set
+properties, test properties or call a general predicate. These are syntactic checks, not cross-file data flow.
+
+An ignore names specific rules and a reason:
+
+```text
+// adlc-lint-ignore rule-id,other-rule -- This fixture exercises trusted generated expressions
+# adlc-lint-ignore-file rule-id -- This generated fixture tests the documented fallback
+```
+
+A trailing comment targets its own line. A standalone comment targets the next nonblank line that is not another
+standalone ignore. `-file` covers the file. There is no wildcard. Comment marks, block closers and JSX placement
+follow the [lint guide](../crates/adlc-lint/README.md#ignores). A reason needs at least four meaningful words and
+twenty characters; stock phrases, even padded with filler, fail. Unknown rule ids and attempts to suppress
+`ignore-needs-reason` or `lint-incomplete` produce an unsuppressible `ignore-needs-reason` error. Invalid ignores
+never suppress a finding. An unused ignore produces advice. Usage is computed before changed-line filtering.
+
+Checks inspect the whole file but count findings only on the run's trusted changed lines. A query or nesting
+finding counts if any line of its node changed; a text or file-name finding counts only on its own line. New files
+count every line. Ignore problems count only on changed comment lines. Valid ignores are listed when their comment
+or target changed, or when a file ignore covers a changed file. Errors refuse static checks; advice never fails them.
+
+A pack that owns changed files runs its lint data unless that check has a repository replacement. Replacements run
+as commands and are recorded under §9.2. Common rules run on every changed file that still exists, including files
+no pack owns and run documents. They cannot be replaced. Known ids include every built-in pack, even when replaced,
+and the engine ids. Other tools' disable comments never suppress adlc-lint. Blanket disable comments are refused
+by `lint-off-blanket`; rule-specific disables are advice. Both are listed for review. Generated-file and Markdown
+exceptions are documented in the lint guide and pinned by rule vectors.
+
+The [report schema](../crates/adlc-lint/schema/adlc.lint-report-1.schema.json), `adlc.lint-report/1`, holds sorted
+`findings`, `ignores`, `listed` and `skipped` lists. Static checks remove `<run dir>/lint.json` before checking and
+write the report afterwards, on pass or failure. It is a diagnostic only: nothing reads it back as evidence or to
+skip checks. One `adlc-lint` failure entry lists up to fifty errors with path, line, column, rule, message and fix,
+then counts the rest. Parse and query limits produce `lint-incomplete` errors; the text-size limit produces advice.
+
+The review packet's optional `lint` field is recomputed from the reviewed tree and the packet's changed lines, never
+from the run folder. `ignores` holds own ignores (`kind: "adlc-lint"`, rules, reason, line, target and scope) and
+listed disable findings (`kind: "other-tool"`, rule and line), each with its path. Reasons use the existing secret
+scrub. `advice` holds rule, path, line and message. Each list keeps at most two hundred entries; `ignoresMore` and
+`adviceMore` count omitted entries when nonzero. No entries means no `lint` key, preserving packet bytes and hash.
+Security and correctness reviewers audit every ignore for a false reason or a hidden defect.
 
 ## 12. Settings and policy
 
@@ -1435,6 +1491,7 @@ and reporting happen outside it (**decided**).
 | Signals, path rules, secret scrub, statement checks | Rule vectors |
 | Steps, refusals, `done` rules, resume | Lifecycle scenarios with a scripted stand-in for the model |
 | Packs | Language-pack test repositories |
+| Lint rules | Rule vectors |
 | Adapter | Adapter conformance, one scripted run per harness |
 | The whole run | End-to-end tasks with real models, inside the turn budgets |
 

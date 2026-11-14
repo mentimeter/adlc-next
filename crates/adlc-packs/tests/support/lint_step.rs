@@ -144,3 +144,14 @@ fn replacement_skips_only_pack_rules_and_is_recorded() {
     );
     refusal(check(&s), "secret-token-format");
 }
+
+#[test]
+fn lint_failures_show_fifty_errors_and_count_the_rest() {
+    let s = scenario(false);
+    write(&s, "src/sample.ts", &"eval(source);\n".repeat(53));
+    let message = refusal(check(&s), "and 3 more");
+    assert_eq!(message.matches("[code-from-string]").count(), 50);
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("lint.json")).unwrap()).unwrap();
+    assert_eq!(report["findings"].as_array().unwrap().len(), 53);
+}

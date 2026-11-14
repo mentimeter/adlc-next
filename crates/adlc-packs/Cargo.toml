@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 adlc-evidence = { path = "../adlc-evidence" }
+adlc-lint = { path = "../adlc-lint" }
 adlc-mutator = { path = "../adlc-mutator" }
 # Reuse the path matcher and ticket/schema/check-command readers.
 adlc-paths = { path = "../adlc-paths" }

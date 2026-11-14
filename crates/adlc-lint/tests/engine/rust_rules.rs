@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 fn document() -> Doc {
     let root = env!("CARGO_MANIFEST_DIR");
     Doc {
-        source: "rules/rust.json".into(),
-        text: std::fs::read_to_string(format!("{root}/rules/rust.json"))
-            .expect("staged Rust rules"),
+        source: "packs/rust/lint.json".into(),
+        text: std::fs::read_to_string(format!("{root}/../../packs/rust/lint.json"))
+            .expect("pack Rust rules"),
         files: vec!["**/*.rs".into()],
         grammars: vec![Grammar {
             name: "rust.wasm".into(),
@@ -20,7 +20,7 @@ fn document() -> Doc {
 fn rust_rules_compile_match_exactly_and_cover_the_table() {
     super::rule_cases::check(
         document(),
-        include_str!("../cases/rust.jsonl"),
+        include_str!("../../../../conformance/vectors/lint/rust.jsonl"),
         &[
             "shell-command-from-values",
             "sql-built-from-values",

@@ -176,9 +176,9 @@ The library has no CLI or exit codes.
 
 Engine tests share [one integration test binary](tests/engine/main.rs); later rule tests join this binary.
 
-The staged [TypeScript and TSX rules](rules/typescript.json) are read only by
-[their tests](tests/engine/typescript_rules.rs). A later change moves them into
-the language pack and runs them during static checks.
+The [TypeScript and TSX rules](../../packs/typescript/lint.json) run during static checks.
+[Their tests](tests/engine/typescript_rules.rs) read the shared
+[conformance vectors](../../conformance/vectors/lint).
 
 These rules do not prove data flow. Request bindings are followed through one
 declaration or assignment to a later call in the same function or program.
@@ -190,7 +190,7 @@ The redirect rule does not cover `ctx` receivers or sources. A bare
 SQL concatenation needs a string operand containing recognizable SQL; assembling
 SQL keywords across separate strings is outside these rules.
 
-The staged [Rust rules](rules/rust.json) use the pack's grammar. Shell checks need
+The [Rust rules](../../packs/rust/lint.json) use the pack's grammar. Shell checks need
 an explicit `Command::new` shell literal at the start of the receiver chain;
 aliases, comments inside that constructor and separately built commands need review.
 The positional-argument exemption covers sh-style `-c` forms only, not command text passed with `/C` or `-Command`.

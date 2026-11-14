@@ -17,3 +17,4 @@ here says why. A newer record replaces an older one where they disagree.
 - [Scoped test commands](0202-scoped-test-commands.md)
 - [M1: early adopters](m1-early-adopters.md)
 - [Honest mutation outcomes](0078-honest-mutation-outcomes.md)
+- [Lint rules inside the core](0182-adlc-lint.md)

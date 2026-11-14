@@ -32,6 +32,72 @@ pub struct Packet {
     pub guides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_findings: Vec<crate::findings::Finding>,
+    #[serde(default, skip_serializing_if = "Lint::is_empty")]
+    pub lint: Lint,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lint {
+    pub ignores: Vec<Value>,
+    pub advice: Vec<Value>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ignores_more: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub advice_more: usize,
+}
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+impl Lint {
+    fn is_empty(&self) -> bool {
+        self.ignores.is_empty()
+            && self.advice.is_empty()
+            && self.ignores_more == 0
+            && self.advice_more == 0
+    }
+    fn build(top: &Path, tree: &str, files: &[File]) -> Result<Self> {
+        let files: Vec<_> = files
+            .iter()
+            .map(|f| {
+                (
+                    f.path.clone(),
+                    f.changed_lines.iter().map(|n| *n as usize).collect(),
+                )
+            })
+            .collect();
+        let report = adlc_packs::lint::for_review(top, tree, &files).map_err(|e| e.to_string())?;
+        let mut ignores: Vec<_> = report.ignores.into_iter().map(|i| json!({"kind":"adlc-lint","path":i.path,"line":i.line,"target":i.target,"scope":i.scope,"rules":i.rules,"reason":scrub(&i.reason)})).collect();
+        ignores.extend(
+            report
+                .listed
+                .into_iter()
+                .map(|f| json!({"kind":"other-tool","path":f.path,"line":f.line,"rule":f.rule})),
+        );
+        ignores.sort_by(|a, b| {
+            (a["path"].as_str(), a["line"].as_u64(), a.to_string()).cmp(&(
+                b["path"].as_str(),
+                b["line"].as_u64(),
+                b.to_string(),
+            ))
+        });
+        let mut advice: Vec<_> = report
+            .findings
+            .into_iter()
+            .filter(|f| f.severity == adlc_packs::lint::Severity::Advice)
+            .map(|f| json!({"rule":f.rule,"path":f.path,"line":f.line,"message":f.message}))
+            .collect();
+        let ignores_more = ignores.len().saturating_sub(200);
+        let advice_more = advice.len().saturating_sub(200);
+        ignores.truncate(200);
+        advice.truncate(200);
+        Ok(Self {
+            ignores,
+            advice,
+            ignores_more,
+            advice_more,
+        })
+    }
 }
 pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
@@ -119,6 +185,7 @@ impl Packet {
             };
             Ok(scrub(&text))
         };
+        let lint = Lint::build(top, to, &files)?;
         Ok(Self {
             round,
             from: from.into(),
@@ -129,6 +196,7 @@ impl Packet {
             ticket: document("ticket.json")?,
             guides,
             review_findings: vec![],
+            lint,
         })
     }
     pub fn render(&self) -> Result<String> {
