@@ -81,8 +81,12 @@ pub fn select_test_command(
         .iter()
         .filter(|file| !adlc_signals::ignored(file))
         .collect();
+    let config_changed = files
+        .iter()
+        .any(|file| file.as_str() == ".adlc/config.json");
     let mut covering = test.scopes.into_iter().filter(|scope| {
-        !files.is_empty()
+        !config_changed
+            && !files.is_empty()
             && files
                 .iter()
                 .all(|file| adlc_paths::glob::any_match(&scope.paths, file))
@@ -102,6 +106,12 @@ pub fn select_test_command(
 
 fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
     let error = |message| {
+        PackError::new(
+            format!(".adlc/config.json: {message}"),
+            "Set test.command to a nonempty command, such as cargo test --offline, then call done.",
+        )
+    };
+    let scope_error = |message| {
         PackError::new(
             format!(".adlc/config.json: {message}"),
             "Set test.scopes to a list of {paths, command} entries with relative path globs and a nonempty command, then call done.",
@@ -125,7 +135,10 @@ fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
         .ok_or_else(|| error("test must be an object.".into()))?;
     for key in test.keys() {
         if !["command", "scopes"].contains(&key.as_str()) {
-            return Err(error(format!("Unknown test.{key}.")));
+            return Err(PackError::new(
+                format!(".adlc/config.json: Unknown test.{key}."),
+                format!("Remove test.{key}; test accepts only command and scopes, then call done."),
+            ));
         }
     }
     let command = match test.get("command") {
@@ -146,20 +159,22 @@ fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
     if let Some(value) = test.get("scopes") {
         let list = value
             .as_array()
-            .ok_or_else(|| error("test.scopes must be a list.".into()))?;
+            .ok_or_else(|| scope_error("test.scopes must be a list.".into()))?;
         for (index, value) in list.iter().enumerate() {
             let key = format!("test.scopes[{index}]");
             let entry = value
                 .as_object()
-                .ok_or_else(|| error(format!("{key} must be an object.")))?;
+                .ok_or_else(|| scope_error(format!("{key} must be an object.")))?;
             if entry.len() != 2 || !entry.contains_key("paths") || !entry.contains_key("command") {
-                return Err(error(format!("{key} accepts exactly paths and command.")));
+                return Err(scope_error(format!(
+                    "{key} accepts exactly paths and command."
+                )));
             }
             let paths = entry["paths"]
                 .as_array()
                 .filter(|paths| !paths.is_empty())
                 .ok_or_else(|| {
-                    error(format!(
+                    scope_error(format!(
                         "{key}.paths must be a nonempty list of relative path globs."
                     ))
                 })?;
@@ -167,17 +182,17 @@ fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
                 .iter()
                 .map(|path| {
                     let path = path.as_str().ok_or_else(|| {
-                        error(format!("{key}.paths must contain relative path globs."))
+                        scope_error(format!("{key}.paths must contain relative path globs."))
                     })?;
                     adlc_paths::config::relative_pattern(path)
-                        .map_err(|e| error(format!("{key}.paths: {e}")))?;
+                        .map_err(|e| scope_error(format!("{key}.paths: {e}")))?;
                     Ok(path.to_owned())
                 })
                 .collect::<Result<Vec<_>, PackError>>()?;
             let command = entry["command"]
                 .as_str()
                 .filter(|command| !command.trim().is_empty())
-                .ok_or_else(|| error(format!("{key}.command must be a nonempty string.")))?;
+                .ok_or_else(|| scope_error(format!("{key}.command must be a nonempty string.")))?;
             scopes.push(ScopedCommand {
                 paths,
                 command: command.to_owned(),

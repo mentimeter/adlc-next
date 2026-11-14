@@ -988,10 +988,11 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   `mutation`, `review`, `second-opinion`), then `certificate`, which closes the run. A change with no signal gets one
   statement of step `minimal` (**decided**).
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit (**decided**).
-- **Proposed (#202).** A `test-first` or `build` statement that ran a scoped test command has one `test-scope`
+- **Proposed (#202).** A `test-first`, `build` or `static-checks` statement with a selected scope has one `test-scope`
   evidence entry. Its digest pins scrubbed raw JSON with `command` and `paths`. The core rebuilds it from the verified
   frozen config and changed files, not a saved choice, and gives a notice naming the step and command. No selected
-  scope means no entry or notice; statements for runs without scopes stay unchanged.
+  scope means no entry or notice; statements for runs without scopes stay unchanged. Static-checks records the scope
+  for its final checked tree, including when it reruns build after the tree changes.
 - A `static-checks` statement has one evidence entry named `replaced:<pack>/<check-id>` for each check that ran with a
   repository replacement command. Its digest pins scrubbed raw JSON evidence with `check` (`pack/check-id`) and
   `command` strings. The entry name contains no command. The core also gives a notice naming each replaced check.
@@ -1229,7 +1230,8 @@ The manifest:
 - **Proposed (#202).** Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step
   selects from its checked tree using the packs' changed-file reader, including deleted and renamed-away paths.
   Drop run data exempted by §5. If exactly one entry's relative path globs cover every remaining file, run its command.
-  With no remaining files, no covering entry or several covering entries, run `test.command`. Do not save the choice
+  With no remaining files, no covering entry or several covering entries, run `test.command`. A changed
+  `.adlc/config.json` always runs `test.command`, even if a scope covers it. Do not save the choice
   in run state. Mutation selects from the same snapshot its cache key hashes; the selected command is in that key.
   The whole config still freezes at test-first. Done-when checks, budgets and limits do not change. Commands run
   without a shell. See [the decision and limits](decisions/0202-scoped-test-commands.md).

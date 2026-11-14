@@ -11,19 +11,23 @@ smaller test command for changes wholly inside known paths.
 whole change, after dropping run data under the §5 exemption. Deleted and renamed-away paths count. No files, no
 covering entry or several covering entries means the full command. Do not combine commands: that creates a new suite
 with unclear coverage and runtime. Do not take the first match: reordering config must not silently choose coverage.
+A changed `.adlc/config.json` always uses the full command, even when a scope's globs cover it.
 
 Each step selects from the tree it checks. Nothing saves the choice in run state, following
 [0059](0059-forged-run-state.md). The existing whole-config freeze protects the commands. Mutation selects from its
 already-hashed snapshot, not another Git read before the baseline. Its cache key includes the selected command.
 
-Test-first and build statements name a selected scope in one `test-scope` evidence entry. It pins scrubbed JSON with
-`command` and `paths`, rebuilt from verified frozen config and changed files. A notice names the step and command.
+Test-first, build and static-checks statements name a selected scope in one `test-scope` evidence entry. It pins
+scrubbed JSON with `command` and `paths`, rebuilt from verified frozen config and changed files. A notice names the
+step and command.
 Runs without scopes keep their existing statements. Done-when checks still run in full. Commands run without a shell.
+Static-checks records the scope for its final checked tree, including a build rerun after the tree changes.
 
 ## Known limits
 
-- Dependents' tests do not run in a scoped run. Workspace-wide `cargo clippy --all-targets` and
-  `cargo check --all-targets` still catch compile breaks; CI runs the full suite.
+- Dependents' tests do not run in a scoped run. The Rust pack's static check
+  `cargo clippy --offline --all-targets -- -D warnings` runs for the whole project and still catches compile breaks
+  in dependents; CI runs the full suite.
 - Overlapping entries that both cover the whole change fall back to the full command.
 - A new test outside the entry during mutation falls back to the full command, with a new baseline and cache key.
 - A falling-back change may not fit the budget. Split the change rather than raise the budget.

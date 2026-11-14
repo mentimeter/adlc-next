@@ -18,6 +18,8 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
             "test.command",
         ),
         (json!({"scopes":[entry.clone()]}), "test.command"),
+        (json!({"command":5}), "test.command"),
+        (json!({"command":"  "}), "test.command"),
     ];
     for bad in [
         json!({"path":["src/**"],"command":"git --version"}),
@@ -46,6 +48,18 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         assert!(error.message.contains(".adlc/config.json"), "{error}");
         assert!(error.message.contains(key), "{error}");
         assert!(!error.next.trim().is_empty());
+        assert!(
+            error.next.contains(key),
+            "{}: {}",
+            error.message,
+            error.next
+        );
+        if key == "test.scope" {
+            assert_eq!(
+                error.next,
+                "Remove test.scope; test accepts only command and scopes, then call done."
+            );
+        }
     }
 }
 
@@ -97,6 +111,16 @@ fn test_scope_selection_needs_one_entry_covering_every_file() {
         (
             json!([gate, other]),
             vec!["crates/gate/src/lib.rs", ".adlc/config.json"],
+            "full",
+        ),
+        (
+            json!([{"paths":["**"],"command":"broad"}]),
+            vec!["crates/gate/src/lib.rs", ".adlc/config.json"],
+            "full",
+        ),
+        (
+            json!([{"paths":[".adlc/**"],"command":"config"}]),
+            vec![".adlc/config.json"],
             "full",
         ),
     ] {
@@ -247,6 +271,10 @@ fn config_reads_only_test_command_and_rejects_wrong_shapes() {
         let error = test_command(&top).unwrap_err();
         assert!(error.message.contains(".adlc/config.json"));
         assert!(!error.next.is_empty());
+        assert_eq!(
+            error.next,
+            "Set test.command to a nonempty command, such as cargo test --offline, then call done."
+        );
     }
 }
 

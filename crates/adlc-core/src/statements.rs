@@ -606,7 +606,7 @@ pub fn record(
     if step == "static-checks" {
         record_replaced_checks(repo, st, &mut evidence, &mut notices)?;
     }
-    if matches!(step, "test-first" | "build") {
+    if matches!(step, "test-first" | "build" | "static-checks") {
         record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));

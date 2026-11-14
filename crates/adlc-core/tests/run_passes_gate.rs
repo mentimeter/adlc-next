@@ -401,6 +401,81 @@ fn scoped_test_command_is_named_in_test_first_and_build_statements() {
 }
 
 #[test]
+fn static_checks_record_the_scope_selected_after_the_build_tree_changes() {
+    if fixture::isolated("static_checks_record_the_scope_selected_after_the_build_tree_changes") {
+        return;
+    }
+    let scope = json!({"paths":["src/**","tests/**"],"command":"cargo test --offline --quiet"});
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline","scopes":[scope.clone()]}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    let red = run.call(&["done"]);
+    assert_eq!(red["step"], "build", "{red}");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    run.repo.commit("guide.md", "# Outside the scope\n");
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    let chain = run.chain();
+    let build = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "build")
+        .unwrap()
+        .1;
+    assert!(
+        !build
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == "test-scope")
+    );
+
+    std::fs::remove_file(run.repo.0.join("guide.md")).unwrap();
+    run.commit_all();
+    let checked = run.call(&["done"]);
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert!(
+        checked["notice"].as_str().unwrap().contains(
+            "Step `static-checks` ran the scoped test command `cargo test --offline --quiet`."
+        ),
+        "{checked}"
+    );
+    let chain = run.chain();
+    let statement = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "static-checks")
+        .unwrap()
+        .1;
+    let scopes: Vec<_> = statement
+        .predicate
+        .evidence
+        .iter()
+        .filter(|entry| entry.name == "test-scope")
+        .collect();
+    assert_eq!(scopes.len(), 1);
+    let digest = scopes[0].digest.strip_prefix("sha256:").unwrap();
+    let raw = git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                adlc_evidence::shard(&run.id),
+                run.id
+            ),
+        ],
+    );
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), scope);
+}
+
+#[test]
 fn replaced_security_lint_is_named_and_its_command_is_stored() {
     if fixture::isolated("replaced_security_lint_is_named_and_its_command_is_stored") {
         return;
