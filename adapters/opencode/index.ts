@@ -11,8 +11,7 @@ export default { id: "adlc-next", async setup(ctx) {
   const tracked = e => !["adlc_next", "execute"].includes(e.tool);
   const prune = () => { for (const [id, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); };
   const finish = e => { if (!tracked(e)) return; const id = callID(e), c = calls.get(id); if (c && --c.count === 0) calls.delete(id); };
-  const abort = new AbortController();
-  let failure = "", serial = 0, spawned = false, timer;
+  const abort = new AbortController(); let failure = "", serial = 0, spawned = false, timer;
   const failed = () => {
     if (failure) return; failure = spawned ? recover : install;
     clearTimeout(timer); for (const p of pending.values()) p.reject(new Error(failure)); pending.clear(); child.kill();
@@ -21,8 +20,7 @@ export default { id: "adlc-next", async setup(ctx) {
   const ready = new Promise(resolve => {
     child.once("spawn", () => { spawned = true; resolve(); }); child.once("error", () => { failed(); resolve(); });
   });
-  child.on("exit", failed); child.stdin.on("error", failed);
-  const lines = createInterface({ input: child.stdout });
+  child.on("exit", failed); child.stdin.on("error", failed); const lines = createInterface({ input: child.stdout });
   lines.on("close", failed);
   lines.on("line", line => {
     try { const r = JSON.parse(line), p = pending.get(r?.id), head = pending.keys().next().value; if (!p) return failed();
@@ -73,11 +71,15 @@ export default { id: "adlc-next", async setup(ctx) {
           }
         } finally { for (const [id, c] of calls) if (c.key === key) calls.delete(id); }
       }
+      if (["start", "next"].includes(action)) {
+        const session = await ctx.session.get({ sessionID: context.sessionID });
+        args.harness = { modelProvider: session.model?.providerID ?? ctx.options?.modelProvider,
+          modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" };
+      }
       return { content: JSON.stringify(await ask(context.sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) })) };
     },
   }));
-  await ctx.command.transform(editor => editor.add({
-    name: "adlc-next", description: "Start or resume a change.",
+  await ctx.command.transform(editor => editor.add({ name: "adlc-next", description: "Start or resume a change.",
     execute: async ({ sessionID, prompt, delivery }) => {
       const r = await ask(sessionID, "command", { arguments: prompt.text });
       if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
@@ -87,13 +89,11 @@ export default { id: "adlc-next", async setup(ctx) {
   void (async () => {
     for await (const event of ctx.event.subscribe({ types: ["session.execution.succeeded"], signal: abort.signal })) {
       try {
-        const sessionID = event.data.sessionID, r = await ask(sessionID, "turn-ended");
-        if (r.nudge) {
+        const sessionID = event.data.sessionID, r = await ask(sessionID, "turn-ended"); if (r.nudge) {
           try { await ctx.session.synthetic({ sessionID, text: r.nudge, resume: true }); }
           catch { await ctx.session.prompt({ sessionID, text: r.nudge, delivery: "queue" }); }
         }
       } catch { /* The next write reports how to recover the core. */ }
     }
-  })().catch(() => {});
-  return () => { abort.abort(); failed(); lines.close(); child.kill(); };
+  })().catch(() => {}); return () => { abort.abort(); failed(); lines.close(); child.kill(); };
 } };

@@ -9,6 +9,7 @@ pub use curl::{
 pub mod call;
 pub mod config;
 pub mod gateway;
+pub mod harness;
 pub mod key;
 pub mod provider;
 pub mod resolve;
@@ -21,6 +22,7 @@ pub mod stub;
 pub use call::call_role;
 pub use config::{ConfigError, ModelsConfig};
 pub use gateway::GatewayProvider;
+pub use harness::{Harness, harness_dispatch};
 pub use key::ApiKey;
 pub use provider::{ModelReply, ModelRequest, Provider, ProviderError, ScriptedProvider, Usage};
 pub use resolve::{Resolution, resolve, resolve_reviewer, resolve_second_opinion};

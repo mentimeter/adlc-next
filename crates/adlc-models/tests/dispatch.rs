@@ -9,7 +9,7 @@ fn resolution_dispatch_has_only_the_contract_fields() {
     ))
     .unwrap();
     assert_eq!(
-        resolve(&config, &Role::Planner).dispatch("Plan the change."),
+        resolve(&config, &Role::Planner).dispatch("Plan the change.", None),
         json!({"role":"planner", "gatewayModel":"acme/planner", "model":null, "agent":null,
         "effort":"high", "brief":"Act as the planner for this run. Plan the change.",
         "unmapped":[

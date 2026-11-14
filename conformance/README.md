@@ -14,6 +14,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/mutator/rust-test-repo.jsonl`](vectors/mutator/rust-test-repo.jsonl) | A type-error mutant is `unviable`, not killed; `unviableMin` is a lower bound on that separate outcome (contract 6 and 11.1, issue #78) |
 | [`vectors/mutator/typescript-test-repo.jsonl`](vectors/mutator/typescript-test-repo.jsonl) | Hollow and strong mutation runs, changed lines and comment-only changes (contract 11.1 and 6, issue #22) |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, and the shim with no binary (contract 7.3 and 8, issue #13) |
+| [`vectors/adapter/dispatch.jsonl`](vectors/adapter/dispatch.jsonl) | Harness-ready model and agent names, role prompts, and explicit unmapped actions (contract 7.2 and 8, issue #175); checked by the core's `dispatch_vectors_pass` test |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, and person approval (contract 9.3 and 12, issue #11) |
 | [`vectors/signing/local-signature.jsonl`](vectors/signing/local-signature.jsonl) | Local approval signature shape, not signature verification (contract 9.3, issue #49) |
 | [`vectors/evidence/statements.jsonl`](vectors/evidence/statements.jsonl) | Statement shape, exact bytes, subject binding, chain links and replaced static-check evidence names (contract 9.2, issues #38 and #71) |
@@ -43,6 +44,7 @@ The binary-missing adapter check always runs against the [OpenCode shim](../adap
 plugin context and a binary path that does not exist. It does not use `ADLC_NEXT_BIN`. Node is required for shim tests:
 without it, local tests print `skipped: node not found (<test>)`; when `CI` is set, missing Node fails the test.
 The core's adapter integration tests use Cargo's built binary and run with `ADLC_NEXT_BIN` unset.
+Dispatch vectors run through `cargo test -p adlc-core --test dispatch_vectors`; no model call is needed.
 The core's mutator integration tests also run all mutator vectors against Cargo's built binary, including the hollow and strong fixture tests.
 
 Reviewer-choice vectors run through `cargo test -p adlc-review --test choice reviewer_choice_vectors_pass`.

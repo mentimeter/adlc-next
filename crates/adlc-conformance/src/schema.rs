@@ -76,6 +76,54 @@ const TEST_REPO_FILE: &str = "mutator/<pack>-test-repo.jsonl";
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "adapter/dispatch.jsonl",
+        id_prefix: "dispatch.",
+        fields: &[
+            opt("harness", Ty::Obj),
+            req("modelPerDispatch", Ty::Bool),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if let Some(harness) = v.get("harness") {
+                check_fields(
+                    harness,
+                    &[
+                        opt("modelProvider", Ty::NonEmptyStr),
+                        req("modelNaming", Ty::OneOf(&["provider-prefix", "gateway"])),
+                        req("agents", Ty::StrList),
+                        opt("defaultAgent", Ty::NonEmptyStr),
+                    ],
+                    "harness",
+                )?;
+            }
+            let expected = &v["expect"];
+            let nullable = |name| {
+                if expected[name].is_null() {
+                    Ty::Null
+                } else {
+                    Ty::NonEmptyStr
+                }
+            };
+            check_fields(
+                expected,
+                &[
+                    req("gatewayModel", nullable("gatewayModel")),
+                    req("role", Ty::NonEmptyStr),
+                    req("model", nullable("model")),
+                    req("agent", nullable("agent")),
+                    req("effort", nullable("effort")),
+                    req("rolePrompt", Ty::Bool),
+                    req("unmappedFields", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            for field in expected["unmappedFields"].as_array().into_iter().flatten() {
+                check_type(field, Ty::OneOf(&["model", "agent"]))?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/reviewers.jsonl",
         id_prefix: "reviewers.",
         fields: &[
