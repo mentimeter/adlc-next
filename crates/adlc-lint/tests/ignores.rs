@@ -100,6 +100,9 @@ fn invalid_reasons_and_ids_cannot_suppress() {
         "sample -- unquestionably harmless placeholder",
         "sample -- this is a false positive",
         "sample -- it is really just intended here",
+        "sample -- fine fine fine fine fine",
+        "sample -- This is safe, it is safe here",
+        "sample -- Ignored. This is really just ignored.",
         "absent -- This sample exercises the documented fallback behavior",
         "ignore-needs-reason -- This sample exercises the documented fallback behavior",
     ] {
@@ -116,12 +119,28 @@ fn invalid_reasons_and_ids_cannot_suppress() {
 }
 
 #[test]
+fn reason_needs_twenty_characters_even_with_enough_meaningful_words() {
+    let reason = "a b c d e f";
+    assert!(reason.split_whitespace().count() >= 4);
+    assert!(reason.chars().count() < 20);
+    let report = check(&format!("// adlc-lint-ignore sample -- {reason}\nhit"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "ignore-needs-reason")
+    );
+    assert!(report.findings.iter().any(|f| f.rule == "sample"));
+}
+
+#[test]
 fn unused_advice_can_be_ignored_but_reason_errors_cannot() {
     let report = check(&format!(
-        "// adlc-lint-ignore-file ignore-unused -- {REASON}\n// adlc-lint-ignore sample -- {REASON}\nmiss"
+        "// adlc-lint-ignore-file ignore-unused,sample -- {REASON}\n// adlc-lint-ignore sample -- {REASON}\nmiss\nhit"
     ));
     assert!(report.findings.is_empty());
     assert!(report.ignores[0].used);
+    assert!(!report.ignores[1].used);
     let report = check(&format!(
         "// adlc-lint-ignore-file ignore-needs-reason -- {REASON}\n// adlc-lint-ignore sample\nhit"
     ));
@@ -143,6 +162,20 @@ fn file_ignore_cannot_suppress_its_own_unused_advice() {
     assert_eq!(report.findings[0].rule, "ignore-unused");
     assert_eq!(report.findings[0].line, 1);
     assert!(!report.ignores[0].used);
+}
+
+#[test]
+fn unused_file_ignores_cannot_hide_each_others_advice() {
+    let report = check(&format!(
+        "// adlc-lint-ignore-file ignore-unused -- {REASON}\n// adlc-lint-ignore-file ignore-unused -- {REASON}\nmiss"
+    ));
+    let findings: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| (f.rule.as_str(), f.line))
+        .collect();
+    assert_eq!(findings, vec![("ignore-unused", 1), ("ignore-unused", 2)]);
+    assert!(report.ignores.iter().all(|ignore| !ignore.used));
 }
 
 #[test]

@@ -42,6 +42,12 @@ fn crlf_line_endings_work_for_line_and_multiline_patterns() {
 }
 
 #[test]
+fn line_patterns_can_match_a_lone_carriage_return() {
+    let r = rule(json!({"pattern":"a..$"}));
+    assert_eq!(lines(&run(vec![r], "a\rx", false)), vec![1]);
+}
+
+#[test]
 fn crlf_block_headers_and_line_exclusions_trim_carriage_returns() {
     let r = rule(json!({"pattern":"hit$", "block":"^run:$", "unlessLine":"allowed$"}));
     assert_eq!(
