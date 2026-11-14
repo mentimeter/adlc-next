@@ -7,6 +7,7 @@ mod query;
 mod report;
 mod rule_cases;
 mod rust_rules;
+mod selective;
 mod support;
 mod text;
 mod typescript_rules;

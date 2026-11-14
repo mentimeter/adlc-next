@@ -1,4 +1,8 @@
-use crate::{ENGINE_IDS, LintError, Severity, grammar::Loaded, query, text};
+use crate::{
+    ENGINE_IDS, Input, LintError, Severity,
+    grammar::{Entry, Loaded},
+    query, text,
+};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Query;
@@ -129,6 +133,15 @@ impl Rule {
             }
     }
 
+    pub fn needs_grammar(&self, input: &Input, name: &str) -> bool {
+        self.applies(input)
+            && (self.query.is_some() || self.nesting.is_some())
+            && self
+                .grammars
+                .as_ref()
+                .is_none_or(|names| names.iter().any(|n| n == name))
+    }
+
     pub fn hit(&self, input: &crate::Input, start: usize, end: usize) -> crate::report::Hit {
         let (line, column) = crate::location(&input.bytes, start);
         let end_line = crate::location(&input.bytes, end.saturating_sub(1).max(start)).0;
@@ -231,7 +244,11 @@ fn text_predicates_only(source: &str) -> bool {
     true
 }
 
-pub(crate) fn load(source: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>, LintError> {
+pub(crate) fn load(
+    source: &str,
+    grammars: &[Entry],
+    selected: Option<&[Vec<&Input>]>,
+) -> Result<Vec<LoadedRule>, LintError> {
     let value: serde_json::Value = serde_json::from_str(source)
         .map_err(|e| LintError::new(format!("Invalid rule data: {e}")))?;
     if let Some(rules) = value["rules"].as_array() {
@@ -267,7 +284,8 @@ pub(crate) fn load(source: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>,
         return Err(LintError::new("Expected adlc.lint/1."));
     }
     let mut ids = BTreeSet::new();
-    doc.rules
+    let mut rules = doc
+        .rules
         .into_iter()
         .map(|rule| {
             if rule.id.is_empty()
@@ -324,16 +342,40 @@ pub(crate) fn load(source: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>,
             if rule.query.is_none() && (!rule.requires.is_empty() || !rule.unless.is_empty()) {
                 return Err(rule.error("relations need a query matcher."));
             }
+            if selected.is_some() {
+                if rule
+                    .nesting
+                    .as_ref()
+                    .is_some_and(|n| n.kinds.is_empty() || n.limit == 0)
+                {
+                    return Err(rule.error("nesting needs kinds and a positive limit."));
+                }
+                for source in rule
+                    .query
+                    .iter()
+                    .chain(rule.requires.iter().chain(&rule.unless).map(|r| &r.query))
+                {
+                    if !text_predicates_only(source) {
+                        return Err(rule.error("only the ten text predicates are allowed."));
+                    }
+                }
+            }
             let mut queries = Vec::new();
-            for grammar in grammars {
+            for (index, entry) in grammars.iter().enumerate() {
                 if rule
                     .grammars
                     .as_ref()
-                    .is_some_and(|names| !names.contains(&grammar.name))
+                    .is_some_and(|names| !names.contains(&entry.name))
+                    || selected.is_some_and(|inputs| {
+                        !inputs[index]
+                            .iter()
+                            .any(|input| rule.needs_grammar(input, &entry.name))
+                    })
                 {
                     queries.push(None);
                     continue;
                 }
+                let grammar = entry.loaded.as_ref().expect("selected grammar is loaded");
                 let mut kinds: Vec<_> = rule.scope.iter().collect();
                 if let Some(nesting) = &rule.nesting {
                     if nesting.kinds.is_empty() || nesting.limit == 0 {
@@ -351,6 +393,7 @@ pub(crate) fn load(source: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>,
                 queries.push(
                     rule.query
                         .as_ref()
+                        .filter(|_| selected.is_none())
                         .map(|_| query::Compiled::new(&rule, grammar))
                         .transpose()?,
                 );
@@ -362,5 +405,45 @@ pub(crate) fn load(source: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>,
                 text,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(selected) = selected {
+        compile_selected(&mut rules, grammars, selected)?;
+    }
+    Ok(rules)
+}
+
+fn compile_selected(
+    rules: &mut [LoadedRule],
+    grammars: &[Entry],
+    selected: &[Vec<&Input>],
+) -> Result<(), LintError> {
+    let mut jobs = Vec::new();
+    for (rule_index, rule) in rules.iter().enumerate() {
+        if rule.data.query.is_none() {
+            continue;
+        }
+        for (grammar_index, entry) in grammars.iter().enumerate() {
+            if selected[grammar_index]
+                .iter()
+                .any(|input| rule.data.needs_grammar(input, &entry.name))
+            {
+                jobs.push((
+                    rule_index,
+                    grammar_index,
+                    &rule.data,
+                    entry.loaded.as_ref().expect("selected grammar is loaded"),
+                ));
+            }
+        }
+    }
+    let compiled = jobs
+        .into_iter()
+        .map(|(ri, gi, rule, grammar)| {
+            query::Compiled::new(rule, grammar).map(|query| (ri, gi, query))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (rule, grammar, query) in compiled {
+        rules[rule].queries[grammar] = Some(query);
+    }
+    Ok(())
 }

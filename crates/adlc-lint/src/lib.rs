@@ -77,16 +77,27 @@ impl std::error::Error for LintError {}
 
 struct LoadedDoc {
     files: Vec<String>,
-    grammars: Vec<grammar::Loaded>,
+    grammars: Vec<grammar::Entry>,
     rules: Vec<rules::LoadedRule>,
 }
 
 pub struct Linter {
     docs: Vec<LoadedDoc>,
+    prepared: Option<BTreeSet<(String, bool)>>,
 }
 
 impl Linter {
     pub fn load(docs: Vec<Doc>) -> Result<Self, LintError> {
+        Self::prepare(docs, None)
+    }
+
+    /// Prepare only the grammars and queries needed by these paths and test flags.
+    /// `lint` may reuse them with new bytes or changed lines, but not new selectors.
+    pub fn load_for(docs: Vec<Doc>, inputs: &[Input]) -> Result<Self, LintError> {
+        Self::prepare(docs, Some(inputs))
+    }
+
+    fn prepare(docs: Vec<Doc>, inputs: Option<&[Input]>) -> Result<Self, LintError> {
         let docs = docs
             .into_iter()
             .map(|doc| {
@@ -95,12 +106,31 @@ impl Linter {
                     for grammar in &doc.grammars {
                         rules::globs(&grammar.files)?;
                     }
+                    let selected = inputs.map(|inputs| {
+                        let mut selected = vec![Vec::new(); doc.grammars.len()];
+                        for input in inputs {
+                            if adlc_paths::glob::any_match(&doc.files, &input.path)
+                                && let Some(index) = doc.grammars.iter().position(|g| {
+                                    adlc_paths::glob::any_match(&g.files, &input.path)
+                                })
+                            {
+                                selected[index].push(input);
+                            }
+                        }
+                        selected
+                    });
                     let grammars = doc
                         .grammars
                         .into_iter()
-                        .map(grammar::Loaded::load)
+                        .enumerate()
+                        .map(|(index, grammar)| {
+                            grammar::Entry::load(
+                                grammar,
+                                selected.as_ref().is_none_or(|s| !s[index].is_empty()),
+                            )
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
-                    let rules = rules::load(&doc.text, &grammars)?;
+                    let rules = rules::load(&doc.text, &grammars, selected.as_deref())?;
                     Ok(LoadedDoc {
                         files: doc.files,
                         grammars,
@@ -113,7 +143,30 @@ impl Linter {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { docs })
+        Ok(Self {
+            docs,
+            prepared: inputs
+                .map(|inputs| inputs.iter().map(|i| (i.path.clone(), i.test)).collect()),
+        })
+    }
+
+    pub fn loaded_grammar_names(&self) -> Vec<&str> {
+        self.docs
+            .iter()
+            .flat_map(|doc| &doc.grammars)
+            .filter(|g| g.loaded.is_some())
+            .map(|g| g.name.as_str())
+            .collect()
+    }
+
+    /// Number of prepared main queries (not their relation queries).
+    pub fn compiled_query_count(&self) -> usize {
+        self.docs
+            .iter()
+            .flat_map(|doc| &doc.rules)
+            .flat_map(|r| &r.queries)
+            .filter(|q| q.is_some())
+            .count()
     }
 
     pub fn ids(&self) -> BTreeSet<String> {
@@ -124,6 +177,14 @@ impl Linter {
     }
 
     pub fn lint(&mut self, inputs: &[Input], known: &BTreeSet<String>, limits: &Limits) -> Report {
+        if let Some(prepared) = &self.prepared {
+            assert!(
+                inputs
+                    .iter()
+                    .all(|i| prepared.contains(&(i.path.clone(), i.test))),
+                "Lint inputs were not prepared. Call Linter::load_for with these inputs before linting."
+            );
+        }
         let known: BTreeSet<_> = known
             .iter()
             .cloned()
@@ -145,15 +206,9 @@ impl Linter {
                     .iter()
                     .position(|g| adlc_paths::glob::any_match(&g.files, &input.path));
                 let structural = grammar_index.is_some_and(|i| {
-                    doc.rules.iter().any(|r| {
-                        r.data.applies(input)
-                            && (r.queries[i].is_some()
-                                || (r.data.nesting.is_some()
-                                    && r.data
-                                        .grammars
-                                        .as_ref()
-                                        .is_none_or(|names| names.contains(&doc.grammars[i].name))))
-                    })
+                    doc.rules
+                        .iter()
+                        .any(|r| r.data.needs_grammar(input, &doc.grammars[i].name))
                 });
                 let tree = if structural {
                     if std::str::from_utf8(&input.bytes).is_err() {
@@ -161,6 +216,9 @@ impl Linter {
                         None
                     } else {
                         let tree = doc.grammars[grammar_index.expect("selected grammar")]
+                            .loaded.as_mut().expect(
+                                "Grammar was not prepared. Call Linter::load_for with these inputs before linting."
+                            )
                             .parse(&input.bytes, limits.parse);
                         incomplete |= tree.is_none();
                         tree
@@ -176,15 +234,13 @@ impl Linter {
                         let (Some(tree), Some(index)) = (&tree, grammar_index) else {
                             continue;
                         };
-                        if rule
-                            .data
-                            .grammars
-                            .as_ref()
-                            .is_some_and(|names| !names.contains(&doc.grammars[index].name))
-                        {
+                        if !rule.data.needs_grammar(input, &doc.grammars[index].name) {
                             continue;
                         }
-                        let result = if let Some(query) = &rule.queries[index] {
+                        let result = if rule.data.query.is_some() {
+                            let query = rule.queries[index].as_ref().expect(
+                                "Query was not prepared. Call Linter::load_for with these inputs before linting."
+                            );
                             query.run(&rule.data, tree, input, &mut budget)
                         } else {
                             query::nesting(&rule.data, tree, input, &mut budget)

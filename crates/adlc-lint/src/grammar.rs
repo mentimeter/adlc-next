@@ -7,9 +7,24 @@ use tree_sitter::{Language, ParseOptions, Parser, Tree, WasmStore};
 
 pub(crate) struct Loaded {
     pub name: String,
-    pub files: Vec<String>,
     pub language: Language,
     parser: Parser,
+}
+
+pub(crate) struct Entry {
+    pub name: String,
+    pub files: Vec<String>,
+    pub loaded: Option<Loaded>,
+}
+
+impl Entry {
+    pub fn load(input: Grammar, needed: bool) -> Result<Self, LintError> {
+        Ok(Self {
+            name: input.name.clone(),
+            files: input.files.clone(),
+            loaded: needed.then(|| Loaded::load(input)).transpose()?,
+        })
+    }
 }
 
 impl Loaded {
@@ -37,7 +52,6 @@ impl Loaded {
             .map_err(|e| error(e.to_string()))?;
         Ok(Self {
             name: input.name,
-            files: input.files,
             language,
             parser,
         })

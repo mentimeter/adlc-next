@@ -9,6 +9,8 @@ rule ids. `lint()` returns a [`Report`](src/report.rs); `passes()` means no erro
 finding. Advice does not fail a check. `known` can also name rules from documents
 that are not loaded, so their ignores are not treated as unknown ids.
 
+`Linter::load_for` validates all rule data but prepares only the grammars and queries needed by the supplied paths and test flags; `lint` asserts that later inputs use those same selectors.
+
 ## Rule data
 
 The [rule schema](schema/adlc.lint-1.schema.json) describes `adlc.lint/1`.
