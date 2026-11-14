@@ -152,7 +152,8 @@ fn test_first_ignores_format_failures_outside_test_files() {
     support::commit(&s.top);
     changes::record_base(&s.top, &s.state).unwrap();
     s.red();
-    assert!(s.state.join("output/test-first/rust-format.log").exists());
+    let log = std::fs::read_to_string(s.state.join("output/test-first/rust-format.log")).unwrap();
+    assert!(log.contains("src/lib.rs"), "{log}");
 }
 
 #[test]
@@ -184,6 +185,25 @@ fn test_first_uses_the_format_replacement() {
             assert_eq!(verdict, Verdict::Pass);
         }
     }
+}
+
+#[test]
+fn test_first_refuses_shell_characters_in_a_format_replacement() {
+    let s = Scenario::new(
+        "format-shell-character",
+        true,
+        &support::file_check("missing"),
+    );
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":support::file_check("missing")},"staticChecks":{"rust/format":"git --version | git --version"}}).to_string(),
+    ).unwrap();
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+    refusal(
+        steps::test_first(&s.ctx()),
+        "Command contains shell character",
+    );
+    assert!(!s.state.join("frozen.json").exists());
 }
 
 #[cfg(unix)]
@@ -222,7 +242,19 @@ fn test_first_reads_format_paths_from_the_log_and_expands_only_tests() {
         std::fs::write(s.top.join("src/changed.rs"), "// Synthetic change.\n").unwrap();
         let verdict = steps::test_first(&s.ctx());
         if refuses {
-            refusal(verdict, "rust/format");
+            let message = refusal(verdict, "rust/format");
+            assert!(
+                message.contains("Unformatted test files: `tests/new.rs`."),
+                "{message}"
+            );
+            assert!(
+                !message
+                    .split_once("synthetic padding")
+                    .unwrap()
+                    .1
+                    .contains("tests/new.rs"),
+                "the path must be named before the tail: {message}"
+            );
             assert!(!s.state.join("frozen.json").exists());
         } else {
             assert_eq!(verdict, Verdict::Pass);
@@ -247,7 +279,7 @@ fn test_first_refuses_an_exhausted_format_budget_without_freezing() {
     std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
     refusal(
         steps::test_first(&s.budget(Duration::from_secs(1))),
-        "budget",
+        "The step time budget ran out while `rust/format` ran; nothing was frozen.",
     );
     assert!(s.state.join("output/test-first/rust-format.log").exists());
     assert!(!s.state.join("frozen.json").exists());

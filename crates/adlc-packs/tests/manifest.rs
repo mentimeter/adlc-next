@@ -7,6 +7,15 @@ const RUST: &str = include_str!("../../../packs/rust/pack.json");
 fn only_rust_format_is_a_builtin_format_check() {
     let mut formats = Vec::new();
     for pack in builtin().unwrap() {
+        for check in &pack.static_checks {
+            assert_eq!(
+                check.format,
+                pack.id == "rust" && check.id == "format",
+                "{}/{}",
+                pack.id,
+                check.id
+            );
+        }
         let value: Value = serde_json::from_slice(
             adlc_packs::manifest::builtin_file(&pack.id, "pack.json").unwrap(),
         )
@@ -20,7 +29,16 @@ fn only_rust_format_is_a_builtin_format_check() {
     assert_eq!(formats, ["rust/format"]);
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value["staticChecks"] = json!([{"id":"format","command":"git --version","kind":"format"}]);
-    parse("rust", &value.to_string()).unwrap();
+    assert!(parse("rust", &value.to_string()).unwrap().static_checks[0].format);
+}
+
+#[test]
+fn static_checks_refuse_an_unknown_kind() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["staticChecks"] = json!([{"id":"format","command":"git --version","kind":"lint"}]);
+    let error = parse("rust", &value.to_string()).unwrap_err();
+    assert!(error.message.contains("kind"), "{error}");
+    assert!(error.next.contains("pack.json"), "{error}");
 }
 
 #[test]

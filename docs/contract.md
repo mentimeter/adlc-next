@@ -242,7 +242,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `plan-approval` | Shows the approval request; commits any changed plan files | A `plan-approval` statement from `adlc-next approve` whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
-| `test-first` | Writes the failing test | The test command fails and the format checks of the packs that own the changed test files pass; the test files are then frozen | `behavior-change` |
+| `test-first` | Writes the failing test | The test command fails and no format check of the packs that own the changed test files fails on a changed test file; the test files are then frozen | `behavior-change` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
 | `mutation` | Strengthens tests that mutants survive | No surviving mutant on the changed lines, or each one is explained | With `test-first` |
@@ -256,6 +256,8 @@ file. It uses the repository replacement when set. `{files}` expands to that pac
 If a check fails and its output names a changed test file, the step is refused and nothing is frozen. The next action
 names the command and asks the builder to format the tests, commit and call done. Other format failures are left to
 `static-checks`. A check that changes the tree is refused as in `static-checks`. A skipped `test-first` runs no format check.
+A format check whose program cannot start or is not found passes through to `static-checks`.
+Running out of the step budget during a format check refuses the step and freezes nothing.
 
 `test-first` freezes the whole ticket, tests and repository config. Build preparation without `test-first` freezes the
 ticket and config too. Mutation requires tests when either the sealed ticket's `tests.required` or the core's verified

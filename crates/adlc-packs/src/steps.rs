@@ -258,12 +258,14 @@ fn test_file_format_checks(
                     "Restore the tests and config, remove the self-editing behaviour, then call done again.",
                 ));
             }
-            // A missing program belongs to static-checks, but spent time never
-            // grants a fresh budget or permission to freeze unchecked tests.
-            limits(ctx, "test-first", &id)?;
-            let Ok(ran) = ran else {
-                continue;
+            let ran = match ran {
+                Ok(ran) => Some(ran),
+                Err(error) if error.kind == crate::ErrorKind::ProgramUnavailable => None,
+                Err(error) => return Err(error),
             };
+            format_budget(ctx.deadline, &key, ran.as_ref())?;
+            // Only an unavailable program passes through to static-checks.
+            let Some(ran) = ran else { continue };
             if ran.passed() {
                 continue;
             }
@@ -274,16 +276,15 @@ fn test_file_format_checks(
                     "Make the command log readable, then call done again.",
                 )
             })?;
-            let output = String::from_utf8_lossy(&output).replace('\\', "/");
-            if !files.iter().any(|file| {
-                output.match_indices(file.as_str()).any(|(at, _)| {
-                    at == 0
-                        || output[..at]
-                            .chars()
-                            .next_back()
-                            .is_some_and(|c| c == '/' || c.is_whitespace())
+            let output = String::from_utf8_lossy(&output);
+            let unformatted: Vec<_> = files
+                .iter()
+                .filter(|file| {
+                    format_output_names(&output, file, &ctx.top.join(file).to_string_lossy())
                 })
-            }) {
+                .map(|file| format!("`{file}`"))
+                .collect();
+            if unformatted.is_empty() {
                 continue;
             }
             let exit = match ran.exit {
@@ -293,7 +294,8 @@ fn test_file_format_checks(
             };
             return Err(PackError::new(
                 format!(
-                    "Static check `{key}` (`{command}`) failed with {exit}.\n{}",
+                    "Static check `{key}` (`{command}`) failed with {exit}.\nUnformatted test files: {}.\n{}",
+                    unformatted.join(", "),
                     ran.tail
                 ),
                 format!(
@@ -303,6 +305,61 @@ fn test_file_format_checks(
         }
     }
     Ok(())
+}
+
+fn format_budget(
+    deadline: Instant,
+    key: &str,
+    ran: Option<&command::Ran>,
+) -> Result<(), PackError> {
+    if ran.is_some_and(|ran| ran.exit == Exit::TimedOut)
+        || (Instant::now() >= deadline && !ran.is_some_and(command::Ran::passed))
+    {
+        return Err(PackError::new(
+            format!("The step time budget ran out while `{key}` ran; nothing was frozen."),
+            "Reduce the check's runtime or split the change, then call done to retry the checks.",
+        ));
+    }
+    Ok(())
+}
+
+fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
+    fn normalize(path: &str) -> String {
+        path.replace('\\', "/")
+            .replace("//?/UNC/", "//")
+            .replace("//?/", "")
+    }
+    fn quote(c: char) -> bool {
+        matches!(c, '\'' | '"' | '`')
+    }
+    fn token_start(before: &str) -> bool {
+        before
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || quote(c))
+    }
+
+    let output = normalize(output);
+    let file = normalize(file);
+    let absolute = normalize(absolute);
+    output.match_indices(&file).any(|(at, _)| {
+        let after = &output[at + file.len()..];
+        if !after
+            .chars()
+            .next()
+            .is_none_or(|c| c == ':' || c.is_whitespace() || quote(c) || matches!(c, ')' | ','))
+        {
+            return false;
+        }
+        let before = &output[..at];
+        token_start(before)
+            || ["a/", "b/"]
+                .iter()
+                .any(|prefix| before.strip_suffix(prefix).is_some_and(token_start))
+            || output[..at + file.len()]
+                .strip_suffix(&absolute)
+                .is_some_and(token_start)
+    })
 }
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
@@ -628,3 +685,7 @@ pub fn may_write_test_first() -> &'static [&'static str] {
             .collect()
     })
 }
+
+#[cfg(test)]
+#[path = "../tests/support/format_step.rs"]
+mod format_tests;

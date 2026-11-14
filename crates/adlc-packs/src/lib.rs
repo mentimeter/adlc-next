@@ -13,6 +13,13 @@ pub(crate) const BINARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct PackError {
     pub message: String,
     pub next: String,
+    pub(crate) kind: ErrorKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ErrorKind {
+    Other,
+    ProgramUnavailable,
 }
 
 impl PackError {
@@ -20,6 +27,7 @@ impl PackError {
         Self {
             message: message.into(),
             next: next.into(),
+            kind: ErrorKind::Other,
         }
     }
 }
