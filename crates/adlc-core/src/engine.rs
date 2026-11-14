@@ -517,6 +517,15 @@ impl Engine {
                 };
                 let closing = closes_before_tail(&steps, st.open);
                 crate::signals::after(repo, st, &self.table, open.id, closing)?;
+                if matches!(open.id, "plan" | "questions" | "plan-approval") {
+                    let prefix = format!(".adlc/changes/{}", st.run);
+                    crate::statements::require_clean_under(
+                        repo,
+                        open.id,
+                        &prefix,
+                        &crate::planning::commit_next(&st.run),
+                    )?;
+                }
                 let packet = |st: &RunState| -> Result<Value, Refusal> {
                     let mut packet = self.packet(st, repo)?;
                     if let Some(notice) = &notice {

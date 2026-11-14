@@ -103,6 +103,12 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
             }
         }
     }
+    if matches!(ctx.step.as_str(), "plan" | "questions" | "plan-approval")
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(paths) = args["command"].as_str().and_then(shell::planning_commit)
+    {
+        return decide_planning_commit(ctx, args, &paths);
+    }
     if matches!(ctx.step.as_str(), "questions" | "plan-approval")
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && args
@@ -609,6 +615,55 @@ fn root_workdir(root: &str, args: &Value) -> bool {
     // Conformance also uses synthetic and Windows roots that do not exist on
     // this machine. Keep the same text-only fallback as the path resolver.
     crate::normalise::normalise(root, Some(cwd), ".").is_ok_and(|path| path.is_empty())
+}
+
+fn decide_planning_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> Decision {
+    let next = "Run git add -- <plan paths> or git commit -m \"Plan files\" -- <plan paths>, separately from the repository root, using only unfrozen paths in this step's mayWrite.";
+    if !root_workdir(&ctx.root, args) {
+        return deny(
+            "Planning commits must run from the repository root.".into(),
+            next.into(),
+        );
+    }
+    let frozen = frozen_spellings(ctx, true);
+    for path in paths {
+        let resolved = match resolve(&ctx.root, None, path) {
+            Ok(paths) => paths,
+            Err(error) => return resolution_denial(ctx, error),
+        };
+        for path in frozen_paths(ctx, &resolved) {
+            if crate::broad::is_git_dir(&path)
+                || frozen
+                    .iter()
+                    .any(|pattern| glob::may_match_below(pattern, &path))
+            {
+                return deny(
+                    format!(
+                        "`{path}` is frozen or may contain frozen paths in step `{}`.",
+                        ctx.step
+                    ),
+                    next.into(),
+                );
+            }
+        }
+        for path in &resolved.written {
+            if !ctx
+                .may_write
+                .iter()
+                .any(|pattern| glob::matches(pattern, path) || glob::covers_below(pattern, path))
+            {
+                return deny(
+                    format!(
+                        "Step `{}` may commit only {}; `{path}` is outside it.",
+                        ctx.step,
+                        list_or_none(&ctx.may_write)
+                    ),
+                    next.into(),
+                );
+            }
+        }
+    }
+    Decision::Allow
 }
 
 /// A call with unknown writes: broad steps still check visible shell risks.

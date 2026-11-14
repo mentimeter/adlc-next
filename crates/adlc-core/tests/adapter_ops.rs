@@ -84,6 +84,11 @@ fn turn_ended_stops_after_three_nudges_per_step() {
     }
     assert!(turn(&e, "s-1")["nudge"].is_null());
     support::planning::write_plan(&repo, r["run"].as_str().unwrap());
+    let first = ask(&e, "s-1", "done", json!({}));
+    assert!(
+        support::planning::commit_after_refusal(&repo, &first),
+        "{first}"
+    );
     let advanced = ask(&e, "s-1", "done", json!({}));
     assert_eq!(advanced["ok"], true, "{advanced}");
     assert_eq!(advanced["step"], "questions", "{advanced}");

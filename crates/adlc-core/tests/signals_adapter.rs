@@ -94,6 +94,16 @@ fn missing_execution_checks_allow_planning_but_still_require_the_owner() {
     assert_eq!(started["step"], "plan");
     assert_eq!(started["waitingFor"], "agent");
     support::planning::write_plan(&repo, started["run"].as_str().unwrap());
+    let first = serve
+        .ask(
+            &json!({"id":"plan-first","op":"done","session":"signals-adapter"}).to_string(),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+    assert!(
+        support::planning::commit_after_refusal(&repo, &first),
+        "{first}"
+    );
     let questions = ask(&mut serve, "done", json!({}));
     assert_eq!(questions["step"], "questions");
     assert_eq!(questions["waitingFor"], "agent");

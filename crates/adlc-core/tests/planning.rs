@@ -113,6 +113,7 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         "questions.json",
         r#"[{"id":"D1","text":"Which format?","options":[]}]"#,
     );
+    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
     let state_path = model
         .repo
         .join(format!(".git/adlc-next/runs/{run}/state.json"));

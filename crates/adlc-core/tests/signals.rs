@@ -74,8 +74,14 @@ impl Run {
             .env("AI_GATEWAY_API_KEY", &self.key)
             .output()
             .unwrap();
-        serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
+        let reply = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        if args.first() == Some(&"done")
+            && support::planning::commit_after_refusal(&self.repo, &reply)
+        {
+            return self.call(args);
+        }
+        reply
     }
     fn saved(&self, id: &str) -> Value {
         serde_json::from_str(

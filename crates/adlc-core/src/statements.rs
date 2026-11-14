@@ -75,6 +75,40 @@ pub fn require_clean(
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
     collect(&repo.top, "", 0, step, &mut hidden, &mut changed)?;
+    clean_paths(step, hidden, changed, (next, hidden_next))
+}
+
+/// Planning may leave unrelated work alone, but its own run folder must be
+/// committed after the core has written the ticket's run fields.
+pub fn require_clean_under(
+    repo: &Repo,
+    step: &str,
+    prefix: &str,
+    next: &str,
+) -> Result<(), Refusal> {
+    let mut hidden = Vec::new();
+    let mut changed = Vec::new();
+    collect(&repo.top, "", 0, step, &mut hidden, &mut changed)?;
+    let under = |path: &String| {
+        path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    hidden.retain(under);
+    changed.retain(under);
+    let hidden_next = format!(
+        "Run git update-index --no-skip-worktree / --no-assume-unchanged on the listed paths. {next}"
+    );
+    clean_paths(step, hidden, changed, (next, &hidden_next))
+}
+
+fn clean_paths(
+    step: &str,
+    hidden: Vec<String>,
+    changed: Vec<String>,
+    (next, hidden_next): (&str, &str),
+) -> Result<(), Refusal> {
     let action = if step == "start" {
         "start".to_owned()
     } else {
@@ -272,8 +306,11 @@ fn collect(
     while let Some(line) = entries.next() {
         let path = &line[3..];
         byte_path(top, path)?;
-        if line[..2].contains(&b'R') || line[..2].contains(&b'C') {
-            entries.next();
+        if (line[..2].contains(&b'R') || line[..2].contains(&b'C'))
+            && let Some(source) = entries.next()
+        {
+            byte_path(top, source)?;
+            changed.push(format!("{prefix}{}", String::from_utf8_lossy(source)));
         }
         // Status can report a size-only CRLF change even when diff is empty.
         // Never dismiss staged changes or differences beyond checkout bytes.
@@ -627,6 +664,28 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn planning_clean_check_keeps_rename_sources_and_ignores_sibling_folders() {
+        let repo = flagged_repo("planning-clean-prefix");
+        let prefix = ".adlc/changes/T-x";
+        std::fs::create_dir_all(repo.top.join(prefix)).unwrap();
+        std::fs::write(repo.top.join(prefix).join("spec.md"), "Synthetic plan\n").unwrap();
+        super::git(&repo.top, &["add", "."]).unwrap();
+        super::git(&repo.top, &["commit", "-m", "Synthetic plan"]).unwrap();
+        std::fs::create_dir_all(repo.top.join(".adlc/changes/T-xy")).unwrap();
+        std::fs::write(
+            repo.top.join(".adlc/changes/T-xy/spec.md"),
+            "Sibling plan\n",
+        )
+        .unwrap();
+        super::require_clean_under(&repo, "plan", prefix, "Commit plan files.").unwrap();
+        super::git(&repo.top, &["mv", ".adlc/changes/T-x/spec.md", "moved.md"]).unwrap();
+        let refusal =
+            super::require_clean_under(&repo, "plan", prefix, "Commit plan files.").unwrap_err();
+        assert_eq!(refusal.code, "uncommitted-changes");
+        assert!(refusal.message.contains(".adlc/changes/T-x/spec.md"));
+    }
+
     #[test]
     fn missing_flagged_paths_require_sparse_checkout() {
         let mut missed = vec![];

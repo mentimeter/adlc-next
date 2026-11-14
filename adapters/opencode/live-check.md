@@ -380,13 +380,27 @@ After the third refusal the core handed the step to the owner (`handover-pull-re
 | What | Where |
 |---|---|
 | The plan brief does not show the ticket or spec shape | #173, fixed in #176 (merged as `e7c4742`) |
-| Plan files are never committed, so `test-first` cannot be recorded, and the guard refuses `git add` of them | #174 (open; the fix changes the shell guard) |
+| Plan files are never committed, so `test-first` cannot be recorded, and the guard refuses `git add` of them | #174: planning now requires scoped agent commits; see the scripted check below |
 | The dispatch packet names a model and role that OpenCode rejects | #175 (open; needs a contract decision) |
 | The `pull-request` refusal tells the agent to set `GH_TOKEN`, which only the owner can do, and the flail limit hands over after three identical refusals | not filed separately |
 
 ## Cost
 
 OpenCode reported about **$0.09** across 17 sessions: the main session, every planner and builder subagent, and the probes above. The core's `spend.jsonl` has no entries, because the core itself made no provider calls: `AI_GATEWAY_API_KEY` was unset. All agent turns used `vercel/openai/gpt-6-luna`.
+
+## Planning commit regression check
+
+Issue #174 adds a scripted, Serve-driven check in
+[`commit_plan_files.rs`](../../crates/adlc-core/tests/commit_plan_files.rs). This is not another live model run.
+The check follows `plan` → `questions` → owner approval → `test-first` → `build`.
+It sends each planning commit command through `tool-before`, then executes only the allowed command.
+The first dirty planning `done` refuses without a flail. The agent commits the named run folder and calls `done`
+again. Ticket and signals bytes stay unchanged across that retry. Plan files remain clean before the builder starts.
+
+For the next live run, follow the packet's `git add -- .adlc/changes/$RUN` and
+`git commit -m "Plan files" -- .adlc/changes/$RUN` from the repository root, as separate shell calls.
+If `done` reports `uncommitted-changes` after updating run fields, repeat both commands and `done` in the same
+planning step. Do not ask the owner to commit these files later in `test-first`.
 
 ## Cleanup
 
