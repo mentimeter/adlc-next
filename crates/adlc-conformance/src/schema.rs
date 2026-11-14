@@ -937,6 +937,30 @@ fn check_serve(v: &Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dispatch_vectors_require_model_settings() {
+        let mut vector: serde_json::Value = serde_json::from_str(
+            include_str!("../../../conformance/vectors/adapter/dispatch.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        vector["models"] =
+            serde_json::json!({"roles":{"planner":{"model":"acme/planner","effort":"high"}}});
+        super::check_vector("adapter/dispatch.jsonl", &vector).unwrap();
+        for bad in [serde_json::Value::Null, serde_json::json!("not settings")] {
+            vector["models"] = bad;
+            assert!(super::check_vector("adapter/dispatch.jsonl", &vector).is_err());
+        }
+        vector.as_object_mut().unwrap().remove("models");
+        assert!(
+            super::check_vector("adapter/dispatch.jsonl", &vector)
+                .unwrap_err()
+                .contains("models")
+        );
+    }
+
     use super::*;
     use serde_json::json;
 

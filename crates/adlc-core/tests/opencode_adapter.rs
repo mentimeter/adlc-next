@@ -50,6 +50,45 @@ fn opencode_shim_registers_tool_and_command() {
     );
 }
 #[test]
+fn opencode_invalid_provider_option_names_the_config_repair() {
+    for action in ["start", "next"] {
+        let repo = scratch_repo(&format!("shim-invalid-provider-{action}"));
+        if action == "next" {
+            let Some(started) = drive(
+                "seed-provider-repair",
+                Path::new(BIN),
+                &repo,
+                &[json!({"args":{"action":"start","request":"Synthetic request"}})],
+            ) else {
+                return;
+            };
+            assert_eq!(started[0]["result"]["ok"], true, "{started:?}");
+        }
+        let Some(replies) = drive(
+            "invalid-provider-option",
+            Path::new(BIN),
+            &repo,
+            &[
+                json!({"harness":{"config":{"modelProvider":""}},"args":{"action":action,"request":"Synthetic request"}}),
+            ],
+        ) else {
+            return;
+        };
+        let reply = &replies[0]["result"];
+        support::model::assert_refusal(reply, "bad-request");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        for text in [
+            "adapter",
+            "modelProvider option",
+            "without spaces or slashes",
+            "remove it",
+        ] {
+            assert!(next.contains(text), "{action}: {reply}");
+        }
+    }
+}
+
+#[test]
 fn opencode_reports_session_provider_and_default_agent() {
     for (name, options, provider) in [
         (

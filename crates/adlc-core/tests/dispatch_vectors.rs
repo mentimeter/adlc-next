@@ -3,6 +3,16 @@ use serde_json::{Value, json};
 use support::model::{Call, Model};
 
 #[test]
+fn dispatch_vectors_include_explicit_model_settings() {
+    for line in include_str!("../../../conformance/vectors/adapter/dispatch.jsonl").lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        assert!(v["models"].is_object(), "{} needs models inputs", v["id"]);
+        let config = json!({"models":v["models"]});
+        adlc_models::ModelsConfig::from_config_json(Some(&config.to_string())).unwrap();
+    }
+}
+
+#[test]
 fn dispatch_vectors_pass() {
     let vectors = include_str!("../../../conformance/vectors/adapter/dispatch.jsonl");
     for line in vectors.lines() {
