@@ -1,7 +1,6 @@
-mod support;
+use super::support::*;
 use adlc_lint::{Limits, Linter};
 use serde_json::json;
-use support::*;
 
 #[test]
 fn sorted_json_and_passes() {
@@ -37,7 +36,7 @@ fn sorted_json_and_passes() {
     assert!(!report.passes());
     assert_eq!(report.listed.len(), 3);
     let schema = adlc_ticket::schema::Schema::parse(include_str!(
-        "../schema/adlc.lint-report-1.schema.json"
+        "../../schema/adlc.lint-report-1.schema.json"
     ))
     .unwrap();
     assert!(schema.validate(&report.to_json()).is_empty());

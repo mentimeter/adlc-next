@@ -1,8 +1,7 @@
-mod support;
+use super::support::*;
 use adlc_lint::{Limits, Linter, listing};
 use serde_json::json;
 use std::time::Duration;
-use support::*;
 
 const REASON: &str = "This sample exercises the documented fallback behavior";
 

@@ -1,6 +1,5 @@
-mod support;
+use super::support::*;
 use serde_json::json;
-use support::*;
 
 #[test]
 fn finding_location_and_text_predicates() {

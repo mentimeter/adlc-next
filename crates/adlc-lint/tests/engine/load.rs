@@ -1,7 +1,6 @@
-mod support;
+use super::support::*;
 use adlc_lint::Linter;
 use serde_json::json;
-use support::*;
 
 #[test]
 fn refuses_invalid_rule_data_with_rule_and_next_action() {
@@ -78,7 +77,7 @@ fn accepts_valid_data_and_sample_schema() {
         false,
     );
     let schema =
-        adlc_ticket::schema::Schema::parse(include_str!("../schema/adlc.lint-1.schema.json"))
+        adlc_ticket::schema::Schema::parse(include_str!("../../schema/adlc.lint-1.schema.json"))
             .unwrap();
     assert!(
         schema
@@ -109,7 +108,7 @@ fn invalid_grammar_names_its_own_recovery_action() {
 #[test]
 fn schema_refuses_an_empty_main_query() {
     let schema =
-        adlc_ticket::schema::Schema::parse(include_str!("../schema/adlc.lint-1.schema.json"))
+        adlc_ticket::schema::Schema::parse(include_str!("../../schema/adlc.lint-1.schema.json"))
             .unwrap();
     let d = doc(vec![rule(json!({"query":""}))], true);
     assert!(

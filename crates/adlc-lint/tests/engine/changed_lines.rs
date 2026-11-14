@@ -1,8 +1,7 @@
-mod support;
+use super::support::*;
 use adlc_lint::Limits;
 use serde_json::json;
 use std::time::Duration;
-use support::*;
 
 #[test]
 fn unchanged_dropped_multiline_range_kept_and_none_keeps_all() {

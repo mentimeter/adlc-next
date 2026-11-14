@@ -1,6 +1,5 @@
-mod support;
+use super::support::*;
 use serde_json::json;
-use support::*;
 
 #[test]
 fn reports_at_limit_but_not_below() {

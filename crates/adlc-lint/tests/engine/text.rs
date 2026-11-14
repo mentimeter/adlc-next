@@ -1,7 +1,6 @@
-mod support;
+use super::support::*;
 use adlc_lint::Limits;
 use serde_json::json;
-use support::*;
 
 #[test]
 fn line_patterns_arrays_and_multiline_groups() {

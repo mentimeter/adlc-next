@@ -155,3 +155,7 @@ valid own ignore suppresses them.
 `listing()` needs no grammars. It returns own ignores and changed findings of
 `listed` common rules for a review packet. [`rules/common.json`](rules/common.json)
 ships empty in this change. The library has no CLI or exit codes.
+
+## Tests
+
+Engine tests share [one integration test binary](tests/engine/main.rs); later rule tests join this binary.
