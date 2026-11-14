@@ -106,7 +106,7 @@ impl Engine {
         }
         let repo = git::discover(&self.cwd)?;
         let harness = if op == "next" {
-            adapter::parse_harness(obj.get("harness"))?
+            adapter::parse_harness(obj.get("harness"))?.map(|harness| harness.to_value())
         } else {
             None
         };
@@ -250,7 +250,7 @@ impl Engine {
         session: &str,
     ) -> Result<Value, Refusal> {
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
-        let harness = adapter::parse_harness(obj.get("harness"))?;
+        let harness = adapter::parse_harness(obj.get("harness"))?.map(|harness| harness.to_value());
         let request = match obj.get("request").and_then(Value::as_str) {
             Some(r) if !r.trim().is_empty() => r.to_string(),
             _ => {
@@ -881,6 +881,7 @@ impl Engine {
         let dispatch = dispatch
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {
+                let harness = adapter::parse_harness(st.harness.as_ref())?;
                 let brief = d.brief_for(&st.run, &st.request, &state_dir.join("request.txt"));
                 if st.capabilities.get("modelPerDispatch") == Some(&true) {
                     let config = crate::models::load(&repo.top)?;
@@ -891,10 +892,10 @@ impl Engine {
                             "Use a supported model role for the step dispatch.",
                         )
                     })?;
-                    Ok(adlc_models::resolve(&config, &role).dispatch(&brief, st.harness.as_ref()))
+                    Ok(adlc_models::resolve(&config, &role).dispatch(&brief, harness.as_ref()))
                 } else {
                     Ok(adlc_models::harness_dispatch(
-                        st.harness.as_ref(),
+                        harness.as_ref(),
                         d.role,
                         None,
                         d.effort,

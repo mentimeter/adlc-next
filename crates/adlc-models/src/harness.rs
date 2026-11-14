@@ -1,20 +1,15 @@
 //! Harness naming facts supplied by the adapter, never inferred by the core.
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Harness {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
     pub model_naming: ModelNaming,
     pub agents: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_agent: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelNaming {
     ProviderPrefix,
     Gateway,
@@ -22,8 +17,55 @@ pub enum ModelNaming {
 
 impl Harness {
     pub fn parse(value: &Value) -> Result<Self, String> {
-        let report: Self = serde_json::from_value(value.clone())
-            .map_err(|e| format!("Invalid harness report: {e}"))?;
+        let invalid = |message| format!("Invalid harness report: {message}");
+        let object = value
+            .as_object()
+            .ok_or_else(|| invalid("expected an object".into()))?;
+        for field in object.keys() {
+            if !["modelProvider", "modelNaming", "agents", "defaultAgent"].contains(&field.as_str())
+            {
+                return Err(invalid(format!(
+                    "unknown field `{field}`, expected one of `modelProvider`, `modelNaming`, `agents`, `defaultAgent`"
+                )));
+            }
+        }
+        let optional_text = |field| match object.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(invalid(format!("`{field}` must be text or null"))),
+        };
+        let model_naming = match object.get("modelNaming") {
+            Some(Value::String(naming)) => match naming.as_str() {
+                "provider-prefix" => ModelNaming::ProviderPrefix,
+                "gateway" => ModelNaming::Gateway,
+                _ => {
+                    return Err(invalid(format!(
+                        "unknown variant `{naming}`, expected `provider-prefix` or `gateway`"
+                    )));
+                }
+            },
+            None => return Err(invalid("missing field `modelNaming`".into())),
+            Some(_) => return Err(invalid("`modelNaming` must be text".into())),
+        };
+        let agents = object
+            .get("agents")
+            .ok_or_else(|| invalid("missing field `agents`".into()))?
+            .as_array()
+            .ok_or_else(|| invalid("`agents` must be a list of text".into()))?
+            .iter()
+            .map(|agent| {
+                agent
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| invalid("`agents` must be a list of text".into()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let report = Self {
+            model_provider: optional_text("modelProvider")?,
+            model_naming,
+            agents,
+            default_agent: optional_text("defaultAgent")?,
+        };
         let name = |s: &str| !s.is_empty() && !s.chars().any(char::is_whitespace);
         if report
             .model_provider
@@ -38,6 +80,22 @@ impl Harness {
             return Err("Invalid harness report: use non-empty names without whitespace, a provider without slashes, and a defaultAgent listed in agents.".into());
         }
         Ok(report)
+    }
+
+    /// The stored report omits optional names that were not supplied.
+    pub fn to_value(&self) -> Value {
+        let naming = match self.model_naming {
+            ModelNaming::ProviderPrefix => "provider-prefix",
+            ModelNaming::Gateway => "gateway",
+        };
+        let mut value = json!({"modelNaming":naming,"agents":self.agents});
+        if let Some(provider) = &self.model_provider {
+            value["modelProvider"] = json!(provider);
+        }
+        if let Some(agent) = &self.default_agent {
+            value["defaultAgent"] = json!(agent);
+        }
+        value
     }
 }
 

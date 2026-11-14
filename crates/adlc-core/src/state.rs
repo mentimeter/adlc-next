@@ -65,7 +65,7 @@ pub struct RunState {
     #[serde(default)]
     pub capabilities: BTreeMap<String, bool>,
     #[serde(default)]
-    pub harness: Option<adlc_models::Harness>,
+    pub harness: Option<Value>,
     /// Nudges sent, by step id. Older run files have none.
     #[serde(default)]
     pub nudges: BTreeMap<String, u32>,

@@ -68,7 +68,6 @@ name = "adlc-models"
 version = "0.0.0"
 dependencies = [
  "adlc-models",
- "serde",
  "serde_json",
 ]
 
