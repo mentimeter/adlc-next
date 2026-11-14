@@ -83,16 +83,26 @@ pub(crate) fn run(top: &Path, base: &str, docs: Vec<Doc>) -> Result<Report, Pack
     let packs = manifest::builtin()?;
     let mut snapshot = ChangeSnapshot::read(top, base)?;
     let mut inputs = Vec::new();
-    for path in snapshot.paths.clone() {
-        match std::fs::symlink_metadata(top.join(&path)) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                return Err(PackError::new(
-                    format!("Cannot inspect `{path}` for lint: {e}."),
-                    "Make the changed file readable, then call done.",
-                ));
+    'files: for path in snapshot.paths.clone() {
+        let mut full = top.to_path_buf();
+        let mut components = Path::new(&path).components().peekable();
+        while let Some(component) = components.next() {
+            full.push(component);
+            match std::fs::symlink_metadata(&full) {
+                Ok(metadata)
+                    if metadata.is_symlink()
+                        || (components.peek().is_none() && !metadata.is_file()) =>
+                {
+                    continue 'files;
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue 'files,
+                Err(e) => {
+                    return Err(PackError::new(
+                        format!("Cannot inspect `{path}` for lint: {e}."),
+                        "Make the changed file readable, then call done.",
+                    ));
+                }
             }
         }
         let changed = snapshot.changed_lines(&path)?;

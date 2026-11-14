@@ -133,7 +133,9 @@ impl Packet {
                 &[
                     "-c",
                     "core.quotePath=false",
+                    "--literal-pathspecs",
                     "diff",
+                    "--no-color",
                     "--no-ext-diff",
                     "--no-textconv",
                     "--no-renames",
@@ -148,23 +150,23 @@ impl Packet {
             let lint_lines = if !diff.lines().any(|line| line.starts_with("@@ "))
                 && diff.lines().any(|line| line.starts_with("Binary files "))
             {
-                changed_lines(&snapshot::text(
-                    top,
-                    &[
-                        "-c",
-                        "core.quotePath=false",
-                        "diff",
-                        "--text",
-                        "--no-ext-diff",
-                        "--no-textconv",
-                        "--no-renames",
-                        "--unified=0",
-                        from,
-                        to,
-                        "--",
-                        &path,
-                    ],
-                )?)?
+                let raw = snapshot::output(snapshot::command(top).args([
+                    "-c",
+                    "core.quotePath=false",
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-color",
+                    "--text",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--unified=0",
+                    from,
+                    to,
+                    "--",
+                    &path,
+                ]))?;
+                changed_lines(&String::from_utf8_lossy(&raw))?
             } else {
                 lines.clone()
             };

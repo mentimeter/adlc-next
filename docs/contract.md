@@ -1346,7 +1346,7 @@ then counts the rest. Parse and query limits produce `lint-incomplete` errors; t
 The review packet's optional `lint` field is recomputed from the reviewed tree and the packet's changed lines, never
 from the run folder. It uses every owning pack's built-in lint data, even when the repository replaced that check.
 `ignores` holds own ignores (`kind: "adlc-lint"`, rules, reason, line, target and scope) and
-listed disable findings (`kind: "other-tool"`, rule and line), each with its path. Reasons use the existing secret
+listed disable findings (`kind: "other-tool"`, rule and line), each with its path. Rule names and reasons use the existing secret
 scrub. `advice` holds rule, path, line and message. Each list keeps at most two hundred entries; `ignoresMore` and
 `adviceMore` count omitted entries when nonzero. No entries means no `lint` key, preserving packet bytes and hash.
 Security and correctness reviewers audit every ignore for a false reason or a hidden defect.
