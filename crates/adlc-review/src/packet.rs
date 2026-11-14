@@ -56,18 +56,9 @@ impl Lint {
             && self.ignores_more == 0
             && self.advice_more == 0
     }
-    fn build(top: &Path, tree: &str, files: &[File]) -> Result<Self> {
-        let files: Vec<_> = files
-            .iter()
-            .map(|f| {
-                (
-                    f.path.clone(),
-                    f.changed_lines.iter().map(|n| *n as usize).collect(),
-                )
-            })
-            .collect();
-        let report = adlc_packs::lint::for_review(top, tree, &files).map_err(|e| e.to_string())?;
-        let mut ignores: Vec<_> = report.ignores.into_iter().map(|i| json!({"kind":"adlc-lint","path":i.path,"line":i.line,"target":i.target,"scope":i.scope,"rules":i.rules,"reason":scrub(&i.reason)})).collect();
+    fn build(top: &Path, tree: &str, files: &[(String, BTreeSet<usize>)]) -> Result<Self> {
+        let report = adlc_packs::lint::for_review(top, tree, files).map_err(|e| e.to_string())?;
+        let mut ignores: Vec<_> = report.ignores.into_iter().map(|i| json!({"kind":"adlc-lint","path":i.path,"line":i.line,"target":i.target,"scope":i.scope,"rules":i.rules.iter().map(|r| scrub(r)).collect::<Vec<_>>(),"reason":scrub(&i.reason)})).collect();
         ignores.extend(
             report
                 .listed
@@ -133,6 +124,7 @@ impl Packet {
         documents_from: &str,
     ) -> Result<Self> {
         let mut files = vec![];
+        let mut lint_files = vec![];
         let mut guide_paths = BTreeSet::new();
         for path in snapshot::paths(top, from, to)? {
             check_path(&path)?;
@@ -152,9 +144,37 @@ impl Packet {
                     &path,
                 ],
             )?;
+            let lines = changed_lines(&diff)?;
+            let lint_lines = if !diff.lines().any(|line| line.starts_with("@@ "))
+                && diff.lines().any(|line| line.starts_with("Binary files "))
+            {
+                changed_lines(&snapshot::text(
+                    top,
+                    &[
+                        "-c",
+                        "core.quotePath=false",
+                        "diff",
+                        "--text",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--no-renames",
+                        "--unified=0",
+                        from,
+                        to,
+                        "--",
+                        &path,
+                    ],
+                )?)?
+            } else {
+                lines.clone()
+            };
+            lint_files.push((
+                path.clone(),
+                lint_lines.into_iter().map(|n| n as usize).collect(),
+            ));
             files.push(File {
                 path: path.clone(),
-                changed_lines: changed_lines(&diff)?,
+                changed_lines: lines,
                 diff: scrub(&diff),
             });
             for parent in Path::new(&path).ancestors().skip(1) {
@@ -185,7 +205,7 @@ impl Packet {
             };
             Ok(scrub(&text))
         };
-        let lint = Lint::build(top, to, &files)?;
+        let lint = Lint::build(top, to, &lint_files)?;
         Ok(Self {
             round,
             from: from.into(),

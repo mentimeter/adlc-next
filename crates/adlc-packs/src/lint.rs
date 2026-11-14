@@ -84,8 +84,16 @@ pub(crate) fn run(top: &Path, base: &str, docs: Vec<Doc>) -> Result<Report, Pack
     let mut snapshot = ChangeSnapshot::read(top, base)?;
     let mut inputs = Vec::new();
     for path in snapshot.paths.clone() {
-        if !top.join(&path).is_file() {
-            continue;
+        match std::fs::symlink_metadata(top.join(&path)) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(PackError::new(
+                    format!("Cannot inspect `{path}` for lint: {e}."),
+                    "Make the changed file readable, then call done.",
+                ));
+            }
         }
         let changed = snapshot.changed_lines(&path)?;
         let bytes = std::fs::read(top.join(&path)).map_err(|e| {

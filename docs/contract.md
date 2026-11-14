@@ -1325,8 +1325,10 @@ never suppress a finding. An unused ignore produces advice. Usage is computed be
 
 Checks inspect the whole file but count findings only on the run's trusted changed lines. A query or nesting
 finding counts if any line of its node changed; a text or file-name finding counts only on its own line. New files
-count every line. Ignore problems count only on changed comment lines. Valid ignores are listed when their comment
+count every line. A renamed file counts as a new file, as for every changed-line read.
+Ignore problems count only on changed comment lines. Ignores, valid or not, are listed when their comment
 or target changed, or when a file ignore covers a changed file. Errors refuse static checks; advice never fails them.
+Symbolic links are not linted.
 
 A pack that owns changed files runs its lint data unless that check has a repository replacement. Replacements run
 as commands and are recorded under §9.2. Common rules run on every changed file that still exists, including files
@@ -1342,7 +1344,8 @@ skip checks. One `adlc-lint` failure entry lists up to fifty errors with path, l
 then counts the rest. Parse and query limits produce `lint-incomplete` errors; the text-size limit produces advice.
 
 The review packet's optional `lint` field is recomputed from the reviewed tree and the packet's changed lines, never
-from the run folder. `ignores` holds own ignores (`kind: "adlc-lint"`, rules, reason, line, target and scope) and
+from the run folder. It uses every owning pack's built-in lint data, even when the repository replaced that check.
+`ignores` holds own ignores (`kind: "adlc-lint"`, rules, reason, line, target and scope) and
 listed disable findings (`kind: "other-tool"`, rule and line), each with its path. Reasons use the existing secret
 scrub. `advice` holds rule, path, line and message. Each list keeps at most two hundred entries; `ignoresMore` and
 `adviceMore` count omitted entries when nonzero. No entries means no `lint` key, preserving packet bytes and hash.
