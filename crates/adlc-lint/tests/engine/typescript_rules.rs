@@ -218,3 +218,97 @@ fn braces_without_comment_marks_do_not_create_ignores() {
     assert_eq!(report.findings.len(), 1);
     assert_eq!(report.findings[0].rule, "code-from-string");
 }
+
+#[test]
+fn backticks_before_braced_comments_do_not_create_ignores() {
+    let mut linter = Linter::load(vec![document()]).unwrap();
+    for prefix in ["`", "// see `"] {
+        let report = linter.lint(&[Input {
+            path: "src/view.tsx".into(),
+            bytes: format!("{prefix}{{/* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */}}`\nconst view = <div dangerouslySetInnerHTML={{{{__html: markup}}}} />;").into_bytes(),
+            changed: None, test: false,
+        }], &BTreeSet::new(), &Limits::default());
+        assert!(report.ignores.is_empty(), "{:?}", report.ignores);
+        assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+        assert_eq!(report.findings[0].rule, "raw-html-prop");
+    }
+}
+
+#[test]
+fn element_delimiters_before_braced_comments_still_allow_ignores() {
+    let mut linter = Linter::load(vec![document()]).unwrap();
+    let report = linter.lint(&[Input {
+        path: "src/view.tsx".into(),
+        bytes: b"const view = <div>{/* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */}<span dangerouslySetInnerHTML={{__html: markup}} /></div>;".to_vec(),
+        changed: None, test: false,
+    }], &BTreeSet::new(), &Limits::default());
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.ignores.len(), 1);
+    assert_eq!(
+        report.ignores[0].reason,
+        "This fixture checks trusted server markup"
+    );
+    assert!(report.ignores[0].used);
+}
+
+#[test]
+fn a_block_comment_between_attributes_targets_the_flagged_attribute_line() {
+    let mut linter = Linter::load(vec![document()]).unwrap();
+    let report = linter.lint(&[Input {
+        path: "src/view.tsx".into(),
+        bytes: b"const view = <div\n/* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */\ndangerouslySetInnerHTML={{__html: markup}}\n/>;".to_vec(),
+        changed: None, test: false,
+    }], &BTreeSet::new(), &Limits::default());
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.ignores.len(), 1);
+    assert_eq!(report.ignores[0].target, 3);
+    assert!(report.ignores[0].used);
+}
+
+#[test]
+fn block_comment_reasons_stop_before_following_code() {
+    let mut linter = Linter::load(vec![document()]).unwrap();
+    let report = linter.lint(&[Input {
+        path: "src/run.ts".into(),
+        bytes: b"const fixture = true; /* adlc-lint-ignore code-from-string -- This fixture exercises trusted generated code */ eval(source);".to_vec(),
+        changed: None, test: false,
+    }], &BTreeSet::new(), &Limits::default());
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.ignores.len(), 1);
+    assert_eq!(
+        report.ignores[0].reason,
+        "This fixture exercises trusted generated code"
+    );
+    assert!(report.ignores[0].used);
+}
+
+#[test]
+fn repeated_captures_report_one_finding_but_distinct_columns_stay_distinct() {
+    let mut linter = Linter::load(vec![document()]).unwrap();
+    let report = linter.lint(
+        &[Input {
+            path: "src/db.ts".into(),
+            bytes:
+                b"db.run(`SELECT id FROM entries WHERE first = ${first} AND second = ${second}`);"
+                    .to_vec(),
+            changed: None,
+            test: false,
+        }],
+        &BTreeSet::new(),
+        &Limits::default(),
+    );
+    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+    assert_eq!(report.findings[0].rule, "sql-built-from-values");
+    let report = linter.lint(
+        &[Input {
+            path: "src/run.ts".into(),
+            bytes: b"eval(first); eval(second);".to_vec(),
+            changed: None,
+            test: false,
+        }],
+        &BTreeSet::new(),
+        &Limits::default(),
+    );
+    assert_eq!(report.findings.len(), 2);
+    assert_ne!(report.findings[0].column, report.findings[1].column);
+}
