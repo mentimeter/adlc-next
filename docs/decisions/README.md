@@ -18,3 +18,5 @@ here says why. A newer record replaces an older one where they disagree.
 - [M1: early adopters](m1-early-adopters.md)
 - [Honest mutation outcomes](0078-honest-mutation-outcomes.md)
 - [Lint rules inside the core](0182-adlc-lint.md)
+- [Modular packs](modular-packs.md)
+- [Website and workspace](website-and-workspace.md)
