@@ -128,7 +128,11 @@ fn scenario(pack: &str, held: bool) {
     let settings = repo.0.join(".git/settings.json");
     std::fs::write(&settings, json!({"pullRequest":{"hold":held}}).to_string()).unwrap();
     let token = ["synthetic", "read", "token"].join("-");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fixture-lifecycle");
+    // Keep artifacts private to this fixture copy, including when nextest runs
+    // the Rust scenarios in separate parallel processes with the same package name.
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("fixture-lifecycle")
+        .join(repo.0.file_name().unwrap());
     let mut serve = Serve::start_with_env(
         Path::new(support::BIN),
         &repo.0,
