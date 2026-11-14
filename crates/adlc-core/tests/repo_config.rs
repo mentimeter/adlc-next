@@ -13,6 +13,50 @@ fn repository_config_is_accepted_by_every_reader() {
     let full_command = "cargo test --workspace --offline";
     assert_eq!(test_command(&root).unwrap().as_deref(), Some(full_command));
 
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let scopes = value["test"]["scopes"].as_array().unwrap();
+    let crates: Vec<_> = std::fs::read_dir(root.join("crates"))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .collect();
+    assert_eq!(scopes.len(), crates.len());
+    for entry in crates {
+        let manifest = std::fs::read_to_string(entry.path().join("Cargo.toml")).unwrap();
+        let mut in_package = false;
+        let package = manifest
+            .lines()
+            .find_map(|line| {
+                let line = line.trim();
+                if line.starts_with('[') {
+                    in_package = line == "[package]";
+                }
+                if in_package {
+                    let (key, value) = line.split_once('=')?;
+                    if key.trim() == "name" {
+                        return Some(value.trim().trim_matches('"'));
+                    }
+                }
+                None
+            })
+            .expect("set name in the crate's [package] table");
+        let paths =
+            serde_json::json!([format!("crates/{}/**", entry.file_name().to_str().unwrap())]);
+        let matching: Vec<_> = scopes
+            .iter()
+            .filter(|scope| scope["paths"] == paths)
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "expected exactly one scope for {package}"
+        );
+        assert_eq!(
+            matching[0]["command"],
+            format!("cargo test --offline -p {package}")
+        );
+    }
+
     let scoped = select_test_command(
         &root,
         &[
@@ -36,11 +80,18 @@ fn repository_config_is_accepted_by_every_reader() {
         assert_eq!(selected.command, full_command);
         assert!(selected.paths.is_none());
     }
-    assert!(static_checks(&root, &[]).unwrap().is_empty());
+    assert!(
+        static_checks(&root, adlc_packs::manifest::builtin().unwrap())
+            .unwrap()
+            .is_empty()
+    );
 
     let signing = adlc_evidence::signing_settings(&text).unwrap();
     assert!(matches!(signing.signer, Signer::Git));
-    assert!(signing.domain.is_some());
+    assert_eq!(
+        format!("{:?}", signing.domain),
+        r#"Some(Domain("mentimeter.com"))"#
+    );
 
     let models = ModelsConfig::from_config_json(Some(&text)).unwrap();
     assert_eq!(
@@ -53,7 +104,6 @@ fn repository_config_is_accepted_by_every_reader() {
     assert_eq!(reviewer.family, "anthropic");
     assert!(!reviewer.same_family);
 
-    let value = serde_json::from_str(&text).unwrap();
     adlc_review::config::parse(&value).unwrap();
     adlc_signals::RepoRules::from_config_json(Some(&text)).unwrap();
     assert!(
@@ -80,5 +130,8 @@ fn repository_config_is_accepted_by_every_reader() {
     }
     let policy = adlc_gate::policy::BasePolicy::read(&snapshot, "HEAD", None).unwrap();
     assert!(matches!(policy.signing.signer, Signer::Git));
-    assert!(policy.signing.domain.is_some());
+    assert_eq!(
+        format!("{:?}", policy.signing.domain),
+        r#"Some(Domain("mentimeter.com"))"#
+    );
 }
