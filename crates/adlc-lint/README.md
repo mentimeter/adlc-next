@@ -1,0 +1,149 @@
+# adlc-lint
+
+A library for data-only lint rules. It loads sandboxed grammar bytes and rule
+documents. It never runs a command, reads source files or computes a diff. Its
+caller supplies file bytes, changed lines and whether each file is a test.
+
+`Linter::load` checks the documents before any file runs. `ids()` returns their
+rule ids. `lint()` returns a [`Report`](src/report.rs); `passes()` means no error
+finding. Advice does not fail a check. `known` can also name rules from documents
+that are not loaded, so their ignores are not treated as unknown ids.
+
+## Rule data
+
+The [rule schema](schema/adlc.lint-1.schema.json) describes `adlc.lint/1`.
+The loader checks the constraints that the schema cannot express, including
+exactly one matcher, valid capture names and queries on every selected grammar.
+Unknown fields fail at every level. Errors name the rule and the next action.
+
+```json
+{
+  "schema": "adlc.lint/1",
+  "rules": [{
+    "id": "sample-call",
+    "severity": "error",
+    "message": "This call needs a checked argument.",
+    "fix": "Check the argument before calling this function.",
+    "query": "(call_expression) @finding"
+  }]
+}
+```
+
+Ids are unique lowercase slugs within one document. Different documents may use
+the same id. The engine reserves `ignore-needs-reason`, `ignore-unused` and
+`lint-incomplete`. Messages and fixes are fixed, nonempty strings. Matched text
+is never copied into them.
+
+Each document has ownership `files` globs and an ordered grammar list. The first
+grammar whose globs match a file parses it. Rule `files` narrows ownership;
+`exclude` removes paths. Globs use [adlc-paths](../adlc-paths/src/glob.rs): `*`
+stays within a path component, `**` crosses slashes and `**/` can be empty.
+There is no brace expansion. Globs must be relative, nonempty and contain no
+parent component. `tests` is `include` by default, or `skip` or `only`.
+
+Each rule chooses one matcher:
+
+- `query`: a tree-sitter query with `@finding`. Optional `grammars` selects
+  grammar file names from the document. Recovered parse errors do not stop rules.
+- `pattern`: a regex or a nonempty array of regexes. Every entry in an array
+  needs the same named groups. Any entry may match. A named `finding` group sets
+  the location; otherwise the full match start does.
+- `nesting`: `kinds`, a positive `limit`, and optional `notUnder` kinds. Report
+  when nesting reaches the limit. A node directly under a `notUnder` kind does
+  not add depth; this keeps chained alternatives flat.
+- `fileName: true`: match the file globs and report at line 1.
+
+Node kinds must exist in every selected grammar. Queries may use only these
+text predicates: `eq?`, `not-eq?`, `any-eq?`, `any-not-eq?`, `match?`,
+`not-match?`, `any-match?`, `any-not-match?`, `any-of?`, `not-any-of?`.
+Property settings, property tests and general predicates are refused.
+
+## Query relations
+
+`requires` and `unless` contain objects with `relation`, `query` and optional
+`same`. A context query must capture `@context`. Every required relation must
+hold; any matching exclusion drops the finding. Context matches are collected
+once per rule and file.
+
+- `in-file`: a context match exists anywhere in the file.
+- `inside`: the context contains the finding's byte range, including equality.
+- `contains`: the finding contains the context's range, including equality.
+- `before`: the context ends before the finding starts. Both nodes need the
+  same nearest ancestor whose kind is in the rule's required `scope` list.
+
+`same: {"binding": "alias"}` compares the main query's `@binding` text with
+the context query's `@alias` text. Optional captures missing from a match do not
+compare equal. Repeated captures compare in order.
+
+This is one step of syntactic flow, not a proof of safety. It does not follow
+long assignment chains, other files or callbacks. A preceding guard can match
+without establishing which branch executes. These cases need review.
+
+## Text options
+
+Text rules use byte regexes. Regex compilation has a 1 MiB program-size limit.
+By default patterns run separately on each line. `multiline: true` runs them on
+the whole file with multiline anchors enabled; use `(?s)` to let `.` cross lines.
+
+`block` is a header regex. It limits matching to the text after the header
+match and subsequent deeper-indented lines, including blank lines. A sibling
+key ends the block. A leading list marker does not lower the header key's
+indentation. Line patterns still run separately on each line of a block;
+multiline patterns run on each complete block.
+
+`unlessLine` drops a finding when its line matches the regex. `unlessFile`
+drops the rule in a matching file. Inline regex flags work in both.
+
+`value` names a pattern group through `capture`. It can require `minLength`,
+`minEntropy` (Shannon entropy in bits per character), `letterAndDigit`, and
+`notMatch` (an excluded byte shape). Length and entropy count characters;
+invalid UTF-8 in a captured value uses replacement characters. Every pattern
+must declare the group; a match without that optional group is dropped.
+
+## Ignores
+
+```text
+// adlc-lint-ignore sample-call -- This fixture exercises the documented fallback behavior
+# adlc-lint-ignore-file sample-call,other-rule -- This generated sample tests the recovery path
+```
+
+Comment marks are `//`, `#`, `/*`, `<!--`, `--` and `;`, at the start of a line
+or after whitespace. A mark immediately after a backtick does not count. Closing
+`*/` and `-->` are stripped from the reason. An ignore in a string can count;
+the review listing makes it visible.
+
+A trailing comment targets its own line. A standalone comment targets the next
+nonblank line that is not another ignore, so ignores can stack. `-file` covers
+the whole file. There is no wildcard. Other tools' disable comments never
+suppress a finding here.
+
+A reason needs at least four words containing letters or digits and at least
+twenty characters. A stock phrase alone does not count. Missing or weak reasons,
+unknown rule ids and attempts to ignore `ignore-needs-reason` produce that error.
+Invalid ignores do not suppress findings. A valid ignore that suppresses nothing
+produces `ignore-unused` advice. Ignore problems count only on changed comment
+lines. Usage is computed against all findings, before changed-line filtering.
+
+## Changed lines, limits and reports
+
+Lines and columns are one-based; columns count characters. `Input.changed: None`
+means every line. A query or nesting finding counts when any line in its node
+range changed. A text or file-name finding counts only on its own line.
+
+Default limits are five seconds per parse, a shared five-second query budget
+per file, and 4 MiB for text rules. Query cancellation and match-limit exhaustion
+produce an error `lint-incomplete` at line 1 of a changed file. A non-UTF-8 file
+that needs a syntax check does too. An oversized text file produces advice and
+a `skipped` entry. The fix names splitting the file. These engine findings count
+when any line changed, not just line 1.
+
+[`adlc.lint-report/1`](schema/adlc.lint-report-1.schema.json) holds `findings`,
+`ignores`, `listed` and `skipped`, sorted by path and location, then rule.
+Ignores include rules, reason, target, scope and whether they were used. They
+appear when their comment or target changed, or when a file ignore covers a
+changed file. Findings of `listed` rules also appear in `listed`, even when a
+valid own ignore suppresses them.
+
+`listing()` needs no grammars. It returns own ignores and changed findings of
+`listed` common rules for a review packet. [`rules/common.json`](rules/common.json)
+ships empty in this change. The library has no CLI or exit codes.

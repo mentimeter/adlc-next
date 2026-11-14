@@ -1,0 +1,224 @@
+use crate::{Input, LintError, report::Hit, rules::Rule};
+use regex::bytes::{Regex, RegexBuilder};
+
+pub(crate) struct Compiled {
+    patterns: Vec<Regex>,
+    block: Option<Regex>,
+    unless_line: Option<Regex>,
+    unless_file: Option<Regex>,
+    not_match: Option<Regex>,
+}
+
+impl Compiled {
+    pub fn new(rule: &Rule) -> Result<Self, LintError> {
+        let compile = |source: &str, multiline: bool| {
+            RegexBuilder::new(source)
+                .multi_line(multiline)
+                .size_limit(1 << 20)
+                .build()
+                .map_err(|e| rule.error(format!("invalid regex: {e}")))
+        };
+        let optional =
+            |source: &Option<String>| source.as_ref().map(|s| compile(s, false)).transpose();
+        let patterns = rule
+            .pattern
+            .as_ref()
+            .map(|p| p.all())
+            .unwrap_or_default()
+            .iter()
+            .map(|p| compile(p, rule.multiline))
+            .collect::<Result<Vec<_>, _>>()?;
+        if rule.pattern.is_some() && patterns.is_empty() {
+            return Err(rule.error("pattern array must not be empty."));
+        }
+        let mut groups = None;
+        for pattern in &patterns {
+            let names: std::collections::BTreeSet<_> = pattern.capture_names().flatten().collect();
+            if groups.as_ref().is_some_and(|groups| groups != &names) {
+                return Err(rule.error("patterns need the same named groups."));
+            }
+            groups = Some(names);
+            if let Some(value) = &rule.value
+                && !pattern
+                    .capture_names()
+                    .flatten()
+                    .any(|name| name == value.capture)
+            {
+                return Err(rule.error("value.capture must name a pattern group."));
+            }
+        }
+        if rule.value.is_some() && patterns.is_empty() {
+            return Err(rule.error("value needs a pattern matcher."));
+        }
+        if rule
+            .value
+            .as_ref()
+            .and_then(|v| v.min_entropy)
+            .is_some_and(|v| !v.is_finite() || v < 0.0)
+        {
+            return Err(rule.error("minEntropy must be finite and nonnegative."));
+        }
+        Ok(Self {
+            patterns,
+            block: optional(&rule.block)?,
+            unless_line: optional(&rule.unless_line)?,
+            unless_file: optional(&rule.unless_file)?,
+            not_match: rule
+                .value
+                .as_ref()
+                .and_then(|v| v.not_match.as_ref())
+                .map(|s| compile(s, false))
+                .transpose()?,
+        })
+    }
+
+    pub fn run(&self, rule: &Rule, input: &Input) -> Vec<Hit> {
+        if self
+            .unless_file
+            .as_ref()
+            .is_some_and(|r| r.is_match(&input.bytes))
+        {
+            return vec![];
+        }
+        if rule.file_name == Some(true) {
+            return vec![rule.hit(input, 0, 0)];
+        }
+        let ranges = if let Some(block) = &self.block {
+            let blocks = block_ranges(block, &input.bytes);
+            if rule.multiline {
+                blocks
+            } else {
+                blocks
+                    .into_iter()
+                    .flat_map(|block| {
+                        line_ranges(&input.bytes[block.clone()])
+                            .into_iter()
+                            .map(move |line| block.start + line.start..block.start + line.end)
+                    })
+                    .collect()
+            }
+        } else if rule.multiline {
+            std::iter::once(0..input.bytes.len()).collect()
+        } else {
+            line_ranges(&input.bytes)
+        };
+        let mut out = Vec::new();
+        for range in ranges {
+            let bytes = &input.bytes[range.clone()];
+            for pattern in &self.patterns {
+                for captures in pattern.captures_iter(bytes) {
+                    if let Some(config) = &rule.value {
+                        let Some(value) = captures.name(&config.capture) else {
+                            continue;
+                        };
+                        let value = value.as_bytes();
+                        let characters = String::from_utf8_lossy(value);
+                        if config
+                            .min_length
+                            .is_some_and(|n| characters.chars().count() < n)
+                            || config.min_entropy.is_some_and(|n| entropy(&characters) < n)
+                            || (config.letter_and_digit
+                                && (!characters.chars().any(char::is_alphabetic)
+                                    || !characters.chars().any(char::is_numeric)))
+                            || self.not_match.as_ref().is_some_and(|r| r.is_match(value))
+                        {
+                            continue;
+                        }
+                    }
+                    let matched = captures
+                        .name("finding")
+                        .unwrap_or_else(|| captures.get(0).expect("full match"));
+                    let start = range.start + matched.start();
+                    let line_start = input.bytes[..start]
+                        .iter()
+                        .rposition(|b| *b == b'\n')
+                        .map_or(0, |n| n + 1);
+                    let line_end = input.bytes[start..]
+                        .iter()
+                        .position(|b| *b == b'\n')
+                        .map_or(input.bytes.len(), |n| start + n);
+                    if self
+                        .unless_line
+                        .as_ref()
+                        .is_some_and(|r| r.is_match(&input.bytes[line_start..line_end]))
+                    {
+                        continue;
+                    }
+                    // A text finding counts only on its own line, even for a multiline match.
+                    out.push(rule.hit(input, start, start));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn entropy(text: &str) -> f64 {
+    let mut counts = std::collections::BTreeMap::<char, usize>::new();
+    let mut length = 0;
+    for c in text.chars() {
+        *counts.entry(c).or_default() += 1;
+        length += 1;
+    }
+    counts
+        .into_values()
+        .map(|n| {
+            let p = n as f64 / length as f64;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+fn line_ranges(bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let mut start = 0;
+    let mut ranges = Vec::new();
+    for (end, b) in bytes.iter().enumerate() {
+        if *b == b'\n' {
+            ranges.push(start..end);
+            start = end + 1;
+        }
+    }
+    ranges.push(start..bytes.len());
+    ranges
+}
+
+fn block_ranges(block: &Regex, bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let lines = line_ranges(bytes);
+    let mut ranges = Vec::new();
+    for (index, range) in lines.iter().enumerate() {
+        let line = &bytes[range.clone()];
+        let Some(header) = block.find(line) else {
+            continue;
+        };
+        let mut indent = line
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        // A list marker sits before the header key, not before its siblings.
+        if line.get(indent) == Some(&b'-')
+            && line.get(indent + 1).is_some_and(u8::is_ascii_whitespace)
+        {
+            indent += 1;
+            indent += line[indent..]
+                .iter()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count();
+        }
+        let mut end = range.end;
+        for next in &lines[index + 1..] {
+            let line = &bytes[next.clone()];
+            let blank = line.iter().all(u8::is_ascii_whitespace);
+            let deeper = line
+                .iter()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count()
+                > indent;
+            if !blank && !deeper {
+                break;
+            }
+            end = next.end;
+        }
+        ranges.push(range.start + header.end()..end);
+    }
+    ranges
+}

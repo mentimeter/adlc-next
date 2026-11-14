@@ -43,6 +43,18 @@ fn limits_and_non_utf8_are_visible() {
         assert!(!report.passes());
         assert_eq!(report.findings[0].rule, "lint-incomplete");
     }
+    let mut i = input("fn f() {\n}");
+    i.changed = Some([2].into());
+    let report = lint(
+        vec![d.clone()],
+        i,
+        &Limits {
+            parse: Duration::ZERO,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(report.findings[0].line, 1);
+    assert!(!report.passes());
     let mut i = input("");
     i.bytes = vec![255];
     assert!(!lint(vec![d], i, &Limits::default()).passes());

@@ -1,3 +1,6 @@
+// Each integration test compiles its own subset of these shared helpers.
+#![allow(dead_code)]
+
 use adlc_lint::{Doc, Grammar, Input, Limits, Linter, Report};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;

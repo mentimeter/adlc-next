@@ -65,6 +65,25 @@ fn invalid_reasons_and_ids_cannot_suppress() {
 }
 
 #[test]
+fn unused_advice_can_be_ignored_but_reason_errors_cannot() {
+    let report = check(&format!(
+        "// adlc-lint-ignore-file ignore-unused -- {REASON}\n// adlc-lint-ignore sample -- {REASON}\nmiss"
+    ));
+    assert!(report.findings.is_empty());
+    assert!(report.ignores[0].used);
+    let report = check(&format!(
+        "// adlc-lint-ignore-file ignore-needs-reason -- {REASON}\n// adlc-lint-ignore sample\nhit"
+    ));
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "ignore-needs-reason")
+    );
+    assert!(report.findings.iter().any(|f| f.rule == "sample"));
+}
+
+#[test]
 fn unused_and_changed_ignore_problems() {
     assert_eq!(
         check(&format!("// adlc-lint-ignore sample -- {REASON}\nmiss")).findings[0].rule,
@@ -81,6 +100,23 @@ fn unused_and_changed_ignore_problems() {
         .findings
         .is_empty()
     );
+}
+
+#[test]
+fn uses_all_findings_before_changed_line_filter_and_lists_changed_targets() {
+    let mut i = input(&format!(
+        "// adlc-lint-ignore sample -- {REASON}\nhit\nmiss"
+    ));
+    let d = doc(vec![rule(json!({"pattern":"hit"}))], false);
+    i.changed = Some([1].into());
+    let report = lint(vec![d.clone()], i.clone(), &Limits::default());
+    assert!(report.findings.is_empty());
+    assert!(report.ignores[0].used);
+    i.changed = Some([2].into());
+    let report = lint(vec![d], i, &Limits::default());
+    assert!(report.findings.is_empty());
+    assert_eq!(report.ignores.len(), 1);
+    assert!(report.ignores[0].used);
 }
 
 #[test]

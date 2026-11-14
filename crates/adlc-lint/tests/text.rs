@@ -47,6 +47,30 @@ fn blocks_include_header_tail_and_deeper_lines_not_siblings() {
 }
 
 #[test]
+fn list_item_block_ends_before_a_sibling_key() {
+    let r = rule(json!({"pattern":"hit", "block":"^\\s*(-\\s+)?run:"}));
+    assert_eq!(
+        lines(&run(
+            vec![r],
+            "- run: |\n    hit\n  env: hit\n- run: hit",
+            false
+        )),
+        vec![2, 4]
+    );
+}
+
+#[test]
+fn block_patterns_keep_line_semantics_and_arrays_allow_group_reordering() {
+    let r = rule(json!({"pattern":"^ *hit$", "block":"^run:"}));
+    assert_eq!(
+        lines(&run(vec![r], "run: |\n  hit\nnext: hit", false)),
+        vec![2]
+    );
+    let r = rule(json!({"pattern":["(?P<value>a)(?P<finding>b)","(?P<finding>x)(?P<value>y)"]}));
+    assert_eq!(lines(&run(vec![r], "ab\nxy", false)), vec![1, 2]);
+}
+
+#[test]
 fn exclusions() {
     let r = rule(json!({"pattern":"hit", "unlessLine":"allowed"}));
     assert_eq!(lines(&run(vec![r], "hit allowed\nhit", false)), vec![2]);
@@ -55,10 +79,20 @@ fn exclusions() {
 }
 
 #[test]
+fn text_rules_inspect_non_utf8_bytes() {
+    let d = doc(vec![rule(json!({"pattern":"(?-u:\\xFF)"}))], false);
+    let mut i = input("");
+    i.bytes = vec![255];
+    assert_eq!(lines(&lint(vec![d], i, &Limits::default())), vec![1]);
+}
+
+#[test]
 fn each_value_condition() {
     for (condition, yes, no) in [
         (json!({"minLength":5}), "abcdef", "abc"),
         (json!({"minEntropy":2.5}), "abcdefgh", "aaaaaaaa"),
+        (json!({"minLength":3}), "ééé", "éé"),
+        (json!({"minEntropy":0.5}), "éö", "éé"),
         (json!({"letterAndDigit":true}), "abc123", "abcdef"),
         (json!({"notMatch":"^placeholder$"}), "actual", "placeholder"),
     ] {
