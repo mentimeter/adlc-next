@@ -1,3 +1,5 @@
+#[path = "support/lint_step.rs"]
+mod lint_step;
 mod support;
 use adlc_packs::{
     changes,

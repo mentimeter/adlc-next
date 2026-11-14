@@ -1,0 +1,146 @@
+use super::{Scenario, refusal, support};
+use adlc_packs::{
+    manifest,
+    steps::{self, Verdict},
+};
+use serde_json::{Value, json};
+
+fn scenario(replace: bool) -> Scenario {
+    let scenario = Scenario::new("lint", false, "git --version");
+    let mut overrides = serde_json::Map::new();
+    for pack in manifest::builtin().unwrap() {
+        for check in &pack.static_checks {
+            if check.id != "security-lint" || replace {
+                overrides.insert(format!("{}/{}", pack.id, check.id), json!("git --version"));
+            }
+        }
+    }
+    std::fs::write(
+        scenario.top.join(".adlc/config.json"),
+        json!({"test":{"command":"git --version"},"staticChecks":overrides}).to_string(),
+    )
+    .unwrap();
+    scenario
+}
+
+fn write(s: &Scenario, path: &str, text: &str) {
+    let path = s.top.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn check(s: &Scenario) -> Verdict {
+    assert_eq!(steps::record_minimal(&s.ctx()), Verdict::Pass);
+    let mut ctx = s.ctx();
+    ctx.built_tree = Some(support::git(&s.top, &["rev-parse", "HEAD^{tree}"]));
+    steps::static_checks(&ctx)
+}
+
+#[test]
+fn disable_comments_cannot_hide_eval_and_blanket_alone_is_refused() {
+    let s = scenario(false);
+    for comment in [
+        "// oxlint-disable-next-line",
+        "// eslint-disable-next-line",
+        "/* eslint-disable */",
+    ] {
+        write(&s, "src/sample.ts", &format!("{comment}\neval(source);\n"));
+        let message = refusal(check(&s), "code-from-string");
+        assert!(message.contains("adlc-lint"));
+        assert!(message.contains("Fix:"));
+    }
+    write(&s, "src/sample.ts", "/* eslint-disable */\n");
+    refusal(check(&s), "lint-off-blanket");
+}
+
+#[test]
+fn unchanged_eval_passes_and_advice_is_a_diagnostic_not_evidence() {
+    let s = scenario(false);
+    write(&s, "src/sample.ts", "eval(source);\n");
+    support::commit(&s.top);
+    adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
+    write(
+        &s,
+        "src/changed.ts",
+        "const pattern = new RegExp(source);\n",
+    );
+    std::fs::write(s.state.join("lint.json"), "planted invalid report").unwrap();
+    assert_eq!(check(&s), Verdict::Pass);
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("lint.json")).unwrap()).unwrap();
+    assert_eq!(report["schema"], "adlc.lint-report/1");
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "regex-from-input" && f["severity"] == "advice")
+    );
+}
+
+#[test]
+fn own_ignores_need_a_reason_and_a_planted_report_does_not_skip_checks() {
+    let s = scenario(false);
+    write(
+        &s,
+        "src/sample.ts",
+        "// adlc-lint-ignore code-from-string -- This fixture exercises trusted generated expressions\neval(source);\n",
+    );
+    assert_eq!(check(&s), Verdict::Pass);
+    write(
+        &s,
+        "src/sample.ts",
+        "// adlc-lint-ignore code-from-string\neval(source);\n",
+    );
+    std::fs::write(
+        s.state.join("lint.json"),
+        r#"{"schema":"adlc.lint-report/1","findings":[]}"#,
+    )
+    .unwrap();
+    refusal(check(&s), "ignore-needs-reason");
+}
+
+fn secret() -> String {
+    ["ghp_", &"a".repeat(36)].concat()
+}
+
+#[test]
+fn rust_and_unowned_workflow_files_are_checked() {
+    let s = scenario(false);
+    write(
+        &s,
+        "src/lib.rs",
+        "fn configure() { client.danger_accept_invalid_certs(true); }\n",
+    );
+    refusal(check(&s), "tls-checks-off");
+    write(&s, "src/lib.rs", "fn configure() {}\n");
+    write(
+        &s,
+        ".github/workflows/x.yml",
+        &format!("env:\n  VALUE: {}\n", secret()),
+    );
+    refusal(check(&s), "secret-token-format");
+}
+
+#[test]
+fn replacement_skips_only_pack_rules_and_is_recorded() {
+    let s = scenario(true);
+    write(
+        &s,
+        "src/sample.ts",
+        "eval(source);\n// adlc-lint-ignore code-from-string -- This fixture exercises trusted generated expressions\neval(other);\n",
+    );
+    assert_eq!(check(&s), Verdict::Pass);
+    let replaced = steps::replaced_checks(&s.state).unwrap();
+    assert!(
+        replaced
+            .iter()
+            .any(|r| r["check"] == "typescript/security-lint" && r["command"] == "git --version")
+    );
+    write(
+        &s,
+        "src/sample.ts",
+        &format!("eval(source);\nconst value = '{}';\n", secret()),
+    );
+    refusal(check(&s), "secret-token-format");
+}

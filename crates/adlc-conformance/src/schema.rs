@@ -939,6 +939,21 @@ fn check_serve(v: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lint_vectors_are_typed_and_pin_the_contract_section() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vectors/lint");
+        for name in ["typescript", "rust", "common", "ignores"] {
+            let source = std::fs::read_to_string(root.join(format!("{name}.jsonl"))).unwrap();
+            assert!(!source.is_empty());
+            for line in source.lines() {
+                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                super::check_vector(&format!("lint/{name}.jsonl"), &value).unwrap();
+                assert_eq!(value["section"], "11.3");
+                assert_eq!(value["issue"], 182);
+            }
+        }
+    }
+    #[test]
     fn dispatch_vectors_require_model_settings() {
         let mut vector: serde_json::Value = serde_json::from_str(
             include_str!("../../../conformance/vectors/adapter/dispatch.jsonl")

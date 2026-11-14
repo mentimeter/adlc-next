@@ -752,3 +752,5 @@ fn snapshot_supports_a_repository_without_head() {
         "new file"
     );
 }
+#[path = "support/lint_packet.rs"]
+mod lint_packet;
