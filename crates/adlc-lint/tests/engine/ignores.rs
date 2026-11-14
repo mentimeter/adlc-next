@@ -5,6 +5,24 @@ use std::time::Duration;
 
 const REASON: &str = "This sample exercises the documented fallback behavior";
 
+#[test]
+fn invalid_unchanged_ignore_is_listed_when_only_its_target_changes() {
+    let mut i = input("// adlc-lint-ignore sample\nmiss");
+    i.changed = Some([2].into());
+    let report = lint(
+        vec![doc(vec![rule(json!({"pattern":"hit"}))], false)],
+        i,
+        &Limits::default(),
+    );
+    assert!(report.findings.is_empty());
+    assert!(report.passes());
+    assert_eq!(report.ignores.len(), 1);
+    assert_eq!(report.ignores[0].line, 1);
+    assert_eq!(report.ignores[0].target, 2);
+    assert!(report.ignores[0].reason.is_empty());
+    assert!(!report.ignores[0].used);
+}
+
 fn check(text: &str) -> adlc_lint::Report {
     run(vec![rule(json!({"pattern":"hit"}))], text, false)
 }

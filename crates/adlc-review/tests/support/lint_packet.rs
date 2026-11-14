@@ -4,6 +4,62 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 #[test]
+fn lint_ignore_rule_lists_are_scrubbed() {
+    let repo = Repo::default();
+    let secret = ["ghp_", &"a".repeat(36)].concat();
+    repo.write("src/sample.ts", &format!("// adlc-lint-ignore {secret} -- This fixture exercises trusted generated expressions\nrun();\n"));
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(packet).unwrap();
+    let lint = value["lint"].to_string();
+    assert!(!lint.contains(&secret));
+    assert!(lint.contains("<redacted:token>"));
+}
+
+#[test]
+fn binary_marked_source_keeps_its_packet_diff_but_lists_lint_ignores() {
+    let repo = Repo::default();
+    repo.write(".gitattributes", "*.ts -diff\n");
+    repo.write("src/sample.ts", "// adlc-lint-ignore code-from-string -- This fixture exercises trusted generated expressions\neval(source);\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let file = packet
+        .files
+        .iter()
+        .find(|f| f.path == "src/sample.ts")
+        .unwrap();
+    assert!(
+        file.diff
+            .lines()
+            .any(|line| line.starts_with("Binary files "))
+    );
+    assert!(!file.diff.lines().any(|line| line.starts_with("@@ ")));
+    assert!(file.changed_lines.is_empty());
+    let value = serde_json::to_value(packet).unwrap();
+    assert!(
+        value["lint"]["ignores"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["kind"] == "adlc-lint" && i["path"] == "src/sample.ts" && i["target"] == 2)
+    );
+}
+
+#[test]
+fn replaced_pack_advice_still_reaches_the_packet() {
+    let repo = Repo::default();
+    repo.write(".adlc/config.json", r#"{"signing":{"mode":"unsigned"},"staticChecks":{"typescript/security-lint":"git --version"}}"#);
+    repo.write("src/sample.ts", "const pattern = new RegExp(source);\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(packet).unwrap();
+    assert!(
+        value["lint"]["advice"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["rule"] == "regex-from-input" && a["path"] == "src/sample.ts")
+    );
+}
+
+#[test]
 fn lint_listing_is_rebuilt_from_the_reviewed_tree_and_scrubbed() {
     let repo = Repo::default();
     let secret = ["ghp_", &"a".repeat(36)].concat();

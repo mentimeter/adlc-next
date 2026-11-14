@@ -5,6 +5,25 @@ use adlc_packs::{
 };
 use serde_json::{Value, json};
 
+#[test]
+#[cfg(any(unix, windows))]
+fn lint_skips_symlinks_to_source_outside_the_repository() {
+    let s = scenario(false);
+    let outside = support::scratch("lint-outside");
+    let target = outside.join("sample.ts");
+    std::fs::write(&target, "eval(source);\n").unwrap();
+    let link = s.top.join("src/link.ts");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&target, &link);
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&target, &link);
+    if let Err(error) = linked {
+        eprintln!("skipped: cannot create the lint fixture symlink: {error}");
+        return;
+    }
+    assert_eq!(check(&s), Verdict::Pass);
+}
+
 fn scenario(replace: bool) -> Scenario {
     let scenario = Scenario::new("lint", false, "git --version");
     let mut overrides = serde_json::Map::new();
