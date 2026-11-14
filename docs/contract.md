@@ -571,6 +571,9 @@ at least one literal relative path. Other options, globs (even quoted), pathspec
 `git -C`, leading assignments, redirects and chained commands do not qualify. The signing denial still runs first.
 Ordinary `git commit -m x` stays unknown; `test-first` gains neither commands nor plan-file write permission.
 
+These forms run repository hooks (`git commit`) and clean filters (`git add`), so the read-only rule for other shell
+calls in these steps does not cover them.
+
 Otherwise, in `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
 list, with no git and no leading `NAME=value` assignments. Their working directory must resolve to the repository
 root. Git can run configured helpers even for inspection, so read tools replace git inspection in these steps.

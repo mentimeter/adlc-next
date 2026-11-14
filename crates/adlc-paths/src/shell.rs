@@ -1912,6 +1912,9 @@ pub(crate) fn planning_commit(command: &str) -> Option<Vec<String>> {
             _ => None,
         })
         .collect::<Option<_>>()?;
+    if words.iter().any(|word| word.backslash) {
+        return None;
+    }
     let (program, args) = words.split_first()?;
     if program.literal().ok()? != "git" || program.assignment {
         return None;
