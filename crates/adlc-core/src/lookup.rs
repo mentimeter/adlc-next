@@ -220,17 +220,130 @@ mod tests {
     }
 
     #[test]
+    fn an_inner_run_cannot_hide_an_outer_runs_frozen_test() {
+        let (engine, repo, runs) = shared_root_runs("nested-run-guards");
+        // h2's ancestor becomes a member of the newer run, but must still
+        // inherit the older run through root.
+        crate::state::record_parent(&repo.common_dir, "h2", "sibling").unwrap();
+        crate::state::record_parent(&repo.common_dir, "sibling", "root").unwrap();
+        let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"write", "args":{"filePath":"tests/first.rs", "content":"x"}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("Run {}: ", runs[0])),
+            "{reply}"
+        );
+    }
+
+    #[test]
+    fn an_inner_run_cannot_hide_an_outer_runs_table_binding() {
+        let (engine, repo, runs) = shared_root_runs("nested-run-binding");
+        crate::state::record_parent(&repo.common_dir, "h2", "sibling").unwrap();
+        crate::state::record_parent(&repo.common_dir, "sibling", "root").unwrap();
+        steps::stubs()
+            .bind(&crate::state::run_dir(&repo.common_dir, &runs[0]))
+            .unwrap();
+        let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("Run {}: ", runs[0])),
+            "{reply}"
+        );
+    }
+
+    #[test]
+    fn a_subagents_narrow_run_guards_its_holder_parent_and_siblings() {
+        let top = temp_repo("child-run-guards-parent");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let first =
+            engine.handle(&json!({"session":"parent", "op":"start", "request":"Add a check"}));
+        let first_run = first["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let mut state = crate::state::load(&repo.common_dir, first_run).unwrap();
+        state.open = 1;
+        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, first_run), &state)
+            .unwrap();
+        let alone = engine.handle(&json!({"session":"parent", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
+        assert_eq!(alone["decision"], "allow", "{alone}");
+        crate::state::record_parent(&repo.common_dir, "child", "parent").unwrap();
+        crate::git::git(&top, &["symbolic-ref", "HEAD", "refs/heads/child-run"]).unwrap();
+        let second =
+            engine.handle(&json!({"session":"child", "op":"start", "request":"Add a check"}));
+        assert_eq!(second["ok"], true, "{second}");
+        let second_run = second["run"].as_str().unwrap();
+        for session in ["parent", "sibling", "child"] {
+            let reply = engine.handle(&json!({"session":session, "parentSession":(session == "sibling").then_some("parent"), "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
+            assert_eq!(reply["decision"], "deny", "{session}: {reply}");
+            assert!(
+                reply["reason"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("Run {second_run}: ")),
+                "{session}: {reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn binding_and_decision_share_one_run_and_parent_snapshot() {
+        let top = temp_repo("guard-one-snapshot");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"root", "op":"start", "request":"Add a check"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        crate::state::record_parent(&repo.common_dir, "child", "root").unwrap();
+        let table = steps::build_steps();
+        let lookup = super::StoreLookup::new(&repo, &table, "child", None);
+        lookup.check_table_binding().unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        std::fs::rename(dir.join("state.json"), dir.join("saved-state.json")).unwrap();
+        crate::state::record_parent(&repo.common_dir, "child", "unrelated").unwrap();
+        let reply = adlc_paths::decide::decide_for_session(
+            &lookup,
+            "child",
+            "write",
+            &json!({"filePath":"src/lib.rs", "content":"x"}),
+        )
+        .to_json();
+        assert_eq!(reply["decision"], "deny", "{reply}");
+    }
+
+    #[test]
+    fn a_single_run_denial_keeps_its_message_when_the_chain_matches_it_twice() {
+        let top = temp_repo("single-run-message");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        crate::state::record_parent(&top.join(".git"), "child", "parent").unwrap();
+        let started =
+            engine.handle(&json!({"session":"child", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let repo = crate::git::discover(&top).unwrap();
+        let table = steps::build_steps();
+        let lookup = super::StoreLookup::new(&repo, &table, "child", None);
+        use adlc_paths::decide::RunLookup;
+        let args = json!({"filePath":"src/lib.rs", "content":"x"});
+        let expected =
+            adlc_paths::decide::decide(&lookup.step_of("child").unwrap(), "write", &args).to_json();
+        let reply = engine
+            .handle(&json!({"session":"child", "op":"tool-before", "tool":"write", "args":args}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert_eq!(reply["reason"], expected["reason"]);
+        assert_eq!(reply["next"], expected["next"]);
+    }
+
+    #[test]
     fn a_shared_root_and_its_sibling_obey_every_open_run() {
         let (engine, repo, runs) = shared_root_runs("shared-root-guards");
         assert!(runs[0] < runs[1], "the first run must be older");
         for session in ["root", "sibling", "h1", "h2"] {
             for path in ["tests/first.rs", "tests/second.rs", "src/lib.rs"] {
                 let reply = engine.handle(&json!({"session":session, "parentSession":(session == "sibling").then_some("root"), "op":"tool-before", "tool":"write", "args":{"filePath":path, "content":"x"}}));
-                let denied = match session {
-                    "h1" => path == "tests/first.rs",
-                    "h2" => path == "tests/second.rs",
-                    _ => path.starts_with("tests/"),
-                };
+                let denied = path.starts_with("tests/");
                 assert_eq!(
                     reply["decision"],
                     if denied { "deny" } else { "allow" },

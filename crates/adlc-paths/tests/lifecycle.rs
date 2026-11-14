@@ -131,6 +131,16 @@ fn subagent_write_outside_may_write_is_denied_with_reason_and_next() {
 }
 
 #[test]
+fn a_member_does_not_hide_a_loop_later_in_its_parent_chain() {
+    let fake = Fake::new(&[("member", "ancestor"), ("ancestor", "member")]);
+    fake.set_step("member", build());
+    assert!(matches!(
+        decide_for_session(&fake, "member", "read", &json!({"filePath":"x"})),
+        Decision::Deny { reason, .. } if reason == "Cannot find the run of this session."
+    ));
+}
+
+#[test]
 fn a_parent_cycle_is_denied() {
     let fake = Fake::new(&[("a", "b"), ("b", "a")]);
     fake.set_step("elsewhere", build());
