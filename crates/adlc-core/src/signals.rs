@@ -184,11 +184,15 @@ pub(crate) fn frozen_base(top: &Path, run: &str, dir: &Path) -> Result<Option<St
     let st = state::load(&repo.common_dir, run)?;
     let signals = verified(top, dir, &st, &[])?;
     let base = checked_base(dir, &st, &signals)?;
-    let start = base.start_head.as_ref().or(base.base.as_ref());
+    let start = match base.start_head.as_ref().or(base.base.as_ref()) {
+        Some(start) => start.clone(),
+        None => adlc_packs::changes::empty_tree(top)
+            .map_err(|error| Refusal::new("signals-state", error.message, error.next))?,
+    };
     if adlc_packs::changes::base(dir)
         .map_err(|error| Refusal::new("signals-state", error.message, error.next))?
         .as_str()
-        != start.map(String::as_str).unwrap_or_default()
+        != start
     {
         return Err(Refusal::new(
             "signals-state",
@@ -196,7 +200,7 @@ pub(crate) fn frozen_base(top: &Path, run: &str, dir: &Path) -> Result<Option<St
             restart_next(dir),
         ));
     }
-    Ok(start.cloned())
+    Ok(Some(start))
 }
 
 fn load_for_table(dir: &Path, table: &StepTable) -> Result<Option<RunSignals>, Refusal> {

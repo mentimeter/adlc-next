@@ -170,8 +170,11 @@ impl Record {
             if base == commit {
                 return Err(error("The frozen test base must precede test-first."));
             }
-            frozen_git(top, &["merge-base", "--is-ancestor", base, commit])
-                .map_err(|_| error("The frozen test base is not an ancestor of test-first."))?;
+            // Runs started before the first commit use a tree, not an ancestor commit.
+            if base != crate::changes::empty_tree(top)? {
+                frozen_git(top, &["merge-base", "--is-ancestor", base, commit])
+                    .map_err(|_| error("The frozen test base is not an ancestor of test-first."))?;
+            }
             let diff = adlc_signals::diff_between(top, base, commit)
                 .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
             let globs = crate::steps::may_write_test_first();

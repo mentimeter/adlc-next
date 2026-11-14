@@ -131,6 +131,11 @@ pub fn record_base(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     std::fs::write(run_dir.join("base"), bytes)
         .map_err(|e| state_error(format!("Cannot record the run base: {e}.")))
 }
+/// The empty tree in this repository's object format, without writing an object.
+pub fn empty_tree(top: &Path) -> Result<String, PackError> {
+    let bytes = success(git(top, &["hash-object", "-t", "tree", "--stdin"])?)?;
+    Ok(String::from_utf8_lossy(&bytes).trim().into())
+}
 pub fn base(run_dir: &Path) -> Result<String, PackError> {
     let text = std::fs::read_to_string(run_dir.join("base"))
         .map_err(|e| state_error(format!("Cannot read the run base: {e}.")))?;
