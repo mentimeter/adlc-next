@@ -153,7 +153,7 @@ fn test_first_ignores_format_failures_outside_test_files() {
     changes::record_base(&s.top, &s.state).unwrap();
     s.red();
     let log = std::fs::read_to_string(s.state.join("output/test-first/rust-format.log")).unwrap();
-    assert!(log.contains("src/lib.rs"), "{log}");
+    assert!(log.replace('\\', "/").contains("src/lib.rs"), "{log}");
 }
 
 #[test]
