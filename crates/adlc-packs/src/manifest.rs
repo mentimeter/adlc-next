@@ -13,6 +13,7 @@ pub struct TestSpec {
 pub struct StaticCheck {
     pub id: String,
     pub command: String,
+    pub lint: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Grammar {
@@ -111,9 +112,19 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 "/staticChecks/id must be a simple name, with letters, numbers or hyphens.".into(),
             ));
         }
+        let command = check["command"].as_str();
+        let lint = check["lint"].as_str();
+        if command.is_some() == lint.is_some() {
+            return Err(error(format!(
+                "/staticChecks/{id} must name exactly one of command and lint."
+            )));
+        }
         checks.push(StaticCheck {
             id: id.into(),
-            command: check["command"].as_str().unwrap().into(),
+            command: command
+                .map(String::from)
+                .unwrap_or_else(|| format!("adlc-lint {}", lint.unwrap())),
+            lint: lint.map(String::from),
         });
     }
     if !safe_id(source) {

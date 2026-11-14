@@ -32,6 +32,63 @@ pub struct Packet {
     pub guides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_findings: Vec<crate::findings::Finding>,
+    #[serde(default, skip_serializing_if = "Lint::is_empty")]
+    pub lint: Lint,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lint {
+    pub ignores: Vec<Value>,
+    pub advice: Vec<Value>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ignores_more: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub advice_more: usize,
+}
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+impl Lint {
+    fn is_empty(&self) -> bool {
+        self.ignores.is_empty()
+            && self.advice.is_empty()
+            && self.ignores_more == 0
+            && self.advice_more == 0
+    }
+    fn build(top: &Path, tree: &str, files: &[(String, BTreeSet<usize>)]) -> Result<Self> {
+        let report = adlc_packs::lint::for_review(top, tree, files).map_err(|e| e.to_string())?;
+        let mut ignores: Vec<_> = report.ignores.into_iter().map(|i| json!({"kind":"adlc-lint","path":i.path,"line":i.line,"target":i.target,"scope":i.scope,"rules":i.rules.iter().map(|r| scrub(r)).collect::<Vec<_>>(),"reason":scrub(&i.reason)})).collect();
+        ignores.extend(
+            report
+                .listed
+                .into_iter()
+                .map(|f| json!({"kind":"other-tool","path":f.path,"line":f.line,"rule":f.rule})),
+        );
+        ignores.sort_by(|a, b| {
+            (a["path"].as_str(), a["line"].as_u64(), a.to_string()).cmp(&(
+                b["path"].as_str(),
+                b["line"].as_u64(),
+                b.to_string(),
+            ))
+        });
+        let mut advice: Vec<_> = report
+            .findings
+            .into_iter()
+            .filter(|f| f.severity == adlc_packs::lint::Severity::Advice)
+            .map(|f| json!({"rule":f.rule,"path":f.path,"line":f.line,"message":f.message}))
+            .collect();
+        let ignores_more = ignores.len().saturating_sub(200);
+        let advice_more = advice.len().saturating_sub(200);
+        ignores.truncate(200);
+        advice.truncate(200);
+        Ok(Self {
+            ignores,
+            advice,
+            ignores_more,
+            advice_more,
+        })
+    }
 }
 pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
@@ -67,6 +124,7 @@ impl Packet {
         documents_from: &str,
     ) -> Result<Self> {
         let mut files = vec![];
+        let mut lint_files = vec![];
         let mut guide_paths = BTreeSet::new();
         for path in snapshot::paths(top, from, to)? {
             check_path(&path)?;
@@ -75,7 +133,9 @@ impl Packet {
                 &[
                     "-c",
                     "core.quotePath=false",
+                    "--literal-pathspecs",
                     "diff",
+                    "--no-color",
                     "--no-ext-diff",
                     "--no-textconv",
                     "--no-renames",
@@ -86,9 +146,37 @@ impl Packet {
                     &path,
                 ],
             )?;
+            let lines = changed_lines(&diff)?;
+            let lint_lines = if !diff.lines().any(|line| line.starts_with("@@ "))
+                && diff.lines().any(|line| line.starts_with("Binary files "))
+            {
+                let raw = snapshot::output(snapshot::command(top).args([
+                    "-c",
+                    "core.quotePath=false",
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-color",
+                    "--text",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--unified=0",
+                    from,
+                    to,
+                    "--",
+                    &path,
+                ]))?;
+                changed_lines(&String::from_utf8_lossy(&raw))?
+            } else {
+                lines.clone()
+            };
+            lint_files.push((
+                path.clone(),
+                lint_lines.into_iter().map(|n| n as usize).collect(),
+            ));
             files.push(File {
                 path: path.clone(),
-                changed_lines: changed_lines(&diff)?,
+                changed_lines: lines,
                 diff: scrub(&diff),
             });
             for parent in Path::new(&path).ancestors().skip(1) {
@@ -119,6 +207,7 @@ impl Packet {
             };
             Ok(scrub(&text))
         };
+        let lint = Lint::build(top, to, &lint_files)?;
         Ok(Self {
             round,
             from: from.into(),
@@ -129,6 +218,7 @@ impl Packet {
             ticket: document("ticket.json")?,
             guides,
             review_findings: vec![],
+            lint,
         })
     }
     pub fn render(&self) -> Result<String> {

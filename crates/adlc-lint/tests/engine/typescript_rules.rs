@@ -39,6 +39,8 @@ struct Expected {
 #[serde(deny_unknown_fields)]
 struct Case {
     id: String,
+    section: String,
+    issue: u64,
     #[serde(rename = "for")]
     rule: String,
     file: String,
@@ -48,7 +50,7 @@ struct Case {
 }
 
 fn cases() -> Vec<Case> {
-    include_str!("../cases/typescript.jsonl")
+    include_str!("../../../../conformance/vectors/lint/typescript.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).expect("valid synthetic case"))
         .collect()
@@ -57,9 +59,9 @@ fn cases() -> Vec<Case> {
 fn document() -> Doc {
     let root = env!("CARGO_MANIFEST_DIR");
     Doc {
-        source: "rules/typescript.json".into(),
-        text: std::fs::read_to_string(format!("{root}/rules/typescript.json"))
-            .expect("staged rule document"),
+        source: "packs/typescript/lint.json".into(),
+        text: std::fs::read_to_string(format!("{root}/../../packs/typescript/lint.json"))
+            .expect("pack rule document"),
         files: vec!["**/*.ts".into(), "**/*.tsx".into()],
         grammars: [("tsx", "**/*.tsx"), ("typescript", "**/*.ts")]
             .into_iter()
@@ -77,6 +79,8 @@ fn typescript_cases_match_exactly_on_both_grammars() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     let mut failures = Vec::new();
     for case in cases() {
+        assert_eq!(case.section, "11.3");
+        assert_eq!(case.issue, 182);
         // Ordinary source cases exercise both parsers; JSX cases require their own parser.
         let paths = if case.file.ends_with(".tsx") {
             vec![case.file.clone()]

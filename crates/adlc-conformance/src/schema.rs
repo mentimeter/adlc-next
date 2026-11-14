@@ -17,6 +17,10 @@ pub enum Ty {
     Obj,
     StrList,
     List,
+    /// Lint source text, either one string or generated/literal parts.
+    LintText,
+    /// Null (the whole file) or one-based changed lines.
+    Lines,
     /// A string from a fixed set.
     OneOf(&'static [&'static str]),
     /// Only `null`.
@@ -75,6 +79,18 @@ const TEST_REPO_FILE: &str = "mutator/<pack>-test-repo.jsonl";
 
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
+    Spec {
+        file: "lint/*.jsonl",
+        id_prefix: "",
+        fields: &[
+            req("for", Ty::NonEmptyStr),
+            req("file", Ty::NonEmptyStr),
+            req("text", Ty::LintText),
+            req("changed", Ty::Lines),
+            req("expect", Ty::List),
+        ],
+        check: check_lint,
+    },
     Spec {
         file: "adapter/dispatch.jsonl",
         id_prefix: "dispatch.",
@@ -556,7 +572,11 @@ pub fn spec_for(file: &str) -> Option<&'static Spec> {
 
 impl Spec {
     pub fn matches_file(&self, file: &str) -> bool {
-        if self.file == TEST_REPO_FILE {
+        if self.file == "lint/*.jsonl" {
+            file.strip_prefix("lint/")
+                .and_then(|f| f.strip_suffix(".jsonl"))
+                .is_some_and(|f| !f.is_empty() && !f.contains('/'))
+        } else if self.file == TEST_REPO_FILE {
             test_repo_stem(file).is_some()
         } else {
             self.file == file
@@ -603,6 +623,23 @@ pub fn check_vector(file: &str, value: &Value) -> Result<(), String> {
     (spec.check)(value)
 }
 
+fn check_lint(v: &Value) -> Result<(), String> {
+    if v["section"] != "11.3" || v["issue"] != 182 {
+        return Err("lint vectors name section 11.3 and issue 182".into());
+    }
+    for expected in v["expect"].as_array().unwrap() {
+        check_fields(
+            expected,
+            &[req("rule", Ty::NonEmptyStr), req("line", Ty::Count)],
+            "expect[]",
+        )?;
+        if expected["line"].as_u64() == Some(0) {
+            return Err("line counts from 1".into());
+        }
+    }
+    Ok(())
+}
+
 /// Checks that `value` is an object with exactly the given fields.
 pub fn check_fields(value: &Value, fields: &[Field], what: &str) -> Result<(), String> {
     let Some(object) = value.as_object() else {
@@ -639,6 +676,28 @@ fn check_type(value: &Value, ty: Ty) -> Result<(), String> {
         Ty::Count => value.as_u64().is_some(),
         Ty::Obj => value.is_object(),
         Ty::List => value.is_array(),
+        Ty::LintText => {
+            value.is_string()
+                || value.as_array().is_some_and(|parts| {
+                    parts.iter().all(|part| {
+                        part.is_string()
+                            || check_fields(
+                                part,
+                                &[req("gen", Ty::Count), opt("alphabet", Ty::NonEmptyStr)],
+                                "text[]",
+                            )
+                            .is_ok()
+                    })
+                })
+        }
+        Ty::Lines => {
+            value.is_null()
+                || value.as_array().is_some_and(|lines| {
+                    lines
+                        .iter()
+                        .all(|line| line.as_u64().is_some_and(|n| n > 0))
+                })
+        }
         Ty::StrList => value
             .as_array()
             .is_some_and(|a| a.iter().all(Value::is_string)),
@@ -938,6 +997,54 @@ fn check_serve(v: &Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lint_vector_unions_reject_malformed_parts_and_locations() {
+        let file = "lint/synthetic.jsonl";
+        let base = serde_json::json!({"id":"lint.schema","section":"11.3","issue":182,"for":"sample-call","file":"src/x.txt","text":["prefix",{"gen":32,"alphabet":"abc123"}],"changed":null,"expect":[{"rule":"sample-call","line":1}]});
+        super::check_vector(file, &base).unwrap();
+        for (field, bad) in [
+            ("text", serde_json::json!([{"gen":"32"}])),
+            ("text", serde_json::json!([{"gen":32,"unknown":true}])),
+            ("text", serde_json::json!([{"gen":32,"alphabet":""}])),
+            ("text", serde_json::json!({"gen":32})),
+            ("changed", serde_json::json!([0])),
+            ("changed", serde_json::json!(["1"])),
+            (
+                "expect",
+                serde_json::json!([{"rule":"sample-call","line":0}]),
+            ),
+            (
+                "expect",
+                serde_json::json!([{"rule":"sample-call","line":1,"unknown":true}]),
+            ),
+        ] {
+            let mut value = base.clone();
+            value[field] = bad;
+            assert!(super::check_vector(file, &value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn lint_vectors_are_typed_and_pin_the_contract_section() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vectors/lint");
+        let files: Vec<_> = crate::vectors::list_vector_files()
+            .into_iter()
+            .filter(|f| f.starts_with("lint/"))
+            .collect();
+        assert_eq!(files.len(), 4);
+        for file in files {
+            let source =
+                std::fs::read_to_string(root.join(file.strip_prefix("lint/").unwrap())).unwrap();
+            assert!(!source.is_empty());
+            for line in source.lines() {
+                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                super::check_vector(&file, &value).unwrap();
+                assert_eq!(value["section"], "11.3");
+                assert_eq!(value["issue"], 182);
+            }
+        }
+    }
     #[test]
     fn dispatch_vectors_require_model_settings() {
         let mut vector: serde_json::Value = serde_json::from_str(

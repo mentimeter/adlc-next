@@ -15,18 +15,24 @@ node --test test/passing.test.ts test/strong.test.ts
 node node_modules/typescript/bin/tsc --noEmit
 ```
 
-The fixture pins TypeScript 5.9.3 (the JavaScript compiler), `@types/node` 24.19.2 and oxlint 1.93.0 in its lock file.
-In your repository, install these tools as development dependencies and commit the lock file and a `tsconfig.json`.
+Install TypeScript and `@types/node` as development dependencies in your repository and commit the lock file and a
+`tsconfig.json`. The fixture pins TypeScript 5.9.3 and `@types/node` 24.19.2; its old lint dependency remains until #187.
 The type check covers the project, so it can check relationships across files. The syntax command adds `--noCheck`.
 
-The minimal security lint denies `no-eval` and `no-new-func`. It is not a security audit. It checks only this pack's
-changed files that still exist. Commands never run through a shell; `{files}` expands after splitting the command,
-with one argument per path, including paths with spaces. Commands without `{files}` run once for the whole project.
-Inline `oxlint-disable`/`eslint-disable` comments turn lint off for their lines or file, so reviewers must look for them.
+The built-in security lint runs [lint.json](lint.json) in process, using the embedded grammars; it needs no Node or
+installed lint tool. It checks changed lines, not every pre-existing issue, and advice never fails the check.
+Shared text rules also check every changed file, including files this pack does not own. They cannot be replaced.
+adlc-lint ignores inline `oxlint-disable`/`eslint-disable` comments, which used to turn lint off for their lines or file, and lists them for reviewers.
+Blanket disable comments are refused. To suppress a specific rule, use a reasoned `adlc-lint-ignore` as described in
+the [lint guide](../../crates/adlc-lint/README.md#ignores). Every ignore goes to review. This is not a security audit;
+the guide names the rules' syntactic limits.
+
+Commands never run through a shell; `{files}` expands after splitting the command, with one argument per path,
+including paths with spaces. Commands without `{files}` run once for the whole project.
 
 ## Repository settings
 
-Set your test command and, if needed, replace either static command in `.adlc/config.json`:
+Set your test command and, if needed, replace either static check in `.adlc/config.json`:
 
 ```json
 {

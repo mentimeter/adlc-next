@@ -205,6 +205,7 @@ fn core_has_no_typescript_specific_code() {
             "LICENSE",
             "README.md",
             "grammars.sha256",
+            "lint.json",
             "pack.json",
             "rules.json",
             "tsx.wasm",

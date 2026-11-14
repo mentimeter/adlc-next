@@ -33,6 +33,7 @@ impl std::fmt::Display for PackError {
 impl std::error::Error for PackError {}
 pub mod mutation;
 
+pub mod lint;
 #[cfg(test)]
 #[path = "../tests/support/mutation_step_packs.rs"]
 mod mutation_step_tests;

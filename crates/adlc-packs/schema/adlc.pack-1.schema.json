@@ -23,10 +23,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "command"],
+        "required": ["id"],
         "properties": {
           "id": { "type": "string", "minLength": 1 },
-          "command": { "type": "string", "minLength": 1 }
+          "command": { "type": "string", "minLength": 1 },
+          "lint": { "type": "string", "minLength": 1 }
         }
       }
     },

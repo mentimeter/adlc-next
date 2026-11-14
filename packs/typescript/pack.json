@@ -6,7 +6,7 @@
   "test": { "command": null, "results": null },
   "staticChecks": [
     { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit" },
-    { "id": "security-lint", "command": "node node_modules/oxlint/bin/oxlint -A all -D no-eval -D no-new-func -- {files}" }
+    { "id": "security-lint", "lint": "lint.json" }
   ],
   "syntaxCheck": "node node_modules/typescript/bin/tsc --noEmit --noCheck",
   "grammars": [

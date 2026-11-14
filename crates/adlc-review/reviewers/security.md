@@ -23,4 +23,6 @@ cases:
 - A public or key-authenticated route without rate, body-size or spend limits; a write that a caller can repeat to fill
   shared storage or push other records out of a fixed listing.
 
+Audit each entry in `lint.ignores` and report a reason that does not hold or a suppression that hides a real defect.
+
 Cite a changed path and new-side line. Return only the required findings JSON; do not invent finding ids.

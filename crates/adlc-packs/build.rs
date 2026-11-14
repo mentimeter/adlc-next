@@ -24,6 +24,11 @@ fn main() {
         let text = fs::read_to_string(&manifest).expect("Read a pack manifest");
         let value: Value = serde_json::from_str(&text).expect("Read pack manifest JSON");
         let mut files = vec!["pack.json".to_string()];
+        for check in value["staticChecks"].as_array().into_iter().flatten() {
+            if let Some(file) = check["lint"].as_str() {
+                files.push(file.into());
+            }
+        }
         if let Some(rules) = value["rules"].as_str() {
             files.push(rules.into());
         }

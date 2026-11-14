@@ -1,0 +1,192 @@
+use super::support::{RUN, Repo};
+use adlc_review::packet::{DATA_HEADER, Packet};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+fn assert_legacy_binary_packet(repo: &Repo, paths: &[&str]) {
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let files: Vec<_> = paths.iter().map(|path| {
+        let output = std::process::Command::new("git")
+            .current_dir(&repo.top)
+            .args(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0", &repo.base, &packet.to, "--", path])
+            .output().unwrap();
+        assert!(output.status.success());
+        let diff = String::from_utf8(output.stdout).unwrap();
+        serde_json::json!({"path":path,"changed_lines":adlc_review::packet::changed_lines(&diff).unwrap(),"diff":diff})
+    }).collect();
+    let legacy = serde_json::json!({"round":1,"from":repo.base,"to":packet.to,"documents_from":packet.to,"files":files,"spec":"Base spec\n","ticket":"{}\n","guides":{"REVIEW.md":"Base rules only.\n"}});
+    let rendered = format!("{DATA_HEADER}\n{legacy}");
+    assert_eq!(packet.render().unwrap(), rendered);
+    assert_eq!(
+        packet.manifest().unwrap()["packetHash"],
+        format!("sha256:{:x}", Sha256::digest(rendered.as_bytes()))
+    );
+}
+
+#[test]
+fn binary_image_keeps_the_legacy_packet_bytes() {
+    let repo = Repo::default();
+    std::fs::write(
+        repo.top.join("src/image.png"),
+        [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x0a, 0x80, 0x81],
+    )
+    .unwrap();
+    assert_legacy_binary_packet(&repo, &["src/image.png"]);
+}
+
+#[test]
+fn binary_marked_non_utf8_text_keeps_the_legacy_packet_bytes() {
+    let repo = Repo::default();
+    repo.write(".gitattributes", "*.txt -diff\n");
+    std::fs::write(repo.top.join("src/notes.txt"), b"caf\xe9").unwrap();
+    assert_legacy_binary_packet(&repo, &[".gitattributes", "src/notes.txt"]);
+}
+
+#[test]
+fn forced_diff_color_does_not_change_packet_lines_or_lint_entries() {
+    for binary_marked in [false, true] {
+        let repo = Repo::default();
+        if binary_marked {
+            repo.write(".gitattributes", "*.ts -diff\n");
+        }
+        repo.write("src/sample.ts", "// adlc-lint-ignore code-from-string -- This fixture exercises trusted generated expressions\neval(source);\n");
+        let plain = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+        super::support::git(&repo.top, &["config", "color.diff", "always"]);
+        let colored = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+        assert_eq!(
+            serde_json::to_value(&colored.files).unwrap(),
+            serde_json::to_value(&plain.files).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&colored.lint).unwrap(),
+            serde_json::to_value(&plain.lint).unwrap()
+        );
+        assert_eq!(colored.render().unwrap(), plain.render().unwrap());
+    }
+}
+
+#[test]
+fn lint_ignore_rule_lists_are_scrubbed() {
+    let repo = Repo::default();
+    let secret = ["ghp_", &"a".repeat(36)].concat();
+    repo.write("src/sample.ts", &format!("// adlc-lint-ignore {secret} -- This fixture exercises trusted generated expressions\nrun();\n"));
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(packet).unwrap();
+    let lint = value["lint"].to_string();
+    assert!(!lint.contains(&secret));
+    assert!(lint.contains("<redacted:token>"));
+}
+
+#[test]
+fn binary_marked_source_keeps_its_packet_diff_but_lists_lint_ignores() {
+    let repo = Repo::default();
+    repo.write(".gitattributes", "*.ts -diff\n");
+    repo.write("src/sample.ts", "// adlc-lint-ignore code-from-string -- This fixture exercises trusted generated expressions\neval(source);\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let file = packet
+        .files
+        .iter()
+        .find(|f| f.path == "src/sample.ts")
+        .unwrap();
+    assert!(
+        file.diff
+            .lines()
+            .any(|line| line.starts_with("Binary files "))
+    );
+    assert!(!file.diff.lines().any(|line| line.starts_with("@@ ")));
+    assert!(file.changed_lines.is_empty());
+    let value = serde_json::to_value(packet).unwrap();
+    assert!(
+        value["lint"]["ignores"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["kind"] == "adlc-lint" && i["path"] == "src/sample.ts" && i["target"] == 2)
+    );
+}
+
+#[test]
+fn replaced_pack_advice_still_reaches_the_packet() {
+    let repo = Repo::default();
+    repo.write(".adlc/config.json", r#"{"signing":{"mode":"unsigned"},"staticChecks":{"typescript/security-lint":"git --version"}}"#);
+    repo.write("src/sample.ts", "const pattern = new RegExp(source);\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(packet).unwrap();
+    assert!(
+        value["lint"]["advice"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["rule"] == "regex-from-input" && a["path"] == "src/sample.ts")
+    );
+}
+
+#[test]
+fn lint_listing_is_rebuilt_from_the_reviewed_tree_and_scrubbed() {
+    let repo = Repo::default();
+    let secret = ["ghp_", &"a".repeat(36)].concat();
+    repo.write("src/sample.ts", &format!("// adlc-lint-ignore code-from-string -- This fixture exercises trusted generated expressions {secret}\neval(source);\n// eslint-disable-next-line x\nrun();\n"));
+    std::fs::write(repo.dir.join("lint.json"), "{}").unwrap();
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(&packet).unwrap();
+    let entries = value["lint"]["ignores"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["kind"], "adlc-lint");
+    assert_eq!(entries[0]["target"], 2);
+    assert!(!entries[0]["reason"].as_str().unwrap().contains(&secret));
+    assert!(
+        entries[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("<redacted:token>")
+    );
+    assert_eq!(entries[1]["kind"], "other-tool");
+    assert!(
+        value["lint"]["advice"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["rule"] == "lint-off-comment")
+    );
+    repo.write("src/sample.ts", "run();\n");
+    let rebuilt = Packet::between(
+        &repo.top, &repo.base, &repo.base, &packet.to, RUN, 1, &packet.to,
+    )
+    .unwrap();
+    assert_eq!(rebuilt.render().unwrap(), packet.render().unwrap());
+}
+
+#[test]
+fn empty_lint_keeps_packet_bytes_and_hash() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "fn changed() {}\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let mut value = serde_json::to_value(&packet).unwrap();
+    assert!(value.get("lint").is_none());
+    value.as_object_mut().unwrap().remove("lint");
+    let original = format!("{DATA_HEADER}\n{value}");
+    assert_eq!(packet.render().unwrap(), original);
+    assert_eq!(
+        packet.manifest().unwrap()["packetHash"],
+        format!("sha256:{:x}", Sha256::digest(original.as_bytes()))
+    );
+    let old: Packet = serde_json::from_value::<Value>(value)
+        .and_then(serde_json::from_value)
+        .unwrap();
+    assert_eq!(old.render().unwrap(), original);
+}
+
+#[test]
+fn lint_lists_are_capped_and_count_the_remaining_entries() {
+    let repo = Repo::default();
+    repo.write(
+        "notes.txt",
+        &"// eslint-disable-next-line x\ncall();\n".repeat(205),
+    );
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(packet).unwrap();
+    assert_eq!(value["lint"]["ignores"].as_array().unwrap().len(), 200);
+    assert_eq!(value["lint"]["advice"].as_array().unwrap().len(), 200);
+    assert_eq!(value["lint"]["ignoresMore"], 5);
+    assert_eq!(value["lint"]["adviceMore"], 5);
+}

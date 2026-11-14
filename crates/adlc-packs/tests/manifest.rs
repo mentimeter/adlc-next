@@ -85,3 +85,27 @@ fn invalid_manifest_fields_name_the_field_and_next_action() {
         assert!(!error.next.trim().is_empty(), "{error}");
     }
 }
+#[test]
+fn lint_checks_require_exactly_one_source_and_embed_their_data() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    for check in [
+        json!({"id":"security-lint"}),
+        json!({"id":"security-lint","command":"git --version","lint":"lint.json"}),
+    ] {
+        value["staticChecks"] = json!([check]);
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(error.message.contains("exactly one"), "{error}");
+        assert!(error.next.contains("pack.json"));
+    }
+    value["staticChecks"] = json!([{"id":"security-lint","lint":"lint.json"}]);
+    let pack = parse("rust", &value.to_string()).unwrap();
+    assert_eq!(pack.static_checks[0].lint.as_deref(), Some("lint.json"));
+    assert_eq!(pack.static_checks[0].command, "adlc-lint lint.json");
+    for pack in builtin().unwrap() {
+        for check in &pack.static_checks {
+            if let Some(file) = &check.lint {
+                assert!(adlc_packs::manifest::builtin_file(&pack.id, file).is_some());
+            }
+        }
+    }
+}
