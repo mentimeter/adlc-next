@@ -595,16 +595,21 @@ Commands beyond the nesting cap of 8 are denied with a next action to flatten th
 stays allowed in a broad step. This is not a shell sandbox. A harness without `toolHook`, or a parser bypass, can still
 use the person's signing key.
 
-In `plan`, `questions`, `plan-approval`, `review` and `second-opinion`, the path guard also accepts these scoped commit
-forms: `git add -- <path>…` and `git commit -m <message> -- <path>…`. Run each command alone, from the repository root.
-Every path must be inside the step's `mayWrite`, with no frozen path at or below it. These forms require `--` and
+In `plan`, `questions`, `plan-approval`, `test-first`, `build`, `static-checks`, `mutation`, `review` and `second-opinion`,
+the path guard also accepts these scoped commit forms: `git add -- <path>…` and `git commit -m <message> -- <path>…`.
+Run each command alone, from the repository root. Every path must be inside the step's `mayWrite`, with no frozen
+path at or below it. Name changed files, not a folder that holds a frozen file. These forms require `--` and
 at least one literal relative path. Other options, globs (even quoted), pathspec magic, parent components,
 `git -C`, leading assignments, redirects and chained commands do not qualify. The signing denial still runs first.
-Ordinary `git commit -m x` stays unknown; `test-first` gains neither commands nor plan-file write permission.
+Ordinary `git commit -m x` stays unknown; `test-first` gains no other commands and no plan-file write permission;
+its `mayWrite` holds only test files.
 Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
+Build steps need these forms because a step with frozen files is not broad, so it denies other git commands.
 
 These forms run repository hooks (`git commit`) and clean filters (`git add`), so the read-only rule for other shell
 calls in these steps does not cover them.
+In the build steps they add no new reach: those steps already run project code through the test command and checks,
+`.git` stays frozen, and the gate checks frozen files and plan approval itself.
 
 Otherwise, in `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
 list, with no git and no leading `NAME=value` assignments. Their working directory must resolve to the repository
@@ -687,7 +692,7 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   `-w`, `--web`) and all other `gh` commands stay unknown. This includes `ready`, `comment`, `merge`, `checkout`, `api`
   and `close`. Narrow or frozen steps deny unknown commands; the existing broad-step rule remains unchanged.
    Redirects still get normal path checks. Planning's separate shell restriction still applies, apart from the scoped
-   planning commit forms above.
+   commit forms above.
 - A broad step has a `mayWrite` pattern that matches every path and no frozen files. It may write only inside the
   worktree; writes outside the repository never pass. Unknown shell commands stay allowed in a broad step unless their
   text, including quoted text, contains a link command (`ln`, `link`, `mklink`, `ditto`, `cp -s`/`-l`, or a visible symlink call),
