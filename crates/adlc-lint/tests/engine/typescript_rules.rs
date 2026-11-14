@@ -1,3 +1,4 @@
+use super::rule_cases::Text;
 use adlc_lint::{Doc, Grammar, Input, Limits, Linter};
 use serde::Deserialize;
 use serde_json::Value;
@@ -26,22 +27,6 @@ const IDS: &[&str] = &[
     "weak-random-secret",
     "forwarded-host-origin",
 ];
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Text {
-    One(String),
-    Parts(Vec<String>),
-}
-
-impl Text {
-    fn joined(&self) -> String {
-        match self {
-            Self::One(text) => text.clone(),
-            Self::Parts(parts) => parts.concat(),
-        }
-    }
-}
 
 #[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
@@ -105,7 +90,7 @@ fn typescript_cases_match_exactly_on_both_grammars() {
                         || path.contains(".spec.")
                         || path.contains("/__tests__/"),
                     path: path.clone(),
-                    bytes: case.text.joined().into_bytes(),
+                    bytes: case.text.joined(&case.id).into_bytes(),
                     changed: case.changed.clone(),
                 }],
                 &BTreeSet::new(),

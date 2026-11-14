@@ -1,4 +1,34 @@
 mod support;
+
+#[test]
+fn security_prompt_teaches_the_cases_that_need_review() {
+    let prompt = include_str!("../reviewers/security.md");
+    for concept in [
+        "Treat a case as checked only when the language has that rule.",
+        "path and URL rules for TypeScript only",
+        "In Rust and other languages, check request paths and URLs",
+        "state must still hide",
+        "server takes from the client",
+        "History, audit or event records",
+        "spreadsheet cells",
+        "escaping a leading",
+        "the base enforces",
+        "Read the base",
+        "follows redirects",
+        "origin built from forwarded host",
+        "normalization",
+        "rate, body-size or spend limits",
+        "repeat to fill",
+        "push other records",
+    ] {
+        assert!(prompt.contains(concept), "teach {concept}");
+    }
+    assert!(
+        prompt
+            .trim_end()
+            .ends_with("Return only the required findings JSON; do not invent finding ids.")
+    );
+}
 use adlc_models::ModelsConfig;
 use adlc_review::{
     packet::Packet,
