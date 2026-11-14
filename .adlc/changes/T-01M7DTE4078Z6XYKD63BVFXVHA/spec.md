@@ -36,9 +36,9 @@ only.
 ## Appendix
 
 Check 1: `cargo test -p adlc-gate --test old_git`
-Check 2: `grep -q "upgrade git to 2.39 or later" crates/adlc-gate/README.md`
+Check 2: `grep -q upgrade[[:space:]]git[[:space:]]to[[:space:]]2.39[[:space:]]or[[:space:]]later crates/adlc-gate/README.md`
 Check 3: `cargo test -p adlc-gate`
-Check 4: `test -z "$(git diff --name-only f57e39d...HEAD -- . ':!crates/adlc-gate' ':!.adlc/changes/T-01M7DTE4078Z6XYKD63BVFXVHA')"`
+Check 4: `git diff --exit-code f57e39d...HEAD -- . :!crates/adlc-gate :!.adlc/changes/T-01M7DTE4078Z6XYKD63BVFXVHA`
 
 Test plan: the new test in `crates/adlc-gate/tests/old_git.rs` fails before the fix, because the next action names
 fetching the required objects, and passes after it.
