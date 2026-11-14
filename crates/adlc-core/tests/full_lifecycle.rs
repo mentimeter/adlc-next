@@ -227,6 +227,17 @@ fn scenario(pack: &str, held: bool) {
         assert!(reviewed["step"].is_null(), "{reviewed}");
     } else {
         assert_eq!(reviewed["step"], "pull-request", "{reviewed}");
+        let certified: Value = serde_json::from_str(&git(
+            &remote,
+            &["show", &format!("refs/adlc/cert/{run}:statement.json")],
+        ))
+        .unwrap();
+        assert_eq!(
+            git(&remote, &["rev-parse", "refs/heads/change"]),
+            certified["subject"][0]["digest"]["gitCommit"]
+                .as_str()
+                .unwrap()
+        );
         let allowed = serve.ask(&json!({"id":"pr-create-hook","session":"lifecycle","op":"tool-before","tool":"bash","args":{"command":"gh pr create --head change --title \"Synthetic change\" --body \"Description\""}}).to_string(), Duration::from_secs(30)).unwrap();
         assert_eq!(allowed["decision"], "allow", "{allowed}");
         assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
