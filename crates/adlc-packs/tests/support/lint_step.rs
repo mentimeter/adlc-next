@@ -7,6 +7,30 @@ use serde_json::{Value, json};
 
 #[test]
 #[cfg(any(unix, windows))]
+fn lint_skips_source_below_a_symlinked_parent_folder() {
+    let s = scenario(false);
+    write(&s, "src/replaced/nested/sample.ts", "run();\n");
+    support::commit(&s.top);
+    adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
+    let outside = support::scratch("lint-outside-parent");
+    let target = outside.join("folder");
+    std::fs::create_dir_all(target.join("nested")).unwrap();
+    std::fs::write(target.join("nested/sample.ts"), "eval(source);\n").unwrap();
+    let link = s.top.join("src/replaced");
+    std::fs::rename(&link, s.state.join("original-parent")).unwrap();
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&target, &link);
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(&target, &link);
+    if let Err(error) = linked {
+        eprintln!("skipped: cannot create the lint fixture directory symlink: {error}");
+        return;
+    }
+    assert_eq!(check(&s), Verdict::Pass);
+}
+
+#[test]
+#[cfg(any(unix, windows))]
 fn lint_skips_symlinks_to_source_outside_the_repository() {
     let s = scenario(false);
     let outside = support::scratch("lint-outside");

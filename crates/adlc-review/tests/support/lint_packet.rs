@@ -3,6 +3,68 @@ use adlc_review::packet::{DATA_HEADER, Packet};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+fn assert_legacy_binary_packet(repo: &Repo, paths: &[&str]) {
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let files: Vec<_> = paths.iter().map(|path| {
+        let output = std::process::Command::new("git")
+            .current_dir(&repo.top)
+            .args(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0", &repo.base, &packet.to, "--", path])
+            .output().unwrap();
+        assert!(output.status.success());
+        let diff = String::from_utf8(output.stdout).unwrap();
+        serde_json::json!({"path":path,"changed_lines":adlc_review::packet::changed_lines(&diff).unwrap(),"diff":diff})
+    }).collect();
+    let legacy = serde_json::json!({"round":1,"from":repo.base,"to":packet.to,"documents_from":packet.to,"files":files,"spec":"Base spec\n","ticket":"{}\n","guides":{"REVIEW.md":"Base rules only.\n"}});
+    let rendered = format!("{DATA_HEADER}\n{legacy}");
+    assert_eq!(packet.render().unwrap(), rendered);
+    assert_eq!(
+        packet.manifest().unwrap()["packetHash"],
+        format!("sha256:{:x}", Sha256::digest(rendered.as_bytes()))
+    );
+}
+
+#[test]
+fn binary_image_keeps_the_legacy_packet_bytes() {
+    let repo = Repo::default();
+    std::fs::write(
+        repo.top.join("src/image.png"),
+        [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x0a, 0x80, 0x81],
+    )
+    .unwrap();
+    assert_legacy_binary_packet(&repo, &["src/image.png"]);
+}
+
+#[test]
+fn binary_marked_non_utf8_text_keeps_the_legacy_packet_bytes() {
+    let repo = Repo::default();
+    repo.write(".gitattributes", "*.txt -diff\n");
+    std::fs::write(repo.top.join("src/notes.txt"), b"caf\xe9").unwrap();
+    assert_legacy_binary_packet(&repo, &[".gitattributes", "src/notes.txt"]);
+}
+
+#[test]
+fn forced_diff_color_does_not_change_packet_lines_or_lint_entries() {
+    for binary_marked in [false, true] {
+        let repo = Repo::default();
+        if binary_marked {
+            repo.write(".gitattributes", "*.ts -diff\n");
+        }
+        repo.write("src/sample.ts", "// adlc-lint-ignore code-from-string -- This fixture exercises trusted generated expressions\neval(source);\n");
+        let plain = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+        super::support::git(&repo.top, &["config", "color.diff", "always"]);
+        let colored = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+        assert_eq!(
+            serde_json::to_value(&colored.files).unwrap(),
+            serde_json::to_value(&plain.files).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&colored.lint).unwrap(),
+            serde_json::to_value(&plain.lint).unwrap()
+        );
+        assert_eq!(colored.render().unwrap(), plain.render().unwrap());
+    }
+}
+
 #[test]
 fn lint_ignore_rule_lists_are_scrubbed() {
     let repo = Repo::default();
