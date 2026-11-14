@@ -51,6 +51,11 @@ fn error(message: impl Into<String>) -> PackError {
         "Fix the command or install its program, then call done. Put shell pipelines in a repository script and call the script.",
     )
 }
+fn unavailable(message: impl Into<String>) -> PackError {
+    let mut error = error(message);
+    error.kind = crate::ErrorKind::ProgramUnavailable;
+    error
+}
 fn assignment(word: &str) -> Option<(&str, &str)> {
     word.split_once('=').filter(|(name, _)| {
         !name.is_empty()
@@ -164,7 +169,15 @@ fn run_command(
     if command.trim_start().starts_with('#') {
         return Err(error("A command cannot start with #; no command was run."));
     }
-    let program = Lookup::from_env(top).find(command).map_err(error)?;
+    if command
+        .split_whitespace()
+        .all(|word| assignment(word).is_some())
+    {
+        return Err(error(
+            "The check has no program. Add a program after any NAME=value words.",
+        ));
+    }
+    let program = Lookup::from_env(top).find(command).map_err(unavailable)?;
     let mut words = command.split_whitespace().peekable();
     let mut child = Command::new(program);
     while let Some((name, value)) = words.peek().and_then(|word| assignment(word)) {
@@ -218,7 +231,7 @@ fn run_command(
     let started = Instant::now();
     let mut child = child
         .spawn()
-        .map_err(|e| error(format!("Cannot start `{command}`: {e}.")))?;
+        .map_err(|e| unavailable(format!("Cannot start `{command}`: {e}.")))?;
     let stdout = reader(child.stdout.take().expect("piped stdout"), capture.clone());
     let stderr = reader(child.stderr.take().expect("piped stderr"), capture.clone());
     let exit = loop {

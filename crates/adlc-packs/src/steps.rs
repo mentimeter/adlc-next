@@ -221,7 +221,145 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
             ));
         }
     }
+    test_file_format_checks(ctx, packs, &tests, &frozen)?;
     frozen.save(ctx.top, ctx.run_dir)
+}
+
+fn test_file_format_checks(
+    ctx: &Ctx,
+    packs: &[manifest::Pack],
+    tests: &[String],
+    frozen: &freeze::Frozen,
+) -> Result<(), PackError> {
+    let overrides = config::static_checks(ctx.top, packs)?;
+    for pack in packs {
+        let files: Vec<_> = tests
+            .iter()
+            .filter(|file| ctx.top.join(file).is_file() && pack.is_test(file))
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        for check in pack.static_checks.iter().filter(|check| check.format) {
+            let key = format!("{}/{}", pack.id, check.id);
+            let command = overrides.get(&key).unwrap_or(&check.command);
+            let id = format!("{}-{}", pack.id, check.id);
+            let before = changes::snapshot(ctx.top, ctx.run_dir)?;
+            let limit = limits(ctx, "test-first", &id)?;
+            let ran = command::run_args(ctx.top, command, &files, &limit);
+            let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
+            if !paths.is_empty() {
+                return Err(code_changed("A format check", &paths));
+            }
+            if !freeze::drift(ctx.top, frozen).is_empty() {
+                return Err(PackError::new(
+                    "Test files or config changed while a format check ran.",
+                    "Restore the tests and config, remove the self-editing behaviour, then call done again.",
+                ));
+            }
+            let ran = match ran {
+                Ok(ran) => Some(ran),
+                Err(error) if error.kind == crate::ErrorKind::ProgramUnavailable => None,
+                Err(error) => return Err(error),
+            };
+            format_budget(ctx.deadline, &key, ran.as_ref())?;
+            // Only an unavailable program passes through to static-checks.
+            let Some(ran) = ran else { continue };
+            if ran.passed() {
+                continue;
+            }
+            let log = limit.log.as_ref().expect("step limits always set a log");
+            let output = std::fs::read(log).map_err(|e| {
+                PackError::new(
+                    format!("Cannot read format check output `{}`: {e}.", log.display()),
+                    "Make the command log readable, then call done again.",
+                )
+            })?;
+            let output = String::from_utf8_lossy(&output);
+            let unformatted: Vec<_> = files
+                .iter()
+                .filter(|file| {
+                    format_output_names(&output, file, &ctx.top.join(file).to_string_lossy())
+                })
+                .map(|file| format!("`{file}`"))
+                .collect();
+            if unformatted.is_empty() {
+                continue;
+            }
+            let exit = match ran.exit {
+                Exit::Code(code) => format!("exit code {code}"),
+                Exit::Signal => "a signal".into(),
+                Exit::TimedOut => "a timeout".into(),
+            };
+            return Err(PackError::new(
+                format!(
+                    "Static check `{key}` (`{command}`) failed with {exit}.\nUnformatted test files: {}.\n{}",
+                    unformatted.join(", "),
+                    ran.tail
+                ),
+                format!(
+                    "Format the test files named above so `{command}` passes (for cargo fmt --check, run cargo fmt and commit only the test-file changes), then call done."
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn format_budget(
+    deadline: Instant,
+    key: &str,
+    ran: Option<&command::Ran>,
+) -> Result<(), PackError> {
+    if ran.is_some_and(|ran| ran.exit == Exit::TimedOut)
+        || (Instant::now() >= deadline && !ran.is_some_and(command::Ran::passed))
+    {
+        return Err(PackError::new(
+            format!("The step time budget ran out while `{key}` ran; nothing was frozen."),
+            "Reduce the check's runtime or split the change, then call done to retry the checks.",
+        ));
+    }
+    Ok(())
+}
+
+fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
+    fn normalize(path: &str) -> String {
+        path.replace('\\', "/")
+            .replace("//?/UNC/", "//")
+            .replace("//?/", "")
+    }
+    fn quote(c: char) -> bool {
+        matches!(c, '\'' | '"' | '`')
+    }
+    fn token_start(before: &str) -> bool {
+        before
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || quote(c))
+    }
+
+    let output = normalize(output);
+    let file = normalize(file);
+    let absolute = normalize(absolute);
+    output.match_indices(&file).any(|(at, _)| {
+        let after = &output[at + file.len()..];
+        if !after
+            .chars()
+            .next()
+            .is_none_or(|c| c == ':' || c.is_whitespace() || quote(c) || matches!(c, ')' | ','))
+        {
+            return false;
+        }
+        let before = &output[..at];
+        token_start(before)
+            || ["a/", "b/"]
+                .iter()
+                .any(|prefix| before.strip_suffix(prefix).is_some_and(token_start))
+            || output[..at + file.len()]
+                .strip_suffix(&absolute)
+                .is_some_and(token_start)
+    })
 }
 
 fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
@@ -547,3 +685,7 @@ pub fn may_write_test_first() -> &'static [&'static str] {
             .collect()
     })
 }
+
+#[cfg(test)]
+#[path = "../tests/support/format_step.rs"]
+mod format_tests;

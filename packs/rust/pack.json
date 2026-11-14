@@ -5,7 +5,7 @@
   "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs"],
   "test": { "command": null, "results": null },
   "staticChecks": [
-    { "id": "format", "command": "cargo fmt --check" },
+    { "id": "format", "command": "cargo fmt --check", "kind": "format" },
     { "id": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings" },
     { "id": "security-lint", "lint": "lint.json" }
   ],

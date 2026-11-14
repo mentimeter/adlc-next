@@ -183,7 +183,7 @@ fn agent_commits_planning_files_before_test_first() {
     std::fs::create_dir_all(repo.join("tests")).unwrap();
     std::fs::write(
         repo.join("tests/double.rs"),
-        "#[test]\nfn doubles() { assert_eq!(planning_fixture::double(2), 4); }\n",
+        "#[test]\nfn doubles() {\n    assert_eq!(planning_fixture::double(2), 4);\n}\n",
     )
     .unwrap();
     // Test commits are outside this issue's narrow planning-command guard.
