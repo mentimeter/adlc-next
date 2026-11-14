@@ -20,7 +20,7 @@ fn dispatch_vectors_pass() {
         let mut model = Model::builtin(v["id"].as_str().unwrap());
         model.replay(vec![Call::write(
             ".adlc/config.json",
-            r#"{"models":{"roles":{"planner":{"model":"acme/planner","effort":"high"}}}}"#,
+            json!({"models":v["models"]}).to_string(),
         )]);
         let mut request = json!({"request":"Synthetic change","capabilities":{"modelPerDispatch":v["modelPerDispatch"]}});
         if let Some(harness) = v.get("harness") {

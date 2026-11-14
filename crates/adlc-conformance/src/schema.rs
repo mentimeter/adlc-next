@@ -79,6 +79,7 @@ pub const SPECS: &[Spec] = &[
         file: "adapter/dispatch.jsonl",
         id_prefix: "dispatch.",
         fields: &[
+            req("models", Ty::Obj),
             opt("harness", Ty::Obj),
             req("modelPerDispatch", Ty::Bool),
             req("expect", Ty::Obj),
