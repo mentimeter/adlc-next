@@ -979,6 +979,7 @@ impl Publisher {
     }
 
     fn build(repo: &Path) -> Result<Self, Error> {
+        crate::batch::trace(serde_json::json!({"event":"adlc_publisher_build"}));
         let trusted = trusted_program_on_path(
             "git",
             repo,

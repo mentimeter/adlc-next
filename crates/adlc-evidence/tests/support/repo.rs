@@ -53,6 +53,10 @@ pub fn chain_objects<T>(repo: &Path, chain: &[(String, T)]) -> Vec<String> {
 }
 
 pub fn assert_batch_trace(trace: &Path, expected: &[String]) {
+    assert_batch_trace_phases(trace, expected, 1);
+}
+
+pub fn assert_batch_trace_phases(trace: &Path, expected: &[String], phases: usize) {
     let mut requests = std::collections::BTreeSet::new();
     let mut batches = 0;
     let mut closed = 0;
@@ -97,7 +101,10 @@ pub fn assert_batch_trace(trace: &Path, expected: &[String]) {
             "per-object chain read: {args:?}"
         );
     }
-    assert_eq!(batches, 1, "one request must start one cat-file --batch");
+    assert_eq!(
+        batches, phases,
+        "each read phase must start one cat-file --batch"
+    );
     assert_eq!(
         closed, batches,
         "every batch must close before the request returns"

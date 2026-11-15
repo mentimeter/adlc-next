@@ -735,7 +735,21 @@ fn done_reads_each_statement_object_once() {
     let trace = run.repo.0.join(".git/object-reads.jsonl");
     let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
     assert_eq!(reply["step"], "static-checks", "{reply}");
-    fixture::assert_batch_trace(&trace, &expected);
+    // State checks, step setup and recording are separated by command boundaries.
+    // Immutable raw bytes survive those boundaries: each statement object is
+    // still requested exactly once across the whole request, not once per batch.
+    fixture::assert_batch_trace_phases(&trace, &expected, 3);
+}
+
+#[test]
+#[should_panic(expected = "repeated batch request")]
+fn batch_trace_rejects_duplicate_requests_within_a_phase() {
+    let repo = Repo::new();
+    let trace = repo.0.join("duplicate.jsonl");
+    let oid = "a".repeat(40);
+    let event = json!({"event":"adlc_batch_request", "oid":oid});
+    std::fs::write(&trace, format!("{event}\n{event}\n")).unwrap();
+    fixture::assert_batch_trace_phases(&trace, &[oid], 1);
 }
 
 #[test]

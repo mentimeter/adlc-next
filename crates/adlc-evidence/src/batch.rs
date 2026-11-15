@@ -1,11 +1,15 @@
 //! One framed object reader per repository in a request scope.
 use crate::Error;
 use std::{
+    cell::RefCell,
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Stdio},
+    rc::Rc,
 };
+
+pub(crate) type Objects = Rc<RefCell<HashMap<String, (String, Vec<u8>)>>>;
 
 fn failure(reason: impl std::fmt::Display) -> Error {
     Error::new(
@@ -23,13 +27,15 @@ pub(crate) struct Batch {
     child: Child,
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
-    objects: HashMap<String, (String, Vec<u8>)>,
+    objects: Objects,
+    // The batch and this conversion-policy snapshot end before check commands
+    // can edit config. Unusual encodings still use Git's formatted-message read.
     utf8_messages: Option<bool>,
     oid_width: usize,
 }
 
 impl Batch {
-    pub(crate) fn new(repo: &Path) -> Result<Self, Error> {
+    pub(crate) fn new(repo: &Path, objects: Objects) -> Result<Self, Error> {
         let format = crate::git_read_command(repo)?
             .args(["rev-parse", "--show-object-format"])
             .output()
@@ -55,7 +61,7 @@ impl Batch {
             child,
             input,
             output,
-            objects: HashMap::new(),
+            objects,
             utf8_messages: None,
             oid_width,
         })
@@ -78,8 +84,8 @@ impl Batch {
     }
 
     fn read_object(&mut self, oid: &str) -> Result<(String, Vec<u8>), Error> {
-        if let Some((stored_kind, bytes)) = self.objects.get(oid) {
-            return Ok((stored_kind.clone(), bytes.clone()));
+        if let Some(object) = self.objects.borrow().get(oid).cloned() {
+            return Ok(object);
         }
         if self.child.try_wait().map_err(failure)?.is_some() {
             return Err(failure("batch process exited before the object request"));
@@ -93,6 +99,7 @@ impl Batch {
             .map_err(failure)?;
         let (kind, bytes) = response(&mut self.output, oid, None)?;
         self.objects
+            .borrow_mut()
             .insert(oid.to_string(), (kind.clone(), bytes.clone()));
         Ok((kind, bytes))
     }
@@ -196,7 +203,7 @@ fn response(
 
 // Test-only protocol diagnostics. Normal builds neither inspect the trace path
 // nor write these events. They count actual stdin requests, not cache lookups.
-fn trace(event: serde_json::Value) {
+pub(crate) fn trace(event: serde_json::Value) {
     #[cfg(feature = "test-trace")]
     if let Some(path) =
         std::env::var_os("GIT_TRACE2_EVENT").filter(|path| Path::new(path).is_absolute())
@@ -274,7 +281,7 @@ mod tests {
         let bytes = vec![b'x'; 1024 * 1024];
         let oid = fixtures::git_bytes(&repo.0, &["hash-object", "-w", "--stdin"], &bytes);
         let oid = String::from_utf8(oid).unwrap();
-        let mut batch = Batch::new(&repo.0).unwrap();
+        let mut batch = Batch::new(&repo.0, Objects::default()).unwrap();
         writeln!(batch.input.as_mut().unwrap(), "{}", oid.trim()).unwrap();
         batch.input.as_mut().unwrap().flush().unwrap();
         GRACEFUL_CLOSES.set(0);
@@ -391,7 +398,7 @@ mod tests {
     fn dead_child_returns_an_error_and_unwinding_closes_the_scope() {
         let repo = Repo::new();
         let head = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
-        let mut batch = Batch::new(&repo.0).unwrap();
+        let mut batch = Batch::new(&repo.0, Objects::default()).unwrap();
         batch.child.kill().unwrap();
         batch.child.wait().unwrap();
         assert!(batch.read(&head, "commit").is_err());

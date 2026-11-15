@@ -235,6 +235,9 @@ fn run_command(
         tail: VecDeque::new(),
         limit: limits.tail_bytes,
     }));
+    // Step setup can read certificate objects after the engine's boundary.
+    // Reap those readers before the person's program starts.
+    adlc_evidence::reset_request_reads();
     let started = Instant::now();
     let mut child = child
         .spawn()

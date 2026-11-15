@@ -17,6 +17,7 @@ struct Memo {
     reads: HashMap<Key, Vec<u8>>,
     subjects: HashMap<SubjectKey, crate::Digest>,
     batches: HashMap<PathBuf, crate::batch::Batch>,
+    objects: HashMap<PathBuf, crate::batch::Objects>,
     publishers: HashMap<PathBuf, std::rc::Rc<crate::program::Publisher>>,
 }
 
@@ -34,6 +35,7 @@ impl Drop for Scope {
                 memo.reads.clear();
                 memo.subjects.clear();
                 memo.batches.clear();
+                memo.objects.clear();
                 memo.publishers.clear();
             }
         });
@@ -43,6 +45,33 @@ impl Drop for Scope {
 pub fn reuse_object_reads<T>(f: impl FnOnce() -> T) -> T {
     MEMO.with_borrow_mut(|memo| memo.depth += 1);
     let _scope = Scope;
+    f()
+}
+
+/// End the read phase before running code that can change the repository.
+pub fn reset_request_reads() {
+    MEMO.with_borrow_mut(|memo| {
+        memo.batches.clear();
+        memo.reads.clear();
+        memo.subjects.clear();
+        memo.publishers.clear();
+        // Successful raw bytes keyed by full object id remain immutable. Keep
+        // those request-local bytes, not a process or configuration snapshot.
+    });
+}
+
+/// Read helpers inside a step may open another batch. Close those helpers too
+/// when the step returns, including on unwind; publication then starts fresh.
+pub fn check_boundary<T>(f: impl FnOnce() -> T) -> T {
+    struct Finished;
+    impl Drop for Finished {
+        fn drop(&mut self) {
+            reset_request_reads();
+            crate::batch::trace(serde_json::json!({"event":"adlc_check_finished"}));
+        }
+    }
+    reset_request_reads();
+    let _finished = Finished;
     f()
 }
 
@@ -65,6 +94,9 @@ pub(crate) fn publisher(
     repo: &Path,
     build: impl FnOnce() -> Result<crate::program::Publisher, crate::Error>,
 ) -> Result<std::rc::Rc<crate::program::Publisher>, crate::Error> {
+    // This is a read-phase snapshot, not immutable object data. Check boundaries
+    // discard it. The engine's first build must happen after the person's check;
+    // done_builds_its_first_publisher_after_the_check pins that ordering.
     if !active() {
         return build().map(std::rc::Rc::new);
     }
@@ -106,8 +138,9 @@ fn from_batch<T>(
     }
     Some(MEMO.with_borrow_mut(|memo| {
         if !memo.batches.contains_key(repo) {
+            let objects = memo.objects.entry(repo.to_path_buf()).or_default().clone();
             memo.batches
-                .insert(repo.to_path_buf(), crate::batch::Batch::new(repo)?);
+                .insert(repo.to_path_buf(), crate::batch::Batch::new(repo, objects)?);
         }
         let result = read(memo.batches.get_mut(repo).expect("opened batch"));
         if result.is_err() {

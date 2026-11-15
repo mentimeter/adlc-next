@@ -459,7 +459,7 @@ impl Engine {
             adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
         };
         let outcome = match verified {
-            Ok(()) => (open.check)(&ctx),
+            Ok(()) => adlc_evidence::check_boundary(|| (open.check)(&ctx)),
             Err(error) => Outcome::NotReady {
                 message: error.message,
                 next: error.next,
