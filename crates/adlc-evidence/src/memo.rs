@@ -4,10 +4,18 @@ use std::path::{Path, PathBuf};
 
 type Key = (PathBuf, Vec<String>);
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(crate) struct SubjectKey {
+    repo: PathBuf,
+    head: String,
+    base: Option<String>,
+}
+
 #[derive(Default)]
 struct Memo {
     depth: usize,
     reads: HashMap<Key, Vec<u8>>,
+    subjects: HashMap<SubjectKey, crate::Digest>,
 }
 
 thread_local! {
@@ -22,6 +30,7 @@ impl Drop for Scope {
             memo.depth -= 1;
             if memo.depth == 0 {
                 memo.reads.clear();
+                memo.subjects.clear();
             }
         });
     }
@@ -44,17 +53,42 @@ pub(crate) fn key(repo: &Path, args: &[&str], input: &[u8]) -> Option<Key> {
         ["show", path] => path.strip_suffix(":statement.json")?,
         _ => return None,
     };
-    if !matches!(oid.len(), 40 | 64)
-        || !oid
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !full_oid(oid) {
         return None;
     }
     Some((
         repo.to_path_buf(),
         args.iter().map(|s| s.to_string()).collect(),
     ))
+}
+
+fn full_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64)
+        && oid
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) fn subject_key(repo: &Path, head: &str, base: Option<&str>) -> Option<SubjectKey> {
+    if !MEMO.with_borrow(|memo| memo.depth > 0)
+        || !full_oid(head)
+        || base.is_some_and(|base| !full_oid(base))
+    {
+        return None;
+    }
+    Some(SubjectKey {
+        repo: repo.to_path_buf(),
+        head: head.into(),
+        base: base.map(str::to_string),
+    })
+}
+
+pub(crate) fn subject(key: &SubjectKey) -> Option<crate::Digest> {
+    MEMO.with_borrow(|memo| memo.subjects.get(key).cloned())
+}
+
+pub(crate) fn insert_subject(key: SubjectKey, digest: crate::Digest) {
+    MEMO.with_borrow_mut(|memo| memo.subjects.insert(key, digest));
 }
 
 pub(crate) fn get(key: &Key) -> Option<Vec<u8>> {

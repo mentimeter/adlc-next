@@ -54,9 +54,18 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
 /// Checks exact stored bytes and every link. Unsigned mode is not authentication.
 pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainReport, Error> {
     let entries = read_chain(repo, ticket)?;
-    check_entries(repo, ticket, verify, &entries)?;
+    check_chain_entries(repo, ticket, verify, &entries)
+}
+
+fn check_chain_entries(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+) -> Result<ChainReport, Error> {
+    check_entries(repo, ticket, verify, entries)?;
     let mut signatures = Vec::new();
-    for (commit, bytes) in &entries {
+    for (commit, bytes) in entries {
         let st = statement::decode(commit, bytes)?;
         let actor = sign::actor(repo, commit)?;
         let outcome = if st.predicate.step == "plan-approval" && actor != "person" {
@@ -83,7 +92,7 @@ pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainRe
     }
     Ok(ChainReport {
         signed: !entries.is_empty() && matches!(verify, Verify::AllowedSigners(_)),
-        commits: entries.into_iter().map(|e| e.0).collect(),
+        commits: entries.iter().map(|e| e.0.clone()).collect(),
         signatures: crate::SignatureReport::new(signatures),
     })
 }
@@ -91,9 +100,10 @@ pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainRe
 /// Keeps signal ids from a checked chain, including ids unknown to this version.
 /// A ticket without a certificate ref has no chain signals.
 pub fn chain_signals(repo: &Path, ticket: &str) -> Result<Vec<String>, Error> {
-    check_chain(repo, ticket, &Verify::Unsigned)?;
+    let entries = read_chain(repo, ticket)?;
+    check_chain_entries(repo, ticket, &Verify::Unsigned, &entries)?;
     let mut signals = Vec::new();
-    for (commit, bytes) in read_chain(repo, ticket)? {
+    for (commit, bytes) in entries {
         for id in statement::decode(&commit, &bytes)?.predicate.signals {
             if !signals.contains(&id) {
                 signals.push(id);

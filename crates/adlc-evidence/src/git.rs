@@ -213,6 +213,11 @@ pub fn subject(
     head: &str,
     change: Option<crate::Change<'_>>,
 ) -> Result<Digest, Error> {
+    let base = change.map(|change| change.base);
+    let key = crate::memo::subject_key(repo, head, base);
+    if let Some(digest) = key.as_ref().and_then(crate::memo::subject) {
+        return Ok(digest);
+    }
     let commit = text(
         repo,
         &[
@@ -231,11 +236,15 @@ pub fn subject(
     } else {
         None
     };
-    Ok(Digest {
+    let digest = Digest {
         git_commit: commit,
         git_tree: tree,
         patch_id,
-    })
+    };
+    if let Some(key) = key {
+        crate::memo::insert_subject(key, digest.clone());
+    }
+    Ok(digest)
 }
 
 #[cfg(test)]

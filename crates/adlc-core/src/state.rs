@@ -188,7 +188,11 @@ fn lock_error(dir: &Path, error: io::Error) -> Refusal {
 
 /// Loads a run's state. Refuses `unknown-run` when there is none.
 pub fn load(common_dir: &Path, run: &str) -> Result<RunState, Refusal> {
-    let path = run_dir(common_dir, run).join(STATE_FILE);
+    load_from_dir(&run_dir(common_dir, run), run)
+}
+
+pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> {
+    let path = dir.join(STATE_FILE);
     let text = std::fs::read_to_string(&path).map_err(|_| {
         Refusal::new(
             "unknown-run",

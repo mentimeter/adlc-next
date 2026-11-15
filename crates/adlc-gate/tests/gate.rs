@@ -591,6 +591,14 @@ impl Fixture {
         });
     }
     fn chain_steps(&self, steps: &[&str], signed: bool, edit: impl Fn(usize, &mut Statement)) {
+        reuse_object_reads(|| self.chain_steps_scoped(steps, signed, edit));
+    }
+    fn chain_steps_scoped(
+        &self,
+        steps: &[&str],
+        signed: bool,
+        edit: impl Fn(usize, &mut Statement),
+    ) {
         // Appending statements changes the certificate ref, not these commit objects.
         let mut digests = std::collections::BTreeMap::new();
         for (index, step) in steps.iter().enumerate() {
