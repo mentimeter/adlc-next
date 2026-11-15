@@ -396,12 +396,14 @@ fn notes_path(ctx: &Ctx) -> PathBuf {
     ctx.top
         .join(format!(".adlc/changes/{}/mutation.json", ctx.run))
 }
+const NOTES_EXAMPLE: &str = r#"{"schema":"adlc.mutation-notes/1","explanations":[{"mutant":"<survivor id>","reason":"<why no test can kill it>"}]}"#;
+
 fn explanations(ctx: &Ctx) -> Result<Vec<(String, String)>, PackError> {
     let invalid = |message: String| {
         PackError::new(
             message,
             format!(
-                "Fix .adlc/changes/{}/mutation.json to schema adlc.mutation-notes/1 with {{mutant, reason}} entries.",
+                "Fix .adlc/changes/{}/mutation.json to {NOTES_EXAMPLE} with {{mutant, reason}} entries.",
                 ctx.run
             ),
         )
@@ -751,7 +753,9 @@ fn check_inner(
         }
         return Err(PackError::new(
             format!("Surviving mutants need tests or explanations:\n{message}"),
-            "Dispatch the builder to add tests in new test files that kill the survivors, or write a reason for each in mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Reasons must be non-blank and at most 2000 characters. Then call done again.",
+            format!(
+                "Dispatch the builder to add tests in new test files that kill the survivors, or write a reason for each in mutation.json. Use {NOTES_EXAMPLE} with {{mutant, reason}} entries. Reasons must be non-blank and at most 2000 characters. Then call done again."
+            ),
         ));
     }
     let mut paths = freeze::frozen_paths(ctx.run_dir)?;

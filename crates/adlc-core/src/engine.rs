@@ -627,7 +627,7 @@ impl Engine {
         }
         let id = format!("{HANDOVER_PREFIX}{step}");
         let text = format!(
-            "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message} Its next action was: {next} Reply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
+            "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}\nTo fix it, the agent should: {next}\nReply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
         );
         st.waiting_for = WaitingFor::Owner;
         st.questions.retain(|q| q.id != id);
