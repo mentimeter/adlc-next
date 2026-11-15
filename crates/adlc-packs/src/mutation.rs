@@ -751,7 +751,7 @@ fn check_inner(
         }
         return Err(PackError::new(
             format!("Surviving mutants need tests or explanations:\n{message}"),
-            "Dispatch the builder to add tests in new test files that kill the survivors, or write a reason for each in mutation.json. Reasons must be non-blank and at most 2000 characters. Then call done again.",
+            "Dispatch the builder to add tests in new test files that kill the survivors, or write a reason for each in mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Reasons must be non-blank and at most 2000 characters. Then call done again.",
         ));
     }
     let mut paths = freeze::frozen_paths(ctx.run_dir)?;
