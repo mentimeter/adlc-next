@@ -140,6 +140,24 @@ fn nul_messages_and_output_encoding_match_reads_outside_the_scope() {
 }
 
 #[test]
+fn nul_header_bytes_match_reads_outside_the_scope() {
+    let repo = Repo::new();
+    let (_, raw) = root(&repo);
+    let raw = raw
+        .replacen("author ", "author \0", 1)
+        .replace("Adlc-Actor: run", "Adlc-Actor: person");
+    let oid = literal_commit(&repo.0, raw.as_bytes());
+    let outside = result(actor(&repo.0, &oid));
+    assert_eq!(reuse_object_reads(|| result(actor(&repo.0, &oid))), outside);
+    tamper_tip(&repo, &oid);
+    let outside = result(read_chain(&repo.0, TICKET));
+    assert_eq!(
+        reuse_object_reads(|| result(read_chain(&repo.0, TICKET))),
+        outside
+    );
+}
+
+#[test]
 fn tag_peeling_matches_reads_outside_the_scope() {
     let repo = Repo::new();
     let (oid, _) = root(&repo);

@@ -54,8 +54,11 @@ fn io_error(e: std::io::Error) -> Error {
 }
 
 pub(crate) fn commit(repo: &Path, oid: &str) -> Result<Vec<u8>, Error> {
-    crate::memo::object(repo, oid, "commit")
-        .unwrap_or_else(|| run(repo, &["cat-file", "commit", oid], &[]))
+    match crate::memo::maybe_object(repo, oid, "commit") {
+        Some(Ok(Some(bytes))) => Ok(bytes),
+        Some(Err(error)) => Err(error),
+        _ => uncached(repo, &["cat-file", "commit", oid], &[]),
+    }
 }
 
 pub(crate) fn run(repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Error> {
@@ -63,6 +66,14 @@ pub(crate) fn run(repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, E
     if let Some(bytes) = key.as_ref().and_then(crate::memo::get) {
         return Ok(bytes);
     }
+    let bytes = uncached(repo, args, input)?;
+    if let Some(key) = key {
+        crate::memo::insert(key, bytes.clone());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn uncached(repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Error> {
     let out = output(repo, args, input)?;
     if !out.status.success() {
         return Err(Error::new(
@@ -73,9 +84,6 @@ pub(crate) fn run(repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, E
             ),
             "Fix the git error above, then retry the operation.",
         ));
-    }
-    if let Some(key) = key {
-        crate::memo::insert(key, out.stdout.clone());
     }
     Ok(out.stdout)
 }

@@ -171,13 +171,10 @@ pub fn signature_header(raw: &[u8], expected: &[u8]) -> bool {
 
 /// Exactly one actor trailer is required; ambiguous or missing actors are runs.
 pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
-    let message = if let Some(raw) = crate::memo::object(repo, commit, "commit") {
-        let raw = raw?;
-        raw.windows(2)
-            .position(|w| w == b"\n\n")
-            .map_or_else(Vec::new, |start| raw[start + 2..].to_vec())
-    } else {
-        git::run(repo, &["show", "-s", "--format=%B", commit], &[])?
+    let message = match crate::memo::message(repo, commit) {
+        Some(Ok(Some(message))) => message,
+        Some(Err(error)) => return Err(error),
+        _ => git::uncached(repo, &["show", "-s", "--format=%B", commit], &[])?,
     };
     let text = String::from_utf8_lossy(&message);
     let values: Vec<_> = text

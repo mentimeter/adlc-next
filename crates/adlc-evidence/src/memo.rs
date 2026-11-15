@@ -73,7 +73,28 @@ pub(crate) fn publisher(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn object(repo: &Path, oid: &str, kind: &str) -> Option<Result<Vec<u8>, crate::Error>> {
+    from_batch(repo, oid, |batch| batch.read(oid, kind))
+}
+
+pub(crate) fn maybe_object(
+    repo: &Path,
+    oid: &str,
+    kind: &str,
+) -> Option<Result<Option<Vec<u8>>, crate::Error>> {
+    from_batch(repo, oid, |batch| batch.read_if_kind(oid, kind))
+}
+
+pub(crate) fn message(repo: &Path, oid: &str) -> Option<Result<Option<Vec<u8>>, crate::Error>> {
+    from_batch(repo, oid, |batch| batch.message(repo, oid))
+}
+
+fn from_batch<T>(
+    repo: &Path,
+    oid: &str,
+    read: impl FnOnce(&mut crate::batch::Batch) -> Result<T, crate::Error>,
+) -> Option<Result<T, crate::Error>> {
     if !active() || !full_oid(oid) {
         return None;
     }
@@ -82,11 +103,7 @@ pub(crate) fn object(repo: &Path, oid: &str, kind: &str) -> Option<Result<Vec<u8
             memo.batches
                 .insert(repo.to_path_buf(), crate::batch::Batch::new(repo)?);
         }
-        let result = memo
-            .batches
-            .get_mut(repo)
-            .expect("opened batch")
-            .read(oid, kind);
+        let result = read(memo.batches.get_mut(repo).expect("opened batch"));
         if result.is_err() {
             memo.batches.remove(repo);
         }

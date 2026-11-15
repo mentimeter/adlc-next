@@ -36,22 +36,26 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
             entries.push((commit, bytes?));
             continue;
         }
-        let tree = git::run(repo, &["ls-tree", "-z", &commit], &[])?;
-        let files: Vec<_> = tree.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
-        if files.len() != 1
-            || !files[0].starts_with(b"100644 blob ")
-            || !files[0].ends_with(b"\tstatement.json")
-        {
-            return Err(invalid(
-                &commit,
-                "the tree must contain only statement.json as a regular file",
-            ));
-        }
-        let bytes = git::run(repo, &["show", &format!("{commit}:statement.json")], &[])?;
+        let bytes = read_statement(repo, &commit)?;
         entries.push((commit, bytes));
     }
     entries.reverse();
     Ok(entries)
+}
+
+pub(crate) fn read_statement(repo: &Path, commit: &str) -> Result<Vec<u8>, Error> {
+    let tree = git::uncached(repo, &["ls-tree", "-z", commit], &[])?;
+    let files: Vec<_> = tree.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
+    if files.len() != 1
+        || !files[0].starts_with(b"100644 blob ")
+        || !files[0].ends_with(b"\tstatement.json")
+    {
+        return Err(invalid(
+            commit,
+            "the tree must contain only statement.json as a regular file",
+        ));
+    }
+    git::uncached(repo, &["show", &format!("{commit}:statement.json")], &[])
 }
 
 /// Checks exact stored bytes and every link. Unsigned mode is not authentication.

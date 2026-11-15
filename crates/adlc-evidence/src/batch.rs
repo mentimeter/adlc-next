@@ -24,10 +24,24 @@ pub(crate) struct Batch {
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     objects: HashMap<String, (String, Vec<u8>)>,
+    utf8_messages: Option<bool>,
+    oid_width: usize,
 }
 
 impl Batch {
     pub(crate) fn new(repo: &Path) -> Result<Self, Error> {
+        let format = crate::git_read_command(repo)?
+            .args(["rev-parse", "--show-object-format"])
+            .output()
+            .map_err(failure)?;
+        let oid_width = match (
+            format.status.success(),
+            String::from_utf8_lossy(&format.stdout).trim(),
+        ) {
+            (true, "sha1") => 40,
+            (true, "sha256") => 64,
+            _ => return Err(failure("cannot determine repository object format")),
+        };
         let mut child = crate::git_read_command(repo)?
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
@@ -42,16 +56,30 @@ impl Batch {
             input,
             output,
             objects: HashMap::new(),
+            utf8_messages: None,
+            oid_width,
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn read(&mut self, oid: &str, kind: &str) -> Result<Vec<u8>, Error> {
+        self.read_if_kind(oid, kind)?
+            .ok_or_else(|| failure("object type does not match"))
+    }
+
+    pub(crate) fn read_if_kind(&mut self, oid: &str, kind: &str) -> Result<Option<Vec<u8>>, Error> {
+        // A 40-character name can be an abbreviation in a SHA-256 repository.
+        // Let the ordinary git path resolve it; never send it to the batch.
+        if oid.len() != self.oid_width {
+            return Ok(None);
+        }
+        let (actual, bytes) = self.read_object(oid)?;
+        Ok((actual == kind).then_some(bytes))
+    }
+
+    fn read_object(&mut self, oid: &str) -> Result<(String, Vec<u8>), Error> {
         if let Some((stored_kind, bytes)) = self.objects.get(oid) {
-            return if stored_kind == kind {
-                Ok(bytes.clone())
-            } else {
-                Err(failure("object type does not match"))
-            };
+            return Ok((stored_kind.clone(), bytes.clone()));
         }
         if self.child.try_wait().map_err(failure)?.is_some() {
             return Err(failure("batch process exited before the object request"));
@@ -63,10 +91,56 @@ impl Batch {
             .expect("open batch input")
             .flush()
             .map_err(failure)?;
-        let bytes = response(&mut self.output, oid, kind)?;
+        let (kind, bytes) = response(&mut self.output, oid, None)?;
         self.objects
-            .insert(oid.to_string(), (kind.to_string(), bytes.clone()));
-        Ok(bytes)
+            .insert(oid.to_string(), (kind.clone(), bytes.clone()));
+        Ok((kind, bytes))
+    }
+
+    pub(crate) fn message(&mut self, repo: &Path, oid: &str) -> Result<Option<Vec<u8>>, Error> {
+        let Some(raw) = self.read_if_kind(oid, "commit")? else {
+            return Ok(None);
+        };
+        if canonical_tree(&raw, oid.len()).is_none()
+            || raw
+                .split(|b| *b == b'\n')
+                .take_while(|line| !line.is_empty())
+                .any(|line| line.starts_with(b"encoding "))
+        {
+            return Ok(None);
+        }
+        let Some(start) = raw.windows(2).position(|w| w == b"\n\n") else {
+            return Ok(None);
+        };
+        let message = &raw[start + 2..];
+        if message.contains(&0) || message.starts_with(&[0xef, 0xbb, 0xbf]) {
+            return Ok(None);
+        }
+        let utf8 = match self.utf8_messages {
+            Some(utf8) => utf8,
+            None => {
+                let out = crate::git_read_command(repo)?
+                    .args(["config", "--get", "i18n.logOutputEncoding"])
+                    .output()
+                    .map_err(failure)?;
+                let utf8 = if out.status.success() {
+                    matches!(
+                        String::from_utf8_lossy(&out.stdout)
+                            .trim()
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        "utf-8" | "utf8"
+                    )
+                } else if out.status.code() == Some(1) {
+                    true
+                } else {
+                    return Err(failure("cannot read commit output encoding"));
+                };
+                self.utf8_messages = Some(utf8);
+                utf8
+            }
+        };
+        Ok(utf8.then(|| message.to_vec()))
     }
 }
 
@@ -91,14 +165,18 @@ impl Drop for Batch {
     }
 }
 
-fn response(reader: &mut impl BufRead, oid: &str, kind: &str) -> Result<Vec<u8>, Error> {
+fn response(
+    reader: &mut impl BufRead,
+    oid: &str,
+    kind: Option<&str>,
+) -> Result<(String, Vec<u8>), Error> {
     let mut header = String::new();
     reader.take(256).read_line(&mut header).map_err(failure)?;
     let fields: Vec<_> = header.trim_end_matches('\n').split(' ').collect();
     let [actual, object_kind, size] = fields.as_slice() else {
         return Err(failure("missing object or invalid batch header"));
     };
-    if *actual != oid || *object_kind != kind || !header.ends_with('\n') {
+    if *actual != oid || kind.is_some_and(|kind| *object_kind != kind) || !header.ends_with('\n') {
         return Err(failure(
             "object id or type does not match the full-id request",
         ));
@@ -113,7 +191,7 @@ fn response(reader: &mut impl BufRead, oid: &str, kind: &str) -> Result<Vec<u8>,
     if newline != [b'\n'] {
         return Err(failure("invalid batch object terminator"));
     }
-    Ok(bytes)
+    Ok((object_kind.to_string(), bytes))
 }
 
 // Test-only protocol diagnostics. Normal builds neither inspect the trace path
@@ -134,52 +212,54 @@ fn trace(event: serde_json::Value) {
     let _ = event;
 }
 
+fn canonical_tree(raw: &[u8], width: usize) -> Option<&str> {
+    if !matches!(width, 40 | 64) {
+        return None;
+    }
+    let mut lines = raw.split(|b| *b == b'\n');
+    let tree = lines.next()?.strip_prefix(b"tree ")?;
+    let full_id = |oid: &[u8]| {
+        oid.len() == width
+            && oid
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    };
+    if !full_id(tree) {
+        return None;
+    }
+    for parent in lines.take_while(|line| line.starts_with(b"parent ")) {
+        if !full_id(&parent[b"parent ".len()..]) {
+            return None;
+        }
+    }
+    std::str::from_utf8(tree).ok()
+}
+
 pub(crate) fn statement(repo: &Path, commit: &str, raw: &[u8]) -> Option<Result<Vec<u8>, Error>> {
     if !crate::memo::active() {
         return None;
     }
     Some((|| {
-        let invalid = || {
-            Error::new(
-                format!(
-                    "Certificate commit {commit}: the tree must contain only statement.json as a regular file."
-                ),
-                "Restore the original certificate ref, then check the chain again.",
-            )
+        // Git, not a second parser, owns unusual commit and tree semantics.
+        let legacy = || crate::chain::read_statement(repo, commit);
+        let Some(tree) = canonical_tree(raw, commit.len()) else {
+            return legacy();
         };
-        let trees: Vec<_> = raw
-            .split(|b| *b == b'\n')
-            .take_while(|line| !line.is_empty())
-            .filter_map(|line| line.strip_prefix(b"tree "))
-            .collect();
-        let [tree] = trees.as_slice() else {
-            return Err(invalid());
+        let Some(tree) = crate::memo::maybe_object(repo, tree, "tree").expect("active scope")?
+        else {
+            return legacy();
         };
-        let tree = std::str::from_utf8(tree).map_err(|_| invalid())?;
-        if tree.len() != commit.len() {
-            return Err(invalid());
-        }
-        let tree = crate::memo::object(repo, tree, "tree").ok_or_else(invalid)??;
-        let space = tree.iter().position(|b| *b == b' ').ok_or_else(invalid)?;
-        let mode = &tree[..space];
-        if mode.is_empty() || !mode.iter().all(|b| (b'0'..=b'7').contains(b)) {
-            return Err(invalid());
-        }
-        let mode = u32::from_str_radix(std::str::from_utf8(mode).map_err(|_| invalid())?, 8)
-            .map_err(|_| invalid())?;
-        // ls-tree normalizes non-executable regular modes (including 100600)
-        // to 100644. Match that check, not just the canonical tree spelling.
-        if mode & 0o170000 != 0o100000 || mode & 0o100 != 0 {
-            return Err(invalid());
-        }
-        let blob = tree[space + 1..]
-            .strip_prefix(b"statement.json\0")
-            .ok_or_else(invalid)?;
+        let Some(blob) = tree.strip_prefix(b"100644 statement.json\0") else {
+            return legacy();
+        };
         if blob.len() != commit.len() / 2 {
-            return Err(invalid());
+            return legacy();
         }
         let oid: String = blob.iter().map(|b| format!("{b:02x}")).collect();
-        crate::memo::object(repo, &oid, "blob").ok_or_else(invalid)?
+        match crate::memo::maybe_object(repo, &oid, "blob").expect("full blob id")? {
+            Some(bytes) => Ok(bytes),
+            None => legacy(),
+        }
     })())
 }
 
@@ -227,10 +307,19 @@ mod tests {
         );
         let oid = String::from_utf8(oid).unwrap();
         assert!(fixtures::git(&repo.0, &["ls-tree", oid.trim()]).starts_with("100644 blob "));
-        let raw = format!("tree {}\n\nSynthetic message\n", oid.trim());
+        let raw = format!(
+            "tree {}\nauthor Synthetic <author@example.org> 0 +0000\ncommitter Synthetic <author@example.org> 0 +0000\n\nSynthetic message\n",
+            oid.trim()
+        );
+        let commit = fixtures::git_bytes(
+            &repo.0,
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            raw.as_bytes(),
+        );
+        let commit = String::from_utf8(commit).unwrap();
         crate::reuse_object_reads(|| {
             assert_eq!(
-                statement(&repo.0, &"a".repeat(blob.len()), raw.as_bytes())
+                statement(&repo.0, commit.trim(), raw.as_bytes())
                     .unwrap()
                     .unwrap(),
                 b"synthetic bytes\n"
@@ -243,7 +332,9 @@ mod tests {
         let oid = "a".repeat(40);
         let valid = format!("{oid} blob 3\nx\0y\n");
         assert_eq!(
-            response(&mut valid.as_bytes(), &oid, "blob").unwrap(),
+            response(&mut valid.as_bytes(), &oid, Some("blob"))
+                .unwrap()
+                .1,
             b"x\0y"
         );
         for frame in [
@@ -253,7 +344,7 @@ mod tests {
             format!("{oid} blob 4\nabc"),
             format!("{oid} blob 3\nabc!"),
         ] {
-            assert!(response(&mut frame.as_bytes(), &oid, "blob").is_err());
+            assert!(response(&mut frame.as_bytes(), &oid, Some("blob")).is_err());
         }
     }
 
