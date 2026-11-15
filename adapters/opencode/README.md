@@ -1,5 +1,7 @@
 # OpenCode adapter
 
+Start with the [getting-started guide](../../docs/getting-started.md) for installation and a first run.
+
 For OpenCode 2.x. Put `adlc-next` on `PATH`, then run:
 
 ```sh

@@ -319,6 +319,13 @@ A fix after the review passed stays on the same pull request and is reviewed on 
 
 ### 7.1 For people
 
+**Proposed (#235).** `adlc-next init`, with no arguments, adds missing repository test, signing and model settings
+from root manifests and git identity (§12). It reports detected packs; pack selection has no configuration key.
+Outside a git working tree it refuses `no-repo` and names the next action. Extra arguments are a usage error.
+`adlc-next doctor` also checks git signing configuration, `AI_GATEWAY_API_KEY` and `gh auth status`, without showing
+the key or authentication output. Missing prerequisites warn with fixes and exit zero; plugin, config-folder and
+PATH failures still exit one. New checks appear before the signing-key limit note; `OK`, when printed, stays last.
+
 One command, `/adlc-next` for now and `/adlc` after the final switch (**decided**):
 
 | What a person types | Effect |
@@ -1376,6 +1383,15 @@ scrub. `advice` holds rule, path, line and message. Each list keeps at most two 
 Security and correctness reviewers audit every ignore for a false reason or a hidden defect.
 
 ## 12. Settings and policy
+
+**Proposed (#235).** `init` owns only top-level `test`, `signing` and `models`. A present key is kept and never changed.
+It never writes gate, policy, static checks, review or signals. It appends missing sections as text, preserving existing
+members' bytes, order, indentation and line endings; a second run with nothing to add performs no write. It validates
+the kept and merged owned settings before writing and refuses invalid JSON, a non-object or symlinked/wrong-type
+config paths without changing them. It never stages or commits. The person reviews and commits `.adlc/config.json`
+before a run. Root Cargo and package test commands are suggestions; when both exist, `init` names both and writes
+neither. Git signing uses the lowercased domain of `user.email` only when the domain policy accepts it; otherwise it
+skips signing settings with a fix. Default models are pinned and checked against this repository's configuration.
 
 **Proposed (#202).** Repository `test` accepts only `command` and `scopes`. Each scope accepts exactly `paths`, a
 nonempty list of repository-relative globs, and `command`, a nonempty string. Patterns follow the other path settings:
