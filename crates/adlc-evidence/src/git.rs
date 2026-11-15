@@ -53,6 +53,11 @@ fn io_error(e: std::io::Error) -> Error {
     )
 }
 
+pub(crate) fn commit(repo: &Path, oid: &str) -> Result<Vec<u8>, Error> {
+    crate::memo::object(repo, oid, "commit")
+        .unwrap_or_else(|| run(repo, &["cat-file", "commit", oid], &[]))
+}
+
 pub(crate) fn run(repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Error> {
     let key = crate::memo::key(repo, args, input);
     if let Some(bytes) = key.as_ref().and_then(crate::memo::get) {

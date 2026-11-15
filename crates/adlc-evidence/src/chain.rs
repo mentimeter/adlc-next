@@ -21,8 +21,7 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
     let mut tip = git::resolve(repo, &reference)?;
     let mut entries = Vec::new();
     while let Some(commit) = tip {
-        let raw = git::run(repo, &["cat-file", "commit", &commit], &[])
-            .map_err(|e| invalid(&commit, &e.message))?;
+        let raw = git::commit(repo, &commit).map_err(|e| invalid(&commit, &e.message))?;
         let header = raw.split(|b| *b == b'\n').take_while(|s| !s.is_empty());
         let parents: Vec<_> = header
             .filter_map(|line| line.strip_prefix(b"parent "))
@@ -33,6 +32,10 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
         tip = parents
             .first()
             .map(|p| String::from_utf8_lossy(p).into_owned());
+        if let Some(bytes) = crate::batch::statement(repo, &commit, &raw) {
+            entries.push((commit, bytes?));
+            continue;
+        }
         let tree = git::run(repo, &["ls-tree", "-z", &commit], &[])?;
         let files: Vec<_> = tree.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
         if files.len() != 1
@@ -53,8 +56,10 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
 
 /// Checks exact stored bytes and every link. Unsigned mode is not authentication.
 pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainReport, Error> {
-    let entries = read_chain(repo, ticket)?;
-    check_chain_entries(repo, ticket, verify, &entries)
+    crate::reuse_object_reads(|| {
+        let entries = read_chain(repo, ticket)?;
+        check_chain_entries(repo, ticket, verify, &entries)
+    })
 }
 
 fn check_chain_entries(

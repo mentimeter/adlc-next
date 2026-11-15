@@ -38,6 +38,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 
 [dev-dependencies]
+adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
 # Enable fixture step tables for tests, not normal builds.
 adlc-core = { path = ".", features = ["fixture-tables"] }
 # Loopback HTTP fixture for the provider command; never enabled in normal builds.

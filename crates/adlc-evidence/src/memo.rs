@@ -16,6 +16,7 @@ struct Memo {
     depth: usize,
     reads: HashMap<Key, Vec<u8>>,
     subjects: HashMap<SubjectKey, crate::Digest>,
+    batches: HashMap<PathBuf, crate::batch::Batch>,
 }
 
 thread_local! {
@@ -31,6 +32,7 @@ impl Drop for Scope {
             if memo.depth == 0 {
                 memo.reads.clear();
                 memo.subjects.clear();
+                memo.batches.clear();
             }
         });
     }
@@ -40,6 +42,36 @@ pub fn reuse_object_reads<T>(f: impl FnOnce() -> T) -> T {
     MEMO.with_borrow_mut(|memo| memo.depth += 1);
     let _scope = Scope;
     f()
+}
+
+pub(crate) fn active() -> bool {
+    MEMO.with_borrow(|memo| memo.depth > 0)
+}
+
+#[cfg(test)]
+pub(crate) fn batch_count() -> usize {
+    MEMO.with_borrow(|memo| memo.batches.len())
+}
+
+pub(crate) fn object(repo: &Path, oid: &str, kind: &str) -> Option<Result<Vec<u8>, crate::Error>> {
+    if !active() || !full_oid(oid) {
+        return None;
+    }
+    Some(MEMO.with_borrow_mut(|memo| {
+        if !memo.batches.contains_key(repo) {
+            memo.batches
+                .insert(repo.to_path_buf(), crate::batch::Batch::new(repo)?);
+        }
+        let result = memo
+            .batches
+            .get_mut(repo)
+            .expect("opened batch")
+            .read(oid, kind);
+        if result.is_err() {
+            memo.batches.remove(repo);
+        }
+        result
+    }))
 }
 
 pub(crate) fn key(repo: &Path, args: &[&str], input: &[u8]) -> Option<Key> {

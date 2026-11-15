@@ -1,4 +1,5 @@
 //! Statements and content-addressed evidence in git refs (contract 9).
+mod batch;
 mod chain;
 mod close;
 mod evidence;
