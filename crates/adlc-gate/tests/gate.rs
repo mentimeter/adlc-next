@@ -31,6 +31,7 @@ fn run_data_vectors_check_matching_subject() {
                         continue;
                     }
                     let mut f = Fixture::standard();
+                    let mut tree = run_data_vectors::Tree::head(&f.repo);
                     let mut path = v["path"].as_str().unwrap().replace("T-1", ID).into_bytes();
                     if v["nonUtf8"] == true {
                         path.insert(path.len() - 5, 0xff);
@@ -38,27 +39,23 @@ fn run_data_vectors_check_matching_subject() {
                     let old = v["oldMode"].as_str().unwrap();
                     let new = v["newMode"].as_str().unwrap();
                     if old != "000000" {
-                        run_data_vectors::entry(&f.repo, &path, old, b"old data\n");
+                        tree.entry(&f.repo, &path, old, b"old data\n");
                     }
                     if v["id"] == "patch-id.rename-in" {
-                        run_data_vectors::entry(&f.repo, b"source.md", "100644", b"new data\n");
+                        tree.entry(&f.repo, b"source.md", "100644", b"new data\n");
                     }
-                    let built = f.repo.commit("vector-setup.txt", "setup\n");
-                    run_data_vectors::entry(&f.repo, &path, new, b"new data\n");
+                    tree.entry(&f.repo, b"vector-setup.txt", "100644", b"setup\n");
+                    let built = tree.commit(&f.repo);
+                    tree.entry(&f.repo, &path, new, b"new data\n");
                     if v["id"] == "patch-id.rename-in" {
-                        run_data_vectors::entry(&f.repo, b"source.md", "000000", b"");
+                        tree.entry(&f.repo, b"source.md", "000000", b"");
                     } else {
                         for other in v["otherPaths"].as_array().unwrap() {
                             let other = other.as_str().unwrap().replace("T-1", ID);
-                            run_data_vectors::entry(
-                                &f.repo,
-                                other.as_bytes(),
-                                "100644",
-                                b"old data\n",
-                            );
+                            tree.entry(&f.repo, other.as_bytes(), "100644", b"old data\n");
                         }
                     }
-                    f.commit_index();
+                    f.head = tree.commit(&f.repo);
                     f.chain_steps(STEPS, true, |_, st| {
                         if st.predicate.step == "build" {
                             st.subject[0].digest =
