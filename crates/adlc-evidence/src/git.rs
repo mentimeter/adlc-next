@@ -229,8 +229,22 @@ pub fn subject(
         &[],
     )?;
     let tree = text(repo, &["rev-parse", &format!("{commit}^{{tree}}")], &[])?;
-    let patch_id = if let Some(change) = change {
-        let diff = crate::run_data::change_diff(repo, &commit, change)?;
+    let resolved_base = base
+        .map(|base| {
+            text(
+                repo,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{base}^{{commit}}"),
+                ],
+                &[],
+            )
+        })
+        .transpose()?;
+    let patch_id = if let Some((change, base)) = change.zip(resolved_base.as_deref()) {
+        let diff = crate::run_data::change_diff(repo, &commit, crate::Change { base, ..change })?;
         let id = text(repo, &["patch-id", "--stable"], &diff)?;
         id.split_whitespace().next().map(str::to_string)
     } else {
@@ -242,7 +256,7 @@ pub fn subject(
         patch_id,
     };
     if let Some(key) = key {
-        crate::memo::insert_subject(key, digest.clone());
+        crate::memo::insert_subject(key, digest.clone(), resolved_base.as_deref());
     }
     Ok(digest)
 }
@@ -350,14 +364,31 @@ mod tests {
     fn sha256_subjects_do_not_reuse_forty_character_abbreviations() {
         let owner = fixtures::Repo::empty();
         let path = owner.0.join("sha256");
-        fixtures::git(&owner.0, &[
-            "init", "--quiet", "--initial-branch=main", "--object-format=sha256",
-            path.to_str().unwrap(),
-        ]);
-        fixtures::git(&path, &[
-            "-c", "user.name=Test Author", "-c", "user.email=author@example.org",
-            "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "Synthetic base",
-        ]);
+        fixtures::git(
+            &owner.0,
+            &[
+                "init",
+                "--quiet",
+                "--initial-branch=main",
+                "--object-format=sha256",
+                path.to_str().unwrap(),
+            ],
+        );
+        fixtures::git(
+            &path,
+            &[
+                "-c",
+                "user.name=Test Author",
+                "-c",
+                "user.email=author@example.org",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic base",
+            ],
+        );
         let head = fixtures::git(&path, &["rev-parse", "HEAD"]);
         assert_eq!(head.len(), 64);
         crate::reuse_object_reads(|| {
@@ -369,7 +400,10 @@ mod tests {
                 for _ in 0..2 {
                     let before = SPAWNS.get();
                     assert_eq!(subject(&path, commit, Some(base)).unwrap(), full);
-                    assert!(SPAWNS.get() > before, "abbreviations must not qualify for reuse");
+                    assert!(
+                        SPAWNS.get() > before,
+                        "abbreviations must not qualify for reuse"
+                    );
                 }
             }
         });

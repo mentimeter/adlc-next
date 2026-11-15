@@ -87,8 +87,12 @@ pub(crate) fn subject(key: &SubjectKey) -> Option<crate::Digest> {
     MEMO.with_borrow(|memo| memo.subjects.get(key).cloned())
 }
 
-pub(crate) fn insert_subject(key: SubjectKey, digest: crate::Digest) {
-    MEMO.with_borrow_mut(|memo| memo.subjects.insert(key, digest));
+pub(crate) fn insert_subject(key: SubjectKey, digest: crate::Digest, resolved_base: Option<&str>) {
+    // Forty hex characters can be an abbreviation in a SHA-256 repository.
+    // Only git's exact resolved ids can establish a reusable binding.
+    if key.head == digest.git_commit && key.base.as_deref() == resolved_base {
+        MEMO.with_borrow_mut(|memo| memo.subjects.insert(key, digest));
+    }
 }
 
 pub(crate) fn get(key: &Key) -> Option<Vec<u8>> {
@@ -131,7 +135,7 @@ mod tests {
                 git_tree: "c".repeat(40),
                 patch_id: Some("d".repeat(40)),
             };
-            insert_subject(key.clone(), digest.clone());
+            insert_subject(key.clone(), digest.clone(), Some(&base));
             assert_eq!(subject(&key), Some(digest));
             for other in [
                 subject_key(Path::new("other"), &head, Some(&base)),
@@ -161,6 +165,7 @@ mod tests {
                         git_tree: "b".repeat(40),
                         patch_id: None,
                     },
+                    None,
                 );
                 std::thread::scope(|scope| {
                     scope.spawn(|| reuse_object_reads(|| assert!(subject(&key()).is_none())));
