@@ -961,7 +961,11 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
     st.questions
         .iter()
         .any(|q| q.id == id)
-        .then(|| json!({"tool": "question", "args": crate::approve::prompt(&st.run, &covered)}))
+        .then(|| {
+            let title = crate::planning::plan_title(&repo.top, &st.run);
+            let spec = repo.top.join(format!(".adlc/changes/{}/spec.md", st.run));
+            json!({"tool": "question", "args": crate::approve::prompt(&spec, title.as_deref(), &covered)})
+        })
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {

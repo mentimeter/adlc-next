@@ -41,18 +41,90 @@ pub fn covered_text(covered: &Covered) -> String {
     )
 }
 
-/// The `question` tool arguments that show the covered plan in the harness chat.
-pub fn prompt(run: &str, covered: &Covered) -> Value {
+/// A covered section as a Markdown list, so each line stays a line in the chat.
+/// A section that already holds list items or a code fence stays as written.
+fn listed(text: &str, numbered: bool) -> String {
+    let item = |line: &str| {
+        let line = line.trim_start();
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        ["- ", "* ", "+ ", "```", "~~~"]
+            .iter()
+            .any(|start| line.starts_with(start))
+            || digits > 0 && (line[digits..].starts_with(". ") || line[digits..].starts_with(") "))
+    };
+    if text.lines().any(item) {
+        return text.to_string();
+    }
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .enumerate()
+        .map(|(index, line)| {
+            if numbered {
+                format!("{}. {line}", index + 1)
+            } else {
+                format!("- {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The covered plan as the chat prompt shows it: Done when, then Out of scope and
+/// Decisions when they hold anything. The core checks the prompt against this text.
+pub fn prompt_body(covered: &Covered) -> String {
+    let mut blocks = vec![format!(
+        "#### Done when\n{}",
+        listed(&covered.done_when, true)
+    )];
+    if !covered.out_of_scope.trim().is_empty() {
+        blocks.push(format!(
+            "#### Out of scope\n{}",
+            listed(&covered.out_of_scope, false)
+        ));
+    }
+    if !covered.decisions.is_empty() {
+        blocks.push(format!(
+            "#### Decisions\n{}",
+            covered
+                .decisions
+                .iter()
+                .map(|(_, answer)| format!("- {answer}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    blocks.join("\n\n")
+}
+
+/// A local file as a Markdown link destination, in angle brackets when it needs them.
+fn link(label: &str, path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    if path.contains([' ', '(', ')', '<', '>', '\\']) {
+        format!("[{label}](<{}>)", path.replace(['<', '>'], ""))
+    } else {
+        format!("[{label}]({path})")
+    }
+}
+
+/// The `question` tool arguments that show the covered plan in the harness chat:
+/// the title, the covered sections, and a link to the full spec. No ids: the core
+/// binds the answer to the plan through the session and the shown text.
+pub fn prompt(spec: &std::path::Path, title: Option<&str>, covered: &Covered) -> Value {
+    let heading = title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map_or(String::new(), |title| format!("### {title}\n\n"));
     json!({"questions": [{
         "question": format!(
-            "Approve the plan for run {run}?\n\n{}\n\nDigest: {}\n\nApprove signs this plan with your git signing key. Change asks for edits first.",
-            covered_text(covered),
-            covered.hash()
+            "{heading}{}\n\nApprove this plan? {}.",
+            prompt_body(covered),
+            link("See the full spec", spec)
         ),
         "header": PROMPT_HEADER,
         "options": [
-            {"label": "Approve", "description": "Sign this plan with your key"},
-            {"label": "Change", "description": "Ask for changes before you approve"}
+            {"label": "Approve", "description": "Sign the plan with your git signing key and go on to the build."},
+            {"label": "Change", "description": "Say what to change. The planner edits the plan, then you approve again."}
         ]
     }]})
 }
@@ -119,7 +191,7 @@ pub fn approve_from(
             ),
             Source::Chat => Refusal::new(
                 "approval-prompt-mismatch",
-                "The chat prompt did not show the core's covered text and digest, so the plan was not signed.",
+                "The chat prompt did not show the core's plan text, so the plan was not signed.",
                 "Call the question tool again with the packet's approvalPrompt args exactly, or ask the owner to run adlc-next approve in a terminal.",
             ),
         });
@@ -216,15 +288,19 @@ pub fn approve_from(
     Ok(commit)
 }
 
-/// Accepts a chat approval only when the prompt showed the covered text and
-/// its digest, and the person picked `Approve`.
+/// Accepts a chat approval only when the prompt showed the core's rendering of
+/// the plan that is covered now, and the person picked `Approve`.
 struct ChatConfirm<'a> {
+    repo: &'a Repo,
+    run: &'a str,
     shown: &'a str,
 }
 
 impl Confirm for ChatConfirm<'_> {
-    fn confirm(&mut self, text: &str, digest: &str) -> bool {
-        self.shown.contains(text) && self.shown.contains(digest)
+    fn confirm(&mut self, _text: &str, digest: &str) -> bool {
+        planning::covered_plan(&self.repo.top, self.run).is_ok_and(|covered| {
+            covered.hash() == digest && self.shown.contains(&prompt_body(&covered))
+        })
     }
 }
 
@@ -274,7 +350,12 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
         ));
     }
     let shown = question["question"].as_str().unwrap_or_default();
-    match approve_from(repo, &st.run, Source::Chat, &mut ChatConfirm { shown }) {
+    let mut confirm = ChatConfirm {
+        repo,
+        run: &st.run,
+        shown,
+    };
+    match approve_from(repo, &st.run, Source::Chat, &mut confirm) {
         Ok(commit) => text(format!(
             "The owner approved the plan in the chat. The core wrote the signed plan-approval statement {commit}. Call adlc_next with action done."
         )),

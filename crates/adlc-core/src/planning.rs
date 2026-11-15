@@ -287,6 +287,12 @@ pub fn covered_plan(
     ))
 }
 
+/// The ticket's title, for the chat approval prompt. A plan that does not parse has none.
+pub fn plan_title(top: &std::path::Path, run: &str) -> Option<String> {
+    let plan = plan::check_plan(top, run, &Lookup::from_env(top)).ok()?;
+    plan.ticket["title"].as_str().map(str::to_string)
+}
+
 pub fn approval_statement(
     top: &std::path::Path,
     run: &str,

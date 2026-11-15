@@ -337,8 +337,8 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 | `/adlc-next settings` | Personal settings |
 | `/adlc-next bug-report` | Reports a bug, a wrong result, a slow run, an idea or a question |
 
-A person approves the open plan in one of two places. Both show the same covered text and digest, and both write the
-same signed `plan-approval` statement. Both work only while `plan-approval` is open.
+A person approves the open plan in one of two places. Both show the same covered plan, and both write the same
+signed `plan-approval` statement. Both work only while `plan-approval` is open.
 
 - **Terminal:** `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the person to
   type `approve`.
@@ -352,7 +352,7 @@ same signed `plan-approval` statement. Both work only while `plan-approval` is o
   - the session holds the run;
   - the run's approval question for the current covered plan is open;
   - the prompt has one question with the header `Plan approval`;
-  - the prompt shows the covered text and the digest exactly as the core wrote them;
+  - the prompt shows the core's rendering of the plan that is covered now;
   - the answer is `Approve`.
 
   Any other answer signs nothing; `T` names the `change` flow. `approve --chat` takes no `--run`; the session names
@@ -434,9 +434,18 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`.
 - `approvalPrompt` (**proposed**, #276) is present only in `plan-approval`, only while the approval question of the
   current covered plan is open, and only when the adapter reported `approvalPrompt` at `start`. It is
-  `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`. The question shows the run id,
-  the covered text and its digest. The header is `Plan approval`; the options are `Approve` and `Change`. The agent
-  calls the tool once with `args` exactly and never answers the prompt itself.
+  `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`. The header is `Plan approval`;
+  the options are `Approve` and `Change`, each with a description of what happens next. The question is Markdown:
+  - the ticket title as a heading;
+  - `Done when`, then `Out of scope` and `Decisions` only when they hold anything. Each covered line is a list item;
+    a section that already holds list items or a code fence stays as written. Decisions show the answers, without
+    their ids;
+  - `Approve this plan?`, then a link to the run's `spec.md` by its absolute path.
+
+  The prompt shows no run id and no digest; the person does nothing with them on screen. The session that holds the
+  run, and the shown text, bind the answer to the plan.
+
+  The agent calls the tool once with `args` exactly and never answers the prompt itself.
 
 A **refusal** always names the next action (**decided**):
 

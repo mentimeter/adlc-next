@@ -823,8 +823,14 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
     assert_eq!(question["header"], approve::PROMPT_HEADER);
     let covered = planning::covered_plan(&repo, &run).unwrap();
     let text = question["question"].as_str().unwrap();
-    assert!(text.contains(&approve::covered_text(&covered)), "{text}");
-    assert!(text.contains(&covered.hash()), "{text}");
+    assert!(text.contains(&approve::prompt_body(&covered)), "{text}");
+    // The spec path in the link holds the run id; the text the person reads does not.
+    let visible = text.split("](").next().unwrap();
+    assert!(!visible.contains(&run), "no run id: {text}");
+    assert!(
+        !text.contains(&covered.hash()[7..19]),
+        "no plan code: {text}"
+    );
     let labels: Vec<_> = question["options"]
         .as_array()
         .unwrap()
@@ -894,10 +900,12 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
     let covered = planning::covered_plan(&repo, &run).unwrap();
     let mut input = reply["approvalPrompt"]["args"].clone();
     let before = chain_len(&repo, &run);
+    let body = approve::prompt_body(&covered);
     for shown in [
         "Approve the plan?".to_string(),
-        format!("Approve?\n\nDigest: {}", covered.hash()),
         approve::covered_text(&covered),
+        body.replace("2. Empty input works.", "2. Empty input fails."),
+        body.replace("\n\n#### Out of scope\n- Remote storage.", ""),
     ] {
         input["questions"][0]["question"] = json!(shown);
         let answer = approve::chat(
@@ -905,10 +913,7 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
             &chat_request("synthetic", &input, "Approve"),
         );
         let text = answer["text"].as_str().unwrap();
-        assert!(
-            text.contains("did not show the core's covered text"),
-            "{text}"
-        );
+        assert!(text.contains("did not show the core's plan text"), "{text}");
         assert!(text.contains("approvalPrompt args exactly"), "{text}");
         assert_eq!(chain_len(&repo, &run), before, "no statement was written");
         assert!(!planning::has_approval(&repo, &run).unwrap());
@@ -1056,5 +1061,43 @@ fn approve_chat_reads_one_answer_on_stdin_without_a_terminal() {
     assert_eq!(
         serde_json::from_slice::<Value>(&junk.stdout).unwrap()["refusal"]["code"],
         "bad-json"
+    );
+}
+
+#[test]
+fn chat_prompt_lists_each_covered_line_and_leaves_out_empty_sections() {
+    let (_, repo, run, reply) = setup_chat();
+    let text = reply["approvalPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    let covered = planning::covered_plan(&repo, &run).unwrap();
+    assert!(covered.decisions.is_empty(), "the fixture has no decisions");
+    assert_eq!(
+        text,
+        format!(
+            "### Export rows\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Out of scope\n- Remote storage.\n\nApprove this plan? [See the full spec]({}).",
+            repo.join(format!(".adlc/changes/{run}/spec.md")).display()
+        )
+    );
+    let options = &reply["approvalPrompt"]["args"]["questions"][0]["options"];
+    assert!(
+        options[0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("git signing key"),
+        "{options}"
+    );
+}
+
+#[test]
+fn chat_prompt_keeps_list_items_and_shows_decisions() {
+    let covered = adlc_ticket::approval::Covered {
+        done_when: "1. Rows are exported.\n   Even long ones.\n2. Empty input works.".into(),
+        out_of_scope: "- Remote storage.".into(),
+        decisions: vec![("D1".into(), "Use plain text".into())],
+    };
+    assert_eq!(
+        approve::prompt_body(&covered),
+        "#### Done when\n1. Rows are exported.\n   Even long ones.\n2. Empty input works.\n\n#### Out of scope\n- Remote storage.\n\n#### Decisions\n- Use plain text"
     );
 }
