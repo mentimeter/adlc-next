@@ -1,0 +1,9 @@
+[
+  {"id": "rust", "files": ["Cargo.toml"], "test": "cargo"},
+  {
+    "id": "typescript",
+    "files": ["package.json", "tsconfig.json"],
+    "test": "package",
+    "dependency": "typescript"
+  }
+]

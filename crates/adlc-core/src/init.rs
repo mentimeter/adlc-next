@@ -24,75 +24,100 @@ fn refused(message: impl Into<String>) -> Refusal {
 
 #[derive(Debug)]
 struct Detection {
-    packs: Vec<&'static str>,
+    packs: Vec<String>,
     tests: Vec<String>,
-    missing_typescript: bool,
+    missing_dependencies: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RootPack {
+    id: String,
+    files: Vec<String>,
+    test: TestKind,
+    dependency: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TestKind {
+    Cargo,
+    Package,
+}
+
+fn root_packs() -> Vec<RootPack> {
+    serde_json::from_str(include_str!("../../../packs/init/detection.json"))
+        .expect("built-in root detection is valid JSON")
 }
 
 fn detect(top: &Path) -> Result<Detection, Refusal> {
     let mut found = Detection {
         packs: Vec::new(),
         tests: Vec::new(),
-        missing_typescript: false,
+        missing_dependencies: Vec::new(),
     };
-    if top.join("Cargo.toml").is_file() {
-        found.packs.push("rust (Cargo.toml)");
-        let cargo = fs::read_to_string(top.join("Cargo.toml")).map_err(|e| {
-            refused(format!(
-                "Cannot read Cargo.toml: {e}. Restore it before retrying."
-            ))
-        })?;
-        let workspace = cargo
-            .lines()
-            .any(|line| line.split('#').next().unwrap_or("").trim() == "[workspace]");
-        found.tests.push(
-            if workspace {
-                "cargo test --workspace"
-            } else {
-                "cargo test"
-            }
-            .into(),
-        );
-    }
-    let package = top.join("package.json");
-    if package.is_file() || top.join("tsconfig.json").is_file() {
-        found.packs.push(if package.is_file() {
-            "typescript (package.json)"
-        } else {
-            "typescript (tsconfig.json)"
-        });
-        let value: Value = if package.is_file() {
-            let text = fs::read_to_string(package).map_err(|e| {
-                refused(format!(
-                    "Cannot read package.json: {e}. Restore it before retrying."
-                ))
-            })?;
-            serde_json::from_str(&text).map_err(|e| {
-                refused(format!(
-                    "Invalid package.json: {e}. Fix its JSON before retrying."
-                ))
-            })?
-        } else {
-            json!({})
+    for pack in root_packs() {
+        let Some(marker) = pack.files.iter().find(|file| top.join(file).is_file()) else {
+            continue;
         };
-        found.missing_typescript = !["dependencies", "devDependencies"]
-            .iter()
-            .any(|key| value[*key].get("typescript").is_some());
-        if let Some(test) = value["scripts"]["test"]
-            .as_str()
-            .filter(|test| !test.trim().is_empty() && !test.contains("no test specified"))
-        {
-            let _ = test; // The package manager runs the script; do not copy its shell text.
-            let manager = [
-                ("pnpm-lock.yaml", "pnpm"),
-                ("yarn.lock", "yarn"),
-                ("bun.lock", "bun"),
-                ("bun.lockb", "bun"),
-            ]
-            .into_iter()
-            .find(|(lock, _)| top.join(lock).is_file())
-            .map_or("npm", |(_, manager)| manager);
-            found.tests.push(format!("{manager} test"));
+        found.packs.push(format!("{} ({marker})", pack.id));
+        match pack.test {
+            TestKind::Cargo => {
+                let cargo = fs::read_to_string(top.join("Cargo.toml")).map_err(|e| {
+                    refused(format!(
+                        "Cannot read Cargo.toml: {e}. Restore it before retrying."
+                    ))
+                })?;
+                let workspace = cargo
+                    .lines()
+                    .any(|line| line.split('#').next().unwrap_or("").trim() == "[workspace]");
+                found.tests.push(
+                    if workspace {
+                        "cargo test --workspace"
+                    } else {
+                        "cargo test"
+                    }
+                    .into(),
+                );
+            }
+            TestKind::Package => {
+                let package = top.join("package.json");
+                let value: Value = if package.is_file() {
+                    let text = fs::read_to_string(package).map_err(|e| {
+                        refused(format!(
+                            "Cannot read package.json: {e}. Restore it before retrying."
+                        ))
+                    })?;
+                    serde_json::from_str(&text).map_err(|e| {
+                        refused(format!(
+                            "Invalid package.json: {e}. Fix its JSON before retrying."
+                        ))
+                    })?
+                } else {
+                    json!({})
+                };
+                if let Some(dependency) = pack.dependency.filter(|dependency| {
+                    !["dependencies", "devDependencies"]
+                        .iter()
+                        .any(|key| value[*key].get(dependency).is_some())
+                }) {
+                    found.missing_dependencies.push(dependency);
+                }
+                if value["scripts"]["test"].as_str().is_some_and(|test| {
+                    !test.trim().is_empty() && !test.contains("no test specified")
+                }) {
+                    // The package manager runs the script; do not copy its shell text.
+                    let manager = [
+                        ("pnpm-lock.yaml", "pnpm"),
+                        ("yarn.lock", "yarn"),
+                        ("bun.lock", "bun"),
+                        ("bun.lockb", "bun"),
+                    ]
+                    .into_iter()
+                    .find(|(lock, _)| top.join(lock).is_file())
+                    .map_or("npm", |(_, manager)| manager);
+                    found.tests.push(format!("{manager} test"));
+                }
+            }
         }
     }
     Ok(found)
@@ -178,13 +203,20 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
     let mut lines = vec![format!(
         "packs: {}",
         if found.packs.is_empty() {
-            "none found (built in: rust, typescript)".into()
+            format!(
+                "none found (built in: {})",
+                root_packs()
+                    .iter()
+                    .map(|pack| pack.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         } else {
             found.packs.join(", ")
         }
     )];
-    if found.missing_typescript {
-        lines.push("typescript: warning: no typescript dependency found. Fix: add typescript to devDependencies with your package manager.".into());
+    for dependency in &found.missing_dependencies {
+        lines.push(format!("{dependency}: warning: no {dependency} dependency found. Fix: add {dependency} to devDependencies with your package manager."));
     }
     let mut additions = Vec::new();
     if object.contains_key("test") {
@@ -377,14 +409,34 @@ fn write_config(
 mod tests {
     use super::*;
     #[test]
+    fn detection_data_names_built_in_packs_and_relative_markers() {
+        let built_in = adlc_packs::manifest::builtin().unwrap();
+        for pack in root_packs() {
+            assert!(built_in.iter().any(|known| known.id == pack.id));
+            assert!(!pack.files.is_empty());
+            for file in pack.files {
+                assert_eq!(Path::new(&file).components().count(), 1);
+                assert!(matches!(
+                    Path::new(&file).components().next(),
+                    Some(std::path::Component::Normal(_))
+                ));
+            }
+        }
+    }
+    #[test]
     fn detection_uses_only_root_manifests_and_prefers_the_first_lockfile() {
         let root = crate::testutil::temp_dir("init-detection");
         fs::create_dir(root.join("nested")).unwrap();
         fs::write(root.join("nested/Cargo.toml"), "[workspace]").unwrap();
         assert!(detect(&root).unwrap().packs.is_empty());
+        let dependency = root_packs()
+            .into_iter()
+            .find_map(|pack| pack.dependency)
+            .unwrap();
         fs::write(
             root.join("package.json"),
-            r#"{"scripts":{"test":"node test.js"},"devDependencies":{"typescript":"*"}}"#,
+            json!({"scripts":{"test":"node test.js"},"devDependencies":{dependency:"*"}})
+                .to_string(),
         )
         .unwrap();
         for lock in ["pnpm-lock.yaml", "yarn.lock", "bun.lock"] {
@@ -392,7 +444,7 @@ mod tests {
         }
         let found = detect(&root).unwrap();
         assert_eq!(found.tests, ["pnpm test"]);
-        assert!(!found.missing_typescript);
+        assert!(found.missing_dependencies.is_empty());
     }
     #[test]
     fn text_append_handles_empty_and_inline_objects() {

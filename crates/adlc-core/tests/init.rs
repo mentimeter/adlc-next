@@ -42,6 +42,7 @@ impl Repo {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_CONFIG")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE");
         c
@@ -101,8 +102,12 @@ fn package_managers_and_missing_dependency() {
             r.put(lock, "");
         }
         let text = r.success();
-        let v: Value = serde_json::from_str(&r.config()).unwrap();
+        let config = r.config();
+        let v: Value = serde_json::from_str(&config).unwrap();
         assert_eq!(v["test"]["command"], expected);
+        assert!(config.ends_with('\n'));
+        assert!(config.find("\"test\"") < config.find("\"signing\""));
+        assert!(config.find("\"signing\"") < config.find("\"models\""));
         assert!(text.contains("packs: typescript (package.json)"), "{text}");
         assert!(
             text.contains("warning") && text.contains("typescript"),
@@ -161,6 +166,27 @@ fn rust_crate_workspace_and_ambiguous_commands() {
     );
     let v: Value = serde_json::from_str(&r.config()).unwrap();
     assert!(v.get("test").is_none());
+}
+
+#[test]
+fn init_from_a_subfolder_detects_the_repository_root() {
+    let r = Repo::new();
+    r.put(
+        "package.json",
+        r#"{"scripts":{"test":"node test.js"},"dependencies":{"typescript":"*"}}"#,
+    );
+    fs::create_dir(r.0.join("nested")).unwrap();
+    let output = r
+        .command(BIN)
+        .arg("init")
+        .current_dir(r.0.join("nested"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("warning"), "{text}");
+    assert!(r.0.join(".adlc/config.json").is_file());
+    assert!(!r.0.join("nested/.adlc").exists());
 }
 
 #[test]
@@ -358,7 +384,12 @@ fn guide_verbs_and_flags_are_in_help() {
     let guide = fs::read_to_string(path).expect("the getting-started guide must exist");
     let help = Command::new(BIN).arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
-    for fragment in guide.split("adlc-next ").skip(1) {
+    for (offset, _) in guide.match_indices("adlc-next ") {
+        // Executable paths and the slash command are not binary invocations.
+        if offset > 0 && !guide[..offset].ends_with(|c: char| c.is_whitespace() || c == '`') {
+            continue;
+        }
+        let fragment = &guide[offset + "adlc-next ".len()..];
         let words: Vec<_> = fragment
             .split(['`', '\n'])
             .next()
@@ -368,7 +399,7 @@ fn guide_verbs_and_flags_are_in_help() {
         let Some(verb) = words.first() else {
             continue;
         };
-        if verb.starts_with('<') || *verb == "on" {
+        if verb.starts_with('<') {
             continue;
         }
         assert!(help.contains(verb), "missing verb {verb}");
