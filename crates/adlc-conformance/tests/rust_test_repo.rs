@@ -77,8 +77,9 @@ fn listed_mutants_have_their_outcomes() {
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         let now = SystemTime::now();
         fs::write(&path, &mutated).expect("write the mutant");
-        // Follow the clock, not a fixed schedule, so even a slow build is
-        // older than this stamp on a file system with coarse time stamps.
+        // Stamp after the current clock, not a fixed schedule, so the stamp is
+        // newer than the last build however slow it was. The 2 s margin covers
+        // coarse file-system time stamps.
         let stamp = fixture::mutant_time(last, now);
         last = Some(stamp);
         fs::File::options()

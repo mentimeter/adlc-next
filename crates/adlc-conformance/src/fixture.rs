@@ -199,7 +199,8 @@ pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Gives a mutant a later time stamp so cargo rebuilds it.
+/// Returns a stamp 2 s after both `now` and the previous stamp, so it is newer
+/// than any build that started before `now`.
 pub fn mutant_time(previous: Option<SystemTime>, now: SystemTime) -> SystemTime {
     now.max(previous.unwrap_or(now)) + Duration::from_secs(2)
 }
