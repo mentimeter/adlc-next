@@ -98,7 +98,7 @@ fn adlc_link(target: &[u8]) -> bool {
     })
 }
 
-fn has_adlc_link(repo: &Path, head: &str) -> Result<bool, Error> {
+fn disables_run_data_exemption(repo: &Path, head: &str) -> Result<bool, Error> {
     let tree = git::run(repo, &["ls-tree", "-r", "-z", "--full-tree", head], &[])?;
     for entry in tree.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
         let tab = entry.iter().position(|b| *b == b'\t').ok_or_else(invalid)?;
@@ -107,9 +107,10 @@ fn has_adlc_link(repo: &Path, head: &str) -> Result<bool, Error> {
         if fields.len() != 3 {
             return Err(invalid());
         }
-        if fields[0] == "120000"
-            && (adlc_link(&entry[tab + 1..])
-                || adlc_link(&git::run(repo, &["cat-file", "blob", fields[2]], &[])?))
+        if fields[0] == "160000"
+            || fields[0] == "120000"
+                && (adlc_link(&entry[tab + 1..])
+                    || adlc_link(&git::run(repo, &["cat-file", "blob", fields[2]], &[])?))
         {
             return Ok(true);
         }
@@ -209,7 +210,7 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
     let base = resolve(change.base)?;
     let base = git::text(repo, &["merge-base", &base, &head], &[])?;
     let entries = raw(repo, &base, &head, &[])?;
-    let (kept, exclusions) = if has_adlc_link(repo, &head)? {
+    let (kept, exclusions) = if disables_run_data_exemption(repo, &head)? {
         (entries.clone(), Vec::new())
     } else {
         plan(&entries, change.run)?
@@ -309,7 +310,7 @@ mod tests {
         let repo = crate::git::fixtures::Repo::new();
         let target = git::blob(&repo.0, b"somewhere").unwrap();
         let tree = git::tree(&repo.0, format!("120000 blob {target}\t.adlc\0").as_bytes()).unwrap();
-        assert!(has_adlc_link(&repo.0, &tree).unwrap());
+        assert!(disables_run_data_exemption(&repo.0, &tree).unwrap());
     }
 
     #[test]
@@ -329,7 +330,11 @@ mod tests {
                 format!("040000 tree {directory}\t{name}\0").as_bytes(),
             )
             .unwrap();
-            assert_eq!(has_adlc_link(&repo.0, &tree).unwrap(), expected, "{name}");
+            assert_eq!(
+                disables_run_data_exemption(&repo.0, &tree).unwrap(),
+                expected,
+                "{name}"
+            );
         }
     }
 

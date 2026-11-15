@@ -76,12 +76,24 @@ impl Lint {
                 .into_iter()
                 .map(|f| json!({"kind":"other-tool","path":f.path,"line":f.line,"rule":f.rule})),
         );
+        let run_data_ignore = |entry: &Value| {
+            entry["rules"]
+                .as_array()
+                .is_some_and(|rules| rules.iter().any(|rule| rule == "run-data-reference"))
+        };
         ignores.sort_by(|a, b| {
-            (a["path"].as_str(), a["line"].as_u64(), a.to_string()).cmp(&(
-                b["path"].as_str(),
-                b["line"].as_u64(),
-                b.to_string(),
-            ))
+            (
+                !run_data_ignore(a),
+                a["path"].as_str(),
+                a["line"].as_u64(),
+                a.to_string(),
+            )
+                .cmp(&(
+                    !run_data_ignore(b),
+                    b["path"].as_str(),
+                    b["line"].as_u64(),
+                    b.to_string(),
+                ))
         });
         let mut advice: Vec<_> = report
             .findings
@@ -89,9 +101,10 @@ impl Lint {
             .filter(|f| f.severity == adlc_packs::lint::Severity::Advice)
             .map(|f| json!({"rule":f.rule,"path":f.path,"line":f.line,"message":f.message}))
             .collect();
-        let ignores_more = ignores.len().saturating_sub(200);
+        let ignore_limit = 200.max(ignores.iter().take_while(|i| run_data_ignore(i)).count());
+        let ignores_more = ignores.len().saturating_sub(ignore_limit);
         let advice_more = advice.len().saturating_sub(200);
-        ignores.truncate(200);
+        ignores.truncate(ignore_limit);
         advice.truncate(200);
         Ok(Self {
             ignores,
