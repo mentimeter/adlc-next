@@ -27,6 +27,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export TMPDIR="$RUNNER_TEMP/loop-119-fixtures"
+          mkdir -p "$TMPDIR"
           for iteration in {1..50}; do
             echo "Iteration $iteration/50"
             log="$RUNNER_TEMP/loop-119-$iteration.log"
@@ -47,4 +49,14 @@ jobs:
               echo "Test failure in iteration $iteration" >&2
               exit "$status"
             fi
+            # Fixtures keep their own Cargo builds; do not accumulate 50 copies.
+            du -sh target/tmp "$TMPDIR"
+            python3 - <<'PY'
+          import os
+          import pathlib
+          import shutil
+          for path in [pathlib.Path("target/tmp"), pathlib.Path(os.environ["TMPDIR"])]:
+              shutil.rmtree(path)
+              path.mkdir()
+          PY
           done
