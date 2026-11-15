@@ -38,6 +38,62 @@ pub fn write_executable(path: &Path, contents: &str, mode: u32) {
 }
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+pub fn chain_objects(repo: &Path, chain: &[(String, Vec<u8>)]) -> Vec<String> {
+    chain
+        .iter()
+        .flat_map(|(commit, _)| {
+            [
+                commit.clone(),
+                git(repo, &["rev-parse", &format!("{commit}^{{tree}}")]),
+                git(repo, &["rev-parse", &format!("{commit}:statement.json")]),
+            ]
+        })
+        .collect()
+}
+
+pub fn assert_batch_trace(trace: &Path, expected: &[String]) {
+    let mut requests = std::collections::BTreeSet::new();
+    let mut batches = 0;
+    for line in std::fs::read_to_string(trace).unwrap().lines() {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        if event["event"] == "adlc_batch_request" {
+            let oid = event["oid"].as_str().unwrap();
+            assert!(
+                requests.insert(oid.to_string()),
+                "repeated batch request for {oid}"
+            );
+        }
+        if event["event"] != "start" {
+            continue;
+        }
+        let args: Vec<_> = event["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        if args.ends_with(&["cat-file", "--batch"]) {
+            batches += 1;
+        }
+        let oid = match args.as_slice() {
+            [.., "cat-file", "commit", oid]
+            | [.., "ls-tree", "-z", oid]
+            | [.., "show", "-s", "--format=%B", oid] => Some(*oid),
+            [.., "show", path] => path.strip_suffix(":statement.json"),
+            _ => None,
+        };
+        assert!(
+            !oid.is_some_and(|oid| expected.iter().any(|s| s == oid)),
+            "per-object chain read: {args:?}"
+        );
+    }
+    assert_eq!(batches, 1, "one request must start one cat-file --batch");
+    for oid in expected {
+        assert!(requests.contains(oid), "missing batch request for {oid}");
+    }
+}
+
 pub struct Repo(pub PathBuf);
 impl Repo {
     pub fn empty() -> Self {

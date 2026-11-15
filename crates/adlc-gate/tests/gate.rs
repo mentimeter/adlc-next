@@ -700,50 +700,12 @@ fn verify_reads_each_statement_object_once() {
         let f = Fixture::standard();
         f.chain(None, None, true);
         let entries = read_chain(&f.repo.0, ID).unwrap();
+        let expected = repo::chain_objects(&f.repo.0, &entries);
         let trace = std::env::var_os("GIT_TRACE2_EVENT").unwrap();
         std::fs::write(&trace, "").unwrap();
         let r = f.report(Mode::Enforce);
         assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-        let mut reads = std::collections::BTreeSet::new();
-        for line in std::fs::read_to_string(trace).unwrap().lines() {
-            let event: serde_json::Value = serde_json::from_str(line).unwrap();
-            if event["event"] != "start" {
-                continue;
-            }
-            let args: Vec<_> = event["argv"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|arg| arg.as_str().unwrap())
-                .collect();
-            let (form, oid) = match args.as_slice() {
-                [.., "cat-file", "commit", oid] => ("commit", *oid),
-                [.., "ls-tree", "-z", oid] => ("tree", *oid),
-                [.., "show", "-s", "--format=%B", oid] => ("message", *oid),
-                [.., "show", path] => {
-                    let Some(oid) = path.strip_suffix(":statement.json") else {
-                        continue;
-                    };
-                    ("statement", oid)
-                }
-                _ => continue,
-            };
-            if !entries.iter().any(|(commit, _)| commit == oid) {
-                continue;
-            }
-            assert!(
-                reads.insert((form.to_string(), oid.to_string())),
-                "repeated {form} read for {oid}"
-            );
-        }
-        for (oid, _) in entries {
-            for form in ["commit", "tree", "message", "statement"] {
-                assert!(
-                    reads.contains(&(form.to_string(), oid.clone())),
-                    "missing {form} read for {oid}"
-                );
-            }
-        }
+        repo::assert_batch_trace(std::path::Path::new(&trace), &expected);
         return;
     }
     let home = Repo::new();
