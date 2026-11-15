@@ -96,13 +96,13 @@ Afterwards run the scripts test scope and `tsc --noEmit`.
 
 ### Checks
 
-Check 1: `node --test --test-name-pattern="allowlist passes" .github/scripts/pr-intake.test.ts`
-Check 2: `node --test --test-name-pattern="linked issue passes" .github/scripts/pr-intake.test.ts`
-Check 3: `node --test --test-name-pattern="failing pr closes" .github/scripts/pr-intake.test.ts`
-Check 4: `node --test --test-name-pattern="skips" .github/scripts/pr-intake.test.ts`
-Check 5: `node --test --test-name-pattern="lift reopens" .github/scripts/pr-intake.test.ts`
-Check 6: `node --test --test-name-pattern="fail again" .github/scripts/pr-intake.test.ts`
-Check 7: `node --test --test-name-pattern="reopen by author|manual close stays closed" .github/scripts/pr-intake.test.ts`
-Check 8: `node --test --test-name-pattern="branch gone" .github/scripts/pr-intake.test.ts`
-Check 9: `node --test --test-name-pattern="trusted comment" .github/scripts/pr-intake.test.ts`
-Check 10: `node --test --test-name-pattern="safety" .github/scripts/pr-intake.test.ts`
+Check 1: `node --test --test-name-pattern=allowlist.passes .github/scripts/pr-intake.test.ts`
+Check 2: `node --test --test-name-pattern=linked.issue.passes .github/scripts/pr-intake.test.ts`
+Check 3: `node --test --test-name-pattern=failing.pr.closes .github/scripts/pr-intake.test.ts`
+Check 4: `node --test --test-name-pattern=skips .github/scripts/pr-intake.test.ts`
+Check 5: `node --test --test-name-pattern=lift.reopens .github/scripts/pr-intake.test.ts`
+Check 6: `node --test --test-name-pattern=fail.again .github/scripts/pr-intake.test.ts`
+Check 7: `node --test --test-name-pattern=reopen.by.author --test-name-pattern=manual.close.stays.closed .github/scripts/pr-intake.test.ts`
+Check 8: `node --test --test-name-pattern=branch.gone .github/scripts/pr-intake.test.ts`
+Check 9: `node --test --test-name-pattern=trusted.comment .github/scripts/pr-intake.test.ts`
+Check 10: `node --test --test-name-pattern=safety .github/scripts/pr-intake.test.ts`
