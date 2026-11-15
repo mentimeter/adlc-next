@@ -197,15 +197,16 @@ fn rereview_diff_budget_counts_json_escapes() {
 fn rereview_path_only_context_stops_at_packet_cap() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");
-    for n in 0..200 {
-        repo.write(&format!("src/{}-{n:03}.rs", "b".repeat(180)), "initial\n");
+    // Short names keep every path under the Windows path limit; many of them still overflow the room left.
+    for n in 0..500 {
+        repo.write(&format!("src/{}-{n:03}.rs", "b".repeat(64)), "initial\n");
     }
     let requests = rereview_with_frozen(&repo, vec![], &"x".repeat(490 * 1024));
     let request = requests.last().unwrap();
     assert!(request.system.len() + request.packet.len() <= adlc_review::packet::MAX_PACKET_BYTES);
     let packet: serde_json::Value =
         serde_json::from_str(request.packet.split_once('\n').unwrap().1).unwrap();
-    assert!(packet["earlier"].as_array().unwrap().len() < 200);
+    assert!(packet["earlier"].as_array().unwrap().len() < 500);
 }
 
 #[test]
