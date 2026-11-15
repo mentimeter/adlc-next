@@ -1,4 +1,5 @@
 mod support;
+use adlc_core::engine::FLAIL_LIMIT;
 use serde_json::{Value, json};
 use support::model::assert_refusal;
 use support::scenario::Scenario;
@@ -50,6 +51,71 @@ fn assert_ticket_frozen(reply: &Value, run: &str) {
 }
 
 #[test]
+fn handover_after_invalid_notes_names_the_fix_and_retry_grants_fresh_tries() {
+    let mut s = prepared("mutation-invalid-notes-handover");
+    std::fs::write(
+        s.top.join(format!(".adlc/changes/{}/mutation.json", s.run)),
+        json!({"survivors":[{"location":"x","reason":"y"}]}).to_string(),
+    )
+    .unwrap();
+    for round in 0..2 {
+        for count in 1..=FLAIL_LIMIT {
+            let reply = s.done();
+            assert_refusal(&reply, "not-ready");
+            let status = s.ask("status", json!({}));
+            assert_eq!(status["flail"]["count"], count, "{status}");
+            let packet = s.ask("next", json!({}));
+            if count < FLAIL_LIMIT {
+                assert_eq!(packet["waitingFor"], "agent", "{packet}");
+                assert!(packet["questions"].is_null(), "{packet}");
+                assert!(
+                    !reply["refusal"]["next"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Tell the owner"),
+                    "{reply}"
+                );
+            } else {
+                assert_eq!(
+                    reply["refusal"]["message"],
+                    "mutation.json needs schema adlc.mutation-notes/1.",
+                    "{reply}"
+                );
+                assert_eq!(packet["waitingFor"], "owner", "{packet}");
+                assert_eq!(packet["questions"][0]["id"], "handover-mutation");
+                assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
+                let text = packet["questions"][0]["text"].as_str().unwrap();
+                assert!(
+                    text.contains("needs schema adlc.mutation-notes/1"),
+                    "{text}"
+                );
+                assert!(text.contains("\nTo fix it, the agent should: "), "{text}");
+                assert!(
+                    text.contains(&format!(
+                        "\nReply retry to give the agent {FLAIL_LIMIT} more tries"
+                    )),
+                    "{text}"
+                );
+                for text in [text, reply["refusal"]["next"].as_str().unwrap()] {
+                    for part in ["adlc.mutation-notes/1", "explanations", "{mutant, reason}"] {
+                        assert!(text.contains(part), "missing {part}: {text}");
+                    }
+                }
+            }
+        }
+        if round == 0 {
+            let reply = s.ask(
+                "answer",
+                json!({"question":"handover-mutation","text":"retry"}),
+            );
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["waitingFor"], "agent", "{reply}");
+            assert_eq!(s.ask("status", json!({}))["flail"]["count"], 0);
+        }
+    }
+}
+
+#[test]
 fn tests_required_flip_during_build_cannot_bypass_mutation() {
     let mut s = building("mutation-ticket-build");
     let file = s.top.join("src/lib.rs");
@@ -96,6 +162,12 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
     let mut s = prepared("mutation-explain");
     let reply = s.done();
     assert_refusal(&reply, "not-ready");
+    for part in ["adlc.mutation-notes/1", "explanations", "{mutant, reason}"] {
+        assert!(
+            reply["refusal"]["next"].as_str().unwrap().contains(part),
+            "missing {part}: {reply}"
+        );
+    }
     assert!(
         reply["refusal"]["message"]
             .as_str()

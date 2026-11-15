@@ -627,7 +627,7 @@ impl Engine {
         }
         let id = format!("{HANDOVER_PREFIX}{step}");
         let text = format!(
-            "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}"
+            "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}\nTo fix it, the agent should: {next}\nReply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
         );
         st.waiting_for = WaitingFor::Owner;
         st.questions.retain(|q| q.id != id);
@@ -1226,5 +1226,50 @@ mod tests {
         assert_eq!(ask(&engine, "status", json!({}))["flail"]["count"], 0);
         write_note(&repo, &run, "stub-one");
         assert_eq!(ask(&engine, "done", json!({}))["step"], "stub-two");
+    }
+
+    #[test]
+    fn retry_grants_a_fresh_set_of_tries() {
+        let repo = temp_repo("engine-fresh-tries");
+        let engine = engine(&repo);
+        ask(&engine, "start", json!({"request":"x"}));
+        for round in 0..2 {
+            for count in 1..=FLAIL_LIMIT {
+                let reply = ask(&engine, "done", json!({}));
+                assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+                let status = ask(&engine, "status", json!({}));
+                assert_eq!(status["flail"]["count"], count, "{status}");
+                let packet = ask(&engine, "next", json!({}));
+                if count < FLAIL_LIMIT {
+                    assert_eq!(packet["waitingFor"], "agent", "{packet}");
+                    assert!(packet["questions"].is_null(), "{packet}");
+                } else {
+                    assert_eq!(packet["waitingFor"], "owner", "{packet}");
+                    assert_eq!(packet["questions"][0]["id"], "handover-stub-one");
+                    assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
+                    let text = packet["questions"][0]["text"].as_str().unwrap();
+                    assert!(
+                        text.contains(&format!("{FLAIL_LIMIT} more tries")),
+                        "{text}"
+                    );
+                    assert!(text.contains("\nTo fix it, the agent should: "), "{text}");
+                    assert!(text.contains("\nReply retry to give the agent "), "{text}");
+                    assert!(
+                        reply["refusal"]["next"].as_str().unwrap().contains(text),
+                        "{reply}"
+                    );
+                }
+            }
+            if round == 0 {
+                let reply = ask(
+                    &engine,
+                    "answer",
+                    json!({"question":"handover-stub-one","text":"retry"}),
+                );
+                assert_eq!(reply["ok"], true, "{reply}");
+                assert_eq!(reply["waitingFor"], "agent", "{reply}");
+                assert_eq!(ask(&engine, "status", json!({}))["flail"]["count"], 0);
+            }
+        }
     }
 }

@@ -498,6 +498,10 @@ Rules for `done` (**decided**, spike 6):
   is on disk is answered `not-ready`. It is never counted as a skipped step.
 - The adapter delivers `done` after the other tool calls of the same turn have returned, where the harness allows it.
 - `done` for a step that is already finished answers with the current open step. It is not an error.
+- (**decided**, #259) A refusal that counts as a flail adds one to the open step's count. At 3, the run hands over with question
+  `handover-<step>` and options `retry` and `stop`. The question text and the refusal's next action keep the last
+  refusal's own next action. `retry` clears the count, giving the agent 3 more tries; the question says so.
+  `stop` stops the run.
 - In `plan`, `questions` and `plan-approval`, `done` runs the step check, updates and seals the ticket's run fields,
   and saves signals before requiring `.adlc/changes/<run>/` to be clean. A dirty folder refuses with
   `uncommitted-changes`, leaves the step open and does not count as a flail. The next action names
