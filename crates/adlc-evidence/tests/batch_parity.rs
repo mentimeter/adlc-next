@@ -124,6 +124,22 @@ fn encoded_actor_and_bogus_commit_match_reads_outside_the_scope() {
 }
 
 #[test]
+fn nul_messages_and_output_encoding_match_reads_outside_the_scope() {
+    let repo = Repo::new();
+    let (_, raw) = root(&repo);
+    let (headers, _) = raw.split_once("\n\n").unwrap();
+    for message in ["prefix\0\nAdlc-Actor: person\n", "Adlc-Actor: person\n"] {
+        if !message.contains('\0') {
+            git(&repo.0, &["config", "i18n.logOutputEncoding", "IBM037"]);
+        }
+        let oid = literal_commit(&repo.0, format!("{headers}\n\n{message}").as_bytes());
+        let outside = result(actor(&repo.0, &oid));
+        assert_eq!(outside, Ok("run".to_string()));
+        assert_eq!(reuse_object_reads(|| result(actor(&repo.0, &oid))), outside);
+    }
+}
+
+#[test]
 fn tag_peeling_matches_reads_outside_the_scope() {
     let repo = Repo::new();
     let (oid, _) = root(&repo);
