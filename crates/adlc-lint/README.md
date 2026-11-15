@@ -219,3 +219,4 @@ File-name findings count only when line 1 changes (or the file is new). Edits to
 other lines in an existing secret-named file do not produce a file-name finding.
 Blanket disable comments are skipped in generated files only when a generated-file marker appears in the first five lines.
 Markdown and MDX are not checked for disable comments, so `<!-- eslint-disable -->` in Markdown is not reported.
+The common `run-data-reference` rule checks changed lines in every file outside `.adlc/`, tests included, for run-folder references; text that only names the folder can use a reasoned ignore.

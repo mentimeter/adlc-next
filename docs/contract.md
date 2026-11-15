@@ -208,6 +208,7 @@ Rules (**decided**):
 `<file>` ends in `.json` or `.md`, with no deeper nesting. Other files there follow the normal rules.
 Files whose names match `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` under the case-insensitive matching
 below are agent instructions, not exempt run data.
+This signals rule is broader than the exact patch-id list in §9.2.
 Built-in trust roots are
 `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`, `.buildkite/**`,
 `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
@@ -1120,9 +1121,23 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   head, so that a clean rebase or merge of the base branch keeps the certificate valid, and only a hand-resolved conflict
   needs a review of the difference (**to verify**).
 - Both patch-id modes omit only `.adlc/changes/<run>/<file>` for this run's safe ASCII letter/digit/hyphen ticket id:
-  a byte-exact, direct UTF-8 `.json` or `.md` name, except `agents.md`, `claude.md` and `gemini.md` in any case.
+  `ticket.json`, `spec.md`, `questions.json`, `mutation.json`, `review-verdicts.json`, `second-opinion-verdicts.json`,
+  and `review-r<round>-<id>.json` for rounds 1 through 5 and ids `accessibility`, `contract`, `correctness`, `security`,
+  `spec-diff`, `tests` and `second-opinion`. The shared exact list is in
+  [`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Names match byte for byte, with case preserved.
+  Any other name, such as `package.json`, `AGENTS.override.md` or `Spec.md`, counts.
   Both sides must be absent or mode `100644`, with no changed descendant path. All other paths and modes count.
+  If any symlink in the head tree targets an `.adlc` component, nothing is omitted. This check splits on `/` and `\`,
+  trims trailing dots and spaces from each component, and compares ASCII case-insensitively.
   A change with nothing left after this exclusion has no patch id, so `verify` fails for every step that requires one.
+- Run data is a record, not checked code. The common rule `run-data-reference` refuses a changed line outside
+  `.adlc/` that names `.adlc/changes` (§11.3). It cannot see a path assembled at run time, escaped or encoded, or
+  present before the change.
+- The gate does not act on the spec title or Appendix, including `### Checks`. In the ticket, record-only fields are
+  `title`, `request`, `scope`, `size`, `tests`, `links`, signal `from` and `reason`, and decision `question`, `by`,
+  `specSection` and `noChange`. Schema-valid edits to these fields after certification do not fail `verify` on their
+  own. Plan approval still covers the spec's human sections and decision `id` and `answer`; signals and steps still
+  add required checks. The core's planning and freeze checks are separate.
 - Stored statements use compact JSON in the field order shown, followed by exactly one newline. A `not-run` reason
   follows `result`. Unknown fields and a different byte encoding are refused.
 - `previous` is `null` for the root statement. Each later statement names the SHA-256 of the preceding statement's
@@ -1436,6 +1451,8 @@ A named set of checks and prose that a directory can turn on, such as accessibil
 `REVIEW.md` and goes to the planner, the builder and the reviewers for the directories a change touches (**decided**).
 
 ### 11.3 Lint rules
+
+The always-on common rule `run-data-reference` refuses changed lines outside `.adlc/` that name `.adlc/changes`, with the usual reasoned ignore (§9.2).
 
 The `adlc.lint/1` format is data, never executable code. The
 [schema](../crates/adlc-lint/schema/adlc.lint-1.schema.json) defines rule ids, severities, messages, fixes, file globs,
