@@ -347,6 +347,35 @@ mod tests {
     }
 
     #[test]
+    fn sha256_subjects_do_not_reuse_forty_character_abbreviations() {
+        let owner = fixtures::Repo::empty();
+        let path = owner.0.join("sha256");
+        fixtures::git(&owner.0, &[
+            "init", "--quiet", "--initial-branch=main", "--object-format=sha256",
+            path.to_str().unwrap(),
+        ]);
+        fixtures::git(&path, &[
+            "-c", "user.name=Test Author", "-c", "user.email=author@example.org",
+            "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "Synthetic base",
+        ]);
+        let head = fixtures::git(&path, &["rev-parse", "HEAD"]);
+        assert_eq!(head.len(), 64);
+        crate::reuse_object_reads(|| {
+            let full = subject(&path, &head, Some(&head)).unwrap();
+            let before = SPAWNS.get();
+            assert_eq!(subject(&path, &head, Some(&head)).unwrap(), full);
+            assert_eq!(SPAWNS.get(), before, "full SHA-256 ids should qualify");
+            for (commit, base) in [(&head[..40], head.as_str()), (head.as_str(), &head[..40])] {
+                for _ in 0..2 {
+                    let before = SPAWNS.get();
+                    assert_eq!(subject(&path, commit, Some(base)).unwrap(), full);
+                    assert!(SPAWNS.get() > before, "abbreviations must not qualify for reuse");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn chain_signals_resolves_the_cert_ref_once_per_call() {
         let repo = fixtures::Repo::new();
         SPAWNS.set(0);
