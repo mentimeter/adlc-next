@@ -9,6 +9,7 @@ pub(crate) struct SubjectKey {
     repo: PathBuf,
     head: String,
     base: Option<String>,
+    run: Option<String>,
 }
 
 #[derive(Default)]
@@ -188,7 +189,20 @@ pub(crate) fn subject_key(repo: &Path, head: &str, base: Option<&str>) -> Option
         repo: repo.to_path_buf(),
         head: head.into(),
         base: base.map(str::to_string),
+        run: None,
     })
+}
+
+pub(crate) fn change_subject_key(
+    repo: &Path,
+    head: &str,
+    change: Option<crate::Change<'_>>,
+) -> Option<SubjectKey> {
+    let mut key = subject_key(repo, head, change.map(|change| change.base))?;
+    // The same full-id pair has a different diff when a different run's data is
+    // excluded. The read selector belongs in the key, just like the repository.
+    key.run = change.map(|change| change.run.to_string());
+    Some(key)
 }
 
 pub(crate) fn subject(key: &SubjectKey) -> Option<crate::Digest> {

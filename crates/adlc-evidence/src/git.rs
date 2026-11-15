@@ -227,7 +227,7 @@ pub fn subject(
     change: Option<crate::Change<'_>>,
 ) -> Result<Digest, Error> {
     let base = change.map(|change| change.base);
-    let key = crate::memo::subject_key(repo, head, base);
+    let key = crate::memo::change_subject_key(repo, head, change);
     if let Some(digest) = key.as_ref().and_then(crate::memo::subject) {
         return Ok(digest);
     }
