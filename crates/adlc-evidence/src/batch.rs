@@ -14,6 +14,11 @@ fn failure(reason: impl std::fmt::Display) -> Error {
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    static GRACEFUL_CLOSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) struct Batch {
     child: Child,
     input: Option<ChildStdin>,
@@ -68,7 +73,12 @@ impl Drop for Batch {
         // Always reap, including protocol errors and unwinding. Killing also bounds
         // shutdown when git is not reading stdin; this works on Windows too.
         let _ = self.child.kill();
-        let reaped = self.child.wait().is_ok();
+        let status = self.child.wait();
+        #[cfg(test)]
+        if status.as_ref().is_ok_and(|status| status.success()) {
+            GRACEFUL_CLOSES.set(GRACEFUL_CLOSES.get() + 1);
+        }
+        let reaped = status.is_ok();
         trace(serde_json::json!({"event":"adlc_batch_closed", "reaped":reaped}));
     }
 }
@@ -169,6 +179,24 @@ pub(crate) fn statement(repo: &Path, commit: &str, raw: &[u8]) -> Option<Result<
 mod tests {
     use super::*;
     use crate::git::fixtures::{self, Repo};
+
+    #[test]
+    fn batch_shutdown_drains_queued_output_and_waits_for_a_successful_exit() {
+        let repo = Repo::new();
+        let bytes = vec![b'x'; 1024 * 1024];
+        let oid = fixtures::git_bytes(&repo.0, &["hash-object", "-w", "--stdin"], &bytes);
+        let oid = String::from_utf8(oid).unwrap();
+        let mut batch = Batch::new(&repo.0).unwrap();
+        writeln!(batch.input.as_mut().unwrap(), "{}", oid.trim()).unwrap();
+        batch.input.as_mut().unwrap().flush().unwrap();
+        GRACEFUL_CLOSES.set(0);
+        drop(batch);
+        assert_eq!(
+            GRACEFUL_CLOSES.get(),
+            1,
+            "batch shutdown must drain stdout and wait, not kill Git's wrapper"
+        );
+    }
 
     #[test]
     fn tree_mode_normalization_matches_ls_tree() {
