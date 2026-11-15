@@ -7,6 +7,12 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+pub fn prerequisite_checks(
+    _env: impl Fn(&str) -> Option<String>,
+    _command: impl Fn(&str, &[&str]) -> Option<String>,
+) -> Vec<String> {
+    Vec::new()
+}
 #[derive(Debug, PartialEq)]
 pub enum BinaryCheck {
     Found(PathBuf),

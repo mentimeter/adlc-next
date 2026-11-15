@@ -55,6 +55,10 @@ pub fn test_command(top: &Path) -> Result<Option<String>, PackError> {
     Ok(test_config(top)?.map(|test| test.command))
 }
 
+pub fn check_test_settings(_text: &str) -> Result<(), PackError> {
+    Ok(())
+}
+
 struct ScopedCommand {
     paths: Vec<String>,
     command: String,
