@@ -27,7 +27,7 @@ pub fn exempt(run: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8>])
     let Ok(file) = std::str::from_utf8(file) else {
         return false;
     };
-    data_name(file)
+    listed(file)
         && !paths.iter().any(|other| {
             other
                 .strip_prefix(path)
@@ -35,7 +35,44 @@ pub fn exempt(run: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8>])
         })
 }
 
-/// The file-name rule shared with signals, without a run or mode exemption.
+/// The exact run-folder names omitted from a change's patch id.
+pub fn listed(file: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "ticket.json",
+        "spec.md",
+        "questions.json",
+        "mutation.json",
+        "review-verdicts.json",
+        "second-opinion-verdicts.json",
+    ];
+    if NAMES.contains(&file) {
+        return true;
+    }
+    let Some((digits, id)) = file
+        .strip_prefix("review-r")
+        .and_then(|name| name.strip_suffix(".json"))
+        .and_then(|name| name.split_once('-'))
+    else {
+        return false;
+    };
+    // State::round in adlc-review is u8. Owner grants can reach its full range,
+    // beyond the configured limit. Canonical decimal keeps this an exact finite set.
+    digits
+        .parse::<u8>()
+        .is_ok_and(|round| round >= 1 && round.to_string() == digits)
+        && [
+            "accessibility",
+            "contract",
+            "correctness",
+            "security",
+            "spec-diff",
+            "tests",
+            "second-opinion",
+        ]
+        .contains(&id)
+}
+
+/// The broader signals-only file-name rule, without a run or mode exemption.
 pub fn data_name(file: &str) -> bool {
     let folded: String = file
         .chars()
@@ -49,6 +86,35 @@ pub fn data_name(file: &str) -> bool {
 
 fn safe_ticket(run: &str) -> bool {
     !run.is_empty() && run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn adlc_link(target: &[u8]) -> bool {
+    target.split(|b| *b == b'/' || *b == b'\\').any(|part| {
+        let end = part
+            .iter()
+            .rposition(|b| *b != b'.' && *b != b' ')
+            .map_or(0, |i| i + 1);
+        part[..end].eq_ignore_ascii_case(b".adlc")
+    })
+}
+
+fn has_adlc_link(repo: &Path, head: &str) -> Result<bool, Error> {
+    let tree = git::run(repo, &["ls-tree", "-r", "-z", "--full-tree", head], &[])?;
+    for entry in tree.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+        let tab = entry.iter().position(|b| *b == b'\t').ok_or_else(invalid)?;
+        let header = std::str::from_utf8(&entry[..tab]).map_err(|_| invalid())?;
+        let fields: Vec<_> = header.split(' ').collect();
+        if fields.len() != 3 {
+            return Err(invalid());
+        }
+        if fields[0] == "120000"
+            && (adlc_link(&entry[tab + 1..])
+                || adlc_link(&git::run(repo, &["cat-file", "blob", fields[2]], &[])?))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn invalid() -> Error {
@@ -143,7 +209,11 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
     let base = resolve(change.base)?;
     let base = git::text(repo, &["merge-base", &base, &head], &[])?;
     let entries = raw(repo, &base, &head, &[])?;
-    let (kept, exclusions) = plan(&entries, change.run)?;
+    let (kept, exclusions) = if has_adlc_link(repo, &head)? {
+        (entries.clone(), Vec::new())
+    } else {
+        plan(&entries, change.run)?
+    };
     confirm(&raw(repo, &base, &head, &exclusions)?, &kept)?;
     let mut args = vec![
         "-c",
@@ -178,9 +248,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn listed_names_are_byte_exact() {
+        for name in [
+            "ticket.json",
+            "spec.md",
+            "questions.json",
+            "mutation.json",
+            "review-verdicts.json",
+            "second-opinion-verdicts.json",
+            "review-r5-second-opinion.json",
+            "review-r6-security.json",
+            "review-r255-tests.json",
+        ] {
+            assert!(listed(name), "{name}");
+            assert!(!listed(&name.to_uppercase()), "{name}");
+            assert!(!listed(&format!("{name}.")), "{name}");
+            assert!(!listed(&format!("sub/{name}")), "{name}");
+        }
+        for name in [
+            "package.json",
+            "AGENTS.override.md",
+            "Spec.md",
+            "review-r0-security.json",
+            "review-r256-security.json",
+            "review-r06-security.json",
+            "review-r+6-security.json",
+            "review-r 6-security.json",
+            "review-r1-unknown.json",
+        ] {
+            assert!(!listed(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn symlink_targets_use_portable_adlc_components() {
+        for target in [
+            b".adlc".as_slice(),
+            b"../.adlc".as_slice(),
+            b"..\\.ADLC",
+            b".adlc.",
+            b"x/.AdLc. ./changes",
+            b"x\\.adlc \\changes",
+        ] {
+            assert!(adlc_link(target), "{target:?}");
+        }
+        for target in [
+            b"x/.adlcx".as_slice(),
+            b"x.adlc",
+            b"x/adlc",
+            b"x/.adlc\t",
+            b"",
+            b"../...",
+        ] {
+            assert!(!adlc_link(target), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn root_adlc_symlink_disables_exclusions() {
+        let repo = crate::git::fixtures::Repo::new();
+        let target = git::blob(&repo.0, b"somewhere").unwrap();
+        let tree = git::tree(&repo.0, format!("120000 blob {target}\t.adlc\0").as_bytes()).unwrap();
+        assert!(has_adlc_link(&repo.0, &tree).unwrap());
+    }
+
+    #[test]
+    fn symlinks_with_an_adlc_path_disable_exclusions() {
+        let repo = crate::git::fixtures::Repo::new();
+        let target = git::blob(&repo.0, b"changes").unwrap();
+        let directory =
+            git::tree(&repo.0, format!("120000 blob {target}\tc\0").as_bytes()).unwrap();
+        for (name, expected) in [
+            (".adlc", true),
+            (".ADLC", true),
+            (".AdLc. ", true),
+            (".adlcx", false),
+        ] {
+            let tree = git::tree(
+                &repo.0,
+                format!("040000 tree {directory}\t{name}\0").as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(has_adlc_link(&repo.0, &tree).unwrap(), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn confirm_requires_exactly_the_planned_paths() {
         let code = b"code.rs".to_vec();
-        let data = b".adlc/changes/T-1/data.json".to_vec();
+        let data = b".adlc/changes/T-1/ticket.json".to_vec();
         let header = b":000000 100644 old new A".to_vec();
         let entries = Entries::from([
             (code.clone(), header.clone()),
@@ -231,20 +387,49 @@ mod tests {
 
     #[test]
     fn descendant_check_uses_whole_components() {
-        let path = b".adlc/changes/T-1/data.json";
+        let path = b".adlc/changes/T-1/ticket.json";
         assert!(exempt(
             "T-1",
             path,
             b"100644",
             b"000000",
-            &[b".adlc/changes/T-1/data.json-other/code.rs".to_vec()]
+            &[b".adlc/changes/T-1/ticket.json-other/code.rs".to_vec()]
         ));
         assert!(!exempt(
             "T-1",
             path,
             b"100644",
             b"000000",
-            &[b".adlc/changes/T-1/data.json/code.rs".to_vec()]
+            &[b".adlc/changes/T-1/ticket.json/code.rs".to_vec()]
         ));
+    }
+
+    #[test]
+    fn only_exact_core_names_are_exempt() {
+        for name in [
+            "package.json",
+            "project.json",
+            "AGENTS.override.md",
+            "CLAUDE.local.md",
+            "Spec.md",
+            "Ticket.json",
+            "review-r0-security.json",
+            "review-r256-security.json",
+            "review-r06-security.json",
+            "review-r+6-security.json",
+            "review-r 6-security.json",
+            "review-r1-unknown.json",
+        ] {
+            assert!(
+                !exempt(
+                    "T-1",
+                    format!(".adlc/changes/T-1/{name}").as_bytes(),
+                    b"000000",
+                    b"100644",
+                    &[]
+                ),
+                "{name}"
+            );
+        }
     }
 }

@@ -322,7 +322,7 @@ fn review_statement_keeps_patch_id_after_run_data_commit() {
     )
     .unwrap();
     run.repo.write(
-        &format!(".adlc/changes/{}/review-notes.md", run.id),
+        &format!(".adlc/changes/{}/review-r2-security.json", run.id),
         "Reviewed the change.\n",
     );
     run.commit();
