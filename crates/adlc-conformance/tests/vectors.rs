@@ -240,6 +240,7 @@ fn section_map_names_existing_tests() {
     );
     for (section, links) in actual {
         let mut found = false;
+        let mut checkpoint = false;
         for link in links.split('[').skip(1) {
             let Some((label, target)) = link.split_once("](") else {
                 continue;
@@ -247,7 +248,7 @@ fn section_map_names_existing_tests() {
             let target = target.split(')').next().unwrap().split('#').next().unwrap();
             if section == "The whole run" && target == "../docs/checkpoints/m0.1.md" {
                 assert!(readme_dir.join(target).is_file(), "restore {target}");
-                found = true;
+                checkpoint = true;
                 continue;
             }
             let name = label.trim_matches('`');
@@ -264,15 +265,29 @@ fn section_map_names_existing_tests() {
                 "{section}: link {name} to its test file"
             );
             let source = fs::read_to_string(&path).unwrap();
+            let lines: Vec<_> = source.lines().collect();
+            let signature = format!("fn {function}(");
+            let definition = lines
+                .iter()
+                .position(|line| line.trim_start().starts_with(&signature))
+                .unwrap_or_else(|| panic!("{section}: name an existing test instead of {name}"));
             assert!(
-                source.contains(&format!("fn {function}(")),
-                "{section}: name an existing function instead of {name}"
+                lines[..definition]
+                    .iter()
+                    .rev()
+                    .take_while(|line| {
+                        let line = line.trim();
+                        line.starts_with("#[") && line.ends_with(']')
+                    })
+                    .any(|line| line.contains("test]")),
+                "{section}: replace {name} with a function marked #[test]"
             );
             found = true;
         }
-        assert!(
-            found,
-            "{section}: link a path::fn test or the whole-run checkpoint"
-        );
+        if section == "The whole run" {
+            assert!(checkpoint, "{section}: link ../docs/checkpoints/m0.1.md");
+        } else {
+            assert!(found, "{section}: link a path::fn test");
+        }
     }
 }

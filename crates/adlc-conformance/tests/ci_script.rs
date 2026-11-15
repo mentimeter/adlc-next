@@ -52,6 +52,17 @@ fn symlink_skip_is_allowed_only_on_windows() {
 }
 
 #[test]
+fn non_tool_before_symlink_skip_fails_on_windows() {
+    let line = "skipped: signals.fixture needs Unix symlinks";
+    let output = check_log(&format!("{line}\n"), "Windows");
+    assert!(
+        !output.status.success(),
+        "only tool-before fixture skips may pass: {output:?}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains(line));
+}
+
+#[test]
 fn missing_log_argument_names_the_next_action() {
     let output = Command::new("bash")
         .current_dir(vectors::repo_root())
