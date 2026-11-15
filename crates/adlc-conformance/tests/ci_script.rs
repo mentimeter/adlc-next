@@ -1,0 +1,78 @@
+#![cfg(unix)]
+
+use adlc_conformance::{fixture::Scratch, vectors};
+use std::fs;
+use std::process::{Command, Output};
+
+fn check_log(log: &str, os: &str) -> Output {
+    let scratch = Scratch::new(&std::env::temp_dir(), "ci-conformance-log").unwrap();
+    let path = scratch.path.join("conformance.log");
+    fs::write(&path, log).unwrap();
+    Command::new("bash")
+        .current_dir(vectors::repo_root())
+        .arg("scripts/ci-conformance.sh")
+        .arg("--check-log")
+        .arg(&path)
+        .arg(os)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn unexpected_skip_fails_and_names_the_line() {
+    let line = "skipped: ADLC_NEXT_BIN not set (signals_rules_and_steps)";
+    let output = check_log(&format!("running tests\n{line}\n"), "Linux");
+    assert!(!output.status.success(), "an unexpected skip must fail");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(line),
+        "print the unexpected skip: {output:?}"
+    );
+}
+
+#[test]
+fn clean_log_passes() {
+    let output = check_log("running tests\ntest result: ok\n", "Linux");
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn symlink_skip_is_allowed_only_on_windows() {
+    let line = "skipped: tool-before.symlink needs Unix symlinks";
+    for os in ["Windows", "Linux", "macOS"] {
+        let output = check_log(&format!("{line}\n"), os);
+        assert_eq!(output.status.success(), os == "Windows", "{os}: {output:?}");
+        if os != "Windows" {
+            assert!(String::from_utf8_lossy(&output.stderr).contains(line));
+        }
+    }
+    // An allowed line must not hide another skip in the same log.
+    let output = check_log(&format!("{line}\nskipped: node not found\n"), "Windows");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("skipped: node not found"));
+}
+
+#[test]
+fn non_tool_before_symlink_skip_fails_on_windows() {
+    let line = "skipped: signals.fixture needs Unix symlinks";
+    let output = check_log(&format!("{line}\n"), "Windows");
+    assert!(
+        !output.status.success(),
+        "only tool-before fixture skips may pass: {output:?}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains(line));
+}
+
+#[test]
+fn missing_log_argument_names_the_next_action() {
+    let output = Command::new("bash")
+        .current_dir(vectors::repo_root())
+        .args(["scripts/ci-conformance.sh", "--check-log"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Run: bash scripts/ci-conformance.sh --check-log <log> <os>"),
+        "name the command to run next: {output:?}"
+    );
+}

@@ -44,12 +44,15 @@ jobs:
       - name: cargo nextest
         run: cargo nextest run --locked --workspace --profile ci
 
+      - name: conformance (ADLC_NEXT_BIN)
+        run: bash scripts/ci-conformance.sh
+
       # nextest does not run doc tests.
       - name: cargo test --doc
         run: cargo test --locked --workspace --doc
 
   # Windows runners take about 25 minutes for the whole suite, close to the limit,
-  # so the Windows checks run as five parallel jobs: lint and four test slices.
+  # so Windows checks split into lint, eight test slices and binary conformance.
   # rust (windows-latest) below passes only when all of them pass.
   windows-lint:
     name: rust (windows-latest, lint)
@@ -93,9 +96,24 @@ jobs:
       - name: cargo nextest
         run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.slice }}/8
 
+  windows-conformance:
+    name: rust (windows-latest, conformance)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      - name: conformance (ADLC_NEXT_BIN)
+        shell: bash
+        run: bash scripts/ci-conformance.sh
+
   windows:
     name: rust (windows-latest)
-    needs: [windows-lint, windows-tests]
+    needs: [windows-lint, windows-tests, windows-conformance]
     # always(), not !cancelled(): a skipped required check counts as passed, so on
     # a cancelled run this job must still run and fail.
     if: ${{ always() }}
@@ -106,9 +124,10 @@ jobs:
         env:
           LINT: ${{ needs.windows-lint.result }}
           TESTS: ${{ needs.windows-tests.result }}
+          CONFORMANCE: ${{ needs.windows-conformance.result }}
         run: |
-          echo "lint: $LINT, tests: $TESTS"
-          if [ "$LINT" != success ] || [ "$TESTS" != success ]; then
+          echo "lint: $LINT, tests: $TESTS, conformance: $CONFORMANCE"
+          if [ "$LINT" != success ] || [ "$TESTS" != success ] || [ "$CONFORMANCE" != success ]; then
             echo "A Windows job did not pass. Open the failed rust (windows-latest, ...) job for its log." >&2
             exit 1
           fi
