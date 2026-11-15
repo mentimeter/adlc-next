@@ -52,6 +52,9 @@
       }
     ]
   },
+  "gate": {
+    "mode": "warn"
+  },
   "signing": {
     "mode": "git",
     "emailDomain": "mentimeter.com"

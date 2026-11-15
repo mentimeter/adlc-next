@@ -1,0 +1,59 @@
+name: Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # Not a required check. Warn mode reports and exits zero.
+  gate:
+    name: adlc-gate (warn)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # The gate runs the trusted base version, never one built from the change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          tests: false
+
+      - name: Build adlc-next from base
+        run: |
+          cargo build --locked -p adlc-core --bin adlc-next
+          cp target/debug/adlc-next "$RUNNER_TEMP/adlc-next"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: adlc-next verify
+        working-directory: head
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          "$RUNNER_TEMP/adlc-next" verify --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --pr "$PR" --repo "$REPO" --mode warn
