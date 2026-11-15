@@ -1,3 +1,5 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod evidence_repo;
 mod support;
 
 use adlc_packs::changes;
@@ -68,12 +70,7 @@ fn global_autocrlf_marks_only_edited_lines_without_running_programs() {
     std::fs::create_dir(&hooks).unwrap();
     for hook in ["post-checkout", "post-index-change"] {
         let path = hooks.join(hook);
-        std::fs::write(&path, "#!/bin/sh\necho ran > .git/program-ran\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        evidence_repo::write_executable(&path, "#!/bin/sh\necho ran > .git/program-ran\n", 0o755);
     }
     for (key, value) in [
         ("core.autocrlf", "true"),

@@ -1,11 +1,13 @@
 #![cfg(unix)]
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod evidence_repo;
 mod support;
 use adlc_packs::command::{Exit, Limits, run};
 use std::time::Duration;
 
 #[test]
 fn detached_descendant_cannot_hold_output_readers_past_timeout() {
-    use std::{os::unix::fs::PermissionsExt, process::Command, time::Instant};
+    use std::{process::Command, time::Instant};
     let top = support::scratch("detached");
     let lookup = adlc_ticket::program::Lookup::from_env(&top);
     let runtime = lookup.find("perl").ok().filter(|perl| {
@@ -18,12 +20,11 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
     };
     std::fs::write(top.join(file), source).unwrap();
     let script = top.join("wait");
-    std::fs::write(
+    evidence_repo::write_executable(
         &script,
-        format!("#!/bin/sh\nexec '{}' {file}\n", program.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        &format!("#!/bin/sh\nexec '{}' {file}\n", program.display()),
+        0o755,
+    );
     // A watchdog also bounds this regression on the unfixed implementation.
     // Kill the detached child even if the core gets stuck joining its readers.
     for _ in 0..3 {
@@ -106,11 +107,13 @@ fn shell_syntax_and_missing_program_are_refused_before_execution() {
 
 #[test]
 fn timeout_kills_the_process_group() {
-    use std::os::unix::fs::PermissionsExt;
     let top = support::scratch("timeout");
     let script = top.join("wait");
-    std::fs::write(&script, "#!/bin/sh\n(sleep 2 && touch escaped) &\nwait\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    evidence_repo::write_executable(
+        &script,
+        "#!/bin/sh\n(sleep 2 && touch escaped) &\nwait\n",
+        0o755,
+    );
     let limits = Limits {
         timeout: Duration::from_millis(300),
         ..Limits::default()
@@ -162,11 +165,13 @@ fn git_environment_is_removed_even_from_leading_assignments() {
 
 #[test]
 fn a_command_that_leaves_a_process_holding_its_output_fails() {
-    use std::os::unix::fs::PermissionsExt;
     let top = support::scratch("left-holder");
     let script = top.join("wait");
-    std::fs::write(&script, "#!/bin/sh\n(sleep 2 && touch escaped) &\nexit 0\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    evidence_repo::write_executable(
+        &script,
+        "#!/bin/sh\n(sleep 2 && touch escaped) &\nexit 0\n",
+        0o755,
+    );
     let start = std::time::Instant::now();
     let result = run(
         &top,

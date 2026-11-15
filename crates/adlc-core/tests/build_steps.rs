@@ -1,3 +1,5 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod evidence_support;
 mod support;
 use serde_json::{Value, json};
 use support::model::assert_refusal;
@@ -96,10 +98,8 @@ fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen
     );
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let script = s.top.join("signal");
-        std::fs::write(&script, "#!/bin/sh\nkill -TERM $$\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        evidence_support::write_executable(&script, "#!/bin/sh\nkill -TERM $$\n", 0o755);
         let config = s.top.join(".adlc/config.json");
         let original = std::fs::read(&config).unwrap();
         std::fs::write(&config, r#"{"test":{"command":"./signal"}}"#).unwrap();

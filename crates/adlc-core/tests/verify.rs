@@ -33,7 +33,6 @@ fn verify_notes_write_access_check_is_unix_only() {
 #[cfg(unix)]
 #[test]
 fn verify_chain_never_prints_token() {
-    use std::os::unix::fs::PermissionsExt;
     if isolated("verify_chain_never_prints_token") {
         return;
     }
@@ -86,8 +85,14 @@ fn verify_chain_never_prints_token() {
     .unwrap();
     for status in [500, 200] {
         let _ = std::fs::remove_file(&marker);
-        std::fs::write(&curl, format!("#!/bin/sh\ncat > /dev/null\nprintf called > '{}'\nprintf '%s\\n' \"$GITHUB_TOKEN\" >&2\nprintf '{{\"echo\":\"%s\"}}\\n{status}' \"$GITHUB_TOKEN\"\n", marker.display())).unwrap();
-        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(
+            &curl,
+            &format!(
+                "#!/bin/sh\ncat > /dev/null\nprintf called > '{}'\nprintf '%s\\n' \"$GITHUB_TOKEN\" >&2\nprintf '{{\"echo\":\"%s\"}}\\n{status}' \"$GITHUB_TOKEN\"\n",
+                marker.display()
+            ),
+            0o700,
+        );
         let output = Command::new(support::BIN)
             .current_dir(&repo.0)
             .env_remove("ADLC_NEXT_BIN")

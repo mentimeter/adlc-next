@@ -269,7 +269,6 @@ fn system_autocrlf_checkout_is_clean() {
 #[cfg(unix)]
 #[test]
 fn filter_configuration_is_scanned_once_per_diff() {
-    use std::os::unix::fs::PermissionsExt;
     if let Some(top) = std::env::var_os("SIGNALS_SCAN_CHILD") {
         assert_eq!(
             read_diff(Path::new(&top), Some("HEAD"))
@@ -328,11 +327,16 @@ fn filter_configuration_is_scanned_once_per_diff() {
     let hashes = root.join("hashes");
     let quote = |p: &Path| format!("'{}'", p.to_str().unwrap().replace('\'', "'\\''"));
     let wrapper = bin.join("git");
-    std::fs::write(&wrapper, format!(
-        "#!/bin/sh\ncase \" $* \" in *\" --get-regexp \"*) printf x >> {} ;; esac\ncase \" $* \" in *\" hash-object \"*) printf x >> {} ;; esac\nexec {} \"$@\"\n",
-        quote(&scans), quote(&hashes), quote(real_git)
-    )).unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fixture::write_executable(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" --get-regexp \"*) printf x >> {} ;; esac\ncase \" $* \" in *\" hash-object \"*) printf x >> {} ;; esac\nexec {} \"$@\"\n",
+            quote(&scans),
+            quote(&hashes),
+            quote(real_git)
+        ),
+        0o755,
+    );
     let mut paths = vec![bin];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let output = Command::new(std::env::current_exe().unwrap())

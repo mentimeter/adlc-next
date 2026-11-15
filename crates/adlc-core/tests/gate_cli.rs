@@ -253,12 +253,8 @@ fn cli_warn_posts_then_patches_and_never_executes_pr_files() {
     repo.commit("source.rs", "fn changed() {}\n");
     let marker = repo.0.join("executed");
     let shim = repo.0.join("shim");
-    std::fs::write(&shim, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let script = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
+    repo::write_executable(&shim, &script, 0o755);
     std::fs::write(
         repo.0.join(".gitattributes"),
         "* diff=hostile filter=hostile\n",
@@ -266,9 +262,10 @@ fn cli_warn_posts_then_patches_and_never_executes_pr_files() {
     .unwrap();
     // These are committed PR files, not only a hostile working tree.
     repo.commit(".gitattributes", "* diff=hostile filter=hostile\n");
-    repo.commit(
-        "shim",
-        &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    git(&repo.0, &["add", "--", "shim"]);
+    git(
+        &repo.0,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "test change"],
     );
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(
@@ -278,7 +275,7 @@ fn cli_warn_posts_then_patches_and_never_executes_pr_files() {
     std::fs::create_dir_all(repo.0.join("bin")).unwrap();
     for name in ["git", "curl"] {
         let path = repo.0.join("bin").join(name);
-        std::fs::copy(&shim, &path).unwrap();
+        repo::write_executable(&path, &script, 0o755);
     }
     for key in [
         "diff.external",

@@ -1,3 +1,5 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod evidence_support;
 mod support;
 use std::path::Path;
 use std::process::Output;
@@ -60,12 +62,10 @@ fn doctor_names_the_signing_key_limit() {
 
 #[cfg(unix)]
 fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
-    use std::os::unix::fs::PermissionsExt;
     let root = scratch_repo(label);
     let curl = root.join("curl");
     if let Some(script) = script {
-        std::fs::write(&curl, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        evidence_support::write_executable(&curl, &format!("#!/bin/sh\n{script}\n"), 0o700);
     }
     support::command()
         .arg("doctor")
