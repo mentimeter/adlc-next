@@ -108,7 +108,8 @@ fn has_adlc_link(repo: &Path, head: &str) -> Result<bool, Error> {
             return Err(invalid());
         }
         if fields[0] == "120000"
-            && adlc_link(&git::run(repo, &["cat-file", "blob", fields[2]], &[])?)
+            && (adlc_link(&entry[tab + 1..])
+                || adlc_link(&git::run(repo, &["cat-file", "blob", fields[2]], &[])?))
         {
             return Ok(true);
         }

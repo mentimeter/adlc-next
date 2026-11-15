@@ -1128,12 +1128,16 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   [`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Names match byte for byte, with case preserved.
   Any other name, such as `package.json`, `AGENTS.override.md` or `Spec.md`, counts.
   Both sides must be absent or mode `100644`, with no changed descendant path. All other paths and modes count.
-  If any symlink in the head tree targets an `.adlc` component, nothing is omitted. This check splits on `/` and `\`,
-  trims trailing dots and spaces from each component, and compares ASCII case-insensitively.
+  If any symlink in the head tree has an `.adlc` component in its own path or target, nothing is omitted.
+  This check splits both paths on `/` and `\`, trims trailing dots and spaces from each component,
+  and compares ASCII case-insensitively.
   A change with nothing left after this exclusion has no patch id, so `verify` fails for every step that requires one.
 - Run data is a record, not checked code. The common rule `run-data-reference` refuses a changed line outside
-  `.adlc/` that names `.adlc/changes` (§11.3). It cannot see a path assembled at run time, escaped or encoded, or
-  present before the change.
+  `.adlc/` that names `.adlc/changes`, including split pieces on one line (§11.3). It cannot see a path assembled at
+  run time, escaped or encoded text, or a path split across lines. It cannot see a whole-folder embed or glob that
+  never names `changes`, code under `.adlc/`, the contents of a submodule, or a file above the lint size limit.
+  It cannot see a reference, symlink or helper already on the base. Adding a file under `.adlc/` outside §5's
+  run-data exemption first raises `trust-root-change`. Adding a submodule through `.gitmodules` does too (§5).
 - The gate does not act on the spec title or Appendix, including `### Checks`. In the ticket, record-only fields are
   `title`, `request`, `scope`, `size`, `tests`, `links`, signal `from` and `reason`, and decision `question`, `by`,
   `specSection` and `noChange`. Schema-valid edits to these fields after certification do not fail `verify` on their
@@ -1453,7 +1457,7 @@ A named set of checks and prose that a directory can turn on, such as accessibil
 
 ### 11.3 Lint rules
 
-The always-on common rule `run-data-reference` refuses changed lines outside `.adlc/` that name `.adlc/changes`, with the usual reasoned ignore (§9.2).
+The always-on common rule `run-data-reference` refuses changed lines outside `.adlc/` that name `.adlc/changes`, including split pieces on one line. It allows the usual reasoned ignore and has the limits in §9.2.
 
 The `adlc.lint/1` format is data, never executable code. The
 [schema](../crates/adlc-lint/schema/adlc.lint-1.schema.json) defines rule ids, severities, messages, fixes, file globs,
