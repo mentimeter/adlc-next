@@ -37,6 +37,6 @@ recovery sentence: "Upgrade git to 2.39 or later, then retry verify."
 
 Check 1: `cargo test -p adlc-gate`
 
-Check 2: `python3 -c 'from pathlib import Path; text = " ".join(Path("crates/adlc-gate/README.md").read_text().lower().split()); assert "git patch-id --verbatim" in text; assert "upgrade git to 2.39 or later, then retry verify" in text'`
+Check 2: `python3 crates/adlc-gate/check_readme.py`
 
 Also run `cargo fmt --check` and `cargo clippy -p adlc-gate -- -D warnings`.
