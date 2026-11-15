@@ -249,6 +249,8 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
                 owner_reason: None,
                 not_run_reason: None,
                 resolution_note: None,
+                rounds_limit_from: None,
+                granted_rounds: 0,
             }
         }
     };
@@ -762,7 +764,8 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         );
     }
     if state.round >= state.limit {
-        state.to = after;
+        // Keep the fix's starting tree: an owner grant re-reviews this fix.
+        state.rounds_limit_from = Some(std::mem::replace(&mut state.to, after));
         return owner(
             ctx,
             state,
@@ -772,8 +775,13 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
             ),
         );
     }
-    state.from = state.to.clone();
-    state.to = after;
+    next_round(state, after);
+    review(ctx, state)
+}
+/// Start a re-review of the fix from the reviewed tree to `fixed`, with only
+/// the reviewers that raised confirmed findings.
+fn next_round(state: &mut State, fixed: String) {
+    state.from = std::mem::replace(&mut state.to, fixed);
     state.round += 1;
     state.reviewers = state
         .confirmed
@@ -784,7 +792,38 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .collect();
     state.history.append(&mut state.results);
     state.phase = Phase::Reviewing;
-    review(ctx, state)
+}
+/// Apply one owner grant of another round after the rounds limit. `granted`
+/// counts the owner's `another round` answers for this step; a grant already
+/// applied is not applied again. A grant raises the limit by one and starts a
+/// normal re-review of the last fix, which the next `advance` runs. Returns
+/// whether a grant was applied.
+pub fn grant_round_kind(dir: &Path, kind: Kind, granted: usize) -> Result<bool> {
+    let Some(mut state) = state::load_kind(dir, kind)? else {
+        return Ok(false);
+    };
+    if !state.round_grant_pending(granted) {
+        return Ok(false);
+    }
+    let (Some(limit), Some(grants)) = (
+        state.limit.max(state.round).checked_add(1),
+        state.granted_rounds.checked_add(1),
+    ) else {
+        return Err(format!(
+            "{} cannot grant more rounds. Ask the owner to stop this run and start a new one.",
+            kind.title()
+        ));
+    };
+    let Some(from) = state.rounds_limit_from.take() else {
+        return Ok(false);
+    };
+    state.limit = limit;
+    state.granted_rounds = grants;
+    state.owner_reason = None;
+    let fixed = std::mem::replace(&mut state.to, from);
+    next_round(&mut state, fixed);
+    state::save_kind(dir, &state, kind)?;
+    Ok(true)
 }
 fn owner(ctx: &StepContext, state: &mut State, reason: &str) -> Result<Action> {
     state.phase = Phase::Owner;

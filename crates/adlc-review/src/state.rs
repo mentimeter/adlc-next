@@ -43,8 +43,27 @@ pub struct State {
     pub not_run_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_note: Option<String>,
+    /// Set only while the step waits for the owner at the rounds limit: the
+    /// tree the last fix started from, so a granted round reviews that fix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds_limit_from: Option<String>,
+    /// Owner grants of another round already applied to this state. Each
+    /// grant counts once, so a stored answer cannot grant a later round.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub granted_rounds: u8,
+}
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 impl State {
+    /// The step waits for the owner because it reached its rounds limit.
+    pub fn at_rounds_limit(&self) -> bool {
+        self.phase == Phase::Owner && self.rounds_limit_from.is_some()
+    }
+    /// The owner answered `another round` more often than this state applied.
+    pub fn round_grant_pending(&self, granted: usize) -> bool {
+        self.at_rounds_limit() && granted > usize::from(self.granted_rounds)
+    }
     pub fn notice(&self) -> Option<String> {
         let notes = self
             .owner_reason
