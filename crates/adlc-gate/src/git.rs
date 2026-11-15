@@ -334,7 +334,7 @@ impl GitRead for FetchingGit {
             .stderr(Stdio::null())
             .status()
             .map_err(|_| Error {
-                message: "Cannot fetch certificate objects; check GitHub access and retry.".into(),
+                message: "Cannot run git for the certificate fetch.".into(),
                 next: "Check that git is on PATH and runnable, then retry verify.".into(),
             })?;
         if !out.success() {
@@ -342,7 +342,7 @@ impl GitRead for FetchingGit {
                 Error {
                     message: format!("Cannot fetch {reference} with GITHUB_TOKEN."),
                     next: format!(
-                        "Check that {reference} is on the remote and that GITHUB_TOKEN has contents: read on this repository, then retry verify."
+                        "Check that {reference} is on the remote, that GITHUB_TOKEN has contents: read on this repository, and that the runner can reach github.com over HTTPS without a proxy or custom CA, then retry verify."
                     ),
                 }
             } else {

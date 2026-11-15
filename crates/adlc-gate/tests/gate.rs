@@ -353,7 +353,7 @@ fn check_failed_certificate_fetch(token: Option<String>) {
         (
             format!("Cannot fetch refs/adlc/cert/{ID} with GITHUB_TOKEN."),
             format!(
-                "Check that refs/adlc/cert/{ID} is on the remote and that GITHUB_TOKEN has contents: read on this repository, then retry verify."
+                "Check that refs/adlc/cert/{ID} is on the remote, that GITHUB_TOKEN has contents: read on this repository, and that the runner can reach github.com over HTTPS without a proxy or custom CA, then retry verify."
             ),
         )
     } else {
