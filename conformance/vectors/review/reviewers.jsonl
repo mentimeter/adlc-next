@@ -30,3 +30,4 @@
 {"id":"reviewers.invalid-pattern","section":"12","issue":23,"signals":[],"paths":[],"config":{"review":{"reviewers":{"contract":{"paths":["../outside/**"]}}}},"expect":{"error":"config-invalid"}}
 {"id":"reviewers.invalid-limit","section":"12","issue":23,"signals":[],"paths":[],"config":{"review":{"reviewers":{"spec-diff":{"files":0}}}},"expect":{"error":"config-invalid"}}
 {"id":"reviewers.invalid-base","section":"12","issue":23,"signals":[],"paths":[],"baseConfig":{"review":{"reviewers":false}},"expect":{"error":"config-invalid"}}
+{"id":"reviewers.existing-work-spec-diff","section":"5","issue":324,"signals":["existing-work"],"paths":["src/export.rs"],"expect":{"reviewers":["spec-diff"],"reasons":{"spec-diff":[{"by":"signal","signal":"existing-work"}]}}}
