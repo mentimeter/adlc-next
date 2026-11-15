@@ -117,6 +117,31 @@ fn run_data_after_build_passes_verify() {
 }
 
 #[test]
+fn run_data_only_change_fails_verify() {
+    let mut f = Fixture::standard();
+    f.base = f.head.clone();
+    let path = format!(".adlc/changes/{ID}/ticket.json");
+    let mut ticket: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.repo.0.join(&path)).unwrap()).unwrap();
+    ticket["title"] = json!("Updated synthetic change");
+    f.head = f.repo.commit(&path, &ticket.to_string());
+    assert_eq!(
+        subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().patch_id,
+        None
+    );
+    f.chain(None, None, true);
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("Missing or different patch id for `build`"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
 fn run_data_after_rebase_matches_verbatim_subject() {
     let mut f = Fixture::standard();
     f.chain(None, None, true);
