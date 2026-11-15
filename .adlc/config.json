@@ -3,6 +3,10 @@
     "command": "cargo test --workspace --offline",
     "scopes": [
       {
+        "paths": [".github/scripts/**", ".github/workflows/pr-intake.yml"],
+        "command": "node --test .github/scripts/*.test.ts"
+      },
+      {
         "paths": ["crates/adlc-conformance/**"],
         "command": "cargo test --offline -p adlc-conformance"
       },
