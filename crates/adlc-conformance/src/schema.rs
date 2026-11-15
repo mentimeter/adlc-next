@@ -996,6 +996,16 @@ fn check_serve(v: &Value) -> Result<(), String> {
             ],
             &format!("{what}.expect"),
         )?;
+        if let Some(needles) = step["expect"].get("nudgeIncludes") {
+            if step["expect"].get("nudge").is_some() {
+                return Err(format!(
+                    "{what}.expect cannot have both nudge and nudgeIncludes"
+                ));
+            }
+            if needles.as_array().is_some_and(Vec::is_empty) {
+                return Err(format!("{what}.expect.nudgeIncludes must not be empty"));
+            }
+        }
     }
     Ok(())
 }
@@ -1313,9 +1323,16 @@ mod tests {
         let spec = "adapter/serve.jsonl";
         let mut v = json!({"id":"serve.a","section":"8","exchange":[{"send":{"id":"1","session":"s","op":"turn-ended"},"expect":{"ok":true,"nudgeIncludes":["`plan`"]}}]});
         check_vector(spec, &v).unwrap();
-        for bad in [json!("`plan`"), json!([false]), json!(null)] {
+        for bad in [json!("`plan`"), json!([false]), json!(null), json!([])] {
             v["exchange"][0]["expect"]["nudgeIncludes"] = bad;
             assert!(check_vector(spec, &v).is_err());
         }
+        v["exchange"][0]["expect"]["nudgeIncludes"] = json!(["`plan`"]);
+        v["exchange"][0]["expect"]["nudge"] = json!(null);
+        assert!(
+            check_vector(spec, &v)
+                .unwrap_err()
+                .contains("both nudge and nudgeIncludes")
+        );
     }
 }
