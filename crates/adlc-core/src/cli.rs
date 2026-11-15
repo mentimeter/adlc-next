@@ -22,6 +22,7 @@ Verbs:
   why [signal, step or reviewer.<id>]  why a signal, step or reviewer applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
   approve [--run ID]      approve the covered plan in a person's terminal
+  approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
   verify --chain TICKET [--mode warn|enforce] [--repo owner/name]
                           check one statement chain's links and identities
   verify --base REF --head REF --pr N [--repo owner/name]
@@ -80,6 +81,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let rest: Vec<String> = rest.collect();
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
+        "approve" if rest.as_slice() == ["--chat"] => {
+            if run_id.is_some() {
+                return Err(usage(
+                    "approve --chat takes no --run; the chat session names the run.",
+                ));
+            }
+            return Ok(approve_chat());
+        }
         "approve" => {
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                 eprintln!(
@@ -211,6 +220,36 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     } else {
         1
     })
+}
+
+/// Reads one answered chat prompt as JSON on stdin and prints one JSON reply.
+fn approve_chat() -> i32 {
+    let mut input = String::new();
+    let reply = match io::Read::read_to_string(&mut io::stdin(), &mut input)
+        .ok()
+        .and_then(|_| serde_json::from_str::<Value>(&input).ok())
+    {
+        None => crate::refusal::Refusal::new(
+            "bad-json",
+            "approve --chat needs one JSON object on stdin.",
+            "Send {\"session\": S, \"input\": <question args>, \"answers\": [[label]]} on stdin.",
+        )
+        .to_json(),
+        Some(request) => match std::env::current_dir()
+            .map_err(|_| ())
+            .and_then(|cwd| crate::git::discover(&cwd).map_err(|_| ()))
+        {
+            Ok(repo) => crate::approve::chat(&repo, &request),
+            // Outside a repository there is no run, so no prompt to answer.
+            Err(()) => json!({"ok": true, "text": null}),
+        },
+    };
+    println!("{reply}");
+    if reply["ok"] == Value::Bool(true) {
+        0
+    } else {
+        1
+    }
 }
 
 struct TerminalConfirm;

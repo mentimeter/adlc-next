@@ -233,6 +233,7 @@ fn opencode_shim_drives_a_run() {
     .unwrap();
     assert_eq!(state["capabilities"]["toolHook"], true);
     assert_eq!(state["capabilities"]["notifications"], false);
+    assert_eq!(state["capabilities"]["approvalPrompt"], true);
 }
 #[test]
 fn opencode_done_waits_for_the_turns_other_calls() {
@@ -642,4 +643,50 @@ fn opencode_queues_a_prompt_when_synthetic_delivery_fails() {
     assert_eq!(r[1][0]["delivery"], "queue");
     assert!(r[1][0]["text"].as_str().unwrap().contains("`plan`"));
     assert_eq!(r[2], json!([]));
+}
+
+fn approval_prompt() -> Value {
+    json!({"questions":[{"question":"Approve the plan?","header":"Plan approval",
+        "options":[{"label":"Approve"},{"label":"Change"}]}]})
+}
+fn answered(answer: &str) -> Value {
+    json!({"output":{"answers":[[answer]]},"content":[{"type":"text","text":"harness text"}]})
+}
+#[test]
+fn opencode_forwards_an_answered_approval_prompt_and_shows_the_core_text() {
+    let other = json!({"questions":[{"question":"Which name?","header":"Owner question","options":[{"label":"A"}]}]});
+    let Some(r) = fake(
+        "ok",
+        &[
+            json!({"tool":"question","args":approval_prompt(),"result":answered("Approve")}),
+            json!({"tool":"question","args":other,"result":answered("A")}),
+            json!({"tool":"question","args":approval_prompt(),"result":answered("Approve"),"status":"error"}),
+            json!({"tool":"read","args":{"filePath":"notes.md"},"result":answered("Approve")}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(
+        r[0]["result"]["content"],
+        json!([{"type":"text","text":"chat s-1 [[\"Approve\"]]"}]),
+        "{}",
+        r[0]
+    );
+    for reply in &r[1..] {
+        assert_eq!(
+            reply["result"]["content"][0]["text"], "harness text",
+            "{reply}"
+        );
+    }
+}
+#[test]
+fn opencode_keeps_the_harness_result_when_approve_chat_fails() {
+    let Some(r) = fake(
+        "chat-junk",
+        &[json!({"tool":"question","args":approval_prompt(),"result":answered("Approve")})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "allow", "{}", r[0]);
+    assert_eq!(r[0]["result"]["content"][0]["text"], "harness text");
 }

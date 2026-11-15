@@ -664,7 +664,7 @@ impl Engine {
             return Err(Refusal::new(
                 "person-approval-required",
                 "An agent answer cannot approve a plan.",
-                "Ask the owner to run `adlc-next approve` in their terminal.",
+                "Ask the owner to approve in the chat prompt from the packet's approvalPrompt, or to run `adlc-next approve` in their terminal.",
             ));
         }
         let Some(index) = st.questions.iter().position(|q| q.id == id) else {
@@ -932,7 +932,7 @@ impl Engine {
                 )
             })?;
         }
-        Ok(json!({
+        let mut packet = json!({
             "ok": true,
             "run": st.run,
             "step": step,
@@ -942,8 +942,26 @@ impl Engine {
             "dispatch": dispatch,
             "questions": questions,
             "waitingFor": st.waiting_for,
-        }))
+        });
+        if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
+            packet["approvalPrompt"] = prompt;
+        }
+        Ok(packet)
     }
+}
+
+/// The chat approval prompt, for an adapter that reports `approvalPrompt`,
+/// while the approval question of the current covered plan is open (contract 7.2).
+fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Value> {
+    if step != Some("plan-approval") || st.capabilities.get("approvalPrompt") != Some(&true) {
+        return None;
+    }
+    let covered = crate::planning::covered_plan(&repo.top, &st.run).ok()?;
+    let id = format!("approval-{}", &covered.hash()[7..19]);
+    st.questions
+        .iter()
+        .any(|q| q.id == id)
+        .then(|| json!({"tool": "question", "args": crate::approve::prompt(&st.run, &covered)}))
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {

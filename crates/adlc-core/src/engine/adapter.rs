@@ -3,7 +3,7 @@ use super::*;
 
 pub const ADAPTER_OPS: [&str; 2] = ["command", "turn-ended"];
 pub const NUDGE_LIMIT: u32 = 3;
-pub const CAPABILITIES: [&str; 7] = [
+pub const CAPABILITIES: [&str; 8] = [
     "toolHook",
     "subagents",
     "modelPerDispatch",
@@ -11,6 +11,7 @@ pub const CAPABILITIES: [&str; 7] = [
     "questions",
     "notifications",
     "commandExpansion",
+    "approvalPrompt",
 ];
 
 pub fn command_text(arguments: &str) -> String {

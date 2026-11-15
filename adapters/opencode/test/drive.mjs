@@ -14,7 +14,10 @@ const waiting = delta => { pending = Math.max(0, pending + delta); budget?.(); }
 const spawn = childProcess.spawn;
 childProcess.spawn = (bin, args, opts) => {
   if (options.core) {
-    const child = spawn(process.execPath, [fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), options.core], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
+    const core = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+    // `approve --chat` is a one-shot process; it does not take over the serve child's readiness.
+    if (args[0] === "approve") return spawn(process.execPath, [core, options.core, ...args], { ...opts, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(process.execPath, [core, options.core], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
     coreReady = new Promise(resolve => child.once("message", resolve));
     slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
     return child;

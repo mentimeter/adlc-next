@@ -2,7 +2,7 @@
 mod signing_fixture;
 mod support;
 use adlc_core::{
-    approve::{Confirm, approve},
+    approve::{self, Confirm, approve},
     engine::Engine,
     git, planning, state, steps,
 };
@@ -41,6 +41,21 @@ fn setup() -> (Engine, std::path::PathBuf, String, Value) {
 }
 
 fn setup_with_table(table: steps::StepTable) -> (Engine, std::path::PathBuf, String, Value) {
+    setup_with_start(table, json!({}))
+}
+
+/// A run at `plan-approval` whose adapter reported the chat approval prompt.
+fn setup_chat() -> (Engine, std::path::PathBuf, String, Value) {
+    setup_with_start(
+        steps::planning(),
+        json!({"capabilities": {"approvalPrompt": true}}),
+    )
+}
+
+fn setup_with_start(
+    table: steps::StepTable,
+    start: Value,
+) -> (Engine, std::path::PathBuf, String, Value) {
     let repo = support::scratch_repo("approval-signing");
     git_cmd(&repo, &["config", "user.name", "Synthetic"]);
     git_cmd(&repo, &["config", "user.email", "a@example.org"]);
@@ -49,7 +64,9 @@ fn setup_with_table(table: steps::StepTable) -> (Engine, std::path::PathBuf, Str
         &["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
     );
     let engine = Engine::new(repo.clone(), table);
-    let run = ask(&engine, "start", json!({"request":"Synthetic change"}))["run"]
+    let mut start = start;
+    start["request"] = json!("Synthetic change");
+    let run = ask(&engine, "start", start)["run"]
         .as_str()
         .unwrap()
         .to_string();
@@ -784,4 +801,260 @@ fn declined_confirmation_writes_no_approval() {
     let (_, repo, run, _) = setup();
     assert!(approve(&git::discover(&repo).unwrap(), &run, &mut No).is_err());
     assert!(read_chain(&repo, &run).unwrap().is_empty());
+}
+
+/// The answered `question` call that the adapter forwards to `approve --chat`.
+fn chat_request(session: &str, input: &Value, answer: &str) -> Value {
+    json!({"session": session, "input": input, "answers": [[answer]]})
+}
+
+fn chain_len(repo: &Path, run: &str) -> usize {
+    read_chain(repo, run).unwrap().len()
+}
+
+#[test]
+fn packet_carries_the_approval_prompt_only_with_the_capability() {
+    let (_, _, _, reply) = setup();
+    assert!(reply.get("approvalPrompt").is_none(), "{reply}");
+    let (engine, repo, run, reply) = setup_chat();
+    let prompt = &reply["approvalPrompt"];
+    assert_eq!(prompt["tool"], "question", "{reply}");
+    let question = &prompt["args"]["questions"][0];
+    assert_eq!(question["header"], approve::PROMPT_HEADER);
+    let covered = planning::covered_plan(&repo, &run).unwrap();
+    let text = question["question"].as_str().unwrap();
+    assert!(text.contains(&approve::covered_text(&covered)), "{text}");
+    assert!(text.contains(&covered.hash()), "{text}");
+    let labels: Vec<_> = question["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].clone())
+        .collect();
+    assert_eq!(labels, [json!("Approve"), json!("Change")]);
+    assert_eq!(ask(&engine, "next", json!({}))["approvalPrompt"], *prompt);
+}
+
+#[test]
+fn chat_approval_writes_a_person_statement_with_chat_source() {
+    let (engine, repo, run, reply) = setup_chat();
+    let input = &reply["approvalPrompt"]["args"];
+    let answer = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &chat_request("synthetic", input, "Approve"),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let text = answer["text"].as_str().unwrap();
+    assert!(text.contains("approved the plan in the chat"), "{text}");
+    assert!(text.contains("Call adlc_next with action done"), "{text}");
+    let (commit, _) = read_chain(&repo, &run).unwrap().pop().unwrap();
+    assert!(text.contains(&commit), "{text}");
+    assert_eq!(actor(&repo, &commit).unwrap(), "person");
+    assert_eq!(
+        approval_source(&repo, &commit).unwrap(),
+        Some(ApprovalSource::Chat)
+    );
+    assert!(
+        git_cmd(&repo, &["show", "-s", "--format=%B", &commit])
+            .ends_with("Adlc-Actor: person\nAdlc-Approval-Source: chat\nAdlc-Signer: unsigned")
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    let log = std::fs::read_to_string(
+        state::run_dir(&git::discover(&repo).unwrap().common_dir, &run).join("log.jsonl"),
+    )
+    .unwrap();
+    let event: Value = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["event"] == "plan-approved")
+        .unwrap();
+    assert_eq!(event["source"], "chat");
+    assert_eq!(event["commit"], commit);
+    let next = ask(&engine, "done", json!({}));
+    assert_ne!(next["step"], "plan-approval", "{next}");
+}
+
+#[test]
+fn terminal_approval_records_terminal_source() {
+    let (_, repo, run, _) = setup();
+    let commit = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
+    assert_eq!(
+        approval_source(&repo, &commit).unwrap(),
+        Some(ApprovalSource::Terminal)
+    );
+    assert!(
+        git_cmd(&repo, &["show", "-s", "--format=%B", &commit])
+            .ends_with("Adlc-Actor: person\nAdlc-Approval-Source: terminal\nAdlc-Signer: unsigned")
+    );
+}
+
+#[test]
+fn chat_approval_refuses_a_prompt_without_the_covered_text() {
+    let (_, repo, run, reply) = setup_chat();
+    let covered = planning::covered_plan(&repo, &run).unwrap();
+    let mut input = reply["approvalPrompt"]["args"].clone();
+    let before = chain_len(&repo, &run);
+    for shown in [
+        "Approve the plan?".to_string(),
+        format!("Approve?\n\nDigest: {}", covered.hash()),
+        approve::covered_text(&covered),
+    ] {
+        input["questions"][0]["question"] = json!(shown);
+        let answer = approve::chat(
+            &git::discover(&repo).unwrap(),
+            &chat_request("synthetic", &input, "Approve"),
+        );
+        let text = answer["text"].as_str().unwrap();
+        assert!(
+            text.contains("did not show the core's covered text"),
+            "{text}"
+        );
+        assert!(text.contains("approvalPrompt args exactly"), "{text}");
+        assert_eq!(chain_len(&repo, &run), before, "no statement was written");
+        assert!(!planning::has_approval(&repo, &run).unwrap());
+    }
+}
+
+#[test]
+fn chat_answers_other_than_approve_sign_nothing() {
+    let (_, repo, run, reply) = setup_chat();
+    let input = &reply["approvalPrompt"]["args"];
+    let id = reply["questions"][0]["id"].as_str().unwrap();
+    for answer in ["Change", "Please split the second line", ""] {
+        let reply = approve::chat(
+            &git::discover(&repo).unwrap(),
+            &chat_request("synthetic", input, answer),
+        );
+        let text = reply["text"].as_str().unwrap();
+        assert!(text.contains("nothing was signed"), "{text}");
+        assert!(text.contains(id), "{text}");
+        assert!(!planning::has_approval(&repo, &run).unwrap());
+    }
+    let mut multiple = input.clone();
+    multiple["questions"][0]["multiple"] = json!(true);
+    let reply = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &chat_request("synthetic", &multiple, "Approve"),
+    );
+    assert!(
+        reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was signed")
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn chat_approval_refuses_a_session_that_does_not_hold_the_run() {
+    let (engine, repo, run, reply) = setup_chat();
+    let input = &reply["approvalPrompt"]["args"];
+    // A later chat resumes the run, so the first chat no longer holds it.
+    let resumed = support::handle(&engine, &json!({"session": "resumed", "op": "next"}));
+    assert_eq!(resumed["step"], "plan-approval", "{resumed}");
+    for (session, expected) in [
+        ("other", "no open run"),
+        ("synthetic", "does not hold run"),
+        ("", "without a session id"),
+    ] {
+        let reply = approve::chat(
+            &git::discover(&repo).unwrap(),
+            &chat_request(session, input, "Approve"),
+        );
+        let text = reply["text"].as_str().unwrap();
+        assert!(text.contains(expected), "{session}: {text}");
+        assert!(!planning::has_approval(&repo, &run).unwrap());
+    }
+}
+
+#[test]
+fn chat_ignores_questions_that_are_not_the_approval_prompt() {
+    let (_, repo, run, reply) = setup_chat();
+    let mut input = reply["approvalPrompt"]["args"].clone();
+    input["questions"][0]["header"] = json!("Owner question");
+    let discovered = git::discover(&repo).unwrap();
+    for request in [
+        chat_request("synthetic", &input, "Approve"),
+        chat_request("synthetic", &json!({"questions": []}), "Approve"),
+        json!({"session": "synthetic"}),
+    ] {
+        assert_eq!(
+            approve::chat(&discovered, &request),
+            json!({"ok": true, "text": null})
+        );
+    }
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn chat_approval_after_terminal_approval_finds_no_open_approval() {
+    let (_, repo, run, reply) = setup_chat();
+    let discovered = git::discover(&repo).unwrap();
+    let commit = approve(&discovered, &run, &mut Yes).unwrap();
+    let answer = approve::chat(
+        &discovered,
+        &chat_request("synthetic", &reply["approvalPrompt"]["args"], "Approve"),
+    );
+    assert!(
+        answer["text"]
+            .as_str()
+            .unwrap()
+            .contains("no open plan approval"),
+        "{answer}"
+    );
+    assert_eq!(read_chain(&repo, &run).unwrap().pop().unwrap().0, commit);
+}
+
+#[test]
+fn approve_chat_reads_one_answer_on_stdin_without_a_terminal() {
+    use std::io::Write;
+    let (_, repo, run, reply) = setup_chat();
+    let mut child = support::command()
+        .current_dir(&repo)
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = chat_request("synthetic", &reply["approvalPrompt"]["args"], "Approve");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("approved the plan in the chat"),
+        "{reply}"
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    let usage = support::command()
+        .current_dir(&repo)
+        .args(["--run", &run, "approve", "--chat"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(usage.status.code(), Some(2));
+    let junk = support::command()
+        .current_dir(&repo)
+        .args(["approve", "--chat"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(junk.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&junk.stdout).unwrap()["refusal"]["code"],
+        "bad-json"
+    );
 }

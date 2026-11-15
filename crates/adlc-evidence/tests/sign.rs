@@ -299,3 +299,65 @@ fn host_cannot_certify_a_different_sha() {
         .is_err()
     );
 }
+
+#[test]
+fn person_approval_records_its_source_before_the_signer_trailer() {
+    let repo = Repo::new();
+    let run = append(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "build"),
+        &Signer::Unsigned,
+    )
+    .unwrap();
+    assert_eq!(approval_source(&repo.0, &run).unwrap(), None);
+    let chat = append_person_from(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "plan-approval"),
+        &Signer::Unsigned,
+        ApprovalSource::Chat,
+    )
+    .unwrap();
+    assert!(
+        git(&repo.0, &["show", "-s", "--format=%B", &chat])
+            .ends_with("Adlc-Actor: person\nAdlc-Approval-Source: chat\nAdlc-Signer: unsigned")
+    );
+    assert_eq!(actor(&repo.0, &chat).unwrap(), "person");
+    assert_eq!(
+        approval_source(&repo.0, &chat).unwrap(),
+        Some(ApprovalSource::Chat)
+    );
+}
+
+#[test]
+fn approval_source_reads_a_missing_trailer_as_terminal() {
+    let repo = Repo::new();
+    let tree = git(&repo.0, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
+    let commit = |message: &str| git(&repo.0, &["commit-tree", &tree, "-m", message]);
+    let source = |message: &str| approval_source(&repo.0, &commit(message)).unwrap();
+    assert_eq!(
+        source("Record plan-approval\n\nAdlc-Actor: person\nAdlc-Signer: unsigned"),
+        Some(ApprovalSource::Terminal)
+    );
+    assert_eq!(
+        source(
+            "Record plan-approval\n\nAdlc-Actor: person\nAdlc-Approval-Source: terminal\nAdlc-Signer: unsigned"
+        ),
+        Some(ApprovalSource::Terminal)
+    );
+    for unknown in ["harness", "chat\nAdlc-Approval-Source: chat"] {
+        assert_eq!(
+            source(&format!(
+                "Record plan-approval\n\nAdlc-Actor: person\nAdlc-Approval-Source: {unknown}\nAdlc-Signer: unsigned"
+            )),
+            None
+        );
+    }
+    assert_eq!(
+        source(
+            "Record build\n\nAdlc-Actor: run\nAdlc-Approval-Source: chat\nAdlc-Signer: unsigned"
+        ),
+        None
+    );
+}

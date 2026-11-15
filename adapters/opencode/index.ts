@@ -3,33 +3,26 @@ import { createInterface } from "node:readline";
 export default { id: "adlc-next", async setup(ctx) {
   const install = "adlc-next is unavailable. To repair it, install adlc-next, put it on PATH, then run adlc-next doctor.";
   const recover = "adlc-next stopped answering or sent an invalid reply. Run adlc-next doctor, then restart OpenCode.";
-  const child = spawn(process.env.ADLC_NEXT_BIN || "adlc-next", ["serve"], { cwd: ctx.location.directory, stdio: ["pipe", "pipe", "ignore"] });
+  const bin = process.env.ADLC_NEXT_BIN || "adlc-next", cwd = ctx.location.directory;
+  const child = spawn(bin, ["serve"], { cwd, stdio: ["pipe", "pipe", "ignore"] });
   const pending = new Map(), calls = new Map(), parents = new Map();
-  const isRead = tool => ["read", "glob", "grep", "list"].includes(tool);
-  const scope = e => JSON.stringify([e.sessionID, e.messageID]);
-  const callID = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]);
-  const tracked = e => !["adlc_next", "execute"].includes(e.tool);
+  const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]);
+  const callID = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]), tracked = e => !["adlc_next", "execute"].includes(e.tool);
   const prune = () => { for (const [id, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); };
   const finish = e => { if (!tracked(e)) return; const id = callID(e), c = calls.get(id); if (c && --c.count === 0) calls.delete(id); };
   const abort = new AbortController(); let failure = "", serial = 0, spawned = false, timer;
-  const failed = () => {
-    if (failure) return; failure = spawned ? recover : install;
-    clearTimeout(timer); for (const p of pending.values()) p.reject(new Error(failure)); pending.clear(); child.kill();
-  };
+  const failed = () => { if (failure) return; failure = spawned ? recover : install;
+    clearTimeout(timer); for (const p of pending.values()) p.reject(new Error(failure)); pending.clear(); child.kill(); };
   const arm = () => { clearTimeout(timer); const p = pending.values().next().value; if (p) timer = setTimeout(failed, p.timeout); };
-  const ready = new Promise(resolve => {
-    child.once("spawn", () => { spawned = true; resolve(); }); child.once("error", () => { failed(); resolve(); });
-  });
-  child.on("exit", failed); child.stdin.on("error", failed); const lines = createInterface({ input: child.stdout });
-  lines.on("close", failed);
+  const ready = new Promise(resolve => { child.once("spawn", () => { spawned = true; resolve(); }); child.once("error", () => { failed(); resolve(); }); });
+  child.on("exit", failed); child.stdin.on("error", failed); const lines = createInterface({ input: child.stdout }); lines.on("close", failed);
   lines.on("line", line => {
     try { const r = JSON.parse(line), p = pending.get(r?.id), head = pending.keys().next().value; if (!p) return failed();
       pending.delete(r.id); if (r.id === head) arm(); p.resolve(r); }
     catch { failed(); }
   });
   const ask = async (session, op, args = {}) => {
-    await ready;
-    if (failure) throw new Error(failure); const id = ++serial;
+    await ready; if (failure) throw new Error(failure); const id = ++serial;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject, timeout: op === "done" ? 600000 : 10000 }); if (pending.size === 1) arm();
       child.stdin.write(JSON.stringify({ ...args, id, session, op }) + "\n");
@@ -49,9 +42,16 @@ export default { id: "adlc-next", async setup(ctx) {
       if (tracked(e)) { entry.admitted = true; calls.set(id, entry); }
     } catch (error) { finish(e); if (failure && isRead(e.tool)) return; throw error; }
   });
-  await ctx.tool.hook("execute.after", finish);
+  // A person's answer to the core's approval prompt goes to `adlc-next approve --chat`; its text replaces the tool result.
+  const chat = input => new Promise(resolve => {
+    let out = ""; const p = spawn(bin, ["approve", "--chat"], { cwd, stdio: ["pipe", "pipe", "ignore"] }), t = setTimeout(() => p.kill(), 600000);
+    p.stdout.on("data", d => { out += d; }); p.on("error", () => resolve(null)); p.stdin.on("error", () => {}); p.stdin.end(JSON.stringify(input));
+    p.on("close", () => { clearTimeout(t); try { resolve(JSON.parse(out)); } catch { resolve(null); } }); });
+  await ctx.tool.hook("execute.after", async e => { finish(e); if (e.tool !== "question" || e.status !== "completed" || !e.result) return;
+    const r = await chat({ session: e.sessionID, input: e.input, answers: e.result.output?.answers });
+    if (r?.text) e.result.content = [{ type: "text", text: r.text }]; });
   const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true,
-    questions: true, notifications: false, commandExpansion: true };
+    questions: true, notifications: false, commandExpansion: true, approvalPrompt: true };
   await ctx.tool.transform(editor => editor.add({
     name: "adlc_next", options: { codemode: false }, description: "Follow the core's step packet. Relay questions and refusals word for word.",
     input: { type: "object", properties: {
