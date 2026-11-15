@@ -638,6 +638,33 @@ fn forged_empty_static_check_record_does_not_hide_replacements() {
 
 #[cfg(unix)]
 #[test]
+fn replacement_writer_keeps_record_intact_before_writing() {
+    let repo = Repo::new();
+    let record = repo.0.join("static-checks.json");
+    std::fs::write(&record, "previous record").unwrap();
+    let output = std::process::Command::new("sh")
+        .args([
+            "-c",
+            // A function runs after its redirection opens the destination, but before writing.
+            // Exit there so the read deterministically observes the former truncation window.
+            "exec 3>&1; record=$PWD/static-checks.json; printf() { cat \"$record\" >&3; exit; }; set -- child \"$PWD\"; . \"$helper\"",
+        ])
+        .env(
+            "helper",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/replacement-writer.sh"
+            ),
+        )
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "previous record");
+}
+
+#[cfg(unix)]
+#[test]
 fn detached_writer_cannot_hide_static_check_replacements() {
     if fixture::isolated("detached_writer_cannot_hide_static_check_replacements") {
         return;
