@@ -2,6 +2,17 @@
   "schema": "adlc.lint/1",
   "rules": [
     {
+      "id": "run-data-reference",
+      "severity": "error",
+      "message": "This file names the run data folder; run data is a record, not checked code.",
+      "fix": "Do not read files under .adlc/changes from code, or add a reasoned ignore when the text only names the folder.",
+      "exclude": [".adlc/**"],
+      "pattern": [
+        "(?i)\\.adlc[. ]*(?:[\\\\/]+\\.)*[\\\\/]+changes",
+        "(?i)[\"'`]\\.adlc[. ]*[\\\\/]*[\"'`][^\\r\\n]{0,80}?[\"'`][\\\\/]*changes"
+      ]
+    },
+    {
       "id": "secret-token-format",
       "severity": "error",
       "message": "This text has the shape of a private credential.",

@@ -32,6 +32,10 @@ mod run_data_tests {
             {
                 let path = answer_path("T-1", round, id);
                 assert!(
+                    adlc_evidence::run_data::listed(path.rsplit('/').next().unwrap()),
+                    "{path}"
+                );
+                assert!(
                     adlc_evidence::run_data::exempt(
                         "T-1",
                         path.as_bytes(),
@@ -44,6 +48,9 @@ mod run_data_tests {
             }
         }
         for kind in [Kind::Review, Kind::SecondOpinion] {
+            assert!(adlc_evidence::run_data::listed(
+                &kind.file("-verdicts.json")
+            ));
             let path = format!(".adlc/changes/T-1/{}", kind.file("-verdicts.json"));
             assert!(
                 adlc_evidence::run_data::exempt("T-1", path.as_bytes(), b"000000", b"100644", &[]),

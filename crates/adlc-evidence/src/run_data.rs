@@ -27,7 +27,7 @@ pub fn exempt(run: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8>])
     let Ok(file) = std::str::from_utf8(file) else {
         return false;
     };
-    data_name(file)
+    listed(file)
         && !paths.iter().any(|other| {
             other
                 .strip_prefix(path)
@@ -35,7 +35,55 @@ pub fn exempt(run: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8>])
         })
 }
 
-/// The file-name rule shared with signals, without a run or mode exemption.
+/// The exact run-folder names omitted from a change's patch id.
+pub fn listed(file: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "ticket.json",
+        "spec.md",
+        "questions.json",
+        "mutation.json",
+        "review-verdicts.json",
+        "second-opinion-verdicts.json",
+        "review-r1-accessibility.json",
+        "review-r1-contract.json",
+        "review-r1-correctness.json",
+        "review-r1-security.json",
+        "review-r1-spec-diff.json",
+        "review-r1-tests.json",
+        "review-r1-second-opinion.json",
+        "review-r2-accessibility.json",
+        "review-r2-contract.json",
+        "review-r2-correctness.json",
+        "review-r2-security.json",
+        "review-r2-spec-diff.json",
+        "review-r2-tests.json",
+        "review-r2-second-opinion.json",
+        "review-r3-accessibility.json",
+        "review-r3-contract.json",
+        "review-r3-correctness.json",
+        "review-r3-security.json",
+        "review-r3-spec-diff.json",
+        "review-r3-tests.json",
+        "review-r3-second-opinion.json",
+        "review-r4-accessibility.json",
+        "review-r4-contract.json",
+        "review-r4-correctness.json",
+        "review-r4-security.json",
+        "review-r4-spec-diff.json",
+        "review-r4-tests.json",
+        "review-r4-second-opinion.json",
+        "review-r5-accessibility.json",
+        "review-r5-contract.json",
+        "review-r5-correctness.json",
+        "review-r5-security.json",
+        "review-r5-spec-diff.json",
+        "review-r5-tests.json",
+        "review-r5-second-opinion.json",
+    ];
+    NAMES.contains(&file)
+}
+
+/// The broader signals-only file-name rule, without a run or mode exemption.
 pub fn data_name(file: &str) -> bool {
     let folded: String = file
         .chars()
@@ -49,6 +97,34 @@ pub fn data_name(file: &str) -> bool {
 
 fn safe_ticket(run: &str) -> bool {
     !run.is_empty() && run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn adlc_link(target: &[u8]) -> bool {
+    target.split(|b| *b == b'/' || *b == b'\\').any(|part| {
+        let end = part
+            .iter()
+            .rposition(|b| *b != b'.' && *b != b' ')
+            .map_or(0, |i| i + 1);
+        part[..end].eq_ignore_ascii_case(b".adlc")
+    })
+}
+
+fn has_adlc_link(repo: &Path, head: &str) -> Result<bool, Error> {
+    let tree = git::run(repo, &["ls-tree", "-r", "-z", "--full-tree", head], &[])?;
+    for entry in tree.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+        let tab = entry.iter().position(|b| *b == b'\t').ok_or_else(invalid)?;
+        let header = std::str::from_utf8(&entry[..tab]).map_err(|_| invalid())?;
+        let fields: Vec<_> = header.split(' ').collect();
+        if fields.len() != 3 {
+            return Err(invalid());
+        }
+        if fields[0] == "120000"
+            && adlc_link(&git::run(repo, &["cat-file", "blob", fields[2]], &[])?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn invalid() -> Error {
@@ -143,7 +219,11 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
     let base = resolve(change.base)?;
     let base = git::text(repo, &["merge-base", &base, &head], &[])?;
     let entries = raw(repo, &base, &head, &[])?;
-    let (kept, exclusions) = plan(&entries, change.run)?;
+    let (kept, exclusions) = if has_adlc_link(repo, &head)? {
+        (entries.clone(), Vec::new())
+    } else {
+        plan(&entries, change.run)?
+    };
     confirm(&raw(repo, &base, &head, &exclusions)?, &kept)?;
     let mut args = vec![
         "-c",
@@ -176,6 +256,57 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_names_are_byte_exact() {
+        for name in [
+            "ticket.json",
+            "spec.md",
+            "questions.json",
+            "mutation.json",
+            "review-verdicts.json",
+            "second-opinion-verdicts.json",
+            "review-r5-second-opinion.json",
+        ] {
+            assert!(listed(name), "{name}");
+            assert!(!listed(&name.to_uppercase()), "{name}");
+            assert!(!listed(&format!("{name}.")), "{name}");
+            assert!(!listed(&format!("sub/{name}")), "{name}");
+        }
+        for name in [
+            "package.json",
+            "AGENTS.override.md",
+            "Spec.md",
+            "review-r0-security.json",
+            "review-r6-security.json",
+            "review-r1-unknown.json",
+        ] {
+            assert!(!listed(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn symlink_targets_use_portable_adlc_components() {
+        for target in [
+            b"../.adlc".as_slice(),
+            b"..\\.ADLC",
+            b".adlc.",
+            b"x/.AdLc. ./changes",
+            b"x\\.adlc \\changes",
+        ] {
+            assert!(adlc_link(target), "{target:?}");
+        }
+        for target in [
+            b"x/.adlcx".as_slice(),
+            b"x.adlc",
+            b"x/adlc",
+            b"x/.adlc\t",
+            b"",
+            b"../...",
+        ] {
+            assert!(!adlc_link(target), "{target:?}");
+        }
+    }
 
     #[test]
     fn confirm_requires_exactly_the_planned_paths() {
