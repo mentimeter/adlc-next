@@ -37,7 +37,7 @@ fn clean_log_passes() {
 
 #[test]
 fn symlink_skip_is_allowed_only_on_windows() {
-    let line = "skipped: tool-before.symlink needs Unix symlinks";
+    let line = "skipped: tool-before.symlinked-root-path-by-alias-allowed needs Unix symlinks (fixture.symlinks)";
     for os in ["Windows", "Linux", "macOS"] {
         let output = check_log(&format!("{line}\n"), os);
         assert_eq!(output.status.success(), os == "Windows", "{os}: {output:?}");
@@ -49,6 +49,21 @@ fn symlink_skip_is_allowed_only_on_windows() {
     let output = check_log(&format!("{line}\nskipped: node not found\n"), "Windows");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("skipped: node not found"));
+}
+
+#[test]
+fn dirs_only_and_unknown_symlink_skips_fail_on_windows() {
+    for id in [
+        "tool-before.bash-cd-existing-folder-allowed",
+        "tool-before.not-a-vector",
+    ] {
+        for suffix in ["", " (fixture.symlinks)"] {
+            let line = format!("skipped: {id} needs Unix symlinks{suffix}");
+            let output = check_log(&format!("{line}\n"), "Windows");
+            assert!(!output.status.success(), "{line}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(&line));
+        }
+    }
 }
 
 #[test]

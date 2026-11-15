@@ -297,6 +297,52 @@ mod tests {
     }
 
     #[test]
+    fn only_nonempty_symlink_fixtures_need_symlinks() {
+        for input in [
+            serde_json::json!({}),
+            serde_json::json!({"fixture": {"dirs": ["repo"]}}),
+            serde_json::json!({"fixture": {"files": ["repo/a"], "symlinks": []}}),
+        ] {
+            assert!(!needs_symlinks(&input), "{input}");
+        }
+        let cases = crate::vectors::load("path-rules/tool-before.jsonl").unwrap();
+        let mut symlinks = 0;
+        let mut plain = 0;
+        for case in cases {
+            let count = case.value["fixture"]["symlinks"]
+                .as_array()
+                .map_or(0, Vec::len);
+            assert_eq!(needs_symlinks(&case.value), count > 0, "{}", case.id());
+            if count > 0 {
+                symlinks += 1;
+            } else if case.value.get("fixture").is_some() {
+                plain += 1;
+            }
+        }
+        assert!(symlinks > 0 && plain > 0);
+    }
+
+    #[test]
+    fn dirs_only_fixture_expands_to_a_shell_safe_existing_path() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({
+            "fixture": {"dirs": ["repo/src"], "files": ["repo/src/a.rs"]},
+            "context": {"root": "{fixture}/repo"},
+            "request": {"command": "cp -s {fixture}/repo/src/a.rs src/s.rs"}
+        });
+        let _scratch = materialise_paths(&base, &mut input).unwrap().unwrap();
+        let root = input["context"]["root"].as_str().unwrap();
+        assert!(!root.contains('\\'), "shell path must use /: {root}");
+        assert!(Path::new(root).is_absolute(), "{root}");
+        assert!(Path::new(root).join("src/a.rs").is_file(), "{root}");
+        assert_eq!(
+            input["request"]["command"],
+            format!("cp -s {root}/src/a.rs src/s.rs")
+        );
+        assert!(input.get("fixture").is_none());
+    }
+
+    #[test]
     #[cfg(unix)]
     fn path_fixture_rejects_escape_through_another_link() {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
