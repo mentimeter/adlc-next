@@ -1119,6 +1119,7 @@ The shape follows the in-toto statement format, so standard tools can read it (*
 - Both patch-id modes omit only `.adlc/changes/<run>/<file>` for this run's safe ASCII letter/digit/hyphen ticket id:
   a byte-exact, direct UTF-8 `.json` or `.md` name, except `agents.md`, `claude.md` and `gemini.md` in any case.
   Both sides must be absent or mode `100644`, with no changed descendant path. All other paths and modes count.
+  A change with nothing left after this exclusion has no patch id, so a statement or verify that requires one fails closed.
 - Stored statements use compact JSON in the field order shown, followed by exactly one newline. A `not-run` reason
   follows `result`. Unknown fields and a different byte encoding are refused.
 - `previous` is `null` for the root statement. Each later statement names the SHA-256 of the preceding statement's

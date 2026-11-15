@@ -130,6 +130,32 @@ fn run_data_after_rebase_matches_verbatim_subject() {
 }
 
 #[test]
+fn run_data_amended_into_head_matches_verbatim_subject() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    let recorded = f.head.clone();
+    let path = format!(".adlc/changes/{ID}/verdicts.json");
+    std::fs::write(f.repo.0.join(&path), "{}\n").unwrap();
+    git(&f.repo.0, &["add", "--", &path]);
+    git(
+        &f.repo.0,
+        &["commit", "--quiet", "--no-gpg-sign", "--amend", "--no-edit"],
+    );
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(&f.repo.0, &["rev-parse", &format!("{recorded}^{{commit}}")]),
+        recorded
+    );
+    assert_ne!(recorded, f.head);
+    assert_eq!(
+        git(&f.repo.0, &["merge-base", &recorded, &f.head]),
+        git(&f.repo.0, &["rev-parse", &format!("{recorded}^")])
+    );
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
 fn code_named_like_run_data_after_build_fails_verify() {
     for suffix in ["code.rs", "data.json/code.rs"] {
         let mut f = Fixture::standard();

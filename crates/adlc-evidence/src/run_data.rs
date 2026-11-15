@@ -2,6 +2,8 @@
 use crate::{Error, git};
 use std::{collections::BTreeMap, path::Path};
 
+type Entries = BTreeMap<Vec<u8>, Vec<u8>>;
+
 /// The trusted base and verified ticket of a change.
 #[derive(Clone, Copy)]
 pub struct Change<'a> {
@@ -56,12 +58,7 @@ fn invalid() -> Error {
     )
 }
 
-fn raw(
-    repo: &Path,
-    base: &str,
-    head: &str,
-    exclusions: &[String],
-) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, Error> {
+fn raw(repo: &Path, base: &str, head: &str, exclusions: &[String]) -> Result<Entries, Error> {
     // The safe reader defaults to literal pathspecs. Enable explicit magic only
     // for this builder's own top/exclude/literal pathspecs, never caller input.
     let mut args = vec![
@@ -102,6 +99,32 @@ fn raw(
     Ok(entries)
 }
 
+fn plan(entries: &Entries, run: &str) -> Result<(Entries, Vec<String>), Error> {
+    let paths: Vec<_> = entries.keys().cloned().collect();
+    let mut kept = entries.clone();
+    let mut exclusions = Vec::new();
+    for (path, header) in entries {
+        let mut fields = header[1..].split(|b| *b == b' ');
+        let old = fields.next().ok_or_else(invalid)?;
+        let new = fields.next().ok_or_else(invalid)?;
+        if exempt(run, path, old, new, &paths) {
+            let path_text = std::str::from_utf8(path).map_err(|_| invalid())?;
+            exclusions.push(format!(":(top,exclude,literal){path_text}"));
+            kept.remove(path);
+        }
+    }
+    Ok((kept, exclusions))
+}
+
+fn confirm(after: &Entries, kept: &Entries) -> Result<(), Error> {
+    // Literal pathspecs can still match directories. Check what git actually
+    // removes, rather than trusting pathspec behavior to preserve code paths.
+    if after != kept {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 /// Builds the merge-base diff used by both patch-id modes.
 pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
     let resolve = |reference: &str| {
@@ -120,24 +143,8 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
     let base = resolve(change.base)?;
     let base = git::text(repo, &["merge-base", &base, &head], &[])?;
     let entries = raw(repo, &base, &head, &[])?;
-    let paths: Vec<_> = entries.keys().cloned().collect();
-    let mut kept = entries.clone();
-    let mut exclusions = Vec::new();
-    for (path, header) in &entries {
-        let mut fields = header[1..].split(|b| *b == b' ');
-        let old = fields.next().ok_or_else(invalid)?;
-        let new = fields.next().ok_or_else(invalid)?;
-        if exempt(change.run, path, old, new, &paths) {
-            let path_text = std::str::from_utf8(path).map_err(|_| invalid())?;
-            exclusions.push(format!(":(top,exclude,literal){path_text}"));
-            kept.remove(path);
-        }
-    }
-    // Literal pathspecs can still match directories. Check what git actually
-    // removes, rather than trusting pathspec behavior to preserve code paths.
-    if raw(repo, &base, &head, &exclusions)? != kept {
-        return Err(invalid());
-    }
+    let (kept, exclusions) = plan(&entries, change.run)?;
+    confirm(&raw(repo, &base, &head, &exclusions)?, &kept)?;
     let mut args = vec![
         "-c",
         "core.quotePath=true",
@@ -169,6 +176,32 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirm_requires_exactly_the_planned_paths() {
+        let code = b"code.rs".to_vec();
+        let data = b".adlc/changes/T-1/data.json".to_vec();
+        let header = b":000000 100644 old new A".to_vec();
+        let entries = Entries::from([
+            (code.clone(), header.clone()),
+            (data.clone(), header.clone()),
+        ]);
+        let (kept, exclusions) = plan(&entries, "T-1").unwrap();
+        assert_eq!(kept, Entries::from([(code.clone(), header.clone())]));
+        assert_eq!(
+            exclusions,
+            [format!(
+                ":(top,exclude,literal){}",
+                String::from_utf8(data).unwrap()
+            )]
+        );
+        assert!(confirm(&kept, &kept).is_ok());
+        assert!(
+            confirm(&Entries::new(), &kept).is_err(),
+            "dropped a kept path"
+        );
+        assert!(confirm(&entries, &kept).is_err(), "kept an excluded path");
+    }
 
     #[test]
     fn ticket_ids_are_safe_ascii_components_only() {

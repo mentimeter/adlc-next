@@ -22,3 +22,4 @@
 {"id":"patch-id.non-utf8","section":"9.2","issue":296,"run":"T-1","path":".adlc/changes/T-1/data.json","oldMode":"000000","newMode":"100644","otherPaths":[],"nonUtf8":true,"exempt":false}
 {"id":"patch-id.run-case","section":"9.2","issue":296,"run":"T-1","path":".adlc/changes/t-1/data.json","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":false}
 {"id":"patch-id.literal","section":"9.2","issue":296,"run":"T-1","path":".adlc/changes/T-1/[data]*.json","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":true}
+{"id":"patch-id.literal-glob-collision","section":"9.2","issue":296,"run":"T-1","path":".adlc/changes/T-1/*.md","oldMode":"000000","newMode":"100644","otherPaths":[".adlc/changes/T-1/x/code.md"],"exempt":true}
