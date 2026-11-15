@@ -6,12 +6,98 @@ use repo::{Repo, git, git_bytes};
 use serde_json::json;
 use std::cell::RefCell;
 
+fn subject(repo: &std::path::Path, head: &str, base: Option<&str>) -> Result<Digest, Error> {
+    adlc_evidence::subject(repo, head, base.map(|base| Change { base, run: ID }))
+}
+
 #[path = "../../adlc-evidence/tests/support/run_data.rs"]
 mod run_data_vectors;
 
 #[test]
 fn run_data_verbatim_patch_id_vectors() {
     run_data_vectors::check("--verbatim");
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject() {
+    let vectors: Vec<_> = run_data_vectors::vectors().collect();
+    std::thread::scope(|scope| {
+        for batch in vectors.chunks(6) {
+            scope.spawn(move || {
+                for v in batch {
+                    // An unsafe ticket cannot reach matching_subject: ticket validation
+                    // refuses it first. The pure and diff runners check those two vectors.
+                    if ["", ".."].contains(&v["run"].as_str().unwrap()) {
+                        continue;
+                    }
+                    let mut f = Fixture::standard();
+                    let mut path = v["path"].as_str().unwrap().replace("T-1", ID).into_bytes();
+                    if v["nonUtf8"] == true {
+                        path.insert(path.len() - 5, 0xff);
+                    }
+                    let old = v["oldMode"].as_str().unwrap();
+                    let new = v["newMode"].as_str().unwrap();
+                    if old != "000000" {
+                        run_data_vectors::entry(&f.repo, &path, old, b"old data\n");
+                    }
+                    if v["id"] == "patch-id.rename-in" {
+                        run_data_vectors::entry(&f.repo, b"source.md", "100644", b"new data\n");
+                    }
+                    let built = f.repo.commit("vector-setup.txt", "setup\n");
+                    run_data_vectors::entry(&f.repo, &path, new, b"new data\n");
+                    if v["id"] == "patch-id.rename-in" {
+                        run_data_vectors::entry(&f.repo, b"source.md", "000000", b"");
+                    } else {
+                        for other in v["otherPaths"].as_array().unwrap() {
+                            let other = other.as_str().unwrap().replace("T-1", ID);
+                            run_data_vectors::entry(
+                                &f.repo,
+                                other.as_bytes(),
+                                "100644",
+                                b"old data\n",
+                            );
+                        }
+                    }
+                    f.commit_index();
+                    f.chain_steps(STEPS, true, |_, st| {
+                        if st.predicate.step == "build" {
+                            st.subject[0].digest =
+                                subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+                        }
+                    });
+                    let report = f.report(Mode::Enforce);
+                    let unchanged =
+                        v["exempt"] == true && v["otherPaths"].as_array().unwrap().is_empty();
+                    assert_eq!(
+                        report.verdict,
+                        if unchanged {
+                            Verdict::Pass
+                        } else {
+                            Verdict::Fail
+                        },
+                        "{}: {}",
+                        v["id"],
+                        report.text
+                    );
+                    if !unchanged {
+                        // The committed-diff reader refuses non-UTF-8 paths before it
+                        // checks statements. It must still fail closed for this vector.
+                        let finding = if v["nonUtf8"] == true {
+                            "Cannot read the committed diff"
+                        } else {
+                            "patch id for `build`"
+                        };
+                        assert!(
+                            report.text.contains(finding),
+                            "{}: {}",
+                            v["id"],
+                            report.text
+                        );
+                    }
+                }
+            });
+        }
+    });
 }
 
 #[test]

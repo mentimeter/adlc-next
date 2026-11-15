@@ -57,12 +57,7 @@ pub fn ignored(path: &str) -> bool {
     let Some((run, file)) = rest.split_once('/') else {
         return false;
     };
-    !run.is_empty()
-        && run != "."
-        && run != ".."
-        && !file.contains('/')
-        && (file.ends_with(".json") || file.ends_with(".md"))
-        && !["agents.md", "claude.md", "gemini.md"].contains(&fold_case(file).as_str())
+    !run.is_empty() && run != "." && run != ".." && adlc_evidence::run_data::data_name(file)
 }
 fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))

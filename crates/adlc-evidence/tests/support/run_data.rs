@@ -9,7 +9,7 @@ pub fn vectors() -> impl Iterator<Item = Value> {
         .map(|line| serde_json::from_str(line).unwrap())
 }
 
-fn entry(repo: &Repo, path: &[u8], mode: &str, content: &[u8]) {
+pub fn entry(repo: &Repo, path: &[u8], mode: &str, content: &[u8]) {
     let oid = if mode == "160000" {
         git(&repo.0, &["rev-parse", "HEAD"])
     } else {
@@ -39,6 +39,11 @@ fn commit(repo: &Repo) -> String {
 pub fn fixture(v: &Value) -> (Repo, String, String, Vec<u8>) {
     let repo = Repo::new();
     let mut path = v["path"].as_str().unwrap().as_bytes().to_vec();
+    // Git cannot store empty or dot path components. The pure rule below still
+    // checks the exact vector path; the object test uses a valid neighboring run.
+    if ["", ".."].contains(&v["run"].as_str().unwrap()) {
+        path = b".adlc/changes/T-1/data.json".to_vec();
+    }
     if v["nonUtf8"] == true {
         path.insert(path.len() - 5, 0xff);
     }
@@ -74,9 +79,15 @@ pub fn fixture(v: &Value) -> (Repo, String, String, Vec<u8>) {
 
 pub fn check(mode: &str) {
     for v in vectors() {
+        eprintln!("patch-id vector: {} ({mode})", v["id"]);
         let (repo, base, before, path) = fixture(&v);
         let run = v["run"].as_str().unwrap();
-        let mut paths = vec![path.clone()];
+        let rule_path = if v["nonUtf8"] == true {
+            path.clone()
+        } else {
+            v["path"].as_str().unwrap().as_bytes().to_vec()
+        };
+        let mut paths = vec![rule_path.clone()];
         paths.extend(
             v["otherPaths"]
                 .as_array()
@@ -87,7 +98,7 @@ pub fn check(mode: &str) {
         assert_eq!(
             run_data::exempt(
                 run,
-                &path,
+                &rule_path,
                 v["oldMode"].as_str().unwrap().as_bytes(),
                 v["newMode"].as_str().unwrap().as_bytes(),
                 &paths
@@ -104,5 +115,18 @@ pub fn check(mode: &str) {
         let unchanged = id(&before) == id("HEAD");
         let expected = v["exempt"] == true && v["otherPaths"].as_array().unwrap().is_empty();
         assert_eq!(unchanged, expected, "{} {mode}", v["id"]);
+        if mode == "--stable" {
+            let digest = |head: &str| {
+                adlc_evidence::subject(&repo.0, head, Some(Change { base: &base, run }))
+                    .unwrap()
+                    .patch_id
+            };
+            assert_eq!(
+                digest(&before) == digest("HEAD"),
+                expected,
+                "{} subject",
+                v["id"]
+            );
+        }
     }
 }

@@ -202,7 +202,15 @@ impl Run {
         );
         assert_eq!(
             statement.subject[0].digest,
-            adlc_evidence::subject(&self.repo.top, "HEAD", Some(&self.base)).unwrap()
+            adlc_evidence::subject(
+                &self.repo.top,
+                "HEAD",
+                Some(adlc_evidence::Change {
+                    base: &self.base,
+                    run: &self.id
+                })
+            )
+            .unwrap()
         );
         adlc_evidence::check_chain(&self.repo.top, &self.id, &adlc_evidence::Verify::Unsigned)
             .unwrap();
@@ -304,7 +312,15 @@ impl Run {
 #[test]
 fn review_statement_keeps_patch_id_after_run_data_commit() {
     let run = Run::new(clean, false);
-    let before = adlc_evidence::subject(&run.repo.top, "HEAD", Some(&run.base)).unwrap();
+    let before = adlc_evidence::subject(
+        &run.repo.top,
+        "HEAD",
+        Some(adlc_evidence::Change {
+            base: &run.base,
+            run: &run.id,
+        }),
+    )
+    .unwrap();
     run.repo.write(
         &format!(".adlc/changes/{}/review-notes.md", run.id),
         "Reviewed the change.\n",

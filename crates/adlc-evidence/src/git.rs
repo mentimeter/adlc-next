@@ -208,7 +208,11 @@ impl crate::GitReader {
 }
 
 /// Binds the statement to a commit, its tree and the stable merge-base diff.
-pub fn subject(repo: &Path, head: &str, base: Option<&str>) -> Result<Digest, Error> {
+pub fn subject(
+    repo: &Path,
+    head: &str,
+    change: Option<crate::Change<'_>>,
+) -> Result<Digest, Error> {
     let commit = text(
         repo,
         &[
@@ -220,45 +224,8 @@ pub fn subject(repo: &Path, head: &str, base: Option<&str>) -> Result<Digest, Er
         &[],
     )?;
     let tree = text(repo, &["rev-parse", &format!("{commit}^{{tree}}")], &[])?;
-    let patch_id = if let Some(base) = base {
-        let base = text(
-            repo,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{base}^{{commit}}"),
-            ],
-            &[],
-        )?;
-        let merge_base = text(repo, &["merge-base", &base, &commit], &[])?;
-        let diff = run(
-            repo,
-            &[
-                "-c",
-                "core.quotePath=true",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--binary",
-                "--text",
-                "--submodule=short",
-                "--ignore-submodules=none",
-                "--full-index",
-                "--diff-algorithm=myers",
-                "--unified=3",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                "--inter-hunk-context=0",
-                "--indent-heuristic",
-                &merge_base,
-                &commit,
-                "--",
-            ],
-            &[],
-        )?;
+    let patch_id = if let Some(change) = change {
+        let diff = crate::run_data::change_diff(repo, &commit, change)?;
         let id = text(repo, &["patch-id", "--stable"], &diff)?;
         id.split_whitespace().next().map(str::to_string)
     } else {

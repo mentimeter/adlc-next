@@ -130,7 +130,14 @@ fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
         _type: STATEMENT_TYPE.into(),
         subject: vec![Subject {
             name: "change".into(),
-            digest: subject(req.repo, head, base.as_deref())?,
+            digest: subject(
+                req.repo,
+                head,
+                base.as_deref().map(|base| crate::Change {
+                    base,
+                    run: req.ticket,
+                }),
+            )?,
         }],
         predicate_type: PREDICATE_TYPE.into(),
         predicate: Predicate {

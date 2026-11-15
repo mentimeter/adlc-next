@@ -1090,7 +1090,15 @@ fn real_run_passes_verify_in_enforce_mode() {
             assert_eq!(st.predicate.signals, ["unclear-request"]);
             assert_eq!(
                 st.subject[0].digest,
-                adlc_evidence::subject(&run.repo.0, "HEAD", Some(&run.base)).unwrap()
+                adlc_evidence::subject(
+                    &run.repo.0,
+                    "HEAD",
+                    Some(adlc_evidence::Change {
+                        base: &run.base,
+                        run: &run.id
+                    })
+                )
+                .unwrap()
             );
         }
     }
@@ -1747,6 +1755,14 @@ fn retry_after_base_changes_appends_new_full_digest() {
     );
     assert_eq!(
         last.subject[0].digest,
-        adlc_evidence::subject(&run.repo.0, "HEAD", Some(&earlier)).unwrap()
+        adlc_evidence::subject(
+            &run.repo.0,
+            "HEAD",
+            Some(adlc_evidence::Change {
+                base: &earlier,
+                run: &run.id
+            })
+        )
+        .unwrap()
     );
 }

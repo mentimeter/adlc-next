@@ -87,7 +87,7 @@ not judged, and the gate does not warn on it (contract 9.2 and 11.1, issue #71).
 
 ## Section map
 
-Patch-id checks: [`adlc-evidence/tests/patch_id.rs::run_data_patch_id_vectors`](../crates/adlc-evidence/tests/patch_id.rs), [`adlc-gate/tests/gate.rs::run_data_verbatim_patch_id_vectors`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::run_data_after_build_passes_verify`](../crates/adlc-gate/tests/gate.rs), [`adlc-core/tests/review_statements.rs::review_statement_keeps_patch_id_after_run_data_commit`](../crates/adlc-core/tests/review_statements.rs).
+Patch-id checks: [`adlc-evidence/tests/patch_id.rs::run_data_patch_id_vectors`](../crates/adlc-evidence/tests/patch_id.rs), [`adlc-gate/tests/gate.rs::run_data_verbatim_patch_id_vectors`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::run_data_after_build_passes_verify`](../crates/adlc-gate/tests/gate.rs), [`adlc-core/tests/review_statements.rs::review_statement_keeps_patch_id_after_run_data_commit`](../crates/adlc-core/tests/review_statements.rs).
 
 Each row of [contract section 15](../docs/contract.md#15-versions-and-tests) maps to these checks.
 Each new adapter must add its own scripted run to the Adapter row.

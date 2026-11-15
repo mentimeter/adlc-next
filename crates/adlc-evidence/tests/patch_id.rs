@@ -2,6 +2,10 @@ mod support;
 use adlc_evidence::*;
 use support::*;
 
+fn subject(repo: &std::path::Path, head: &str, base: Option<&str>) -> Result<Digest, Error> {
+    adlc_evidence::subject(repo, head, base.map(|base| Change { base, run: "T-1" }))
+}
+
 #[path = "support/run_data.rs"]
 mod run_data_vectors;
 
