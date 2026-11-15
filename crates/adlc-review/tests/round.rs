@@ -54,6 +54,46 @@ fn try_advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> adlc_review
     })
 }
 #[test]
+fn fixer_brief_puts_tests_in_scope() {
+    let brief = adlc_review::fix::BRIEF;
+    for required in [
+        "A fix may change code or tests",
+        "when a finding asks for a test, add a new test file or change a test that is not frozen",
+        "Every path inside mayWrite is already approved for this run",
+        "do not stop to ask for leave",
+        "Write only inside mayWrite and do not edit frozen files",
+        "Do not change review verdicts or run state",
+    ] {
+        assert!(brief.contains(required), "missing {required}: {brief}");
+    }
+}
+
+#[test]
+fn fixer_dispatch_names_no_verifier_output() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let provider = StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    assert_eq!(advance(&repo, &provider), Action::Continue);
+    let verifier = step::dispatch(&repo.dir).unwrap().unwrap();
+    assert_eq!(verifier.role, "verifier");
+    assert!(verifier.brief.contains("Write verifier output to"));
+    assert!(verifier.brief.contains("review-verdicts.json"));
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance(&repo, &provider), Action::Continue);
+    let fixer = step::dispatch(&repo.dir).unwrap().unwrap();
+    assert_eq!(fixer.role, "fixer");
+    assert!(fixer.brief.contains(&format!(
+        "Read findings from `{}`.",
+        repo.dir.join("review-findings.json").display()
+    )));
+    assert!(!fixer.brief.contains("Write verifier output"));
+    assert!(!fixer.brief.contains("review-verdicts.json"));
+}
+
+#[test]
 fn confirmed_finding_dispatches_fixer_and_rereview_holds_only_fix_diff() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");

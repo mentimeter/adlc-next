@@ -242,6 +242,89 @@ fn verifier_and_fixer_cannot_write_or_commit_round_answers() {
 }
 
 #[test]
+fn fixer_adds_a_new_test_file_without_owner() {
+    fn check_test_finding(ctx: &CheckCtx) -> Outcome {
+        let answer = if ctx.top.join("tests/regression.rs").exists() {
+            json!({"findings":[]})
+        } else {
+            json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Add a regression test for the changed behavior."}]})
+        };
+        adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
+    }
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        r#"{"review":{"rounds":2},"signing":{"mode":"unsigned"}}"#,
+    );
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![
+            Step {
+                check: check_test_finding,
+                ..adlc_core::review_step::step()
+            },
+            Step {
+                id: "build",
+                instruction: "Continue after review.",
+                may_write: &["**"],
+                why: "Synthetic next step",
+                check: |_| Outcome::Continue,
+                dispatch: None,
+            },
+        ])
+        .unwrap(),
+    );
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    let fixing = ask(&engine, "done");
+    assert_eq!(fixing["dispatch"]["role"], "fixer", "{fixing}");
+    assert_eq!(fixing["mayWrite"], json!(["**"]));
+    assert_eq!(
+        write_decision(&engine, &repo, "tests/regression.rs")["decision"],
+        "allow"
+    );
+    repo.write(
+        "tests/regression.rs",
+        "#[test]\nfn regression() { assert_eq!(2 + 2, 4); }\n",
+    );
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "build", "{reply}");
+    assert_ne!(reply["waitingFor"], "owner", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!(state.round, 2);
+    assert_eq!(state.phase, adlc_review::state::Phase::Passed);
+    assert!(
+        fixing["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("when a finding asks for a test, add a new test file or change a test that is not frozen"),
+        "{fixing}"
+    );
+}
+
+#[test]
+fn review_instruction_relays_only_core_questions() {
+    for step in [
+        adlc_core::review_step::step(),
+        adlc_core::second_opinion_step::step(),
+    ] {
+        assert!(
+            step.instruction.contains("Relay only the owner questions that done returns, without deciding them yourself. A subagent's request to change a path inside mayWrite is already answered by its brief."),
+            "{}: {}",
+            step.id,
+            step.instruction
+        );
+    }
+}
+
+#[test]
 fn confirmed_finding_leads_to_fixer_dispatch() {
     let repo = Repo::default();
     let engine = engine(&repo);

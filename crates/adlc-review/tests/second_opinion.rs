@@ -67,6 +67,15 @@ fn confirmed_second_opinion_dispatches_fixer_and_rereviews_only_fix_diff() {
     );
     confirm(&repo, "confirmed");
     assert_eq!(advance(&repo, &finding), Action::Continue);
+    let fixer = step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    assert!(fixer.brief.contains(&format!(
+        "Read findings from `{}`.",
+        repo.dir.join("second-opinion-findings.json").display()
+    )));
+    assert!(!fixer.brief.contains("second-opinion-verdicts.json"));
+    assert!(!fixer.brief.contains("Write verifier output"));
     assert_eq!(
         step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
             .unwrap()
