@@ -32,11 +32,11 @@ jobs:
             log="$RUNNER_TEMP/loop-119-$iteration.log"
             status=0
             {
-              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-core --lib --test doctor --test verify --test gate_cli --test build_steps -- --test-threads=32 &&
-              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-gate --test gate -- --test-threads=32 &&
-              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-signals --test git_env -- --test-threads=32 &&
-              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-packs --test command --test steps --test autocrlf_config -- --test-threads=32 &&
-              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-evidence --test planted -- --test-threads=32
+              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-core --lib --test doctor --test verify --test gate_cli --test build_steps &&
+              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-gate --test gate &&
+              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-signals --test git_env &&
+              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-packs --test command --test steps --test autocrlf_config &&
+              env -u ADLC_NEXT_BIN cargo test --locked -p adlc-evidence --test planted
             } > "$log" 2>&1 || status=$?
             cat "$log"
             if grep -E 'Text file busy|os error 26' "$log"; then
