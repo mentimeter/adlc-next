@@ -67,11 +67,16 @@ for (const scenario of [
         const { query, variables } = JSON.parse(String(init?.body));
         if (query.includes("pullRequests(")) {
           enumerated = true;
+          assert.match(query, /states: \$states, labels: \$labels/);
+          const matches = variables.states.includes(scenario.state) &&
+            (variables.labels === null || variables.labels.some(
+              (label: string) => (scenario.labels as readonly string[]).includes(label),
+            ));
           response = {
             data: {
               repository: {
                 pullRequests: {
-                  nodes: [{ number: 42, state: scenario.state }],
+                  nodes: matches ? [{ number: 42, state: scenario.state }] : [],
                   pageInfo: { hasNextPage: false },
                 },
               },
@@ -130,7 +135,7 @@ for (const scenario of [
     });
 
     assert.ok(enumerated, "the issue event must enumerate PRs");
-    assert.ok(loaded, "the candidate must be loaded before filtering");
+    assert.equal(loaded, scenario.checked, "only open or gate-labeled candidates are loaded");
     const restRequests = requests.filter(({ url }) => !url.endsWith("/graphql"));
     assert.equal(restRequests.length, scenario.checked ? 1 : 0);
     assert.deepEqual(
@@ -139,3 +144,92 @@ for (const scenario of [
     );
   });
 }
+
+test("issue fan-out paginates open and gate-closed PRs without loading closed history", async () => {
+  const enumerations: { state: string; cursor: string | null }[] = [];
+  const loaded: number[] = [];
+  const reopened: number[] = [];
+  const mockFetch: typeof fetch = async (resource, init) => {
+    const url = String(resource);
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    let response: unknown = {};
+    if (url.endsWith("/graphql")) {
+      if (body.query.includes("pullRequests(")) {
+        assert.match(body.query, /states: \$states, labels: \$labels/);
+        const { states, labels, cursor } = body.variables;
+        assert.equal(states.length, 1);
+        const state = states[0];
+        assert.ok(state === "OPEN" || state === "CLOSED");
+        assert.deepEqual(labels, state === "CLOSED" ? [gateLabel] : null);
+        enumerations.push({ state, cursor });
+        const number = (state === "OPEN" ? 40 : 50) + (cursor ? 1 : 0);
+        response = {
+          data: {
+            repository: {
+              pullRequests: {
+                nodes: [{ number, state }],
+                pageInfo: { hasNextPage: !cursor, endCursor: `${state}-next` },
+              },
+            },
+          },
+        };
+      } else {
+        const number = body.variables.number;
+        loaded.push(number);
+        response = {
+          data: {
+            repository: {
+              pullRequest: {
+                number,
+                body: "",
+                author: { login: "visitor", __typename: "User" },
+                state: number < 50 ? "OPEN" : "CLOSED",
+                isDraft: false,
+                labels: { nodes: number < 50 ? [] : [{ name: gateLabel }] },
+                comments: {
+                  nodes: [{
+                    ...gateComment,
+                    author: { login: "github-actions", __typename: "Bot" },
+                  }],
+                },
+                closingIssuesReferences: {
+                  nodes: [{
+                    number: 12,
+                    repository: { nameWithOwner: "example/project" },
+                    labels: { nodes: [{ name: "bug" }] },
+                  }],
+                },
+              },
+            },
+          },
+        };
+      }
+    } else if (init?.method === "PATCH" && /\/pulls\/\d+$/.test(url)) {
+      assert.equal(body.state, "open");
+      reopened.push(Number(url.split("/").at(-1)));
+    } else {
+      assert.ok(
+        (init?.method === "DELETE" && url.includes(`/labels/${gateLabel}`)) ||
+        (init?.method === "PATCH" && url.endsWith(`/comments/${gateComment.id}`)),
+        `Unexpected GitHub request: ${init?.method} ${url}`,
+      );
+    }
+    return new Response(JSON.stringify(response));
+  };
+  await runIntake({
+    eventName: "issues",
+    event: { action: "labeled", label: { name: "bug" }, issue: { number: 12 } },
+    repository: "example/project",
+    allowlist: "maintainer",
+    token: ["synthetic", "test", "value"].join("-"),
+    fetch: mockFetch,
+  });
+  assert.deepEqual(enumerations, [
+    { state: "OPEN", cursor: null },
+    { state: "OPEN", cursor: "OPEN-next" },
+    { state: "CLOSED", cursor: null },
+    { state: "CLOSED", cursor: "CLOSED-next" },
+  ]);
+  assert.deepEqual(loaded, [40, 41, 50, 51]);
+  assert.deepEqual(reopened, [50, 51]);
+});

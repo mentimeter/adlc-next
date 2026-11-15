@@ -415,31 +415,34 @@ export async function runIntake(options: Options): Promise<void> {
     return;
   }
   // Enumerate rather than search: search results can lag behind a label change.
-  let cursor: string | null = null;
-  do {
-    const data: {
-      repository: { pullRequests: Page<{ number: number; state: string }> };
-    } = await graphql(
-      `query($owner: String!, $repo: String!, $cursor: String) {
-        repository(owner: $owner, name: $repo) {
-          pullRequests(first: 100, after: $cursor, states: [OPEN, CLOSED]) {
-            nodes { number state } ${pageInfo}
+  for (const state of ["OPEN", "CLOSED"]) {
+    let cursor: string | null = null;
+    do {
+      const data: {
+        repository: { pullRequests: Page<{ number: number; state: string }> };
+      } = await graphql(
+        `query($owner: String!, $repo: String!, $cursor: String,
+               $states: [PullRequestState!]!, $labels: [String!]) {
+          repository(owner: $owner, name: $repo) {
+            pullRequests(first: 100, after: $cursor, states: $states, labels: $labels) {
+              nodes { number state } ${pageInfo}
+            }
           }
+        }`, { cursor, states: [state], labels: state === "CLOSED" ? [gateLabel] : null },
+      );
+      const page = data.repository.pullRequests;
+      for (const candidate of page.nodes) {
+        const pr = await loadPR(candidate.number);
+        if (pr.state === "OPEN" || pr.labels.nodes.some((item) => item.name === gateLabel)) {
+          await check(pr);
         }
-      }`, { cursor },
-    );
-    const page = data.repository.pullRequests;
-    for (const candidate of page.nodes) {
-      const pr = await loadPR(candidate.number);
-      if (pr.state === "OPEN" || pr.labels.nodes.some((item) => item.name === gateLabel)) {
-        await check(pr);
       }
-    }
-    cursor = page.pageInfo?.hasNextPage ? page.pageInfo.endCursor ?? null : null;
-    if (page.pageInfo?.hasNextPage && !cursor) {
-      throw new Error("GitHub omitted a PR pagination cursor; retry intake.");
-    }
-  } while (cursor);
+      cursor = page.pageInfo?.hasNextPage ? page.pageInfo.endCursor ?? null : null;
+      if (page.pageInfo?.hasNextPage && !cursor) {
+        throw new Error("GitHub omitted a PR pagination cursor; retry intake.");
+      }
+    } while (cursor);
+  }
 }
 
 if (import.meta.main) {
