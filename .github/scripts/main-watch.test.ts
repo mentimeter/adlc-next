@@ -15,7 +15,7 @@ type Input = Parameters<typeof decide>[0];
 function run(overrides: Partial<Input["runs"][number]> = {}) {
   return {
     id: 10, run_attempt: 1, head_sha: sha, head_branch: "main", event: "push",
-    conclusion: "failure", head_repository: { full_name: repository }, ...overrides,
+    status: "completed", conclusion: "failure", head_repository: { full_name: repository }, ...overrides,
   };
 }
 function job(name = "rust (ubuntu-latest)", conclusion = "failure", id = 20) {
@@ -101,6 +101,43 @@ test("ignore fork, pull request, other branch and missing head repository runs",
   assert.deepEqual(created({ runs: [run({ event: "workflow_dispatch" })] }).labels, ["main-red"]);
 });
 
+test("a re-run of a red run in progress does not close the issue", () => {
+  for (const status of ["queued", "in_progress"]) {
+    const runs = [
+      run({ run_attempt: 2, status, conclusion: null }),
+      run({ id: 9, conclusion: "success" }),
+    ];
+    assert.deepEqual(decide(input({ runs, issue: issue({ body: marker() }) })).actions, []);
+  }
+});
+
+test("a re-run of a green run in progress does not reopen an older red run", () => {
+  for (const status of ["queued", "in_progress"]) {
+    const runs = [run({ run_attempt: 2, status, conclusion: null }), run({ id: 9 })];
+    assert.deepEqual(decide(input({ runs })).actions, []);
+  }
+});
+
+test("an in-progress first attempt is skipped for the previous completed run", () => {
+  const pending = run({ id: 11, status: "in_progress", conclusion: null });
+  assert.ok(created({ runs: [pending, run()] }).body.includes(marker()));
+  assert.deepEqual(decide(input({ runs: [pending, run({ conclusion: "success" })] })).actions, []);
+});
+
+test("a null conclusion never decides", () => {
+  const inconclusive = run({ id: 11, conclusion: null });
+  assert.deepEqual(decide(input({ runs: [inconclusive] })).actions, []);
+  assert.ok(created({ runs: [inconclusive, run()] }).body.includes(marker()));
+  assert.deepEqual(decide(input({ runs: [inconclusive, run({ conclusion: "success" })] })).actions, []);
+});
+
+test("an in-progress re-run from a fork or pull request does not prevent a decision", () => {
+  for (const overrides of [{ head_repository: { full_name: "example/fork" } }, { event: "pull_request" }]) {
+    const pending = run({ id: 11, run_attempt: 2, status: "in_progress", conclusion: null, ...overrides });
+    assert.ok(created({ runs: [pending, run()] }).body.includes(marker()));
+  }
+});
+
 test("deduplicate the run and attempt in the issue or bot comments, but handle reruns", () => {
   assert.deepEqual(decide(input({ issue: issue({ body: marker() }) })).actions, []);
   assert.deepEqual(decide(input({ issue: issue(), comments: [{ body: marker(), user: bot }] })).actions, []);
@@ -149,9 +186,11 @@ function fixture(options: { labelStatus?: number; createStatus?: number; errorSt
   let jobs = [job()];
   let openIssue: Input["issue"] = null;
   const comments: Input["comments"] = [];
+  const requests: string[] = [];
   const writes: { method: string; path: string; body: Record<string, unknown> }[] = [];
   const fetcher: typeof fetch = async (resource, init) => {
     const path = String(resource).replace(base, "");
+    requests.push(path);
     assert.ok(String(resource).startsWith(base));
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
@@ -166,10 +205,14 @@ function fixture(options: { labelStatus?: number; createStatus?: number; errorSt
       return Response.json({}, { status: options.labelStatus ?? 200 });
     }
     if (method === "POST" && path === "/labels") return Response.json({}, { status: options.createStatus ?? 201 });
-    if (method === "GET" && path === "/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=30") {
-      return Response.json({ workflow_runs: runs });
+    if (method === "GET" && path.startsWith("/actions/workflows/ci.yml/runs?")) {
+      const url = new URL(String(resource));
+      assert.equal(url.searchParams.get("branch"), "main");
+      assert.equal(url.searchParams.get("per_page"), "30");
+      const status = url.searchParams.get("status");
+      return Response.json({ workflow_runs: status ? runs.filter((run) => run.status === status) : runs });
     }
-    if (method === "GET" && path === `/actions/runs/${runs[0].id}/attempts/${runs[0].run_attempt}/jobs?per_page=100`) {
+    if (method === "GET" && runs.some((run) => path === `/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`)) {
       return Response.json({ jobs });
     }
     if (method === "GET" && path === "/issues?state=open&creator=github-actions[bot]&per_page=100") {
@@ -192,10 +235,36 @@ function fixture(options: { labelStatus?: number; createStatus?: number; errorSt
     throw new Error(`Unexpected request: ${method} ${path}`);
   };
   return {
-    run: () => runWatch({ repository, token, fetch: fetcher }), writes,
+    run: () => runWatch({ repository, token, fetch: fetcher }), writes, requests,
     setRuns: (value: typeof runs) => { runs = value; },
     setJobs: (value: typeof jobs) => { jobs = value; },
   };
+}
+
+test("runWatch lists runs without a status parameter so in-progress re-runs remain visible", async () => {
+  const api = fixture();
+  await api.run();
+  const path = api.requests.find((path) => path.startsWith("/actions/workflows/ci.yml/runs?"));
+  assert.equal(path, "/actions/workflows/ci.yml/runs?branch=main&per_page=30");
+});
+
+for (const conclusion of ["failure", "success"]) {
+  test(`runWatch leaves the ${conclusion === "failure" ? "open" : "closed"} watch issue alone during a re-run`, async () => {
+    const api = fixture();
+    if (conclusion === "success") {
+      api.setRuns([run({ id: 9 })]);
+      await api.run();
+      api.setRuns([run({ conclusion })]);
+    }
+    await api.run();
+    const before = [...api.writes];
+    api.setRuns([
+      run({ run_attempt: 2, status: "in_progress", conclusion: null }),
+      run({ id: 9, conclusion: conclusion === "failure" ? "success" : "failure" }),
+    ]);
+    await api.run();
+    assert.deepEqual(api.writes, before);
+  });
 }
 
 test("fake API cycle opens, deduplicates, comments on a rerun, then closes one issue", async () => {

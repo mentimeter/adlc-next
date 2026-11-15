@@ -4,7 +4,8 @@ type Run = {
   head_sha: string;
   head_branch: string;
   event: string;
-  conclusion: string;
+  status: string;
+  conclusion: string | null;
   head_repository: { full_name: string } | null;
 };
 type Job = { id: number; name: string; conclusion: string; html_url?: string };
