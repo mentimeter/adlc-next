@@ -229,6 +229,7 @@ test("non-HTTP failures reading a Part of issue retain the original error", asyn
   const failure = new Error("synthetic transport failure");
   const api = fixture(pr, ({ url }) => {
     if (url.endsWith("/issues/12")) throw failure;
+    return undefined;
   });
   await assert.rejects(api.run(), (error) => error === failure);
 });
@@ -283,6 +284,7 @@ test("transport errors deleting a gate label are not swallowed", async () => {
   const failure = new Error("synthetic delete failure");
   const api = fixture(reopening(), ({ method }) => {
     if (method === "DELETE") throw failure;
+    return undefined;
   });
   await assert.rejects(api.run(), (error) => error === failure);
 });
