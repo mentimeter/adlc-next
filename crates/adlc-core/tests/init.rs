@@ -40,6 +40,7 @@ impl Repo {
             .env("HOME", &self.0)
             .env("GIT_CONFIG_GLOBAL", self.0.join("absent-global"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", self.0.parent().unwrap())
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS")
             .env_remove("GIT_CONFIG")
