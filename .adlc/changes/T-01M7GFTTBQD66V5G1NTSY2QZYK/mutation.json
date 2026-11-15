@@ -1,0 +1,53 @@
+{
+  "schema": "adlc.mutation-notes/1",
+  "explanations": [
+    {
+      "mutant": ".github/scripts/pr-intake.ts:36:6:nullish-to-or",
+      "reason": "The input is string or undefined. The only non-nullish falsy string is the empty string, which is also the fallback. Both operators produce the same string."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:59:19:nullish-to-or",
+      "reason": "author is an Actor object, null or undefined. Every Actor object is truthy; both operators select user only when author is absent."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:191:16:nullish-to-or",
+      "reason": "warn is a function or undefined. Functions are truthy, so both operators select the same warning function."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:200:72:nullish-to-or",
+      "reason": "action is an optional string. Its only non-nullish falsy value is the empty string, identical to the fallback."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:207:44:nullish-to-or",
+      "reason": "action is an optional string. Its only non-nullish falsy value is the empty string, identical to the fallback."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:208:39:nullish-to-or",
+      "reason": "The optional label name is a string or undefined. The only extra value replaced by || is the empty string, which is already the fallback."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:220:19:nullish-to-or",
+      "reason": "fetch is a function or undefined. Functions are truthy; both expressions select the same fetch implementation."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:332:37:nullish-to-or",
+      "reason": "The PR body is string or null. Its only non-nullish falsy value is the empty string, identical to the fallback."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:438:43:nullish-to-or",
+      "reason": "endCursor is an optional string. The only difference is an empty string versus null. When hasNextPage is true, the immediately following !cursor guard throws the same error for either before cursor can be sent in a request. When hasNextPage is false, this expression is not evaluated."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:450:18:nullish-to-or",
+      "reason": "Environment values are strings or undefined. The only non-nullish falsy string is empty, identical to the fallback."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:452:19:nullish-to-or",
+      "reason": "Environment values are strings or undefined. The only non-nullish falsy string is empty, identical to the fallback."
+    },
+    {
+      "mutant": ".github/scripts/pr-intake.ts:453:14:nullish-to-or",
+      "reason": "Environment values are strings or undefined. The only non-nullish falsy string is empty, identical to the fallback."
+    }
+  ]
+}
