@@ -57,6 +57,16 @@ fn root_packs() -> Vec<RootPack> {
         .expect("built-in root detection is valid JSON")
 }
 
+fn workspace_header(line: &str) -> bool {
+    let line = line.split('#').next().unwrap_or("").trim();
+    if line.starts_with("[[") {
+        return false;
+    }
+    line.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .is_some_and(|inner| inner.split('.').next().unwrap_or("").trim() == "workspace")
+}
+
 fn detect(top: &Path) -> Result<Detection, Refusal> {
     let mut found = Detection {
         packs: Vec::new(),
@@ -73,9 +83,7 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
                 let cargo = fs::read_to_string(top.join("Cargo.toml")).map_err(|e| {
                     manifest_error("Cargo.toml", format!("Cannot read Cargo.toml: {e}."))
                 })?;
-                let workspace = cargo
-                    .lines()
-                    .any(|line| line.split('#').next().unwrap_or("").trim() == "[workspace]");
+                let workspace = cargo.lines().any(workspace_header);
                 found.tests.push(
                     if workspace {
                         "cargo test --workspace"

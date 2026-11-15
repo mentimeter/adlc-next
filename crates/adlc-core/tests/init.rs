@@ -285,6 +285,18 @@ fn rust_crate_workspace_and_ambiguous_commands() {
     for (cargo, expected) in [
         ("[package]\nname = \"fixture\"\n", "cargo test"),
         ("[workspace]\nmembers = []\n", "cargo test --workspace"),
+        ("[ workspace ]\nmembers = []\n", "cargo test --workspace"),
+        (
+            "[package]\nname = \"fixture\"\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+            "cargo test --workspace",
+        ),
+        ("[workspace . package] # shared\n", "cargo test --workspace"),
+        (
+            "[package]\nname = \"fixture\"\n\n[workspaces]\n",
+            "cargo test",
+        ),
+        ("[dependencies.workspace]\n", "cargo test"),
+        ("[[workspace]]\n", "cargo test"),
     ] {
         let r = Repo::new();
         r.put("Cargo.toml", cargo);
@@ -523,6 +535,34 @@ fn guide_verbs_and_flags_are_in_help() {
     let guide = fs::read_to_string(path).expect("the getting-started guide must exist");
     let help = Command::new(BIN).arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
+    let mismatches = guide_mismatches(&guide, &help);
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+    assert!(!guide_mismatches("`adlc-next approve --chain`", &help).is_empty());
+    assert!(guide_mismatches("`adlc-next verify --chain T`", &help).is_empty());
+    assert!(guide_mismatches("`adlc-next verify --remote origin`", &help).is_empty());
+    assert!(guide_mismatches("`adlc-next approve --chat`", &help).is_empty());
+}
+
+fn guide_mismatches(guide: &str, help: &str) -> Vec<String> {
+    let mut entries = std::collections::BTreeMap::<&str, String>::new();
+    let mut verb = None;
+    for line in help.lines().skip_while(|line| *line != "Verbs:").skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        let Some(indented) = line.strip_prefix("  ") else {
+            break;
+        };
+        if !indented.starts_with(char::is_whitespace) {
+            verb = indented.split_whitespace().next();
+        }
+        if let Some(verb) = verb {
+            let entry = entries.entry(verb).or_default();
+            entry.push(' ');
+            entry.push_str(indented);
+        }
+    }
+    let mut mismatches = Vec::new();
     for (offset, _) in guide.match_indices("adlc-next ") {
         // Executable paths and the slash command are not binary invocations.
         if offset > 0 && !guide[..offset].ends_with(|c: char| c.is_whitespace() || c == '`') {
@@ -541,9 +581,18 @@ fn guide_verbs_and_flags_are_in_help() {
         if verb.starts_with('<') {
             continue;
         }
-        assert!(help.contains(verb), "missing verb {verb}");
+        let Some(entry) = entries.get(*verb) else {
+            mismatches.push(format!("missing verb {verb}"));
+            continue;
+        };
         for flag in words.iter().filter(|word| word.starts_with("--")) {
-            assert!(help.contains(flag), "missing flag {flag}");
+            if !entry
+                .split(|c: char| c.is_whitespace() || c == '[' || c == ']')
+                .any(|word| word == *flag)
+            {
+                mismatches.push(format!("missing flag {flag} for {verb}"));
+            }
         }
     }
+    mismatches
 }

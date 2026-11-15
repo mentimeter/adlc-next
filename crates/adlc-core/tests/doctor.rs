@@ -22,6 +22,28 @@ fn binary_dir() -> &'static Path {
     Path::new(BIN).parent().unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_reports_stalled_gh_auth_as_missing_without_failing() {
+    use std::time::{Duration, Instant};
+
+    let root = scratch_repo("doctor-stalled-gh");
+    let gh = root.join("gh");
+    // Use exec and an absolute path so killing gh leaves no sleeping child.
+    support::write_executable(&gh, "#!/bin/sh\nexec /bin/sleep 60\n", 0o700);
+    let path = std::env::join_paths([root.as_path(), binary_dir()]).unwrap();
+    let start = Instant::now();
+    let output = doctor(&root, true, Path::new(&path));
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("gh-auth: missing:"), "{text}");
+    assert!(text.contains("did not answer within 5 seconds"), "{text}");
+    assert!(text.contains("Fix: gh auth login"), "{text}");
+}
+
 #[test]
 fn doctor_names_the_signing_key_limit() {
     let root = scratch_repo("doctor-signing-limit");

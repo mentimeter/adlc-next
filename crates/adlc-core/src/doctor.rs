@@ -6,7 +6,9 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const GH_AUTH_LIMIT: Duration = Duration::from_secs(5);
 pub fn prerequisite_checks(
     env: impl Fn(&str) -> Option<String>,
     command: impl Fn(&str, &[&str]) -> Option<String>,
@@ -36,7 +38,7 @@ pub fn prerequisite_checks(
         (
             "gh-auth",
             auth,
-            "gh is missing or not signed in",
+            "gh is missing, not signed in or did not answer within 5 seconds",
             "gh auth login",
         ),
     ]
@@ -61,25 +63,43 @@ pub fn prerequisite_checks(
 }
 
 fn prerequisite_command(program: &str, args: &[&str]) -> Option<String> {
+    if program == "gh" {
+        // Preserve PATH lookup and never collect authentication account details.
+        return status_within(Path::new(program), args, GH_AUTH_LIMIT)?.then(String::new);
+    }
     let mut command = std::process::Command::new(program);
     command
         .args(args)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    if program == "gh" {
-        // Authentication output can contain account details. Keep only the status.
-        command
-            .stdout(std::process::Stdio::null())
-            .status()
-            .ok()?
-            .success()
-            .then(String::new)
-    } else {
-        let output = command.output().ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    let output = command.output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn status_within(program: &Path, args: &[&str], limit: Duration) -> Option<bool> {
+    let start = Instant::now();
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status.success()),
+            Ok(None) if start.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
     }
 }
 #[derive(Debug, PartialEq)]
@@ -325,6 +345,59 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_gh(script: &str) -> PathBuf {
+        let root = crate::testutil::temp_dir("doctor-gh");
+        let path = root.join(if cfg!(windows) { "gh.cmd" } else { "gh" });
+        let contents = if cfg!(unix) {
+            format!("#!/bin/sh\n{script}\n")
+        } else {
+            format!("{script}\n")
+        };
+        crate::testutil::write_executable(&path, &contents, 0o700);
+        path
+    }
+
+    #[test]
+    fn gh_auth_limit_matches_the_message() {
+        assert_eq!(GH_AUTH_LIMIT, Duration::from_secs(5));
+        let lines = prerequisite_checks(|_| None, |_, _| None);
+        let auth = lines
+            .iter()
+            .find(|line| line.starts_with("gh-auth:"))
+            .unwrap();
+        assert!(auth.contains("5 seconds"), "{auth}");
+    }
+
+    #[test]
+    fn gh_auth_stall_is_missing_within_the_limit() {
+        let gh = fake_gh(if cfg!(windows) {
+            "@ping -n 30 127.0.0.1 >nul"
+        } else {
+            "exec sleep 30"
+        });
+        let start = std::time::Instant::now();
+        let status = status_within(
+            &gh,
+            &["auth", "status"],
+            std::time::Duration::from_millis(200),
+        );
+        assert_eq!(status, None);
+        assert!(start.elapsed() >= std::time::Duration::from_millis(200));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn gh_auth_quick_exit_is_reported() {
+        for (code, expected) in [(0, true), (1, false)] {
+            let gh = fake_gh(&format!("exit {code}"));
+            assert_eq!(
+                status_within(&gh, &["auth", "status"], std::time::Duration::from_secs(2)),
+                Some(expected)
+            );
+        }
+    }
+
     #[test]
     fn userprofile_warning_aligns_home_with_opencode() {
         assert_eq!(
