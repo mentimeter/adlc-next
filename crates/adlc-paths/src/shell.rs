@@ -163,6 +163,7 @@ pub fn reserved_signing(command: &str) -> bool {
 
 pub(crate) enum SigningDenial {
     Command,
+    Stop,
     ParseError,
     GitEnvironment,
     HiddenCode,
@@ -205,7 +206,7 @@ fn reply_markers(text: &str) -> bool {
 
 fn signing_markers(text: &str) -> bool {
     fn contains(text: &str) -> bool {
-        (text.contains("adlc-next") && text.contains("approve"))
+        (text.contains("adlc-next") && (text.contains("approve") || text.contains("stop")))
             || reply_markers(text)
             || [
                 "refs/adlc",
@@ -1151,6 +1152,7 @@ fn signing_prefix_len(words: &[Word]) -> usize {
 
 #[derive(Default)]
 struct SigningRead {
+    stop: bool,
     parse_error: bool,
     hidden_code: bool,
     too_deep: bool,
@@ -1301,13 +1303,14 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 return false;
             }
             let signal = args.iter().any(|word| {
-                word.text.eq_ignore_ascii_case("approve")
+                matches!(word.text.to_ascii_lowercase().as_str(), "approve" | "stop")
                     || simple_variable(word)
                         .and_then(|name| facts.values.get(name))
                         .and_then(Option::as_ref)
                         .is_some_and(|values| {
                             values.iter().any(|value| {
-                                value.eq_ignore_ascii_case("approve") || signing_markers(value)
+                                matches!(value.to_ascii_lowercase().as_str(), "approve" | "stop")
+                                    || signing_markers(value)
                             })
                         })
             }) || args.first().is_some_and(|word| word.literal().is_ok())
@@ -1401,9 +1404,24 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 && facts.runs_written_script(&name, Some(kind), args, redirects);
         }
         match name.as_str() {
-            "adlc-next" => args
-                .iter()
-                .any(|w| w.text == "approve" || w.literal().is_err()),
+            "adlc-next" => {
+                // Only the first verb can stop a run; a relayed handover answer
+                // stays allowed. Global options each consume one value.
+                let mut verb = args;
+                while verb
+                    .first()
+                    .is_some_and(|word| matches!(word.text.as_str(), "--session" | "--run"))
+                    && verb.len() >= 2
+                {
+                    verb = &verb[2..];
+                }
+                if verb.first().is_some_and(|word| word.text == "stop") {
+                    state.stop = true;
+                    return true;
+                }
+                args.iter()
+                    .any(|w| w.text == "approve" || w.literal().is_err())
+            }
             // Network clients can reach the harness server, which answers
             // approval prompts. Deny a request that names a reply endpoint.
             "curl" | "wget" | "http" | "https" | "xh" | "xhs" | "opencode" | "nc" | "ncat"
@@ -1523,7 +1541,11 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             // redirection. Nested config still gets the signing refusal.
             SigningDenial::GitEnvironment
         } else {
-            SigningDenial::Command
+            if state.stop {
+                SigningDenial::Stop
+            } else {
+                SigningDenial::Command
+            }
         }
     })
 }

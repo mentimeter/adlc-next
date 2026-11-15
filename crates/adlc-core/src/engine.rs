@@ -1033,7 +1033,7 @@ fn now_millis() -> u64 {
 
 /// Saves the state, then logs the request and its reply. The reply goes out
 /// only after both are on disk.
-fn persist(
+pub(crate) fn persist(
     dir: &Path,
     st: &RunState,
     request: &Value,

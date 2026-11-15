@@ -403,6 +403,7 @@ fn signing_denial(denial: shell::SigningDenial) -> Decision {
     match denial {
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
+        shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to run `adlc-next stop` in their terminal.".into()),
         shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "Ask the owner to approve in the chat prompt or to run `adlc-next approve` in their terminal; do not answer approval prompts or write refs/adlc/ from the agent.".into()),
         shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),
         shell::SigningDenial::HiddenCode => deny("Cannot read code supplied to this command.".into(), "Write the command out in the shell call, or run a script file, so the core can read it.".into()),
