@@ -204,6 +204,65 @@ fn write_tools_name_their_file_and_nothing_else() {
 }
 
 #[test]
+fn write_tools_name_their_file_under_path_too() {
+    for tool in ["write", "edit", "multiedit"] {
+        for args in [
+            json!({"path": "src/a.rs", "content": "tests/b.rs", "oldString": "c", "newString": "d", "replaceAll": true}),
+            json!({"filePath": "src/a.rs", "path": "src/a.rs"}),
+        ] {
+            assert_eq!(writes(tool, args), ["src/a.rs"], "{tool}");
+        }
+    }
+}
+
+#[test]
+fn a_write_tool_naming_two_files_cannot_be_read() {
+    for tool in ["write", "edit", "multiedit"] {
+        let args = json!({"filePath": "src/a.rs", "path": "src/b.rs"});
+        let Access::Unreadable { why } = classify("opencode", tool, &args) else {
+            panic!("{tool} must reject different filePath and path targets");
+        };
+        assert_eq!(
+            why,
+            format!(
+                "`{tool}` names different text under `filePath` and `path`; name the file once, under `filePath` or `path`"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_write_tool_with_a_non_string_path_key_cannot_be_read() {
+    for tool in ["write", "edit", "multiedit"] {
+        for value in [json!(3), json!(null), json!(false), json!([]), json!({})] {
+            for args in [
+                json!({"path": value}),
+                json!({"filePath": value}),
+                json!({"filePath": "src/a.rs", "path": value}),
+                json!({"filePath": value, "path": "src/a.rs"}),
+            ] {
+                let Access::Unreadable { why } = classify("opencode", tool, &args) else {
+                    panic!("{tool} must reject a non-string path key: {args}");
+                };
+                assert_eq!(
+                    why,
+                    format!(
+                        "`{tool}` requires `filePath` and `path` to hold strings when present; send the path as a string"
+                    )
+                );
+            }
+        }
+        let Access::Unreadable { why } = classify("opencode", tool, &json!({})) else {
+            panic!("{tool} must reject missing path keys");
+        };
+        assert_eq!(
+            why,
+            format!("`{tool}` has no text under `filePath` or `path`")
+        );
+    }
+}
+
+#[test]
 fn a_write_tool_without_its_path_cannot_be_read() {
     for tool in ["write", "edit", "multiedit"] {
         for args in [

@@ -688,6 +688,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 
 - The core, not the adapter, knows which argument of which tool is a path. It checks paths, not content (**decided**,
   spike 4: a content match gave a false block). Shell commands and patches are parsed by the core.
+  OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`; a present key must be a string,
+  and two keys must name the same text, or the call is denied.
 - **Proposed (#15).** `gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step.
   Only the `pull-request` step also recognizes `create`, description/title-only `edit`, and `reopen`. `edit` accepts
   only long title and body options; instructions always use inline text.
