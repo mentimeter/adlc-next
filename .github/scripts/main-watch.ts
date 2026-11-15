@@ -46,11 +46,18 @@ function checkedId(id: number): number {
 }
 
 function decisiveRun(runs: Run[], repository: string): Run | undefined {
-  return runs.find((run) =>
-    ["push", "workflow_dispatch"].includes(run.event) &&
-    run.head_branch === "main" && run.head_repository?.full_name === repository &&
-    !["cancelled", "skipped", "neutral", "stale", "action_required"].includes(run.conclusion),
-  );
+  for (const run of runs) {
+    if (!["push", "workflow_dispatch"].includes(run.event) ||
+        run.head_branch !== "main" || run.head_repository?.full_name !== repository) continue;
+    if (run.status !== "completed") {
+      // A re-run replaces the previous attempt; do not fall back to an older run.
+      if (run.run_attempt > 1) return;
+      continue;
+    }
+    if (run.conclusion === null ||
+        ["cancelled", "skipped", "neutral", "stale", "action_required"].includes(run.conclusion)) continue;
+    return run;
+  }
 }
 
 function isWatchIssue(issue: Issue | null): issue is Issue {
@@ -161,7 +168,7 @@ export async function runWatch(options: Options): Promise<void> {
     }
   }
   const { workflow_runs: runs } = await request<{ workflow_runs: Run[] }>(
-    `${repoPath}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=30`,
+    `${repoPath}/actions/workflows/ci.yml/runs?branch=main&per_page=30`,
   );
   const run = decisiveRun(runs, options.repository);
   if (!run) return;
