@@ -18,7 +18,7 @@ Wait for the URL file, then pass its contents to `npm install --registry` in a t
 Stop the registry after the check. It binds only to loopback and has no external dependencies.
 
 The release workflow is a dry run on pull requests and manual dispatch. Only a pushed `v<version>` tag
-can publish. Before the first release:
+can publish. Before the first stable release:
 
 - Make the repository public: npm provenance requires it.
 - Bootstrap all five npm packages in the scope. Configure each trusted publisher for this repository,
@@ -29,4 +29,27 @@ can publish. Before the first release:
 The workflow uses npm trusted publishing, not a stored npm token. It never creates that setup.
 A release needs approval of the `release` environment for the `release`, `npm-publish` and `publish-release` jobs.
 The tag must point to a commit on `main`. Approval stages a draft GitHub Release, then npm publishing
-runs. A final approved job publishes the draft only after npm succeeds.
+runs for stable versions. A final approved job publishes a stable draft only after npm succeeds.
+
+## Pre-releases
+
+The owner pushes `v<version>` after the version change reaches `main`. A version containing `-`, such as
+`0.1.0-alpha.1`, produces a GitHub pre-release with four binaries and `SHA256SUMS`. npm publishing is
+skipped; the offline packaging and install checks still run before the draft is staged and published.
+
+Download the binary for your Rust target in an empty folder. No Rust toolchain is needed. For macOS arm64:
+
+```sh
+V=0.1.0-alpha.1
+T=aarch64-apple-darwin
+gh release download "v$V" -p "adlc-next-$V-$T" -p SHA256SUMS
+grep -F "  adlc-next-$V-$T" SHA256SUMS | shasum -a 256 --check --strict
+# Continue only if the checksum check succeeds.
+chmod +x "adlc-next-$V-$T"
+./adlc-next-"$V"-"$T" --version
+```
+
+Other targets are `x86_64-apple-darwin`, `x86_64-unknown-linux-musl`, and
+`aarch64-unknown-linux-musl`. The binaries are unsigned and not notarized. On macOS, browser downloads
+may carry a quarantine flag. After verifying the checksum, remove that flag if needed:
+`xattr -d com.apple.quarantine "adlc-next-$V-$T"`.
