@@ -17,7 +17,7 @@ pub const CAPABILITIES: [&str; 8] = [
 pub fn command_text(arguments: &str) -> String {
     match arguments.trim() {
         "" => "Call adlc_next with action next to resume the run of this branch. Follow each packet and relay questions word for word.".into(),
-        "settings" | "bug-report" => "This command is not built yet. Tell the owner it is not available.".into(),
+        "bug-report" => "This command is not built yet. Tell the owner it is not available.".into(),
         _ => format!("Call adlc_next with action start and the following request, word for word. Then follow each packet and relay questions word for word.\n\n{arguments}"),
     }
 }
@@ -63,6 +63,10 @@ impl Engine {
         match op {
             "command" => Some(match obj.get("arguments") {
                 None => Ok(json!({"ok":true,"text":command_text("")})),
+                Some(Value::String(args)) if matches!(args.trim(), "settings" | "/adlc-next settings") => {
+                    crate::settings::list(&self.cwd).map(|settings| json!({"ok":true,"text":format!(
+                        "Use the core settings JSON below, not remembered settings. Call the harness question tool once with questions.select exactly as printed. If none are picked, say nothing changed and stop. Call the question tool once more with the questions from the questions.ask entries of the picked settings, in picked order, exactly as printed. For each answer that differs from current, run `adlc-next settings set <key> <value>` in the shell, using the printed value or label. End with one line per setting asked: '<title>: <old> -> <new>' or '<title>: unchanged'. On a refusal, show its message and next word for word and stop.\n\n{settings}" )}))
+                }
                 Some(Value::String(args)) => Ok(json!({"ok":true,"text":command_text(args)})),
                 _ => Err(bad_request(
                     "`arguments` must be text.",

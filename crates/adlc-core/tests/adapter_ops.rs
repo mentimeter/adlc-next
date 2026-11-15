@@ -32,9 +32,49 @@ fn settings_command_embeds_core_questions() {
         let reply = ask(&e, "s-1", "command", json!({"arguments":arguments}));
         assert_eq!(reply["ok"], true, "{reply}");
         let text = reply["text"].as_str().unwrap();
-        for fragment in ["\"select\"", "\"ask\"", "worktree.mode", "adlc-next settings set", "word for word"] {
+        for fragment in [
+            "\"select\"",
+            "\"ask\"",
+            "worktree.mode",
+            "adlc-next settings set",
+            "word for word",
+        ] {
             assert!(text.contains(fragment), "{text}");
         }
+    }
+}
+
+#[test]
+fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes() {
+    let (_, e) = engine();
+    started(&e);
+    for (command, expected) in [
+        ("adlc-next settings set worktree.mode new", "allow"),
+        ("adlc-next settings set pullRequest.hold true", "allow"),
+        (
+            "adlc-next settings set pullRequest.hold 'Hold pull request'",
+            "allow",
+        ),
+        (
+            "adlc-next settings set worktree.mode new; touch src/lib.rs",
+            "deny",
+        ),
+        (
+            "ADLC_NEXT_SETTINGS=src/lib.rs adlc-next settings set worktree.mode new",
+            "deny",
+        ),
+        (
+            "adlc-next settings set worktree.mode $(touch src/lib.rs)",
+            "deny",
+        ),
+    ] {
+        let reply = ask(
+            &e,
+            "s-1",
+            "tool-before",
+            json!({"tool":"bash", "args":{"command":command}}),
+        );
+        assert_eq!(reply["decision"], expected, "{command}: {reply}");
     }
 }
 
@@ -122,11 +162,17 @@ fn command_text_with_arguments_starts_a_run() {
         "{r}"
     );
     for command in ["settings", "bug-report"] {
+        let reply = ask(&e, "s-1", "command", json!({"arguments":command}));
+        let text = reply["text"].as_str().unwrap();
         assert!(
-            ask(&e, "s-1", "command", json!({"arguments":command}))["text"]
-                .as_str()
-                .unwrap()
-                .contains("not built yet")
+            if command == "settings" {
+                text.contains("\"select\"")
+                    && text.contains("\"ask\"")
+                    && text.contains("worktree.mode")
+            } else {
+                text.contains("not built yet")
+            },
+            "{reply}"
         );
     }
 }

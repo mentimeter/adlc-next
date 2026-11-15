@@ -210,7 +210,11 @@ impl Engine {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
-        let mut reply = decide_for_session(&runs, session, tool, args).to_json();
+        let mut reply = if crate::settings::literal_set_command(tool, args) {
+            json!({"decision":"allow"})
+        } else {
+            decide_for_session(&runs, session, tool, args).to_json()
+        };
         reply["ok"] = Value::Bool(true);
         Ok(reply)
     }

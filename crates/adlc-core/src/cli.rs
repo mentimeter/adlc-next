@@ -32,6 +32,7 @@ Verbs:
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
   doctor                  install the OpenCode plugin and check signing, gateway key and gh
   init                    add missing repository test, signing and model settings
+  settings [set <key> <value>]  show settings or change a personal choice
 
 The session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.";
 
@@ -81,6 +82,22 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let rest: Vec<String> = rest.collect();
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
+        "settings" => {
+            if !matches!(rest.as_slice(), [] | [_, _, _]) || (!rest.is_empty() && rest[0] != "set")
+            {
+                return Err(usage("Use settings or settings set <key> <value>."));
+            }
+            let cwd =
+                std::env::current_dir().map_err(|_| usage("Run from a folder that exists."))?;
+            let result = if rest.is_empty() {
+                crate::settings::list(&cwd)
+            } else {
+                crate::settings::set(&cwd, &rest[1], &rest[2])
+            };
+            let reply = result.unwrap_or_else(|error| error.to_json());
+            println!("{reply}");
+            return Ok(if reply["ok"] == true { 0 } else { 1 });
+        }
         "approve" if rest.as_slice() == ["--chat"] => {
             if run_id.is_some() {
                 return Err(usage(

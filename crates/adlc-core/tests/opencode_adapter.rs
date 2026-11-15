@@ -52,10 +52,19 @@ fn opencode_shim_registers_tool_and_command() {
 #[test]
 fn settings_command_prompts_core_questions() {
     let repo = scratch_repo("shim-settings");
-    let Some(replies) = drive("settings", Path::new(BIN), &repo,
-        &[json!({"kind":"command","name":"adlc-next-settings"})]) else { return; };
+    let Some(replies) = drive(
+        "settings",
+        Path::new(BIN),
+        &repo,
+        &[json!({"kind":"command","name":"adlc-next-settings"})],
+    ) else {
+        return;
+    };
     let text = replies[0][0]["text"].as_str().unwrap();
-    assert!(text.contains("\"questions\"") && text.contains("worktree.mode"), "{text}");
+    assert!(
+        text.contains("\"questions\"") && text.contains("worktree.mode"),
+        "{text}"
+    );
     assert!(!text.contains("not built yet"));
 }
 #[test]

@@ -79,9 +79,9 @@ export default { id: "adlc-next", async setup(ctx) {
       return { content: JSON.stringify(await ask(context.sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) })) };
     },
   }));
-  await ctx.command.transform(editor => editor.add({ name: "adlc-next", description: "Start or resume a change.",
+  for (const name of ["adlc-next", "adlc-next-settings"]) await ctx.command.transform(editor => editor.add({ name, description: "Change workflow or settings.",
     execute: async ({ sessionID, prompt, delivery }) => {
-      const r = await ask(sessionID, "command", { arguments: prompt.text });
+      const r = await ask(sessionID, "command", { arguments: name === "adlc-next-settings" ? "settings" : prompt.text });
       if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
       await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
     },

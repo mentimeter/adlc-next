@@ -1,67 +1,546 @@
-//! Personal workflow settings. An empty override deliberately selects defaults.
+//! Personal choices and advisory working-tree defaults. Worktree behaviour lives elsewhere.
 use crate::refusal::Refusal;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json, value::RawValue};
 use std::{
     ffi::OsString,
-    path::{Path, PathBuf},
+    fs,
+    io::Write,
+    path::{Component, Path, PathBuf},
 };
+
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WorktreeMode {
+    #[default]
+    Reuse,
+    New,
+    Ask,
+    Off,
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct Settings {
     pub pull_request_hold: bool,
+    pub worktree_mode: WorktreeMode,
+}
+
+#[derive(Serialize)]
+struct OptionValue {
+    value: Value,
+    label: &'static str,
+    description: &'static str,
+}
+#[derive(Serialize)]
+struct Definition {
+    key: &'static str,
+    title: &'static str,
+    meaning: &'static str,
+    options: Vec<OptionValue>,
+    default: Value,
+}
+fn definitions() -> Vec<Definition> {
+    let option = |value, label, description| OptionValue {
+        value,
+        label,
+        description,
+    };
+    vec![
+        Definition {
+            key: "pullRequest.hold",
+            title: "Pull request",
+            meaning: "Stop after certification without opening a pull request.",
+            default: json!(false),
+            options: vec![
+                option(
+                    json!(false),
+                    "Open pull request",
+                    "Open a pull request after certification.",
+                ),
+                option(
+                    json!(true),
+                    "Hold pull request",
+                    "Finish after certification without a pull request.",
+                ),
+            ],
+        },
+        Definition {
+            key: "worktree.mode",
+            title: "Worktree mode",
+            meaning: "Choose where new work should run. The core reads this choice; worktree behaviour is pending issue #325.",
+            default: json!("reuse"),
+            options: vec![
+                option(
+                    json!("reuse"),
+                    "Reuse",
+                    "Reuse an idle managed worktree, or create one when none is idle.",
+                ),
+                option(
+                    json!("new"),
+                    "New",
+                    "Create a fresh worktree for each new run.",
+                ),
+                option(
+                    json!("ask"),
+                    "Ask",
+                    "Ask each time whether to use a worktree or work here.",
+                ),
+                option(json!("off"), "Off", "Work in the current working tree."),
+            ],
+        },
+    ]
+}
+fn invalid(path: &Path, key: &str) -> Refusal {
+    Refusal::new(
+        "settings-invalid",
+        format!("Cannot read settings at {} ({key}).", path.display()),
+        format!(
+            "Fix {} as a JSON object; use a boolean for pullRequest.hold and reuse, new, ask or off for worktree.mode. Check {key}, then retry.",
+            path.display()
+        ),
+    )
+}
+fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(json!({}));
+        }
+        Err(_) => return Err(invalid(path, "pullRequest.hold, worktree.mode")),
+    };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|_| invalid(path, "pullRequest.hold, worktree.mode"))?;
+    if !value.is_object() {
+        return Err(invalid(path, "pullRequest.hold, worktree.mode"));
+    }
+    Ok(value)
+}
+fn selected(value: &Value, definition: &Definition, path: &Path) -> Result<Option<Value>, Refusal> {
+    let (section, field) = definition
+        .key
+        .split_once('.')
+        .expect("setting has a section");
+    let Some(section) = value.get(section) else {
+        return Ok(None);
+    };
+    if !section.is_object() {
+        return Err(invalid(path, definition.key));
+    }
+    section
+        .get(field)
+        .map(|value| validate(value, definition, path))
+        .transpose()
+}
+fn validate(value: &Value, definition: &Definition, path: &Path) -> Result<Value, Refusal> {
+    if definition
+        .options
+        .iter()
+        .any(|option| option.value == *value)
+    {
+        Ok(value.clone())
+    } else {
+        Err(invalid(path, definition.key))
+    }
+}
+fn personal_path(override_path: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    match override_path {
+        Some(path) if path.is_empty() => None,
+        Some(path) => Some(PathBuf::from(path)),
+        None => home.map(|home| PathBuf::from(home).join(".config/adlc/settings.json")),
+    }
+}
+fn configured_path() -> Option<PathBuf> {
+    personal_path(
+        std::env::var_os("ADLC_NEXT_SETTINGS"),
+        std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),
+    )
 }
 impl Settings {
     pub fn load() -> Result<Self, Refusal> {
-        Self::from_paths(
-            std::env::var_os("ADLC_NEXT_SETTINGS"),
-            std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),
-        )
+        let cwd =
+            std::env::current_dir().map_err(|_| invalid(Path::new("."), "working directory"))?;
+        let context = Context::load(&cwd)?;
+        Ok(Self {
+            pull_request_hold: context.values[0]
+                .current
+                .as_bool()
+                .expect("validated boolean"),
+            worktree_mode: serde_json::from_value(context.values[1].current.clone())
+                .expect("validated mode"),
+        })
     }
     pub fn from_paths(
         override_path: Option<OsString>,
         home: Option<OsString>,
     ) -> Result<Self, Refusal> {
-        let path = match override_path {
-            Some(path) if path.is_empty() => return Ok(Self::default()),
-            Some(path) => PathBuf::from(path),
-            None => match home {
-                Some(home) => PathBuf::from(home).join(".config/adlc/settings.json"),
-                None => return Ok(Self::default()),
-            },
-        };
-        Self::read(&path)
+        personal_path(override_path, home).map_or(Ok(Self::default()), |path| Self::read(&path))
     }
     pub fn read(path: &Path) -> Result<Self, Refusal> {
-        let invalid = || {
-            Refusal::new(
-                "settings-invalid",
-                format!("Cannot read personal settings at {}.", path.display()),
-                format!(
-                    "Fix {} as a JSON object with pullRequest.hold set to a boolean, then retry.",
-                    path.display()
-                ),
-            )
-        };
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(_) => return Err(invalid()),
-        };
-        let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| invalid())?;
-        if !value.is_object() {
-            return Err(invalid());
-        }
-        let hold = match value.get("pullRequest") {
-            None => false,
-            Some(section) if section.is_object() => match section.get("hold") {
-                None => false,
-                Some(hold) => hold.as_bool().ok_or_else(invalid)?,
-            },
-            Some(_) => return Err(invalid()),
-        };
+        let value = read_object(path, true)?;
+        let definitions = definitions();
         Ok(Self {
-            pull_request_hold: hold,
+            pull_request_hold: selected(&value, &definitions[0], path)?
+                .unwrap_or(json!(false))
+                .as_bool()
+                .expect("validated boolean"),
+            worktree_mode: serde_json::from_value(
+                selected(&value, &definitions[1], path)?.unwrap_or(json!("reuse")),
+            )
+            .expect("validated mode"),
         })
     }
+}
+
+struct Resolved {
+    definition: Definition,
+    current: Value,
+    source: &'static str,
+    locked_by: Option<PathBuf>,
+}
+struct Context {
+    file: Option<PathBuf>,
+    values: Vec<Resolved>,
+}
+impl Context {
+    fn load(cwd: &Path) -> Result<Self, Refusal> {
+        let file = configured_path();
+        let personal = file
+            .as_deref()
+            .map(|path| read_object(path, true))
+            .transpose()?
+            .unwrap_or(json!({}));
+        let repo = crate::git::discover(cwd).ok();
+        let config_path = repo.as_ref().map(|repo| repo.top.join(".adlc/config.json"));
+        let config = config_path
+            .as_deref()
+            .map(|path| read_object(path, true))
+            .transpose()?
+            .unwrap_or(json!({}));
+        // Mirror BasePolicy's repository-relative data-path rules, but read the working tree.
+        // This is advice, not the gate's trusted-base policy enforcement.
+        let policy_path = config
+            .get("policy")
+            .map(|value| {
+                let path = value
+                    .as_str()
+                    .filter(|path| !path.is_empty())
+                    .ok_or_else(|| invalid(config_path.as_deref().unwrap(), "policy"))?;
+                if path.contains(['\\', ':'])
+                    || Path::new(path)
+                        .components()
+                        .any(|component| !matches!(component, Component::Normal(_)))
+                {
+                    return Err(invalid(config_path.as_deref().unwrap(), "policy"));
+                }
+                Ok(repo
+                    .as_ref()
+                    .expect("config belongs to repository")
+                    .top
+                    .join(path))
+            })
+            .transpose()?;
+        let policy = policy_path
+            .as_deref()
+            .map(|path| read_object(path, false))
+            .transpose()?
+            .unwrap_or(json!({}));
+        if policy.get("lock").is_some_and(|lock| !lock.is_object()) {
+            return Err(invalid(policy_path.as_deref().unwrap(), "lock"));
+        }
+        let mut values = Vec::new();
+        for definition in definitions() {
+            let mut current = definition.default.clone();
+            let mut source = "default";
+            if definition.key == "worktree.mode"
+                && let Some(path) = &config_path
+                && let Some(value) = selected(&config, &definition, path)?
+            {
+                current = value;
+                source = "repository";
+            }
+            if let Some(path) = &file
+                && let Some(value) = selected(&personal, &definition, path)?
+            {
+                current = value;
+                source = "personal";
+            }
+            let locked_by =
+                if let Some(value) = policy.get("lock").and_then(|lock| lock.get(definition.key)) {
+                    current = validate(value, &definition, policy_path.as_deref().unwrap())?;
+                    source = "organisation";
+                    policy_path.clone()
+                } else {
+                    None
+                };
+            values.push(Resolved {
+                definition,
+                current,
+                source,
+                locked_by,
+            });
+        }
+        Ok(Self { file, values })
+    }
+    fn json(&self) -> Value {
+        let settings: Vec<_> = self
+            .values
+            .iter()
+            .map(|resolved| {
+                let mut value =
+                    serde_json::to_value(&resolved.definition).expect("serializable definition");
+                value["current"] = resolved.current.clone();
+                value["source"] = json!(resolved.source);
+                value["lockedBy"] = resolved
+                    .locked_by
+                    .as_ref()
+                    .map(|file| json!({"level":"organisation", "file":file}))
+                    .unwrap_or(Value::Null);
+                value
+            })
+            .collect();
+        let mut ask = serde_json::Map::new();
+        let mut options = Vec::new();
+        for resolved in &self.values {
+            let definition = &resolved.definition;
+            let label = definition
+                .options
+                .iter()
+                .find(|option| option.value == resolved.current)
+                .expect("validated value")
+                .label;
+            options.push(json!({"label":definition.title,"description":format!("Now: {label}")}));
+            let choices: Vec<_> = definition.options.iter().map(|option| json!({"label":option.label,
+                "description":format!("{}{}", option.description, if option.value == resolved.current { " (current)" } else { "" })})).collect();
+            ask.insert(definition.key.into(), json!({"questions":[{"header":definition.title,"question":definition.meaning,"options":choices}]}));
+        }
+        json!({"ok":true,"file":self.file,"settings":settings,"questions":{
+            "select":{"questions":[{"header":"Settings","question":"Which settings do you want to change?","multiple":true,"options":options}]},"ask":ask}})
+    }
+}
+pub fn list(cwd: &Path) -> Result<Value, Refusal> {
+    Ok(Context::load(cwd)?.json())
+}
+
+/// Only literal settings calls bypass the open step's repository-write scope.
+/// Do not parse arbitrary shell text here: assignments, wrappers and chains stay guarded.
+pub(crate) fn literal_set_command(tool: &str, args: &Value) -> bool {
+    if !matches!(tool, "bash" | "shell") {
+        return false;
+    }
+    let Some(command) = args.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    definitions().iter().any(|definition| {
+        definition.options.iter().any(|option| {
+            let value = option
+                .value
+                .as_str()
+                .map_or_else(|| option.value.to_string(), str::to_string);
+            [
+                value,
+                format!("'{}'", option.label),
+                format!("\"{}\"", option.label),
+            ]
+            .iter()
+            .any(|answer| {
+                command.trim() == format!("adlc-next settings set {} {answer}", definition.key)
+            })
+        })
+    })
+}
+
+pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
+    let definition = definitions()
+        .into_iter()
+        .find(|definition| definition.key == key)
+        .ok_or_else(|| {
+            Refusal::new(
+                "setting-unknown",
+                format!("Unknown setting: {key}."),
+                "Use pullRequest.hold or worktree.mode, then retry.",
+            )
+        })?;
+    let value = definition
+        .options
+        .iter()
+        .find(|option| {
+            option.label.eq_ignore_ascii_case(answer)
+                || option
+                    .value
+                    .as_str()
+                    .map_or_else(|| option.value.to_string(), str::to_string)
+                    .eq_ignore_ascii_case(answer)
+        })
+        .map(|option| option.value.clone())
+        .ok_or_else(|| {
+            Refusal::new(
+                "setting-value",
+                format!("Invalid value for {key}: {answer}."),
+                format!(
+                    "Set {key} to one of: {}.",
+                    definition
+                        .options
+                        .iter()
+                        .map(|option| option
+                            .value
+                            .as_str()
+                            .map_or_else(|| option.value.to_string(), str::to_string))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        })?;
+    let context = Context::load(cwd)?;
+    let resolved = context
+        .values
+        .iter()
+        .find(|resolved| resolved.definition.key == key)
+        .expect("known setting");
+    if let Some(file) = &resolved.locked_by {
+        return Err(Refusal::new(
+            "setting-locked",
+            format!(
+                "{key} is locked by organisation policy at {}.",
+                file.display()
+            ),
+            format!(
+                "Ask the organisation policy owner to change {key} in {}, then retry.",
+                file.display()
+            ),
+        ));
+    }
+    let file = context.file.ok_or_else(|| Refusal::new("settings-invalid", "No writable personal settings path.",
+        "Unset ADLC_NEXT_SETTINGS if it is empty, or set it to a file path; otherwise set your home folder, then retry."))?;
+    if resolved.current == value {
+        return Ok(json!({"ok":true,"key":key,"from":value,"to":value,"unchanged":true}));
+    }
+    let original = match fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(invalid(&file, key)),
+    };
+    let (section, field) = key.split_once('.').expect("setting has section");
+    let mut object: Ordered = serde_json::from_str(original.as_deref().unwrap_or("{}"))
+        .map_err(|_| invalid(&file, key))?;
+    let mut fields: Ordered = object
+        .0
+        .iter()
+        .find(|(name, _)| name == section)
+        .map(|(_, raw)| serde_json::from_str(raw.get()))
+        .transpose()
+        .map_err(|_| invalid(&file, key))?
+        .unwrap_or_default();
+    fields.put(
+        field,
+        RawValue::from_string(value.to_string()).expect("JSON value"),
+    );
+    object.put(
+        section,
+        RawValue::from_string(serde_json::to_string(&fields).expect("JSON object"))
+            .expect("JSON object"),
+    );
+    let text = serde_json::to_string_pretty(&object).expect("JSON object") + "\n";
+    atomic_write(&file, original.as_deref(), text.as_bytes()).map_err(|_| Refusal::new(
+        "settings-invalid", format!("Cannot write {} ({key}).", file.display()),
+        format!("Check that {} is a regular file, check its folder permissions and review any concurrent edits, then retry setting {key}.", file.display())))?;
+    Ok(json!({"ok":true,"key":key,"from":resolved.current,"to":value}))
+}
+
+// Keep unknown values as raw JSON, and only reconstruct the two object levels we touch.
+// preserve_order would also change packet bytes throughout the workspace.
+#[derive(Default)]
+struct Ordered(Vec<(String, Box<RawValue>)>);
+impl Ordered {
+    fn put(&mut self, key: &str, value: Box<RawValue>) {
+        if let Some((_, old)) = self.0.iter_mut().find(|(name, _)| name == key) {
+            *old = value;
+        } else {
+            self.0.push((key.into(), value));
+        }
+    }
+}
+impl<'de> Deserialize<'de> for Ordered {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Ordered;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Ordered, M::Error> {
+                let mut fields = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    fields.push(entry);
+                }
+                Ok(Ordered(fields))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+impl Serialize for Ordered {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in &self.0 {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+fn atomic_write(path: &Path, original: Option<&str>, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let folder = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(folder)?;
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => Some(metadata),
+        Ok(_) => return Err(std::io::Error::other("settings must be a regular file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = folder.join(format!(
+        ".settings-{}-{nonce:x}-{}.tmp",
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    let result = (|| {
+        if let Some(metadata) = metadata {
+            file.set_permissions(metadata.permissions())?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        let current = match fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if current.as_deref() != original {
+            return Err(std::io::Error::other("settings changed during write"));
+        }
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
