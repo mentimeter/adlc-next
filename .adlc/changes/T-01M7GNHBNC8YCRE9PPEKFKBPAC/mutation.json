@@ -1,0 +1,9 @@
+{
+  "schema": "adlc.mutation-notes/1",
+  "explanations": [
+    {
+      "mutant": ".github/scripts/pr-intake.ts:190:19:nullish-to-or",
+      "reason": "Equivalent for supported inputs. Options.fetch is optional and typed as typeof fetch: a supplied function is always truthy, so both ?? and || select it; when omitted, both select global fetch. Even a runtime null selects the same fallback. Distinguishing the operators would require a falsy non-nullish value such as false, 0 or an empty string, none of which is a callable fetch or permitted by the Options type or approved injectable-fetch contract. A test using such a value would assert behavior outside that contract, not detect a supported behavior change."
+    }
+  ]
+}
