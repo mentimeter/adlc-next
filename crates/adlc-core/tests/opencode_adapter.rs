@@ -488,9 +488,10 @@ fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
 }
 #[test]
 fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_with(
         "slow-done",
         0.1,
+        json!({"firstReplyLatency":1500}),
         &[json!({"kind":"queued-behind-done","turn":true,"deadline":12000})],
     ) else {
         return;
@@ -504,9 +505,10 @@ fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
 
 #[test]
 fn opencode_queued_write_still_times_out_after_slow_done() {
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_with(
         "slow-done-then-silent",
         0.1,
+        json!({"firstReplyLatency":1500}),
         &[json!({"kind":"queued-behind-done","deadline":12000})],
     ) else {
         return;
@@ -557,9 +559,10 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
 #[test]
 fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
     // The write takes 40 seconds on the scaled clock. Requests still get 1 real second.
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_with(
         "valid",
         0.1,
+        json!({"firstReplyLatency":1500}),
         &[json!({"kind":"slow-admitted-write","delay":4000,"deadline":7000})],
     ) else {
         return;

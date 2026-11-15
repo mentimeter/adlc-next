@@ -78,7 +78,8 @@ export function fakeContext(directory, options = {}) {
       let doneAt;
       const done = call({ args: { action: "done" } }).catch(error => ({ decision: "deny", message: error.message }))
         .then(reply => { doneAt = Date.now(); return reply; });
-      await options.waitSlowDone();
+      await Promise.race([options.waitSlowDone(), done]);
+      if (doneAt !== undefined) return { done: await done };
       const start = Date.now();
       const write = call({ session: "other-session", tool: "write", args: { filePath: "note.md" } })
         .catch(error => ({ decision: "deny", message: error.message }));
