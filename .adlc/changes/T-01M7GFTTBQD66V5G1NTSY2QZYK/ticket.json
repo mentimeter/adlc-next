@@ -1,33 +1,51 @@
 {
-  "schema": "adlc.ticket/1",
-  "id": "T-01M7GFTTBQD66V5G1NTSY2QZYK",
-  "title": "Add a PR intake gate that closes PRs without an allowlisted author or an accepted issue",
-  "request": {
-    "text": "Add a PR intake gate to this repository (tracking issue #263).\n\n## Goal\n\nThe repository will go public. Only maintainers write code here. A public repository cannot stop anyone from opening a PR, so we add a gate that treats every author the same way, modelled on openchamber's gate (`.github/workflows/pr-intake.yml` and `.github/scripts/pr-checks.cjs` in openchamber/openchamber; read them with `gh api`).\n\nRule: a PR passes when its author is in the allowlist, or when it links an issue labeled `bug` or `accepted`. Every other PR is closed with an explanation, and reopens on its own once it qualifies.\n\n## Decisions already made (do not reopen them)\n\n- **Allowlist:** the repository variable `vars.PR_INTAKE_ALLOWLIST`, comma-separated logins, compared case-insensitively. Bots go in it too (`dependabot[bot]`). An empty or missing variable makes the gate do nothing except log a warning.\n- **No other exemptions.** Do not exempt by `author_association` or repository permission: an org base permission could let every org member through. No docs-only or tests-only exemption (tests are a protected area here). Do not detect maintainers by commit email or org membership.\n- **Bug fixes are allowed:** a linked issue labeled `bug` passes. The bug report issue template applies `bug` automatically. A maintainer removing `bug` from a mislabeled feature request closes its PRs again.\n- **\"Linked\"** means GraphQL `closingIssuesReferences` (Fixes/Closes/Resolves #N, or the Development sidebar) in the same repository, plus `Part of #N` in the body.\n- **Triggers:** `pull_request_target` (opened, reopened, edited, ready_for_review), `issues` labeled or unlabeled when the label is `bug` or `accepted` (recheck every open or gate-closed PR that references the issue), and an `issue_comment` starting with `/recheck-intake` on a PR. Drafts are skipped until ready for review.\n- **Safety:** never check out, install or run PR code. Use only `GITHUB_TOKEN` with the least permissions per job (contents: read, pull-requests: write, issues: write where needed). No secrets, no app token. Pin actions by SHA, matching the existing workflows.\n- **Actions:**\n  - Closing adds the label `needs-accepted-issue` and posts one comment with a hidden marker (`<!-- pr-intake:needs-accepted-issue -->`), never a second one. The text names the reason: no linked issue (point to the bug report and feature request templates and `CONTRIBUTING.md`), or \"#N is not a bug report and isn't accepted yet\".\n  - Reopen only PRs that carry `needs-accepted-issue`, so PRs the owner closed by hand stay closed. If GitHub refuses the reopen because the branch is gone, comment that.\n  - When the gate clears, remove the label and **edit the comment's visible text** to say it was reopened and why. Do not only change the hidden marker. openchamber changes only the marker, and the owner read the stale \"Closing this automatically\" text and closed a good PR by hand.\n  - An author who reopens a PR that still fails gets it closed again, with no new comment.\n- **Language: TypeScript.** Node 24 runs `.ts` directly. `.github/scripts/pr-intake.ts` holds a pure decision function (inputs: author, allowlist, draft, linked issues with their labels, current PR state and labels; output: a verdict and the actions to take) and a thin GitHub layer using `fetch` with `GITHUB_TOKEN` (REST and GraphQL). `.github/scripts/pr-intake.test.ts` uses `node:test`. The workflow runs `actions/setup-node` (Node 24) and then `node .github/scripts/pr-intake.ts`. No `actions/github-script`, and no runtime dependencies.\n- **Tests:** a decision table covering allowlisted authors (case), bots via the allowlist, an empty or missing allowlist, drafts, `bug` and `accepted` issues, an issue with neither label, no issue, `Part of #N`, a cross-repository link (ignored), a label removed later (close again), a reopen by the author (close again), a reopen after it qualifies, and a lifted comment whose text changes.\n\n## Owner answer from the first run\n\n- Issue templates and `CONTRIBUTING.md` are not part of this change. Link to their paths anyway; a separate change adds them before the repository goes public.\n\n## Findings from earlier runs (design for them up front)\n\n- GraphQL returns bot logins without `[bot]` (`github-actions`, `dependabot`), while REST returns `github-actions[bot]` and `dependabot[bot]`. Normalize a GraphQL actor to the REST form when its `__typename` is `Bot`, for both the PR author and comment authors.\n- Only a comment by `github-actions[bot]` that contains the marker counts as the gate's comment. A marker in anyone else's comment is ignored.\n- When a PR fails again after the gate lifted it, edit the existing comment's visible text back to the closing reason, so a closed PR never says it was reopened.\n- Two runs can touch the same PR at once (an `issues` fan-out and a direct PR event sit in different concurrency groups). Do not use one repository-wide concurrency group: GitHub keeps one pending job per group and drops the rest. Instead, re-read the PR's comments right before creating the gate comment, and skip creating it when a trusted one now exists.\n- The branch-gone notice carries its own hidden marker and is posted at most once per PR.\n- A `Part of #N` issue fetched over REST must belong to this repository (check `repository_url`; a transferred issue redirects to another repository).",
-    "source": {
-      "kind": "text",
-      "ref": null
-    }
-  },
-  "scope": [
-    ".github/workflows/pr-intake.yml",
-    ".github/scripts/pr-intake.ts",
-    ".github/scripts/pr-intake.test.ts"
-  ],
-  "signals": [],
-  "steps": [
-    "plan"
-  ],
-  "size": "standard",
   "decisions": [],
-  "tests": {
-    "required": true,
-    "skipReason": null
-  },
+  "id": "T-01M7GFTTBQD66V5G1NTSY2QZYK",
   "links": {
     "issue": null,
     "stack": {
       "parent": null
     }
-  }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Add a PR intake gate to this repository (tracking issue #263).\n\n## Goal\n\nThe repository will go public. Only maintainers write code here. A public repository cannot stop anyone from opening a PR, so we add a gate that treats every author the same way, modelled on openchamber's gate (`.github/workflows/pr-intake.yml` and `.github/scripts/pr-checks.cjs` in openchamber/openchamber; read them with `gh api`).\n\nRule: a PR passes when its author is in the allowlist, or when it links an issue labeled `bug` or `accepted`. Every other PR is closed with an explanation, and reopens on its own once it qualifies.\n\n## Decisions already made (do not reopen them)\n\n- **Allowlist:** the repository variable `vars.PR_INTAKE_ALLOWLIST`, comma-separated logins, compared case-insensitively. Bots go in it too (`dependabot[bot]`). An empty or missing variable makes the gate do nothing except log a warning.\n- **No other exemptions.** Do not exempt by `author_association` or repository permission: an org base permission could let every org member through. No docs-only or tests-only exemption (tests are a protected area here). Do not detect maintainers by commit email or org membership.\n- **Bug fixes are allowed:** a linked issue labeled `bug` passes. The bug report issue template applies `bug` automatically. A maintainer removing `bug` from a mislabeled feature request closes its PRs again.\n- **\"Linked\"** means GraphQL `closingIssuesReferences` (Fixes/Closes/Resolves #N, or the Development sidebar) in the same repository, plus `Part of #N` in the body.\n- **Triggers:** `pull_request_target` (opened, reopened, edited, ready_for_review), `issues` labeled or unlabeled when the label is `bug` or `accepted` (recheck every open or gate-closed PR that references the issue), and an `issue_comment` starting with `/recheck-intake` on a PR. Drafts are skipped until ready for review.\n- **Safety:** never check out, install or run PR code. Use only `GITHUB_TOKEN` with the least permissions per job (contents: read, pull-requests: write, issues: write where needed). No secrets, no app token. Pin actions by SHA, matching the existing workflows.\n- **Actions:**\n  - Closing adds the label `needs-accepted-issue` and posts one comment with a hidden marker (`<!-- pr-intake:needs-accepted-issue -->`), never a second one. The text names the reason: no linked issue (point to the bug report and feature request templates and `CONTRIBUTING.md`), or \"#N is not a bug report and isn't accepted yet\".\n  - Reopen only PRs that carry `needs-accepted-issue`, so PRs the owner closed by hand stay closed. If GitHub refuses the reopen because the branch is gone, comment that.\n  - When the gate clears, remove the label and **edit the comment's visible text** to say it was reopened and why. Do not only change the hidden marker. openchamber changes only the marker, and the owner read the stale \"Closing this automatically\" text and closed a good PR by hand.\n  - An author who reopens a PR that still fails gets it closed again, with no new comment.\n- **Language: TypeScript.** Node 24 runs `.ts` directly. `.github/scripts/pr-intake.ts` holds a pure decision function (inputs: author, allowlist, draft, linked issues with their labels, current PR state and labels; output: a verdict and the actions to take) and a thin GitHub layer using `fetch` with `GITHUB_TOKEN` (REST and GraphQL). `.github/scripts/pr-intake.test.ts` uses `node:test`. The workflow runs `actions/setup-node` (Node 24) and then `node .github/scripts/pr-intake.ts`. No `actions/github-script`, and no runtime dependencies.\n- **Tests:** a decision table covering allowlisted authors (case), bots via the allowlist, an empty or missing allowlist, drafts, `bug` and `accepted` issues, an issue with neither label, no issue, `Part of #N`, a cross-repository link (ignored), a label removed later (close again), a reopen by the author (close again), a reopen after it qualifies, and a lifted comment whose text changes.\n\n## Owner answer from the first run\n\n- Issue templates and `CONTRIBUTING.md` are not part of this change. Link to their paths anyway; a separate change adds them before the repository goes public.\n\n## Findings from earlier runs (design for them up front)\n\n- GraphQL returns bot logins without `[bot]` (`github-actions`, `dependabot`), while REST returns `github-actions[bot]` and `dependabot[bot]`. Normalize a GraphQL actor to the REST form when its `__typename` is `Bot`, for both the PR author and comment authors.\n- Only a comment by `github-actions[bot]` that contains the marker counts as the gate's comment. A marker in anyone else's comment is ignored.\n- When a PR fails again after the gate lifted it, edit the existing comment's visible text back to the closing reason, so a closed PR never says it was reopened.\n- Two runs can touch the same PR at once (an `issues` fan-out and a direct PR event sit in different concurrency groups). Do not use one repository-wide concurrency group: GitHub keeps one pending job per group and drops the rest. Instead, re-read the PR's comments right before creating the gate comment, and skip creating it when a trusted one now exists.\n- The branch-gone notice carries its own hidden marker and is posted at most once per PR.\n- A `Part of #N` issue fetched over REST must belong to this repository (check `repository_url`; a transferred issue redirects to another repository)."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    ".github/workflows/pr-intake.yml",
+    ".github/scripts/pr-intake.ts",
+    ".github/scripts/pr-intake.test.ts"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge: The request adds a PR intake gate that evaluates authors and linked issue labels, then closes or reopens PRs and updates labels and comments. This changes repository behavior."
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".github/workflows/pr-intake.yml is a trust-root path"
+    }
+  ],
+  "size": "deep",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Add a PR intake gate that closes PRs without an allowlisted author or an accepted issue"
 }
