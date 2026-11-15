@@ -153,9 +153,9 @@ jobs:
       - name: tsc --noEmit
         run: node node_modules/typescript/bin/tsc --noEmit
 
-      # Node expands the glob itself, as it does for the run's scoped test command.
+      # The same command as the scripts test scope in .adlc/config.json.
       - name: node --test
-        run: node --test '.github/scripts/*.test.ts'
+        run: node .github/scripts/run-tests.ts
 
   secret-scan:
     name: secret-scan
