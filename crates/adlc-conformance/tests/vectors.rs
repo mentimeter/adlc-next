@@ -202,3 +202,77 @@ fn fixture_mutants_apply_cleanly() {
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
+
+#[test]
+fn section_map_names_existing_tests() {
+    fn table<'a>(text: &'a str, heading: &str) -> BTreeMap<&'a str, &'a str> {
+        let section = text
+            .split_once(heading)
+            .unwrap_or_else(|| panic!("add {heading} and its section map table"))
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        let mut rows = BTreeMap::new();
+        for line in section.lines().filter(|line| line.starts_with('|')).skip(2) {
+            let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
+            assert_eq!(cells.len(), 2, "use two columns in {heading}: {line}");
+            assert!(
+                rows.insert(cells[0], cells[1]).is_none(),
+                "remove the duplicate row {} in {heading}",
+                cells[0]
+            );
+        }
+        assert!(!rows.is_empty(), "add the section map table in {heading}");
+        rows
+    }
+
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let readme_dir = root.join("conformance");
+    let readme = fs::read_to_string(readme_dir.join("README.md")).unwrap();
+    let expected = table(&contract, "## 15. Versions and tests");
+    let actual = table(&readme, "## Section map");
+    assert_eq!(
+        actual.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>(),
+        "map each section 15 row exactly once in conformance/README.md"
+    );
+    for (section, links) in actual {
+        let mut found = false;
+        for link in links.split('[').skip(1) {
+            let Some((label, target)) = link.split_once("](") else {
+                continue;
+            };
+            let target = target.split(')').next().unwrap().split('#').next().unwrap();
+            if section == "The whole run" && target == "../docs/checkpoints/m0.1.md" {
+                assert!(readme_dir.join(target).is_file(), "restore {target}");
+                found = true;
+                continue;
+            }
+            let name = label.trim_matches('`');
+            let Some((path, function)) = name.rsplit_once("::") else {
+                continue;
+            };
+            let path = [readme_dir.join(path), root.join("crates").join(path)]
+                .into_iter()
+                .find(|path| path.is_file())
+                .unwrap_or_else(|| panic!("{section}: point {name} to an existing test file"));
+            assert_eq!(
+                path.canonicalize().unwrap(),
+                readme_dir.join(target).canonicalize().unwrap(),
+                "{section}: link {name} to its test file"
+            );
+            let source = fs::read_to_string(&path).unwrap();
+            assert!(
+                source.contains(&format!("fn {function}(")),
+                "{section}: name an existing function instead of {name}"
+            );
+            found = true;
+        }
+        assert!(
+            found,
+            "{section}: link a path::fn test or the whole-run checkpoint"
+        );
+    }
+}
