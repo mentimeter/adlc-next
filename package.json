@@ -1,8 +1,9 @@
 {
   "name": "adlc-next-repo-scripts",
   "private": true,
-  "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "devDependencies": {
     "@types/node": "24.19.2",
     "typescript": "5.9.3"
