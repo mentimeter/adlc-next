@@ -31,8 +31,12 @@ written before the core, so a core change can be checked against it from the fir
 
 ```sh
 cargo test -p adlc-conformance                                  # the data only
-ADLC_NEXT_BIN=target/debug/adlc-next cargo test -p adlc-conformance   # the data and the binary
+bash scripts/ci-conformance.sh                                 # build once, check the binary
 ```
+
+CI runs the binary checks on every pull request through [`scripts/ci-conformance.sh`](../scripts/ci-conformance.sh)
+on Linux, macOS and Windows. Any `skipped:` line fails the run, except `needs Unix symlinks` on Windows.
+The script sets an absolute `ADLC_NEXT_BIN` and keeps the test output in a log under `target/`.
 
 Without `ADLC_NEXT_BIN`, the checks of the binary return at once and print `skipped: ADLC_NEXT_BIN not set (<test>)`.
 The checks of the data always run: every file parses, matches its schema, and has unique ids; the glob vectors agree with
@@ -70,6 +74,20 @@ removal on failure. Missing or malformed records require rerunning static checks
 names `replaced:typescript/security-lint` and that its digest pins raw evidence holding the replacement command.
 The statement vector checks that entry's stored shape; it does not execute a replacement. A replacement is recorded,
 not judged, and the gate does not warn on it (contract 9.2 and 11.1, issue #71).
+
+## Section map
+
+Each row of [contract section 15](../docs/contract.md#15-versions-and-tests) maps to these checks.
+Each new adapter must add its own scripted run to the Adapter row.
+
+| Section | Tests |
+|---|---|
+| Signals, path rules, secret scrub, statement checks | [`adlc-conformance/tests/core.rs::signals_rules_and_steps`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::path_rules_glob`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::path_rules_tool_before`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::scrub_vectors`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::statements_vectors`](../crates/adlc-conformance/tests/core.rs); [`adlc-signals/tests/vectors.rs::rule_vectors_pass`](../crates/adlc-signals/tests/vectors.rs), [`adlc-signals/tests/vectors.rs::step_vectors_pass`](../crates/adlc-signals/tests/vectors.rs); [`adlc-paths/tests/vectors.rs::glob_vectors_pass`](../crates/adlc-paths/tests/vectors.rs), [`adlc-paths/tests/vectors.rs::tool_before_vectors_pass`](../crates/adlc-paths/tests/vectors.rs); [`adlc-evidence/tests/evidence.rs::scrub_vectors_match_the_pure_function`](../crates/adlc-evidence/tests/evidence.rs), [`adlc-evidence/tests/chain.rs::vectors_match_check_statements`](../crates/adlc-evidence/tests/chain.rs) |
+| Steps, refusals, `done` rules, resume | [`adlc-core/tests/lifecycle.rs::done_before_write_is_not_ready_then_accepted`](../crates/adlc-core/tests/lifecycle.rs), [`adlc-core/tests/lifecycle.rs::kill_mid_step_resumes_with_new_session`](../crates/adlc-core/tests/lifecycle.rs), [`adlc-core/tests/full_lifecycle.rs::rust_fixture_runs_every_step_to_a_pull_request`](../crates/adlc-core/tests/full_lifecycle.rs), [`adlc-core/tests/mutation_step.rs::survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun`](../crates/adlc-core/tests/mutation_step.rs), [`adlc-core/tests/adapter_ops.rs::command_text_without_arguments_resumes`](../crates/adlc-core/tests/adapter_ops.rs), [`adlc-core/tests/tool_before.rs::a_step_decides_what_the_session_and_its_subagents_may_write`](../crates/adlc-core/tests/tool_before.rs) |
+| Packs | [`adlc-conformance/tests/rust_test_repo.rs::run_tests_vectors_hold_on_the_test_repo`](../crates/adlc-conformance/tests/rust_test_repo.rs), [`adlc-conformance/tests/core.rs::mutator_test_repos`](../crates/adlc-conformance/tests/core.rs), [`adlc-packs/tests/typescript_test_repo.rs::typescript_fixture_tests_have_their_declared_outcomes`](../crates/adlc-packs/tests/typescript_test_repo.rs), [`adlc-packs/tests/typescript_mutation.rs::fixture_hollow_and_strong_mutation_vectors`](../crates/adlc-packs/tests/typescript_mutation.rs) |
+| Lint rules | [`adlc-lint/tests/engine/rust_rules.rs::rust_rules_compile_match_exactly_and_cover_the_table`](../crates/adlc-lint/tests/engine/rust_rules.rs), [`adlc-lint/tests/engine/typescript_rules.rs::typescript_cases_match_exactly_on_both_grammars`](../crates/adlc-lint/tests/engine/typescript_rules.rs), [`adlc-lint/tests/engine/rule_cases.rs::ignore_vectors_match_engine_behavior`](../crates/adlc-lint/tests/engine/rule_cases.rs) |
+| Adapter | [`adlc-conformance/tests/core.rs::adapter_serve`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::adapter_binary_missing`](../crates/adlc-conformance/tests/core.rs), [`adlc-core/tests/opencode_adapter.rs::opencode_shim_drives_a_run`](../crates/adlc-core/tests/opencode_adapter.rs) |
+| The whole run | [Real-model checkpoint](../docs/checkpoints/m0.1.md) |
 
 ## How the runner calls the binary
 
