@@ -33,8 +33,19 @@ fn repository_config_is_accepted_by_every_reader() {
     );
     assert_eq!(
         scripts[0]["command"],
-        "node --test .github/scripts/*.test.ts"
+        "node --test .github/scripts/pr-intake.test.ts"
     );
+    // The core's command runner refuses these characters (crates/adlc-packs/src/command.rs).
+    // Until the config reader refuses them too (#285), keep them out of every test command.
+    let commands = std::iter::once(&value["test"]["command"])
+        .chain(scopes.iter().map(|scope| &scope["command"]));
+    for command in commands {
+        let command = command.as_str().unwrap();
+        assert!(
+            !command.chars().any(|c| "|&;<>()$`'\"\\*?~\n\r".contains(c)),
+            "{command} has a character the command runner refuses"
+        );
+    }
     // Every other scope belongs to exactly one crate.
     assert_eq!(scopes.len(), crates.len() + 1);
     for entry in crates {
@@ -94,7 +105,10 @@ fn repository_config_is_accepted_by_every_reader() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(scripts.command, "node --test .github/scripts/*.test.ts");
+    assert_eq!(
+        scripts.command,
+        "node --test .github/scripts/pr-intake.test.ts"
+    );
     for files in [
         vec![".github/workflows/ci.yml".into()],
         vec![
