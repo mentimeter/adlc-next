@@ -600,6 +600,7 @@ fn check_inner(
         && cached.as_ref().unwrap()["mutants"]
             .as_array()
             .is_some_and(|mutants| mutants.iter().all(|m| m["outcome"] != "pending"));
+    let mut completed_before = 0;
     let result = if complete {
         cached.clone().unwrap()
     } else {
@@ -659,14 +660,7 @@ fn check_inner(
                 })
                 .collect::<Vec<_>>();
             if !syntax_packs.is_empty() {
-                // A resumed call must still validate its tools, even when its
-                // soft batch deadline has expired before the first mutant.
-                let deadline = if reuse {
-                    ctx.deadline.max(Instant::now() + timeout(baseline))
-                } else {
-                    ctx.deadline
-                };
-                baseline_syntax(ctx.top, deadline, &syntax_packs)?;
+                baseline_syntax(ctx.top, ctx.deadline, &syntax_packs)?;
                 frozen.verify(ctx.top, ctx.run_dir)?;
                 if changes::snapshot(ctx.top, ctx.run_dir)? != before {
                     return Err(error(
@@ -684,11 +678,18 @@ fn check_inner(
                     .find(|v| v["id"] == mutant.id)
                 {
                     mutant.outcome = field(old, "outcome")?.into();
-                    mutant.ms = old["ms"].as_u64().unwrap_or(0).into();
-                    mutant.timeout_ms = old["timeoutMs"].as_u64().unwrap_or(0).into();
+                    if mutant.outcome != "pending" {
+                        mutant.ms = old["ms"].as_u64().unwrap_or(0).into();
+                        mutant.timeout_ms = old["timeoutMs"].as_u64().unwrap_or(0).into();
+                    }
                 }
             }
         }
+        completed_before = generated
+            .mutants
+            .iter()
+            .filter(|m| m.outcome != "pending")
+            .count();
         let value = json!({"schema":"adlc.mutation-result/1","key":key,"binaryVersion":crate::BINARY_VERSION,"baselineMs":baseline.as_millis(),"testCommand":command,"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched});
         adlc_mutator::save(&state, &value).map_err(engine_error)?;
         let mut runner = CommandRunner {
@@ -722,6 +723,24 @@ fn check_inner(
         .ok_or_else(|| error("Mutation result needs mutants."))?;
     let pending = mutants.iter().filter(|m| m["outcome"] == "pending").count();
     if pending > 0 {
+        if mutants.len() - pending == completed_before {
+            let mutant = mutants
+                .iter()
+                .find(|m| m["outcome"] == "pending")
+                .expect("pending mutant");
+            let limit = timeout(Duration::from_millis(
+                result["baselineMs"].as_u64().unwrap_or(0),
+            ));
+            return Err(PackError::new(
+                format!(
+                    "No mutant finished in this call. Mutant `{}` has a full limit of {} ms and received {} ms; it stays pending.",
+                    mutant["id"].as_str().unwrap_or(""),
+                    limit.as_millis(),
+                    mutant["timeoutMs"].as_u64().unwrap_or(0)
+                ),
+                "Call done to continue the saved mutation run. If it is cut again, the mutant may hang longer than one call allows; reduce the load or ask the owner to stop the run.",
+            ));
+        }
         return Err(PackError::new(
             format!(
                 "Ran {} of {} mutants; call done to continue.",

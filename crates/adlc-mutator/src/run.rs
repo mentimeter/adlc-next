@@ -272,13 +272,12 @@ fn run_inner(
 ) -> Result<(), MutatorError> {
     recover(top, state)?;
     fs::create_dir_all(state).map_err(error)?;
-    let mut made_progress = false;
     for index in 0..mutants.len() {
         if mutants[index].outcome != "pending" {
             continue;
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        if made_progress && left.is_zero() {
+        if left.is_zero() {
             break;
         }
         let mutant = &mut mutants[index];
@@ -306,31 +305,25 @@ fn run_inner(
         };
         write(&restore.file, &restore.temporary, &mutated, true)?;
         let left = deadline.saturating_duration_since(Instant::now());
-        if made_progress && left.is_zero() {
+        if left.is_zero() {
             restore.restore()?;
             break;
         }
         let start = Instant::now();
-        let allowed = if made_progress {
-            timeout.min(left)
-        } else {
-            timeout
-        };
+        let allowed = timeout.min(left);
         let ran = runner.run_mutant(&mutant.file, allowed);
         restore.restore()?;
         let ran = ran?;
-        // Defer a budget cut only after this call has made progress. Otherwise
-        // a long baseline and a hanging first mutant could repeat forever.
-        if ran == RunResult::TimedOut && left < timeout && made_progress {
-            break;
+        let cut = ran == RunResult::TimedOut && allowed < timeout;
+        if !cut {
+            mutant.outcome = match ran {
+                RunResult::Passed => "survived",
+                RunResult::Failed => "killed",
+                RunResult::TimedOut => "timeout",
+                RunResult::Unviable => "unviable",
+            }
+            .into();
         }
-        mutant.outcome = match ran {
-            RunResult::Passed => "survived",
-            RunResult::Failed => "killed",
-            RunResult::TimedOut => "timeout",
-            RunResult::Unviable => "unviable",
-        }
-        .into();
         mutant.ms = start.elapsed().as_millis();
         mutant.timeout_ms = allowed.as_millis();
         let mut result = match fs::read(state.join("result.json")) {
@@ -340,7 +333,9 @@ fn run_inner(
         };
         result["mutants"] = serde_json::to_value(&mutants).map_err(error)?;
         save(state, &result)?;
-        made_progress = true;
+        if cut {
+            break;
+        }
     }
     Ok(())
 }

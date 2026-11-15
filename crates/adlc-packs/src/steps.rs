@@ -14,8 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-// adapters/opencode/index.ts kills `done` at 600 s. Leave room for output
-// draining, state checks and the refusal, rather than giving each command 600 s.
+// Hard limit shared by every command in a step check, including mutation.
+// adapters/opencode/index.ts waits 600 s for `done`; leave room for output
+// draining, state checks and the refusal.
 pub const STEP_BUDGET: Duration = Duration::from_secs(540);
 pub struct Ctx<'a> {
     pub top: &'a Path,
