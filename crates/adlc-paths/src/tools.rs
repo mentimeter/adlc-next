@@ -280,10 +280,14 @@ fn write_access(tool: &str, args: &Value) -> Access {
             why: format!("`{tool}` has no text under `filePath` or `path`"),
         },
         (Some(Value::String(_)), Some(Value::String(_))) => Access::Unreadable {
-            why: format!("`{tool}` names different text under `filePath` and `path`"),
+            why: format!(
+                "`{tool}` names different text under `filePath` and `path`; name the file once, under `filePath` or `path`"
+            ),
         },
         _ => Access::Unreadable {
-            why: format!("`{tool}` requires `filePath` and `path` to hold strings when present"),
+            why: format!(
+                "`{tool}` requires `filePath` and `path` to hold strings when present; send the path as a string"
+            ),
         },
     }
 }
