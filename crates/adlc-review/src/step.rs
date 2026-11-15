@@ -25,6 +25,8 @@ mod run_data_tests {
     fn every_answer_and_verdict_has_an_exempt_name() {
         for round in 1..=5 {
             assert!(crate::config::parse(&json!({"review":{"rounds":round}})).is_ok());
+        }
+        for round in 1..=u8::MAX {
             for id in crate::reviewers::all()
                 .iter()
                 .map(|reviewer| reviewer.id.as_str())
@@ -46,6 +48,15 @@ mod run_data_tests {
                     "{path}"
                 );
             }
+        }
+        for name in [
+            "review-r0-security.json",
+            "review-r256-security.json",
+            "review-r06-security.json",
+            "review-r+6-security.json",
+            "review-r 6-security.json",
+        ] {
+            assert!(!adlc_evidence::run_data::listed(name), "{name}");
         }
         for kind in [Kind::Review, Kind::SecondOpinion] {
             assert!(adlc_evidence::run_data::listed(

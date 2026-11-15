@@ -267,6 +267,8 @@ mod tests {
             "review-verdicts.json",
             "second-opinion-verdicts.json",
             "review-r5-second-opinion.json",
+            "review-r6-security.json",
+            "review-r255-tests.json",
         ] {
             assert!(listed(name), "{name}");
             assert!(!listed(&name.to_uppercase()), "{name}");
@@ -278,7 +280,10 @@ mod tests {
             "AGENTS.override.md",
             "Spec.md",
             "review-r0-security.json",
-            "review-r6-security.json",
+            "review-r256-security.json",
+            "review-r06-security.json",
+            "review-r+6-security.json",
+            "review-r 6-security.json",
             "review-r1-unknown.json",
         ] {
             assert!(!listed(name), "{name}");
@@ -388,7 +393,11 @@ mod tests {
             "CLAUDE.local.md",
             "Spec.md",
             "Ticket.json",
-            "review-r6-security.json",
+            "review-r0-security.json",
+            "review-r256-security.json",
+            "review-r06-security.json",
+            "review-r+6-security.json",
+            "review-r 6-security.json",
             "review-r1-unknown.json",
         ] {
             assert!(

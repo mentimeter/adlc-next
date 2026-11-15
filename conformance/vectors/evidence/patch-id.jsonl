@@ -30,3 +30,4 @@
 {"id":"patch-id.local","section":"9.2","issue":308,"run":"T-1","path":".adlc/changes/T-1/CLAUDE.local.md","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":false}
 {"id":"patch-id.spec-case","section":"9.2","issue":308,"run":"T-1","path":".adlc/changes/T-1/Spec.md","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":false}
 {"id":"patch-id.ticket-case","section":"9.2","issue":308,"run":"T-1","path":".adlc/changes/T-1/Ticket.json","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":false}
+{"id":"patch-id.granted-round-answer","section":"9.2","issue":308,"run":"T-1","path":".adlc/changes/T-1/review-r6-correctness.json","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":true}
