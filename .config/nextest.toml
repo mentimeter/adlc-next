@@ -14,3 +14,11 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 failure-output = "immediate-final"
 # List the slow tests again at the end, so the log shows where the time goes.
 final-status-level = "slow"
+
+[test-groups.heavy]
+max-threads = 1
+
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(adlc-core) & (binary(run_passes_gate) | binary(signals))'
+test-group = 'heavy'
