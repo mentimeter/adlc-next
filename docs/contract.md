@@ -442,6 +442,16 @@ signed `plan-approval` statement. Both work only while `plan-approval` is open.
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
+**Proposed (#240). A person stops a run.** `adlc-next stop` selects this branch's run; `--run ID` selects a run
+from any branch or worktree in the clone. It shows the id, branch, request, open step and `waitingFor`, then asks
+the person to type `stop`. Both stdin and stdout must be terminals. It takes the run lock and reloads before saving
+`status: stopped` and clearing open questions; it keeps progress, answers and `waitingFor`. It prints
+`{"ok":true,"run":"T-…","status":"stopped","step":"…","sessions":[…]}`; `sessions` lists the recorded holders
+and ancestors this run no longer guards. Another open run can still guard them. A refusal prints JSON and exits one.
+Finished or stopped runs refuse `run-finished` or `run-stopped`; absent branch runs, busy runs, cancelled confirmation
+and non-terminal calls refuse `no-run`, `run-busy`, `stop-cancelled` and `person-stop-required`. Stopping writes no
+certificate. A late answer is `unknown-question`; `start` begins a new run from its first step.
+
 ### 7.2 For the agent
 
 **Proposed (#23).** `why reviewer.<id>` returns `ok`, `reviewer`, `state` and `reasons`. State is `chosen` or
@@ -467,6 +477,8 @@ The adapter waits up to 600 s for a `done` reply. Each step check's commands sha
 leaving 60 s for output draining, state checks and the reply. This margin is pinned by
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in
 [`opencode_adapter.rs`](../crates/adlc-core/tests/opencode_adapter.rs).
+
+**Proposed (#240).** `stop` is not an agent verb or a serve op; a serve request refuses `unknown-op`.
 
 No verb or serve op writes a `plan-approval` statement. `answer` with `approve` is refused; its next action names the
 chat prompt and `adlc-next approve`.
