@@ -39,7 +39,7 @@ pub fn write_executable(path: &Path, contents: &str, mode: u32) {
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-pub fn chain_objects(repo: &Path, chain: &[(String, Vec<u8>)]) -> Vec<String> {
+pub fn chain_objects<T>(repo: &Path, chain: &[(String, T)]) -> Vec<String> {
     chain
         .iter()
         .flat_map(|(commit, _)| {
@@ -55,6 +55,7 @@ pub fn chain_objects(repo: &Path, chain: &[(String, Vec<u8>)]) -> Vec<String> {
 pub fn assert_batch_trace(trace: &Path, expected: &[String]) {
     let mut requests = std::collections::BTreeSet::new();
     let mut batches = 0;
+    let mut closed = 0;
     for line in std::fs::read_to_string(trace).unwrap().lines() {
         let event: serde_json::Value = serde_json::from_str(line).unwrap();
         if event["event"] == "adlc_batch_request" {
@@ -65,6 +66,10 @@ pub fn assert_batch_trace(trace: &Path, expected: &[String]) {
             );
         }
         if event["event"] != "start" {
+            if event["event"] == "adlc_batch_closed" {
+                assert_eq!(event["reaped"], true, "batch child must be reaped");
+                closed += 1;
+            }
             continue;
         }
         let args: Vec<_> = event["argv"]
@@ -89,6 +94,10 @@ pub fn assert_batch_trace(trace: &Path, expected: &[String]) {
         );
     }
     assert_eq!(batches, 1, "one request must start one cat-file --batch");
+    assert_eq!(
+        closed, batches,
+        "every batch must close before the request returns"
+    );
     for oid in expected {
         assert!(requests.contains(oid), "missing batch request for {oid}");
     }
