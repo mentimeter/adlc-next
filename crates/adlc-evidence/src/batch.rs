@@ -161,6 +161,38 @@ mod tests {
     use crate::git::fixtures::{self, Repo};
 
     #[test]
+    fn tree_mode_normalization_matches_ls_tree() {
+        let repo = Repo::new();
+        let blob = fixtures::git_bytes(
+            &repo.0,
+            &["hash-object", "-w", "--stdin"],
+            b"synthetic bytes\n",
+        );
+        let blob = String::from_utf8(blob).unwrap();
+        let blob = blob.trim();
+        let mut tree = b"100600 statement.json\0".to_vec();
+        for pair in blob.as_bytes().chunks_exact(2) {
+            tree.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
+        }
+        let oid = fixtures::git_bytes(
+            &repo.0,
+            &["hash-object", "--literally", "-t", "tree", "-w", "--stdin"],
+            &tree,
+        );
+        let oid = String::from_utf8(oid).unwrap();
+        assert!(fixtures::git(&repo.0, &["ls-tree", oid.trim()]).starts_with("100644 blob "));
+        let raw = format!("tree {}\n\nSynthetic message\n", oid.trim());
+        crate::reuse_object_reads(|| {
+            assert_eq!(
+                statement(&repo.0, &"a".repeat(blob.len()), raw.as_bytes())
+                    .unwrap()
+                    .unwrap(),
+                b"synthetic bytes\n"
+            );
+        });
+    }
+
+    #[test]
     fn framing_requires_exact_id_type_size_and_newline() {
         let oid = "a".repeat(40);
         let valid = format!("{oid} blob 3\nx\0y\n");
