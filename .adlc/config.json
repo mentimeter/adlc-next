@@ -3,7 +3,12 @@
     "command": "cargo test --workspace --offline",
     "scopes": [
       {
-        "paths": [".github/scripts/**", ".github/workflows/pr-intake.yml"],
+        "paths": [
+          ".github/scripts/**",
+          ".github/workflows/pr-intake.yml",
+          ".github/ISSUE_TEMPLATE/**",
+          "CONTRIBUTING.md"
+        ],
         "command": "node .github/scripts/run-tests.ts"
       },
       {

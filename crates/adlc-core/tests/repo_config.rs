@@ -20,8 +20,12 @@ fn repository_config_is_accepted_by_every_reader() {
         .map(Result::unwrap)
         .filter(|entry| entry.file_type().unwrap().is_dir())
         .collect();
-    let scripts_paths =
-        serde_json::json!([".github/scripts/**", ".github/workflows/pr-intake.yml"]);
+    let scripts_paths = serde_json::json!([
+        ".github/scripts/**",
+        ".github/workflows/pr-intake.yml",
+        ".github/ISSUE_TEMPLATE/**",
+        "CONTRIBUTING.md"
+    ]);
     let scripts: Vec<_> = scopes
         .iter()
         .filter(|scope| scope["paths"] == scripts_paths)
@@ -98,6 +102,8 @@ fn repository_config_is_accepted_by_every_reader() {
             ".github/scripts/pr-intake.ts".into(),
             ".github/scripts/pr-intake.test.ts".into(),
             ".github/workflows/pr-intake.yml".into(),
+            ".github/ISSUE_TEMPLATE/bug_report.yml".into(),
+            "CONTRIBUTING.md".into(),
         ],
     )
     .unwrap()
