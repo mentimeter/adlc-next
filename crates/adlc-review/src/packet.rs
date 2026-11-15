@@ -146,10 +146,17 @@ impl Packet {
         base: &str,
         run: &str,
         frozen: &[String],
+        system_bytes: usize,
     ) -> Result<()> {
+        self.earlier.clear();
+        // Reserve the full system prompt and the JSON field's brackets and key.
+        let mut room = MAX_PACKET_BYTES
+            .saturating_sub(self.render()?.len())
+            .saturating_sub(system_bytes)
+            .saturating_sub(",\"earlier\":[]".len());
         let run_dir = format!(".adlc/changes/{run}/");
         let mut earlier = vec![];
-        let mut diff_bytes = 0;
+        let mut diff_room = MAX_EARLIER_DIFF_BYTES;
         let mut full = false;
         for path in snapshot::paths(top, base, &self.from)? {
             if path.starts_with(&run_dir) || self.files.iter().any(|file| file.path == path) {
@@ -157,19 +164,35 @@ impl Packet {
             }
             check_path(&path)?;
             let frozen = frozen.contains(&path);
-            let diff = if frozen && !path.starts_with(".adlc/") && !full {
-                let diff = scrub(&diff_text(top, base, &self.from, &path)?);
-                if diff.len() > MAX_EARLIER_DIFF_BYTES - diff_bytes {
-                    full = true;
-                    None
-                } else {
-                    diff_bytes += diff.len();
-                    Some(diff)
-                }
-            } else {
-                None
+            let include_diff = frozen && !path.starts_with(".adlc/") && !full;
+            let mut entry = Earlier {
+                path,
+                frozen,
+                diff: None,
             };
-            earlier.push(Earlier { path, frozen, diff });
+            let separator = usize::from(!earlier.is_empty());
+            let size = |entry: &Earlier| -> Result<usize> {
+                serde_json::to_string(entry)
+                    .map(|json| json.len() + separator)
+                    .map_err(|_| "Cannot encode earlier review context. Restore the run documents and retry done.".into())
+            };
+            let mut bytes = size(&entry)?;
+            if bytes > room {
+                break;
+            }
+            if include_diff {
+                entry.diff = Some(scrub(&diff_text(top, base, &self.from, &entry.path)?));
+                let with_diff = size(&entry)?;
+                if with_diff <= room && with_diff <= diff_room {
+                    bytes = with_diff;
+                    diff_room -= bytes;
+                } else {
+                    entry.diff = None;
+                    full = true;
+                }
+            }
+            room -= bytes;
+            earlier.push(entry);
         }
         self.earlier = earlier;
         Ok(())
