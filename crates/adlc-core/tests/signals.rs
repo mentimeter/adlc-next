@@ -16,6 +16,9 @@ struct Run {
 
 #[test]
 fn existing_work_signal_and_base_proof_have_explanations() {
+    if signing_fixture::isolated("existing_work_signal_and_base_proof_have_explanations") {
+        return;
+    }
     let run = Run::new("existing-work-explanations");
     let started = run.call(&["start", "Update docs"]);
     assert_eq!(started["ok"], true, "{started}");
