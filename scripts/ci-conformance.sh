@@ -26,7 +26,7 @@ check_log() {
         # Only real symlink fixtures may be skipped on Windows.
         if [[ "$os" == Windows && "$skip" =~ ^skipped:\ (tool-before\.[^[:space:]]+)\ needs\ Unix\ symlinks\ \(fixture\.symlinks\)$ ]]; then
           id=${BASH_REMATCH[1]}
-          if grep -F "\"id\":\"$id\"" "$vectors" | grep -Fq '"symlinks"'; then
+          if grep -F "\"id\":\"$id\"" "$vectors" | grep -Fq '"symlinks":[{'; then
             continue
           fi
         fi

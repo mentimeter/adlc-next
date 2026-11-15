@@ -116,8 +116,11 @@ fn isolated_copy_check_vectors_name_the_frozen_descendant() {
             continue;
         }
         matched += 1;
-        if !cfg!(unix) && case.get("fixture").get("symlinks").is_some() {
-            eprintln!("skipped: {} needs Unix symlinks", case.id());
+        if !cfg!(unix) && needs_symlinks(&case.value) {
+            eprintln!(
+                "skipped: {} needs Unix symlinks (fixture.symlinks)",
+                case.id()
+            );
             continue;
         }
         let mut input = input_of(&case, &["expect"]);
@@ -163,8 +166,11 @@ fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
             continue;
         }
         matched += 1;
-        if !cfg!(unix) && case.get("fixture").get("symlinks").is_some() {
-            eprintln!("skipped: {} needs Unix symlinks", case.id());
+        if !cfg!(unix) && needs_symlinks(&case.value) {
+            eprintln!(
+                "skipped: {} needs Unix symlinks (fixture.symlinks)",
+                case.id()
+            );
             continue;
         }
         let mut input = input_of(&case, &["expect"]);
