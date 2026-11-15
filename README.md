@@ -1,14 +1,35 @@
 # adlc-next
 
-A tool that takes a code change from request to reviewed pull request, with an AI agent doing the work and a small core
-checking each step. It is at the design stage: nothing is built yet.
+A tool that takes a code change from request to pull request. An AI agent does the work; a Rust core checks each step.
+The OpenCode adapter is built, with Rust and TypeScript language packs. This is early software: start with a small
+repository and review the result yourself.
 
-The [pull-request tail](docs/decisions/015-pull-request-step.md) checks an open pull request after certification; personal `pullRequest.hold` leaves publication to the owner.
+**[Try a first change](docs/getting-started.md)** in OpenCode or OpenChamber connected to OpenCode.
 
-When GitHub hides the gate's author, [status updates](crates/adlc-gate/src/comment.rs) try marked bot comments newest first
-within each group (`github-actions[bot]`, then other bots), skip only 403/404 edit errors, and create a comment only when
-no eligible comment remains.
+## How a run goes
 
-- [`docs/contract.md`](docs/contract.md): the formats and commands everything is built against.
-- [`AGENTS.md`](AGENTS.md): rules for agents working in this repository.
-- [`NOTICE.md`](NOTICE.md): where the ideas come from.
+Start with `/adlc-next <request>`. Signals choose the needed steps:
+
+1. Plan the change, ask questions, and get person approval when needed.
+2. Write failing tests, then build the change. The core freezes the tests and runs the checks itself.
+3. Run static checks, mutation tests and review as required. Fix confirmed findings.
+4. Sign the certificate, push the refs and run branch, then open a pull request. A person decides whether to merge.
+
+A change with no signals takes the minimal path. See [the step contract](docs/contract.md#6-steps) for the full order.
+The [pull-request tail](docs/decisions/015-pull-request-step.md) checks the open pull request after certification;
+personal `pullRequest.hold` stops before that tail, leaving the pull request to you.
+
+The [gate's status comments](crates/adlc-gate/src/comment.rs) reuse marked bot comments when the author is hidden.
+They try newest first within each group (GitHub Actions, then other bots), skip only 403/404 edit errors, and create
+a comment only when none can be edited.
+
+## In this repository
+
+- [`crates/`](crates): the core, checks, evidence, models, review and supporting libraries.
+- [`adapters/opencode/`](adapters/opencode): the OpenCode plugin; it forwards calls to the core.
+- [`packs/`](packs): built-in language and review rules.
+- [`conformance/`](conformance): rule vectors and test repositories.
+- [`release/`](release): distribution tooling.
+
+[Getting started](docs/getting-started.md) · [Contract](docs/contract.md) · [Decisions](docs/decisions/README.md) ·
+[Agent rules](AGENTS.md) · [Notice](NOTICE.md)

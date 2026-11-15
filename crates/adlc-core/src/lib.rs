@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod engine;
 pub mod git;
 pub mod ids;
+pub mod init;
 pub mod lookup;
 mod models;
 pub mod planning;
