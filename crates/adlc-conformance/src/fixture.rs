@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A folder that is deleted when this value is dropped.
 pub struct Scratch {
@@ -199,6 +199,11 @@ pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Gives a mutant a later time stamp so cargo rebuilds it.
+pub fn mutant_time(previous: Option<SystemTime>, now: SystemTime) -> SystemTime {
+    previous.unwrap_or(now) + Duration::from_secs(2)
+}
+
 /// The outcome of a test command.
 pub struct Outcome {
     pub passed: bool,
@@ -264,6 +269,28 @@ pub fn replace_on_line(text: &str, line: usize, from: &str, to: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mutant_time_follows_a_slow_build() {
+        let start = UNIX_EPOCH + Duration::from_secs(100);
+        let previous = start + Duration::from_secs(18);
+        let now = start + Duration::from_secs(25);
+        let last_build = start + Duration::from_secs(21);
+        let stamp = mutant_time(Some(previous), now);
+        assert!(stamp > last_build, "mutant stamp must follow the last build");
+        assert_eq!(stamp, now + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn mutant_time_advances_when_the_clock_stalls_or_goes_backwards() {
+        let now = UNIX_EPOCH + Duration::from_secs(100);
+        let first = mutant_time(None, now);
+        let second = mutant_time(Some(first), now);
+        let third = mutant_time(Some(second), now - Duration::from_secs(5));
+        assert_eq!(first, now + Duration::from_secs(2));
+        assert_eq!(second, first + Duration::from_secs(2));
+        assert_eq!(third, second + Duration::from_secs(2));
+    }
 
     #[test]
     #[cfg(unix)]
