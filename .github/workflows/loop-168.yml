@@ -27,6 +27,10 @@ jobs:
           cargo nextest run --locked -p adlc-core --test opencode_adapter --profile ci --no-run
           for i in $(seq 1 50); do
             echo "iteration $i of 50"
+            started=$SECONDS
+            status=0
             cargo nextest run --locked -p adlc-core --test opencode_adapter --profile ci \
-              --no-fail-fast --test-threads 22 --status-level pass --color never
+              --no-fail-fast --test-threads 22 --status-level pass --color never || status=$?
+            echo "iteration $i wall time: $((SECONDS - started)) seconds"
+            if [ "$status" -ne 0 ]; then exit "$status"; fi
           done

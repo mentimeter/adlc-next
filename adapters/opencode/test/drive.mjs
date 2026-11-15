@@ -44,8 +44,12 @@ childProcess.spawn = (bin, args, opts) => {
 syncBuiltinESMExports();
 const scale = options.clockScale ?? 1, epoch = nativeNow();
 const real = new Set(options.realTimeouts ?? []);
+let timerCount = 0;
 Date.now = () => epoch + (nativeNow() - epoch) / scale;
-globalThis.setTimeout = (callback, ms, ...args) => { timers.push(ms); return nativeTimeout(callback, real.has(ms) ? ms : ms * scale, ...args); };
+globalThis.setTimeout = (callback, ms, ...args) => {
+  const unscaled = timerCount++ < (options.realFirst ?? 0) || real.has(ms);
+  timers.push(ms); return nativeTimeout(callback, unscaled ? ms : ms * scale, ...args);
+};
 // A data URL runs plain JavaScript in index.ts on Node without a TS loader.
 const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
 const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
