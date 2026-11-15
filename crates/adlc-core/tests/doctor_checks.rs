@@ -45,7 +45,7 @@ fn missing_checks_name_fixes_and_default_gpg_format_is_supported() {
             .find(|line| line.starts_with(&format!("{name}:")))
             .unwrap();
         assert!(
-            line.contains("warning:") && line.contains("Fix:") && line.contains(fix),
+            line.contains("missing:") && line.contains("Fix:") && line.contains(fix),
             "{line}"
         );
     }

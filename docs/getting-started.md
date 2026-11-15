@@ -49,7 +49,8 @@ adlc-next doctor
 ```
 
 Doctor installs or updates the user-level OpenCode plugin. Run it again: a healthy unchanged install ends in `OK`.
-Warnings name fixes; they do not prevent the install. Read them even when the exit code is zero.
+Prerequisite checks say `ok` or `missing`. Missing pieces name fixes; they do not prevent the install.
+Read those lines even when the exit code is zero. Curl and config-folder checks may also print warnings.
 
 Set `AI_GATEWAY_API_KEY` securely in the environment of the shell or app that starts OpenCode.
 Without it, the judge falls back: every change asks questions and needs plan approval.
@@ -108,10 +109,10 @@ statement chain instead, use `adlc-next verify --chain TICKET --mode enforce --r
 - **Binary missing or different:** put the intended binary first on PATH. Check the server's PATH, not just your shell.
 - **Config folder mismatch:** unset `OPENCODE_CONFIG_DIR` or align it with doctor's install folder. Use an absolute
   `HOME` or `XDG_CONFIG_HOME` without `..`, then rerun `adlc-next doctor`.
-- **Signing warning:** set `git config user.signingkey` and `git config gpg.format` for your key. A noreply email
+- **Signing missing:** set `git config user.signingkey` and `git config gpg.format` for your key. A noreply email
   cannot supply the allowed signing domain. Do not turn off signing just to pass a check.
-- **Gateway warning or unexpected approval:** pass `AI_GATEWAY_API_KEY` through to the OpenCode server and its children.
-- **Authentication warning:** install `gh`, run `gh auth login`, and check push access to `origin`.
+- **Gateway missing or unexpected approval:** pass `AI_GATEWAY_API_KEY` through to the OpenCode server and its children.
+- **Authentication missing:** install `gh`, run `gh auth login`, and check push access to `origin`.
 - **Slow first test:** install dependencies and warm the test build before starting a fresh run.
 - **Ref fetch refused:** use current git and check HTTPS access to the remote. Follow the fetch error's next action.
 - **An agent stops in chat:** resume with `/adlc-next`; a chat message is not an answer to a core question.

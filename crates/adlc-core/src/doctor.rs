@@ -45,7 +45,7 @@ pub fn prerequisite_checks(
         if ready {
             format!("{name}: ok")
         } else {
-            format!("{name}: warning: {what}. Fix: {fix}")
+            format!("{name}: missing: {what}. Fix: {fix}")
         }
     })
     .collect::<Vec<_>>();

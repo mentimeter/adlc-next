@@ -323,7 +323,8 @@ A fix after the review passed stays on the same pull request and is reviewed on 
 from root manifests and git identity (§12). It reports detected packs; pack selection has no configuration key.
 Outside a git working tree it refuses `no-repo` and names the next action. Extra arguments are a usage error.
 `adlc-next doctor` also checks git signing configuration, `AI_GATEWAY_API_KEY` and `gh auth status`, without showing
-the key or authentication output. Missing prerequisites warn with fixes and exit zero; plugin, config-folder and
+the key or authentication output. Each prerequisite prints `<name>: ok` or `<name>: missing: <what>. Fix: <command>`.
+Missing prerequisites exit zero; plugin, config-folder and
 PATH failures still exit one. New checks appear before the signing-key limit note; `OK`, when printed, stays last.
 
 One command, `/adlc-next` for now and `/adlc` after the final switch (**decided**):

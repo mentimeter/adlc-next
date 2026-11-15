@@ -341,7 +341,7 @@ fn defaults_equal_repository_models_and_parse() {
 }
 
 #[test]
-fn doctor_missing_prerequisites_warn_without_failing_and_ok_is_last() {
+fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
     let r = Repo::new();
     for _ in 0..2 {
         let output = r
@@ -358,7 +358,7 @@ fn doctor_missing_prerequisites_warn_without_failing_and_ok_is_last() {
         for name in ["git-signing", "gateway", "gh-auth"] {
             let line = text
                 .lines()
-                .find(|line| line.starts_with(&format!("{name}: warning:")))
+                .find(|line| line.starts_with(&format!("{name}: missing:")))
                 .unwrap();
             assert!(line.contains("Fix:"), "{line}");
             assert!(text.find(line).unwrap() < text.find("signing: note:").unwrap());
