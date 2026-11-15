@@ -4,7 +4,7 @@
 use crate::refusal::Refusal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -53,6 +53,9 @@ pub struct RunState {
     pub request: String,
     pub branch: Option<String>,
     pub session: String,
+    /// Every holder and its known ancestors. Older runs count `session` alone.
+    #[serde(default)]
+    pub sessions: BTreeSet<String>,
     /// Index of the open step. Equals the number of steps when finished.
     pub open: usize,
     pub status: RunStatus,
@@ -81,6 +84,48 @@ pub struct RunState {
     /// Last successfully published local ref tips. Older runs retry any refs.
     #[serde(default)]
     pub published_refs: Vec<(String, String)>,
+}
+
+impl RunState {
+    /// Keeps a holder and its known ancestors guarded after the next adoption.
+    pub fn include_session(&mut self, common_dir: &Path, session: &str) {
+        self.sessions.extend(session_chain(common_dir, session));
+    }
+
+    fn includes_session(&self, common_dir: &Path, session: &str) -> bool {
+        self.session == session
+            || self.sessions.contains(session)
+            || self
+                .sessions
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(self.session.as_str()))
+                .any(|member| session_chain(common_dir, member).contains(session))
+    }
+
+    /// The guard supplies a cached parent reader shared by all runs and members.
+    pub(crate) fn session_members(
+        &self,
+        parent_of: &mut impl FnMut(&str) -> Option<String>,
+    ) -> BTreeSet<String> {
+        let mut members = self.sessions.clone();
+        members.insert(self.session.clone());
+        for seed in members.clone() {
+            let mut current = seed;
+            let mut seen = BTreeSet::new();
+            for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
+                if !seen.insert(current.clone()) {
+                    break;
+                }
+                members.insert(current.clone());
+                let Some(parent) = parent_of(&current) else {
+                    break;
+                };
+                current = parent;
+            }
+        }
+        members
+    }
 }
 
 /// `<git common dir>/adlc-next/runs`.
@@ -253,11 +298,46 @@ pub fn parent_of(common_dir: &Path, session: &str) -> Option<String> {
         .filter(|parent| !parent.is_empty())
 }
 
-/// The open run held by `session`: the newest, if the session holds several.
-/// A finished or stopped run is not held, so its session is not governed.
+/// A session and its recorded ancestors, with the same bound as the guard walk.
+fn session_chain(common_dir: &Path, session: &str) -> BTreeSet<String> {
+    let mut current = session.to_string();
+    let mut seen = BTreeSet::new();
+    for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
+        if !seen.insert(current.clone()) {
+            break;
+        }
+        let Some(parent) = parent_of(common_dir, &current) else {
+            break;
+        };
+        current = parent;
+    }
+    seen
+}
+
+/// The open run that `session` belongs to: prefer its current run, else the newest.
+/// Finished and stopped runs no longer govern their sessions.
 pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
-    let mut best: Option<RunState> = None;
-    for entry in std::fs::read_dir(runs_dir(common_dir)).ok()?.flatten() {
+    find_open_runs_of(common_dir, session).into_iter().next()
+}
+
+/// All matching open runs, including ancestors learned since the last adoption.
+/// Current holders come first, then newer runs, so denials have a stable order.
+pub fn find_open_runs_of(common_dir: &Path, session: &str) -> Vec<RunState> {
+    let mut runs: Vec<_> = open_runs(common_dir)
+        .into_iter()
+        .filter(|state| state.includes_session(common_dir, session))
+        .collect();
+    runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
+    runs
+}
+
+/// Reads each run state once. Callers apply their own session selection.
+pub(crate) fn open_runs(common_dir: &Path) -> Vec<RunState> {
+    let mut runs = Vec::new();
+    let Ok(entries) = std::fs::read_dir(runs_dir(common_dir)) else {
+        return runs;
+    };
+    for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !crate::ids::is_ticket_id(&name) {
             continue;
@@ -265,14 +345,12 @@ pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
         let Ok(state) = load(common_dir, &name) else {
             continue;
         };
-        if state.status != RunStatus::Open || state.session != session {
+        if state.status != RunStatus::Open {
             continue;
         }
-        if best.as_ref().is_none_or(|b| state.run > b.run) {
-            best = Some(state);
-        }
+        runs.push(state);
     }
-    best
+    runs
 }
 
 #[cfg(test)]
@@ -287,6 +365,7 @@ mod tests {
             request: "do a thing".into(),
             branch: Some("main".into()),
             session: "s-1".into(),
+            sessions: BTreeSet::new(),
             open: 1,
             status: RunStatus::Open,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
@@ -326,6 +405,81 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["state.json".to_string()], "no temporary file");
+    }
+
+    #[test]
+    fn older_state_counts_its_session_as_a_member() {
+        let common = temp_dir("state-older-session");
+        let mut value = serde_json::to_value(sample()).unwrap();
+        value.as_object_mut().unwrap().remove("sessions");
+        let state: RunState = serde_json::from_value(value.clone()).unwrap();
+        assert!(state.sessions.is_empty());
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(STATE_FILE), value.to_string()).unwrap();
+        assert_eq!(find_open_run_of(&common, "s-1"), Some(state));
+        assert!(find_open_run_of(&common, "stranger").is_none());
+    }
+
+    #[test]
+    fn find_open_run_of_prefers_the_holder_then_the_newest() {
+        let common = temp_dir("state-session-priority");
+        let mut older = sample();
+        older.sessions = BTreeSet::from(["member".into(), "s-1".into()]);
+        let mut newer = older.clone();
+        newer.run = "T-0000000000000000000000000B".into();
+        newer.session = "other-holder".into();
+        for state in [&older, &newer] {
+            let dir = run_dir(&common, &state.run);
+            std::fs::create_dir_all(&dir).unwrap();
+            save_atomic(&dir, state).unwrap();
+        }
+        assert_eq!(find_open_run_of(&common, "s-1"), Some(older.clone()));
+        assert_eq!(find_open_run_of(&common, "member"), Some(newer.clone()));
+        newer.status = RunStatus::Finished;
+        save_atomic(&run_dir(&common, &newer.run), &newer).unwrap();
+        assert_eq!(find_open_run_of(&common, "member"), Some(older.clone()));
+        older.status = RunStatus::Stopped;
+        save_atomic(&run_dir(&common, &older.run), &older).unwrap();
+        assert!(find_open_run_of(&common, "member").is_none());
+    }
+
+    #[test]
+    fn recorded_ancestors_are_members_without_another_state_write() {
+        let common = temp_dir("state-late-ancestors");
+        let mut state = sample();
+        state.sessions.insert("earlier-holder".into());
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        save_atomic(&dir, &state).unwrap();
+        record_parent(&common, "s-1", "root").unwrap();
+        record_parent(&common, "earlier-holder", "other-root").unwrap();
+        record_parent(&common, "root", "grandparent").unwrap();
+        record_parent(&common, "grandparent", "root").unwrap();
+        for ancestor in ["root", "other-root", "grandparent"] {
+            assert_eq!(
+                find_open_run_of(&common, ancestor),
+                Some(state.clone()),
+                "{ancestor}"
+            );
+        }
+        assert!(find_open_run_of(&common, "stranger").is_none());
+        assert_eq!(load(&common, &state.run).unwrap(), state);
+    }
+
+    #[test]
+    fn recorded_ancestor_lookup_stops_at_the_depth_limit() {
+        let common = temp_dir("state-ancestor-depth");
+        let mut state = sample();
+        state.session = "s0".into();
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        save_atomic(&dir, &state).unwrap();
+        for depth in 0..33 {
+            record_parent(&common, &format!("s{depth}"), &format!("s{}", depth + 1)).unwrap();
+        }
+        assert_eq!(find_open_run_of(&common, "s32"), Some(state));
+        assert!(find_open_run_of(&common, "s33").is_none());
     }
 
     #[test]

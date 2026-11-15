@@ -18,7 +18,7 @@ use crate::{glob, shell};
 use serde_json::{Value, json};
 
 /// The deepest chain of parent sessions that [`decide_for_session`] follows.
-const MAX_SESSION_DEPTH: usize = 32;
+pub const MAX_SESSION_DEPTH: usize = 32;
 
 /// What the core knows about the open step of a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1003,36 +1003,59 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
     deny(reason, next)
 }
 
-/// Finds the runs by session.
+/// Finds each distinct open run anywhere in a caller's parent chain.
 pub trait RunLookup {
-    /// The session that started `session`, if any.
-    fn parent_of(&self, session: &str) -> Option<String>;
-    /// The open step of the run held by `session`. `Some` only for the
-    /// session that holds the run.
-    fn step_of(&self, session: &str) -> Option<StepContext>;
+    /// Run ids and their open steps, in decision order, without duplicate ids.
+    /// Refuses a loop or an overlong caller chain, even if a run was found earlier.
+    fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision>;
 }
 
-/// Decides a call from `session`, or from the nearest ancestor that holds a
-/// run. A session with no run in its chain is not governed: allow. A chain
-/// that loops or is deeper than 32 sessions is denied.
+/// Reads a caller's whole chain once. Loops and chains deeper than 32 deny.
+pub fn session_chain(
+    session: &str,
+    mut parent_of: impl FnMut(&str) -> Option<String>,
+) -> Result<std::collections::BTreeSet<String>, Decision> {
+    let mut chain = std::collections::BTreeSet::new();
+    let mut current = session.to_string();
+    for _ in 0..=MAX_SESSION_DEPTH {
+        if !chain.insert(current.clone()) {
+            break;
+        }
+        match parent_of(&current) {
+            Some(parent) => current = parent,
+            None => return Ok(chain),
+        }
+    }
+    Err(deny(
+        "Cannot find the run of this session.".into(),
+        "Start the subagent from the session that holds the run.".into(),
+    ))
+}
+
+/// Every distinct run found in the caller's whole chain must allow the call.
+/// The first denial wins; with several runs, its reason names the denying run.
 pub fn decide_for_session(
     runs: &impl RunLookup,
     session: &str,
     tool: &str,
     args: &Value,
 ) -> Decision {
-    let mut current = session.to_string();
-    for _ in 0..=MAX_SESSION_DEPTH {
-        if let Some(ctx) = runs.step_of(&current) {
-            return decide(&ctx, tool, args);
-        }
-        match runs.parent_of(&current) {
-            Some(parent) => current = parent,
-            None => return Decision::Allow,
+    let steps = match runs.runs_for_session(session) {
+        Ok(steps) => steps,
+        Err(denial) => return denial,
+    };
+    let multiple = steps.len() > 1;
+    for (run, ctx) in steps {
+        if let Decision::Deny { reason, next } = decide(&ctx, tool, args) {
+            return Decision::Deny {
+                reason: if multiple {
+                    format!("Run {run}: {reason}")
+                } else {
+                    reason
+                },
+                next,
+            };
         }
     }
-    deny(
-        "Cannot find the run of this session.".into(),
-        "Start the subagent from the session that holds the run.".into(),
-    )
+    Decision::Allow
 }

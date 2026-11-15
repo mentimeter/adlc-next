@@ -13,12 +13,17 @@ struct Fake {
 }
 
 impl RunLookup for Fake {
-    fn parent_of(&self, session: &str) -> Option<String> {
-        self.parents.get(session).cloned()
-    }
-
-    fn step_of(&self, session: &str) -> Option<StepContext> {
-        self.runs.borrow().get(session).cloned()
+    fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision> {
+        let chain = adlc_paths::decide::session_chain(session, |session| {
+            self.parents.get(session).cloned()
+        })?;
+        Ok(self
+            .runs
+            .borrow()
+            .iter()
+            .filter(|(member, _)| chain.contains(*member))
+            .map(|(run, ctx)| (run.clone(), ctx.clone()))
+            .collect())
     }
 }
 
@@ -128,6 +133,16 @@ fn subagent_write_outside_may_write_is_denied_with_reason_and_next() {
         }
         Decision::Allow => panic!("the plan step may not write src/lib.rs"),
     }
+}
+
+#[test]
+fn a_member_does_not_hide_a_loop_later_in_its_parent_chain() {
+    let fake = Fake::new(&[("member", "ancestor"), ("ancestor", "member")]);
+    fake.set_step("member", build());
+    assert!(matches!(
+        decide_for_session(&fake, "member", "read", &json!({"filePath":"x"})),
+        Decision::Deny { reason, .. } if reason == "Cannot find the run of this session."
+    ));
 }
 
 #[test]

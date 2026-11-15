@@ -1,5 +1,5 @@
-//! `tool-before` against a real run: the step of the session that holds the
-//! run decides what that session and its subagents may write.
+//! `tool-before` against a real run: the open step decides what the run's
+//! whole session tree may write, regardless of its current holder.
 
 mod support;
 
@@ -27,6 +27,30 @@ fn repository_root(model: &Model) -> String {
         .expect("git is needed for these tests");
     assert!(out.status.success(), "git rev-parse failed");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn a_parent_learned_after_start_guards_its_other_children() {
+    let mut model = Model::new("tool-before-late-parent");
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap();
+    let state_path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&state_path).unwrap();
+    let log_before = model.log(run);
+    let linked = tool_before(&mut model, "s-1", Some("root"), "src/lib.rs");
+    assert_eq!(linked["decision"], "deny", "{linked}");
+    for (session, parent) in [
+        ("root", None),
+        ("sibling", Some("root")),
+        ("descendant", Some("sibling")),
+    ] {
+        let reply = tool_before(&mut model, session, parent, "src/lib.rs");
+        assert_eq!(reply["decision"], "deny", "{session}: {reply}");
+    }
+    assert_eq!(std::fs::read(state_path).unwrap(), before);
+    assert_eq!(model.log(run), log_before);
 }
 
 #[test]
@@ -105,6 +129,124 @@ fn with_no_active_run_every_write_is_allowed() {
     model.one(Call::send_with("start", json!({ "request": "x" })));
     let reply = tool_before(&mut model, "stranger", None, "src/lib.rs");
     assert_eq!(reply["decision"], "allow", "{reply}");
+
+    tool_before(&mut model, "child", Some("s-1"), "src/lib.rs");
+    let adopted = model.one(Call::send_with("next", json!({"session":"child"})));
+    assert_eq!(adopted["ok"], true, "{adopted}");
+    for (session, parent) in [("stranger", None), ("stranger-child", Some("stranger"))] {
+        let reply = tool_before(&mut model, session, parent, "src/lib.rs");
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+}
+
+#[test]
+fn a_parent_stays_guarded_after_its_subagent_takes_the_run() {
+    let mut model = Model::new("tool-before-adopted-parent");
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap();
+    let inside = note_path(run, "stub-one");
+    tool_before(&mut model, "child", Some("s-1"), &inside);
+    let adopted = model.one(Call::send_with("next", json!({"session":"child"})));
+    assert_eq!(adopted["ok"], true, "{adopted}");
+
+    let state_path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&state_path).unwrap();
+    let log_before = model.log(run);
+    let reply = tool_before(&mut model, "s-1", None, "src/lib.rs");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let reply = tool_before(&mut model, "s-1", None, &inside);
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    assert_eq!(std::fs::read(state_path).unwrap(), before);
+    assert_eq!(model.log(run), log_before);
+}
+
+#[test]
+fn adopting_an_older_run_keeps_its_previous_holder_guarded() {
+    let mut model = Model::new("tool-before-older-adoption");
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap();
+    let state_path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state.as_object_mut().unwrap().remove("sessions");
+    std::fs::write(state_path, state.to_string()).unwrap();
+    let adopted = model.one(Call::send_with("status", json!({"session":"cli"})));
+    assert_eq!(adopted["ok"], true, "{adopted}");
+    let reply = tool_before(&mut model, "s-1", None, "src/lib.rs");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+}
+
+#[test]
+fn a_sibling_of_the_holder_is_guarded() {
+    let mut model = Model::new("tool-before-adopted-sibling");
+    // Learn the holder's ancestors before the run starts in the child.
+    tool_before(&mut model, "s-1", Some("root"), "src/lib.rs");
+    tool_before(&mut model, "holder", Some("s-1"), "src/lib.rs");
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"session":"holder", "request":"Add a note"}),
+    ));
+    assert_eq!(started["ok"], true, "{started}");
+    for (session, parent) in [
+        ("sibling", Some("s-1")),
+        ("descendant", Some("sibling")),
+        ("root-child", Some("root")),
+    ] {
+        let reply = tool_before(&mut model, session, parent, "src/lib.rs");
+        assert_eq!(reply["decision"], "deny", "{session}: {reply}");
+    }
+}
+
+#[test]
+fn the_run_tree_stays_guarded_while_another_session_holds_it() {
+    let mut model = Model::new("tool-before-cli-adoption");
+    model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    tool_before(&mut model, "child", Some("s-1"), "src/lib.rs");
+    let adopted = model.one(Call::send_with("next", json!({"session":"child"})));
+    assert_eq!(adopted["ok"], true, "{adopted}");
+    let status = model.one(Call::send_with("status", json!({"session":"cli"})));
+    assert_eq!(status["ok"], true, "{status}");
+    for (session, parent) in [
+        ("s-1", None),
+        ("child", None),
+        ("sibling", Some("s-1")),
+        ("grandchild", Some("sibling")),
+    ] {
+        let reply = tool_before(&mut model, session, parent, "src/lib.rs");
+        assert_eq!(reply["decision"], "deny", "{session}: {reply}");
+    }
+}
+
+#[test]
+fn a_finished_run_no_longer_guards_its_tree() {
+    let mut model = Model::new("tool-before-finished-tree");
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_string();
+    tool_before(&mut model, "child", Some("s-1"), "src/lib.rs");
+    let adopted = model.one(Call::send_with("next", json!({"session":"child"})));
+    assert_eq!(adopted["ok"], true, "{adopted}");
+    let guarded = tool_before(&mut model, "sibling", Some("s-1"), "src/lib.rs");
+    assert_eq!(guarded["decision"], "deny", "{guarded}");
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        model.replay(vec![
+            Call::write(note_path(&run, step), "finished\n"),
+            Call::send_with("done", json!({"session":"child"})),
+        ]);
+    }
+    let status = model.one(Call::send_with("status", json!({"session":"child"})));
+    assert_eq!(status["finished"], true, "{status}");
+    for (session, parent) in [
+        ("s-1", None),
+        ("child", None),
+        ("sibling", None),
+        ("grandchild", Some("sibling")),
+    ] {
+        let reply = tool_before(&mut model, session, parent, "src/lib.rs");
+        assert_eq!(reply["decision"], "allow", "{session}: {reply}");
+    }
 }
 
 #[test]
@@ -146,6 +288,35 @@ fn a_stopped_run_no_longer_governs_its_session() {
     let reply = tool_before(&mut model, "s-1", None, "src/lib.rs");
     assert_eq!(reply["decision"], "allow", "{reply}");
 }
+
+#[test]
+fn a_stopped_run_no_longer_guards_its_tree() {
+    let mut model = Model::new("tool-before-stopped-tree");
+    model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    tool_before(&mut model, "holder", Some("s-1"), "src/lib.rs");
+    let adopted = model.one(Call::send_with("next", json!({"session":"holder"})));
+    assert_eq!(adopted["ok"], true, "{adopted}");
+    let reply = tool_before(&mut model, "sibling", Some("s-1"), "src/lib.rs");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    for _ in 0..3 {
+        model.one(Call::send_with("done", json!({"session":"holder"})));
+    }
+    let stopped = model.one(Call::send_with(
+        "answer",
+        json!({"session":"holder", "question":"handover-stub-one", "text":"stop"}),
+    ));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    for (session, parent) in [
+        ("s-1", None),
+        ("holder", None),
+        ("sibling", None),
+        ("descendant", Some("sibling")),
+    ] {
+        let reply = tool_before(&mut model, session, parent, "src/lib.rs");
+        assert_eq!(reply["decision"], "allow", "{session}: {reply}");
+    }
+}
+
 #[test]
 fn signing_commands_are_denied_even_with_broad_writes() {
     use adlc_paths::decide::{Decision, StepContext, decide};

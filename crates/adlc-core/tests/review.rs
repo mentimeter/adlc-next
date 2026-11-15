@@ -381,7 +381,6 @@ fn fixer_cannot_edit_config_without_a_test_first_freeze() {
 
 #[test]
 fn review_tool_before_and_packets_follow_phase_permissions_and_fail_closed() {
-    use adlc_paths::decide::RunLookup;
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
@@ -454,7 +453,7 @@ fn review_tool_before_and_packets_follow_phase_permissions_and_fail_closed() {
 
 #[test]
 fn review_write_decisions_accept_windows_separators_but_not_different_roots() {
-    use adlc_paths::decide::{RunLookup, decide};
+    use adlc_paths::decide::decide;
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
