@@ -298,7 +298,7 @@ mod tests {
         let repo = fixtures::Repo::new();
         let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
         std::fs::create_dir_all(repo.0.join(".adlc/changes/T-first")).unwrap();
-        let head = repo.commit(".adlc/changes/T-first/note.md", "Synthetic run data\n");
+        let head = repo.commit(".adlc/changes/T-first/spec.md", "Synthetic run data\n");
         let first = crate::Change {
             base: &base,
             run: "T-first",
