@@ -103,14 +103,22 @@ fn adding_sections_preserves_existing_config_permissions() {
 
 #[test]
 fn invalid_owned_sections_have_only_the_init_next_step() {
-    for original in [r#"{"test":{"command":42}}"#, r#"{"signing":false}"#] {
+    for original in [
+        r#"{"test":{"command":42}}"#,
+        r#"{"signing":false}"#,
+        r#"{"models":false}"#,
+        r#"{"models":{"strengths":{"mid":42}}}"#,
+    ] {
         let r = Repo::new();
         r.put(".adlc/config.json", original);
         let (code, text) = r.init();
         assert_eq!(code, 1, "{text}");
         assert_eq!(text.matches("then ").count(), 1, "{text}");
+        assert_eq!(text.matches("Fix").count(), 1, "{text}");
         assert!(
-            !text.contains("call done") && !text.contains("then retry"),
+            !text.contains("call done")
+                && !text.contains("then retry")
+                && !text.contains("Fix the file:"),
             "{text}"
         );
         assert!(
@@ -119,6 +127,20 @@ fn invalid_owned_sections_have_only_the_init_next_step() {
         );
         assert_eq!(r.config(), original);
     }
+}
+
+#[test]
+fn invalid_signing_names_the_file_and_expected_shape() {
+    let r = Repo::new();
+    let original = r#"{"signing":false}"#;
+    r.put(".adlc/config.json", original);
+    let (code, text) = r.init();
+    assert_eq!(code, 1, "{text}");
+    assert_eq!(
+        text,
+        "init-config: .adlc/config.json: Cannot read signing settings. Expected signing as {mode: git or unsigned, emailDomain: a lowercase domain}. Fix .adlc/config.json or its folder, then run adlc-next init again.\n"
+    );
+    assert_eq!(r.config(), original);
 }
 
 #[test]
