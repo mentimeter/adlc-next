@@ -17,14 +17,14 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # Not a required check. Warn mode reports and exits zero.
+  # Not a required check. The mode comes from the base .adlc/config.json; warn reports and exits zero.
   gate:
-    name: adlc-gate (warn)
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    name: adlc-gate
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      # The gate runs the trusted base version, never one built from the change.
+      # Builds adlc-next from the base commit. The workflow file itself comes from the pull request, so this job is not a trusted gate until it is pinned to main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
