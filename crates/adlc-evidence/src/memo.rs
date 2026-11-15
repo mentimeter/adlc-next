@@ -104,6 +104,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn subject_keys_require_full_ids_and_keep_repository_head_and_base_separate() {
+        let repo = Path::new("synthetic");
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        assert!(subject_key(repo, &head, Some(&base)).is_none());
+        reuse_object_reads(|| {
+            for width in [40, 64] {
+                assert!(subject_key(repo, &"a".repeat(width), Some(&"b".repeat(width))).is_some());
+                assert!(subject_key(repo, &"a".repeat(width), None).is_some());
+            }
+            for invalid in [
+                "HEAD".into(),
+                "refs/heads/main".into(),
+                "a".repeat(39),
+                "a".repeat(41),
+                "A".repeat(40),
+                "g".repeat(40),
+            ] {
+                assert!(subject_key(repo, &invalid, Some(&base)).is_none());
+                assert!(subject_key(repo, &head, Some(&invalid)).is_none());
+            }
+            let key = subject_key(repo, &head, Some(&base)).unwrap();
+            let digest = crate::Digest {
+                git_commit: head.clone(),
+                git_tree: "c".repeat(40),
+                patch_id: Some("d".repeat(40)),
+            };
+            insert_subject(key.clone(), digest.clone());
+            assert_eq!(subject(&key), Some(digest));
+            for other in [
+                subject_key(Path::new("other"), &head, Some(&base)),
+                subject_key(repo, &base, Some(&head)),
+                subject_key(repo, &head, Some(&head)),
+                subject_key(repo, &head, None),
+            ] {
+                assert!(subject(&other.unwrap()).is_none());
+            }
+        });
+        reuse_object_reads(|| {
+            assert!(subject(&subject_key(repo, &head, Some(&base)).unwrap()).is_none());
+        });
+    }
+
+    #[test]
+    fn subject_scopes_are_thread_local_and_clear_on_unwind() {
+        let repo = Path::new("synthetic");
+        let head = "a".repeat(40);
+        let key = || subject_key(repo, &head, None).unwrap();
+        let result = std::panic::catch_unwind(|| {
+            reuse_object_reads(|| {
+                insert_subject(
+                    key(),
+                    crate::Digest {
+                        git_commit: head.clone(),
+                        git_tree: "b".repeat(40),
+                        patch_id: None,
+                    },
+                );
+                std::thread::scope(|scope| {
+                    scope.spawn(|| reuse_object_reads(|| assert!(subject(&key()).is_none())));
+                });
+                assert!(subject(&key()).is_some());
+                reuse_object_reads(|| panic!("synthetic subject unwind"));
+            });
+        });
+        assert!(result.is_err());
+        reuse_object_reads(|| assert!(subject(&key()).is_none()));
+    }
+
+    #[test]
     fn only_exact_full_id_reads_with_empty_input_qualify() {
         let repo = Path::new("synthetic");
         let oid = "a".repeat(40);
