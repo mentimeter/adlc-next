@@ -95,6 +95,64 @@ fn fixer_dispatch_names_no_verifier_output() {
 }
 
 #[test]
+fn rereview_packet_holds_earlier_diff_of_a_file_the_fix_changes_again() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change with lock\n");
+    repo.write("src/b.rs", "unrelated initial change\n");
+    let requests = rereview_with_frozen(&repo, vec![], "test hook\nfirst change with lock\n");
+    let request = requests.last().unwrap();
+    let json = request.packet.split_once('\n').unwrap().1;
+    let packet: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(packet["files"].as_array().unwrap().len(), 1);
+    assert_eq!(packet["files"][0]["path"], "src/a.rs");
+    assert!(
+        !packet["files"][0]["diff"]
+            .as_str()
+            .unwrap()
+            .contains("with lock")
+    );
+    assert_eq!(packet["files"][0]["changed_lines"], serde_json::json!([1]));
+    let earlier = packet["earlier"].as_array().expect("earlier context");
+    let fixed = earlier.iter().find(|f| f["path"] == "src/a.rs").unwrap();
+    assert!(fixed.get("frozen").is_none());
+    assert!(
+        fixed["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+first change with lock")
+    );
+    let other = earlier.iter().find(|f| f["path"] == "src/b.rs").unwrap();
+    assert!(other.get("diff").is_none());
+    assert!(!json.contains("unrelated initial change"));
+    assert!(request.system.contains(adlc_review::findings::EARLIER_RULE));
+}
+
+#[test]
+fn rereview_gives_the_fixed_file_diff_before_frozen_diffs() {
+    let repo = Repo::default();
+    // Each diff fits the budget alone, but not both, so only the order decides which keeps its diff.
+    let body = format!("first change with lock\n{}\n", "l".repeat(40 * 1024));
+    repo.write("src/a.rs", &body);
+    repo.write("crates/t/tests/frozen.rs", &"t".repeat(100 * 1024));
+    let requests = rereview_with_frozen(
+        &repo,
+        vec!["crates/t/tests/frozen.rs".into()],
+        &format!("test hook\n{body}"),
+    );
+    let packet: serde_json::Value =
+        serde_json::from_str(requests.last().unwrap().packet.split_once('\n').unwrap().1).unwrap();
+    let earlier = packet["earlier"].as_array().expect("earlier context");
+    let fixed = earlier.iter().find(|f| f["path"] == "src/a.rs").unwrap();
+    assert!(fixed["diff"].as_str().unwrap().contains("with lock"));
+    let frozen = earlier
+        .iter()
+        .find(|f| f["path"] == "crates/t/tests/frozen.rs")
+        .unwrap();
+    assert_eq!(frozen["frozen"], true);
+    assert!(frozen.get("diff").is_none());
+}
+
+#[test]
 fn rereview_near_packet_cap_drops_frozen_diff_not_the_review() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");
