@@ -8,8 +8,8 @@
       "fix": "Do not read files under .adlc/changes from code, or add a reasoned ignore when the text only names the folder.",
       "exclude": [".adlc/**"],
       "pattern": [
-        "(?i)\\.adlc[. ]*(?:[\\\\/]+(?:\\.|[^\\\\/\\r\\n\"'`]+[\\\\/]+\\.\\.))*[\\\\/]+changes",
-        "(?i)\\.adlc[. ]*[\\\\/]*[\"'`][^\\r\\n]{0,80}?[\"'`][\\\\/]*changes"
+        "(?i)\\.adlc[. ]*(?:[\\\\/]+[^\\\\/\\s\"'`]*)*?[\\\\/]+changes",
+        "(?i)\\.adlc[. ]*[\\\\/]*[\"'`][^\\r\\n]{0,80}?[\"'`][\\\\/]*(?:[^\\\\/\\s\"'`]*[\\\\/]+)*?changes"
       ]
     },
     {

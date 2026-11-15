@@ -1133,8 +1133,11 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   and compares ASCII case-insensitively.
   A change with nothing left after this exclusion has no patch id, so `verify` fails for every step that requires one.
 - Run data is a record, not checked code. The common rule `run-data-reference` refuses a changed line outside
-  `.adlc/` that names `.adlc/changes`, including split pieces on one line (§11.3). It cannot see a path assembled at
-  run time, escaped or encoded text, or a path split across lines. It cannot see a whole-folder embed or glob that
+  `.adlc/` that names `.adlc/changes`, including paths split at path separators on one line (§11.3).
+  It cannot see a path assembled at run time, escaped or encoded text, or a path split across lines.
+  It cannot see a name split inside a component, such as `"c", "hanges"`.
+  It cannot see link spellings that only some filesystems fold, such as short names, stream suffixes or ignorable
+  code points. It cannot see a whole-folder embed or glob that
   never names `changes`, code under `.adlc/`, the contents of a submodule, or a file above the lint size limit.
   It cannot see a reference, symlink or helper already on the base. Adding a file under `.adlc/` outside §5's
   run-data exemption first raises `trust-root-change`. Adding a submodule through `.gitmodules` does too (§5).
@@ -1457,7 +1460,7 @@ A named set of checks and prose that a directory can turn on, such as accessibil
 
 ### 11.3 Lint rules
 
-The always-on common rule `run-data-reference` refuses changed lines outside `.adlc/` that name `.adlc/changes`, including split pieces on one line. It allows the usual reasoned ignore and has the limits in §9.2.
+The always-on common rule `run-data-reference` refuses changed lines outside `.adlc/` that name `.adlc/changes`, including paths split at path separators on one line. It allows the usual reasoned ignore and has the limits in §9.2.
 
 The `adlc.lint/1` format is data, never executable code. The
 [schema](../crates/adlc-lint/schema/adlc.lint-1.schema.json) defines rule ids, severities, messages, fixes, file globs,
