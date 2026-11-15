@@ -17,6 +17,7 @@ struct Memo {
     reads: HashMap<Key, Vec<u8>>,
     subjects: HashMap<SubjectKey, crate::Digest>,
     batches: HashMap<PathBuf, crate::batch::Batch>,
+    publishers: HashMap<PathBuf, std::rc::Rc<crate::program::Publisher>>,
 }
 
 thread_local! {
@@ -33,6 +34,7 @@ impl Drop for Scope {
                 memo.reads.clear();
                 memo.subjects.clear();
                 memo.batches.clear();
+                memo.publishers.clear();
             }
         });
     }
@@ -51,6 +53,24 @@ pub(crate) fn active() -> bool {
 #[cfg(test)]
 pub(crate) fn batch_count() -> usize {
     MEMO.with_borrow(|memo| memo.batches.len())
+}
+
+pub(crate) fn publisher(
+    repo: &Path,
+    build: impl FnOnce() -> Result<crate::program::Publisher, crate::Error>,
+) -> Result<std::rc::Rc<crate::program::Publisher>, crate::Error> {
+    if !active() {
+        return build().map(std::rc::Rc::new);
+    }
+    MEMO.with_borrow_mut(|memo| {
+        if let Some(publisher) = memo.publishers.get(repo) {
+            return Ok(publisher.clone());
+        }
+        let publisher = std::rc::Rc::new(build()?);
+        memo.publishers
+            .insert(repo.to_path_buf(), publisher.clone());
+        Ok(publisher)
+    })
 }
 
 pub(crate) fn object(repo: &Path, oid: &str, kind: &str) -> Option<Result<Vec<u8>, crate::Error>> {

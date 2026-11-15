@@ -974,7 +974,11 @@ pub(crate) struct Publisher {
 }
 
 impl Publisher {
-    pub(crate) fn new(repo: &Path) -> Result<Self, Error> {
+    pub(crate) fn new(repo: &Path) -> Result<std::rc::Rc<Self>, Error> {
+        crate::memo::publisher(repo, || Self::build(repo))
+    }
+
+    fn build(repo: &Path) -> Result<Self, Error> {
         let trusted = trusted_program_on_path(
             "git",
             repo,
@@ -1084,6 +1088,28 @@ impl Publisher {
 mod bundled_tests {
     use super::*;
     use crate::git::fixtures as fixture;
+
+    #[test]
+    fn publication_failures_are_not_kept_and_new_requests_recheck_config() {
+        let repo = fixture::Repo::new();
+        fixture::git(
+            &repo.0,
+            &["config", "credential.helper", "synthetic-helper"],
+        );
+        crate::reuse_object_reads(|| {
+            assert!(Publisher::new(&repo.0).is_err());
+            fixture::git(&repo.0, &["config", "--unset", "credential.helper"]);
+            Publisher::new(&repo.0).unwrap();
+        });
+        fixture::git(
+            &repo.0,
+            &["config", "credential.helper", "synthetic-helper"],
+        );
+        crate::reuse_object_reads(|| {
+            assert!(Publisher::new(&repo.0).is_err());
+        });
+        assert!(Publisher::new(&repo.0).is_err());
+    }
 
     #[test]
     fn publication_settings_are_read_once_in_one_request_scope() {

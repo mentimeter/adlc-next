@@ -347,7 +347,11 @@ pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
             "Write the certificate first, then push it.",
         ));
     }
-    push_specs(&crate::program::Publisher::new(repo)?, remote, &specs)
+    push_specs(
+        crate::program::Publisher::new(repo)?.as_ref(),
+        remote,
+        &specs,
+    )
 }
 
 fn push_specs(
