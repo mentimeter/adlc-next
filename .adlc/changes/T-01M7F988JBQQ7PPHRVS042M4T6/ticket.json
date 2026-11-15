@@ -1,0 +1,43 @@
+{
+  "decisions": [],
+  "id": "T-01M7F988JBQQ7PPHRVS042M4T6",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Fix issue #92 in this repository (mentimeter/adlc-next): when a checked step cannot find a base commit, the refusal in `crates/adlc-core/src/statements.rs` always tells the person to run `git remote set-head origin --auto`. That fixes a missing `refs/remotes/origin/HEAD`. It does not fix the case where that ref exists but `git merge-base` fails, for example in a shallow clone or with unrelated history, so the person loops on the same refusal. Goal: the refusal names the action that fixes it when no base commit resolves. A missing `origin/HEAD` keeps the `set-head` advice. A failing `merge-base` names a different action, such as fetching the full history. Add a test for each case. Keep the whole change inside `crates/adlc-core`."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/statements.rs",
+    "crates/adlc-core/tests/run_passes_gate.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge: The refusal will vary its recommended action depending on whether origin/HEAD is missing or merge-base fails, changing runtime behavior."
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Give cause-specific advice when a checked step has no base commit"
+}

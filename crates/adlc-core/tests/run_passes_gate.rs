@@ -1543,6 +1543,7 @@ fn missing_origin_head_refuses_done_with_recovery() {
         return;
     }
     let run = Run::build_open();
+    let before = run.chain();
     git(
         &run.repo.0,
         &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
@@ -1553,8 +1554,66 @@ fn missing_origin_head_refuses_done_with_recovery() {
         reply["refusal"]["next"],
         "Run `git remote set-head origin --auto`, then retry done."
     );
-    assert_eq!(run.chain().len(), 1);
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+    assert_eq!(run.call(&["status"])["finished"], false);
     git(&run.repo.0, &["remote", "set-head", "origin", "--auto"]);
+    run.finish(false);
+    assert!(run.verify().status.success());
+}
+
+#[test]
+fn merge_base_failure_refuses_done_with_history_recovery() {
+    if fixture::isolated("merge_base_failure_refuses_done_with_history_recovery") {
+        return;
+    }
+    let run = Run::build_open();
+    let before = run.chain();
+    // A parentless commit makes origin/HEAD valid but unrelated to the run.
+    let unrelated = git(
+        &run.repo.0,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-m",
+            "Synthetic unrelated root",
+        ],
+    );
+    git(
+        &run.repo.0,
+        &["update-ref", "refs/remotes/origin/main", &unrelated],
+    );
+    assert_eq!(
+        git(
+            &run.repo.0,
+            &["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"]
+        ),
+        unrelated
+    );
+    assert_eq!(
+        fixture::output(&run.repo.0, &["merge-base", "origin/HEAD", "HEAD"], &[])
+            .status
+            .code(),
+        Some(1)
+    );
+
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(!next.contains("set-head"), "{reply}");
+    assert!(next.contains("git fetch --unshallow origin"), "{reply}");
+    assert!(next.contains("history"), "{reply}");
+    assert!(next.contains("default branch"), "{reply}");
+    assert!(next.contains("share"), "{reply}");
+    assert!(next.contains("retry done"), "{reply}");
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["next"])["step"], "build");
+    assert_eq!(run.call(&["status"])["finished"], false);
+
+    git(
+        &run.repo.0,
+        &["update-ref", "refs/remotes/origin/main", &run.base],
+    );
     run.finish(false);
     assert!(run.verify().status.success());
 }
