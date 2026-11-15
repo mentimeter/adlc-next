@@ -67,9 +67,12 @@ for (const version of ['0.1.0-alpha.1', '1.2.3']) {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.output, new RegExp(`^prerelease=${version.includes('-')}$`, 'm'));
     assert.match(result.output, /^publish=true$/m);
-    assert.match(job('plan'), /prerelease: \$\{\{ steps\.plan\.outputs\.prerelease \}\}/);
   });
 }
+
+test('plan exposes the prerelease output', () => {
+  assert.match(job('plan'), /prerelease: \$\{\{ steps\.plan\.outputs\.prerelease \}\}/);
+});
 
 for (const version of ['1.2.3', '1.2.3-rc.1']) {
   test(`stages ${version} as a draft with the right prerelease flag`, (t) => {
@@ -136,9 +139,10 @@ test('release approval and final publication surround npm trusted publishing', (
 });
 
 test('final publication requires successful staging and npm success or a prerelease skip', () => {
+  // This test checks the rule, not the GitHub runner.
   const condition = job('publish-release').match(/^    if: (.+)$/m)?.[1];
   assert.ok(condition);
-  assert.match(condition, /!cancelled\(\)/);
+  assert.ok(condition.startsWith('${{ !cancelled() &&'));
   const expression = condition.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('needs.npm-publish', 'needs["npm-publish"]');
   const evaluate = new Function('needs', 'github', 'cancelled', 'startsWith', `return (${expression});`);
   const results = ['success', 'failure', 'skipped', 'cancelled'];

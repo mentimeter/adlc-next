@@ -37,13 +37,18 @@ The owner pushes `v<version>` after the version change reaches `main`. A version
 `0.1.0-alpha.1`, produces a GitHub pre-release with four binaries and `SHA256SUMS`. npm publishing is
 skipped; the offline packaging and install checks still run before the draft is staged and published.
 
+While the repository is private, testers need read access and must run `gh auth login` first.
 Download the binary for your Rust target in an empty folder. No Rust toolchain is needed. For macOS arm64:
 
 ```sh
 V=0.1.0-alpha.1
 T=aarch64-apple-darwin
-gh release download "v$V" -p "adlc-next-$V-$T" -p SHA256SUMS
+gh release download "v$V" -R mentimeter/adlc-next -p "adlc-next-$V-$T" -p SHA256SUMS
+# Check the checksum with the command for your OS:
+# macOS:
 grep -F "  adlc-next-$V-$T" SHA256SUMS | shasum -a 256 --check --strict
+# Linux:
+grep -F "  adlc-next-$V-$T" SHA256SUMS | sha256sum --check --strict
 # Continue only if the checksum check succeeds.
 chmod +x "adlc-next-$V-$T"
 ./adlc-next-"$V"-"$T" --version
