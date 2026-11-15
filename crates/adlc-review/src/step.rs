@@ -17,6 +17,61 @@ use std::{
 
 pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
+#[cfg(test)]
+mod run_data_tests {
+    use super::*;
+
+    #[test]
+    fn every_answer_and_verdict_has_an_exempt_name() {
+        for round in 1..=5 {
+            assert!(crate::config::parse(&json!({"review":{"rounds":round}})).is_ok());
+        }
+        for round in 1..=u8::MAX {
+            for id in crate::reviewers::all()
+                .iter()
+                .map(|reviewer| reviewer.id.as_str())
+                .chain(["second-opinion"])
+            {
+                let path = answer_path("T-1", round, id);
+                assert!(
+                    adlc_evidence::run_data::listed(path.rsplit('/').next().unwrap()),
+                    "{path}"
+                );
+                assert!(
+                    adlc_evidence::run_data::exempt(
+                        "T-1",
+                        path.as_bytes(),
+                        b"000000",
+                        b"100644",
+                        &[]
+                    ),
+                    "{path}"
+                );
+            }
+        }
+        for name in [
+            "review-r0-security.json",
+            "review-r256-security.json",
+            "review-r06-security.json",
+            "review-r+6-security.json",
+            "review-r 6-security.json",
+        ] {
+            assert!(!adlc_evidence::run_data::listed(name), "{name}");
+        }
+        for kind in [Kind::Review, Kind::SecondOpinion] {
+            assert!(adlc_evidence::run_data::listed(
+                &kind.file("-verdicts.json")
+            ));
+            let path = format!(".adlc/changes/T-1/{}", kind.file("-verdicts.json"));
+            assert!(
+                adlc_evidence::run_data::exempt("T-1", path.as_bytes(), b"000000", b"100644", &[]),
+                "{path}"
+            );
+        }
+        assert!(crate::config::parse(&json!({"review":{"rounds":6}})).is_err());
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Review,

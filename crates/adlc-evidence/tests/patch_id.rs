@@ -21,10 +21,121 @@ fn run_data_commit_keeps_the_subject_patch_id() {
     repo.commit("code.rs", "fn answer() {}\n");
     let before = subject(&repo.0, "HEAD", Some(&base)).unwrap();
     std::fs::create_dir_all(repo.0.join(".adlc/changes/T-1")).unwrap();
-    repo.commit(".adlc/changes/T-1/verdicts.json", "{}\n");
+    repo.commit(".adlc/changes/T-1/review-verdicts.json", "{}\n");
     let after = subject(&repo.0, "HEAD", Some(&base)).unwrap();
     assert_ne!(before.git_commit, after.git_commit);
     assert_eq!(before.patch_id, after.patch_id);
+}
+
+#[test]
+fn head_symlink_into_adlc_keeps_run_data_in_both_patch_ids() {
+    for target in [
+        b"../.adlc".as_slice(),
+        b"..\\.ADLC",
+        b"../.adlc. ",
+        b"../.adlcx",
+    ] {
+        let repo = Repo::new();
+        let base = git(&repo.0, &["rev-parse", "HEAD"]);
+        let mut tree = run_data_vectors::Tree::head(&repo);
+        tree.entry(&repo, b"src/data", "120000", target);
+        let before = tree.commit(&repo);
+        tree.entry(
+            &repo,
+            b".adlc/changes/T-1/spec.md",
+            "100644",
+            b"new record\n",
+        );
+        let after = tree.commit(&repo);
+        for mode in ["--stable", "--verbatim"] {
+            let patch = |head: &str| {
+                let diff = run_data::change_diff(
+                    &repo.0,
+                    head,
+                    Change {
+                        base: &base,
+                        run: "T-1",
+                    },
+                )
+                .unwrap();
+                git_bytes(&repo.0, &["patch-id", mode], &diff)
+            };
+            assert_eq!(
+                patch(&before) == patch(&after),
+                target == b"../.adlcx",
+                "{target:?} {mode}"
+            );
+        }
+    }
+}
+
+#[test]
+fn head_symlink_inside_adlc_keeps_run_data_in_both_patch_ids() {
+    for (path, target, source, expected_change) in [
+        (
+            ".adlc/c",
+            "changes",
+            "include_str!(\"../.adlc/c/T-1/spec.md\");\n",
+            true,
+        ),
+        (
+            ".ADLC/c",
+            "changes/T-1/spec.md",
+            "include_str!(\"../.ADLC/c\");\n",
+            true,
+        ),
+        (
+            ".AdLc. /c",
+            "changes",
+            "include_str!(\"../.AdLc. /c/T-1/spec.md\");\n",
+            true,
+        ),
+        (
+            ".adlcx/c",
+            "changes",
+            "include_str!(\"../.adlcx/c/T-1/spec.md\");\n",
+            false,
+        ),
+    ] {
+        let repo = Repo::new();
+        let base = git(&repo.0, &["rev-parse", "HEAD"]);
+        let mut tree = run_data_vectors::Tree::head(&repo);
+        tree.entry(&repo, path.as_bytes(), "120000", target.as_bytes());
+        tree.entry(&repo, b"src/lib.rs", "100644", source.as_bytes());
+        tree.entry(
+            &repo,
+            b".adlc/changes/T-1/spec.md",
+            "100644",
+            b"old record\n",
+        );
+        let before = tree.commit(&repo);
+        tree.entry(
+            &repo,
+            b".adlc/changes/T-1/spec.md",
+            "100644",
+            b"new record\n",
+        );
+        let after = tree.commit(&repo);
+        for mode in ["--stable", "--verbatim"] {
+            let patch = |head: &str| {
+                let diff = run_data::change_diff(
+                    &repo.0,
+                    head,
+                    Change {
+                        base: &base,
+                        run: "T-1",
+                    },
+                )
+                .unwrap();
+                git_bytes(&repo.0, &["patch-id", mode], &diff)
+            };
+            assert_eq!(
+                patch(&before) != patch(&after),
+                expected_change,
+                "{path} -> {target} {mode}"
+            );
+        }
+    }
 }
 
 // Plumbing keeps non-ASCII names and gitlinks independent of filesystem support.

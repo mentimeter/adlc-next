@@ -112,7 +112,7 @@ pub fn fixture(v: &Value) -> (Repo, String, String, Vec<u8>) {
     // Git cannot store empty or dot path components. The pure rule below still
     // checks the exact vector path; the object test uses a valid neighboring run.
     if ["", ".."].contains(&v["run"].as_str().unwrap()) {
-        path = b".adlc/changes/T-1/data.json".to_vec();
+        path = b".adlc/changes/T-1/ticket.json".to_vec();
     }
     if v["nonUtf8"] == true {
         path.insert(path.len() - 5, 0xff);
