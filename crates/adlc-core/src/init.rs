@@ -173,8 +173,20 @@ fn check_type(path: &Path, directory: bool) -> Result<bool, Refusal> {
 }
 
 fn validate(text: &str) -> Result<(), Refusal> {
-    adlc_evidence::signing_settings(text).map_err(|e| refused(e.message))?;
-    adlc_models::ModelsConfig::from_config_json(Some(text)).map_err(|e| refused(e.to_string()))?;
+    adlc_evidence::signing_settings(text).map_err(|e| {
+        refused(format!(
+            ".adlc/config.json: {} Expected signing as {{mode: git or unsigned, emailDomain: a lowercase domain}}.",
+            e.message
+        ))
+    })?;
+    adlc_models::ModelsConfig::from_config_json(Some(text)).map_err(|e| {
+        let message = e.to_string();
+        refused(
+            message
+                .split_once(" Fix the file: ")
+                .map_or(message.as_str(), |(message, _)| message),
+        )
+    })?;
     adlc_packs::config::check_test_settings(text).map_err(|e| refused(e.message))?;
     Ok(())
 }
