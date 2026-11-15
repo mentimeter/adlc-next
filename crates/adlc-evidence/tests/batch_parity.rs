@@ -252,3 +252,29 @@ fn wrong_object_types_match_reads_outside_the_scope() {
         outside
     );
 }
+
+#[test]
+fn unterminated_headers_match_reads_outside_the_scope() {
+    let repo = Repo::new();
+    let (oid, raw) = root(&repo);
+    let (tree, _) = raw.split_once('\n').unwrap();
+    for changed in [
+        tree.to_string(),
+        format!("{tree}\nparent {oid}"),
+        format!("{tree}\n"),
+        format!("{tree}\n\nAdlc-Actor: person\n"),
+    ] {
+        let changed = literal_commit(&repo.0, changed.as_bytes());
+        tamper_tip(&repo, &changed);
+        let outside = result(read_chain(&repo.0, TICKET));
+        assert_eq!(
+            reuse_object_reads(|| result(read_chain(&repo.0, TICKET))),
+            outside
+        );
+        let outside = result(actor(&repo.0, &changed));
+        assert_eq!(
+            reuse_object_reads(|| result(actor(&repo.0, &changed))),
+            outside
+        );
+    }
+}
