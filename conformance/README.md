@@ -8,6 +8,7 @@ written before the core, so a core change can be checked against it from the fir
 |---|---|
 | [`vectors/lint/`](vectors/lint) | Pack and common lint rules, changed lines and reasoned ignores (contract 11.3, issue #182); executed by the `adlc-lint` engine test binary |
 | [`vectors/review/reviewers.jsonl`](vectors/review/reviewers.jsonl) | Path and size reviewer choice, base settings and validation (contract 5 and 12, issue #23); checked by the `reviewer_choice_vectors_pass` library test |
+| [`adlc-review/tests/round.rs`](../crates/adlc-review/tests/round.rs), [`harness.rs`](../crates/adlc-review/tests/harness.rs) | `rereview_packet_names_frozen_tests_the_fix_did_not_touch` and `keyless_rereview_packet_names_frozen_tests_and_refuses_findings_on_them` check read-only earlier context without widening finding scope (contract 6, issue #278) |
 | [`vectors/signals/`](vectors/signals) | Four add-only signals and their steps (contract 5 and 6, issue #5) |
 | [`vectors/signals/steps.jsonl`](vectors/signals/steps.jsonl) | Optional pull-request tail order and silent absence (contract 6, issue #15) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |

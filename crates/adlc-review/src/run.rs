@@ -42,6 +42,8 @@ fn prepare_request(
     request.system.push_str(prompt);
     request.system.push('\n');
     request.system.push_str(findings::DELETION_RULE);
+    request.system.push('\n');
+    request.system.push_str(findings::EARLIER_RULE);
     if request.system.len() + request.packet.len() > crate::packet::MAX_PACKET_BYTES {
         return Err(adlc_models::ProviderError::BadReply {
             message: "Review packet exceeds 512 KiB.".into(),

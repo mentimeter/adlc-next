@@ -312,6 +312,9 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
+    if state.round > 1 {
+        packet.add_earlier(ctx.top, ctx.base, ctx.run, &state.frozen)?;
+    }
     let resolution = if ctx.kind == Kind::SecondOpinion {
         let review = state::load(ctx.run_dir)?;
         if state.round == 1 {
