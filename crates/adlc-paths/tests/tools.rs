@@ -222,9 +222,11 @@ fn a_write_tool_naming_two_files_cannot_be_read() {
         let Access::Unreadable { why } = classify("opencode", tool, &args) else {
             panic!("{tool} must reject different filePath and path targets");
         };
-        assert!(
-            why.contains("`filePath`") && why.contains("`path`"),
-            "{why}"
+        assert_eq!(
+            why,
+            format!(
+                "`{tool}` names different text under `filePath` and `path`; name the file once, under `filePath` or `path`"
+            )
         );
     }
 }
@@ -242,9 +244,11 @@ fn a_write_tool_with_a_non_string_path_key_cannot_be_read() {
                 let Access::Unreadable { why } = classify("opencode", tool, &args) else {
                     panic!("{tool} must reject a non-string path key: {args}");
                 };
-                assert!(
-                    why.contains("`filePath`") && why.contains("`path`"),
-                    "{why}"
+                assert_eq!(
+                    why,
+                    format!(
+                        "`{tool}` requires `filePath` and `path` to hold strings when present; send the path as a string"
+                    )
                 );
             }
         }
