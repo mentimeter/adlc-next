@@ -454,7 +454,7 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
     let Some(r) = fake_scaled_with(
         "silent-done",
         0.01,
-        json!({"coreLatency":200}),
+        json!({"coreLatency":200,"realTimeouts":[10000]}),
         &[
             json!({"args":{"action":"done"},"deadline":12000}),
             json!({"kind":"timers"}),
@@ -463,9 +463,7 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
         return;
     };
     assert_recovery_message(&r[0]);
-    let timers = r[1].as_array().unwrap();
-    assert!(timers.contains(&json!(600000)), "{r:?}");
-    assert!(timers.contains(&json!(10000)), "{r:?}");
+    assert_eq!(r[1], json!([10000, 0, 600000]), "{r:?}");
 }
 
 #[test]
@@ -526,10 +524,9 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
         0.01,
         json!({"realTimeouts":[10000,600000],"coreLatency":200}),
         &[
-            json!({"kind":"clock"}),
             json!({"tool":"read","args":{"rejectAfterCheck":true}}),
             json!({"args":{"action":"done"},"deadline":10000}),
-            json!({"kind":"clock"}),
+            json!({"kind":"core"}),
             json!({"kind":"timers"}),
             json!({"args":{"action":"done"}}),
             json!({"kind":"timers"}),
@@ -537,16 +534,22 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
     ) else {
         return;
     };
-    assert!(r[1]["message"].as_str().unwrap().contains("later hook"));
-    for reply in [&r[2], &r[5]] {
+    assert!(r[0]["message"].as_str().unwrap().contains("later hook"));
+    for reply in [&r[1], &r[4]] {
         assert_eq!(reply["result"]["step"], "fixture-step", "{r:?}");
     }
+    let core = r[2].as_array().unwrap();
+    assert_eq!(core.len(), 3, "{r:?}");
+    assert_eq!(core[1]["op"], "tool-before", "{r:?}");
+    assert_eq!(core[2]["op"], "done", "{r:?}");
+    // Count only the shim's wait, not the delayed fake-core round trips.
+    let held = core[2]["sent"].as_u64().unwrap() - core[1]["answered"].as_u64().unwrap();
     assert!(
-        r[3].as_u64().unwrap() - r[0].as_u64().unwrap() < 150000,
+        held < 150000,
         "orphaned admission outlived the 120 s done cap: {r:?}"
     );
     assert!(
-        !r[6].as_array().unwrap().contains(&json!(10)),
+        !r[5].as_array().unwrap().contains(&json!(10)),
         "a stale entry stalled a second done: {r:?}"
     );
 }

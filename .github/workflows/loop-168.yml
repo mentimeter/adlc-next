@@ -1,0 +1,32 @@
+name: loop-168
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  opencode:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      - name: Repeat the OpenCode adapter tests 50 times
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked -p adlc-core --test opencode_adapter --profile ci --no-run
+          for i in $(seq 1 50); do
+            echo "iteration $i of 50"
+            cargo nextest run --locked -p adlc-core --test opencode_adapter --profile ci \
+              --no-fail-fast --test-threads 22 --status-level pass --color never
+          done

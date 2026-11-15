@@ -7,19 +7,31 @@ import { fileURLToPath } from "node:url";
 const nativeTimeout = setTimeout, nativeNow = Date.now;
 const actions = [];
 for await (const line of createInterface({ input: process.stdin })) actions.push(JSON.parse(line));
-const options = actions[0]?.harness ?? {}, timers = [];
+const options = actions[0]?.harness ?? {}, timers = [], core = [];
 let coreReady = Promise.resolve(), slowDone, pending = 0, budget;
 const count = chunk => chunk.toString().split("\n").length - 1;
 const waiting = delta => { pending = Math.max(0, pending + delta); budget?.(); };
 const spawn = childProcess.spawn;
 childProcess.spawn = (bin, args, opts) => {
   if (options.core) {
-    const core = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+    const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
     // `approve --chat` is a one-shot process; it does not take over the serve child's readiness.
-    if (args[0] === "approve") return spawn(process.execPath, [core, options.core, ...args], { ...opts, stdio: ["pipe", "pipe", "ignore"] });
-    const child = spawn(process.execPath, [core, options.core, String(options.coreLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
+    if (args[0] === "approve") return spawn(process.execPath, [fixture, options.core, ...args], { ...opts, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(process.execPath, [fixture, options.core, String(options.coreLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
     coreReady = new Promise(resolve => child.once("message", resolve));
     slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
+    const write = child.stdin.write;
+    child.stdin.write = function(chunk, ...args) {
+      const { id, op } = JSON.parse(chunk);
+      core.push({ id, op, sent: Date.now() });
+      return write.call(this, chunk, ...args);
+    };
+    createInterface({ input: child.stdout }).on("line", line => {
+      try {
+        const reply = JSON.parse(line), request = core.find(request => request.id === reply.id);
+        if (request) request.answered = Date.now();
+      } catch { /* Some fake-core modes deliberately send invalid JSON. */ }
+    });
     return child;
   }
   const child = spawn(bin, args, opts);
@@ -45,7 +57,7 @@ try {
   for (const action of actions) {
     let deadline, remaining = action.deadline ?? 2000, started;
     try {
-      const value = action.kind === "clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : await Promise.race([
+      const value = action.kind === "clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : action.kind === "core" ? core.splice(0) : await Promise.race([
         fake.drive(action), new Promise((_, reject) => {
           // Pause the limit only for time waiting on the real core.
           budget = () => {
