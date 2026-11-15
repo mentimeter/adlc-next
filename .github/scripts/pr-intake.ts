@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 const gateLabel = "needs-accepted-issue";
 const gateMarker = "<!-- pr-intake:needs-accepted-issue -->";
 const branchMarker = "<!-- pr-intake:branch-gone -->";
+const api = "https://api.github.com";
 
 type Actor = { login: string; __typename?: string };
 type GateComment = { id: number; body: string };
@@ -182,6 +183,53 @@ class GitHubError extends Error {
   }
 }
 
+function githubRequest(options: Pick<Options, "repository" | "token" | "fetch">) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(options.repository) || !options.token) {
+    throw new Error("Set GITHUB_REPOSITORY to owner/repository and provide GITHUB_TOKEN.");
+  }
+  const fetcher = options.fetch ?? fetch;
+  return async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+    const response = await fetcher(`${api}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${options.token}`,
+        accept: "application/vnd.github+json",
+        "content-type": "application/json",
+        "x-github-api-version": "2022-11-28",
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) {
+      // Do not echo API bodies, which may contain untrusted PR content.
+      throw new GitHubError(response.status, `GitHub ${method} ${path} failed (${response.status}); check the token permissions and retry intake.`);
+    }
+    return response.status === 204 ? undefined as T : await response.json() as T;
+  };
+}
+
+export async function ensureLabels(
+  options: Pick<Options, "repository" | "token" | "fetch">,
+): Promise<void> {
+  const request = githubRequest(options);
+  const path = `/repos/${options.repository}/labels`;
+  for (const [name, description] of [
+    ["accepted", "Accepted by a maintainer for a contribution."],
+    [gateLabel, "Pull request needs a linked bug report or accepted issue."],
+  ]) {
+    try {
+      await request(`${path}/${encodeURIComponent(name)}`);
+      continue;
+    } catch (error) {
+      if (!(error instanceof GitHubError) || error.status !== 404) throw error;
+    }
+    try {
+      await request(path, "POST", { name, description });
+    } catch (error) {
+      if (!(error instanceof GitHubError) || error.status !== 422) throw error;
+    }
+  }
+}
+
 const pageInfo = "pageInfo { hasNextPage endCursor }";
 const labelFields = `nodes { name } ${pageInfo}`;
 const issueFields = `number repository { nameWithOwner } labels(first: 100) { ${labelFields} }`;
@@ -211,30 +259,9 @@ export async function runIntake(options: Options): Promise<void> {
     return;
   }
   if (!number && !issueNumber) return;
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !options.token) {
-    throw new Error("Set GITHUB_REPOSITORY to owner/repository and provide GITHUB_TOKEN.");
-  }
+  const request = githubRequest(options);
   const [owner, repo] = repository.split("/");
-  const api = "https://api.github.com";
   const repoPath = `/repos/${repository}`;
-  const fetcher = options.fetch ?? fetch;
-  async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-    const response = await fetcher(`${api}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${options.token}`,
-        accept: "application/vnd.github+json",
-        "content-type": "application/json",
-        "x-github-api-version": "2022-11-28",
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    if (!response.ok) {
-      // Do not echo API bodies, which may contain untrusted PR content.
-      throw new GitHubError(response.status, `GitHub ${method} ${path} failed (${response.status}); check the token permissions and retry intake.`);
-    }
-    return response.status === 204 ? undefined as T : await response.json() as T;
-  }
   async function graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
     const result = await request<{ data?: T; errors?: unknown[] }>(
       "/graphql", "POST", { query, variables: { owner, repo, ...variables } },
@@ -449,13 +476,15 @@ if (import.meta.main) {
   try {
     const eventPath = process.env.GITHUB_EVENT_PATH;
     if (!eventPath) throw new Error("Set GITHUB_EVENT_PATH to the workflow event file and retry intake.");
-    await runIntake({
+    const options: Options = {
       eventName: process.env.GITHUB_EVENT_NAME ?? "",
       event: JSON.parse(readFileSync(eventPath, "utf8")) as IntakeEvent,
       repository: process.env.GITHUB_REPOSITORY ?? "",
       token: process.env.GITHUB_TOKEN ?? "",
       allowlist: process.env.PR_INTAKE_ALLOWLIST,
-    });
+    };
+    if (parseAllowlist(options.allowlist).size) await ensureLabels(options);
+    await runIntake(options);
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Intake failed; rerun the workflow.");
     process.exitCode = 1;

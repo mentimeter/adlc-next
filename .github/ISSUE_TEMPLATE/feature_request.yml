@@ -1,0 +1,20 @@
+name: Feature request
+description: Propose a change for a maintainer to consider.
+body:
+  - type: markdown
+    attributes:
+      value: Wait for a maintainer to mark this issue accepted before opening a pull request.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe your use case without secrets or private data.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What outcome do you want?
+      description: Describe how the tool should behave.
+    validations:
+      required: true

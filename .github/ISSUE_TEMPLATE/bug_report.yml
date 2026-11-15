@@ -1,0 +1,25 @@
+name: Bug report
+description: Report a problem with the tool.
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How can we reproduce it?
+      description: Share the steps and a small example. Do not include secrets or private data.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version and operating system
+      description: Tell us which tool version and operating system you use.
+    validations:
+      required: true
