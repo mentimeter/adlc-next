@@ -220,6 +220,48 @@ fn settings_usage_and_missing_value() {
 }
 
 #[test]
+fn stop_requires_a_terminal_and_keeps_state() {
+    let repo = scratch_repo("cli-stop-terminal");
+    let (_, started) = run(&repo, &["start", "Add a note"]);
+    let dir = repo
+        .join(".git/adlc-next/runs")
+        .join(started["run"].as_str().unwrap());
+    let before = std::fs::read(dir.join("state.json")).unwrap();
+    for args in [
+        vec!["stop"],
+        vec!["stop", "--run", started["run"].as_str().unwrap()],
+    ] {
+        let (code, reply) = run(&repo, &args);
+        assert_eq!(code, 1, "{reply}");
+        assert_eq!(reply["refusal"]["code"], "person-stop-required");
+        assert_eq!(
+            reply["refusal"]["next"],
+            "Run adlc-next stop in your terminal."
+        );
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
+    }
+}
+
+#[test]
+fn stop_extra_arguments_are_usage_errors_and_help_lists_stop() {
+    let repo = scratch_repo("cli-stop-usage");
+    for args in [
+        vec!["stop", "extra"],
+        vec!["stop", "--run"],
+        vec!["stop", "--run", "id", "extra"],
+    ] {
+        assert_eq!(run(&repo, &args).0, 2, "{args:?}");
+    }
+    let out = support::command()
+        .arg("--help")
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("stop [--run ID]"));
+}
+
+#[test]
 fn version_flag_prints_the_crate_version() {
     for flag in ["-V", "--version"] {
         let out = support::command()
