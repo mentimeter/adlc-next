@@ -7,11 +7,8 @@ fn personal_settings_questions_and_round_trip() {
     let Some(bin) = core::bin_or_skip("personal_settings_questions_and_round_trip") else {
         return;
     };
-    let scratch = Scratch::new(
-        &std::env::temp_dir().join("opencode"),
-        "personal-settings",
-    )
-    .unwrap();
+    let scratch =
+        Scratch::new(&std::env::temp_dir().join("opencode"), "personal-settings").unwrap();
     let file = scratch.path.join("personal/settings.json");
     let run = |args: &[&str]| {
         let output = core::isolated_command(&bin)
