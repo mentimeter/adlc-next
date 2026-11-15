@@ -110,6 +110,10 @@ Markdown prose with no ids in it (**decided**). Required headings:
 | `## Behavior` | Optional detail | No |
 | `## Appendix` | The check command for each done-when line; the test plan | No |
 
+At `plan`, `questions` and `plan-approval`, a check is refused when all its words, after leading `NAME=value` words,
+are words of `test.command` or of a `test.scopes` command: build already runs the test command, so the check would
+run the same suite or a wider one. A test config that cannot be read skips this rule; build refuses that config.
+
 An approval covers the text of `Done when` and `Out of scope` plus the answers in the ticket's `decisions`
 (**decided**). An edit elsewhere in the spec does not void it. An edit inside a covered section does, and the next
 approval request shows only what changed.
@@ -239,7 +243,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | Step | The agent does | The core checks | When |
 |---|---|---|---|
 | `minimal` (**Proposed #5**) | Makes the change | The signals of the diff; new ones add steps | No signal |
-| `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run; run folder clean after core updates | Any signal |
+| `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions; submits the answers; commits plan files | Every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; commits any changed plan files | A `plan-approval` statement from `adlc-next approve` whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |

@@ -1632,7 +1632,7 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
     std::fs::write(path, ticket.to_string()).unwrap();
     std::fs::write(
         dir.join("spec.md"),
-        support::planning::SPEC.replace("cargo test", "git --version"),
+        support::planning::SPEC.replace("cargo test", "git version"),
     )
     .unwrap();
     std::fs::write(r.repo.join("README.md"), "Own docs change\n").unwrap();

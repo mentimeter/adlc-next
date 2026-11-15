@@ -307,7 +307,7 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
         &mut model,
         &run,
         "spec.md",
-        &SPEC.replace("cargo test", "git --version"),
+        &SPEC.replace("cargo test", "git version"),
     );
     model.replay(vec![Call::write(".adlc/config.json", "{")]);
     let reply = model.one(Call::send("done"));

@@ -13,7 +13,7 @@ const BRIEF: &str = r#"Plan run {run}. Read the full request verbatim in `{reque
 Write .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md using the shapes below. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. To flag low confidence, add {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve every answer exactly. Link each decision to a changed specSection or mark noChange true with specSection null. Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.
 Use this ticket shape; replace <placeholders>. The core owns steps/size/tests and adds its own signals.
 {"schema":"adlc.ticket/1","id":"{run}","title":"<title>","request":{"text":"<request text>","source":{"kind":"text","ref":null}},"scope":["<path>"],"signals":[],"steps":["plan"],"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}}
-A Done-when line carries no check marker. Line N gets exactly one Check N: `<command>` line in Appendix. Each command must run in this repo.
+A Done-when line carries no check marker. Line N gets exactly one Check N: `<command>` line in Appendix. Each command must run in this repo. The core runs the test command itself, so a check must not repeat it or a part of it; name a narrower command, such as one test by name.
 spec.md:
 # <title>
 ## Intent
@@ -194,6 +194,16 @@ fn check_with_ticket_write(
             next: error.next,
         };
     }
+    // A config that cannot be read is refused where the test command runs; this rule only skips it.
+    let repeated = repeated_test_checks(ctx.top, ctx.run).unwrap_or_default();
+    let checked = match checked {
+        Ok(Progress::Pass) if !repeated.is_empty() => Err(repeated),
+        Err(mut problems) => {
+            problems.extend(repeated);
+            Err(problems)
+        }
+        progress => progress,
+    };
     match checked {
         Ok(Progress::Pass) => Outcome::Pass,
         Ok(Progress::Ask(questions)) => Outcome::Ask {
@@ -226,6 +236,49 @@ fn check_with_ticket_write(
                 .join("\n"),
         },
     }
+}
+
+fn repeated_test_checks(
+    top: &std::path::Path,
+    run: &str,
+) -> Result<Vec<adlc_ticket::Problem>, adlc_packs::PackError> {
+    let commands = adlc_packs::config::test_commands(top)?;
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(spec) = std::fs::read_to_string(top.join(format!(".adlc/changes/{run}/spec.md")))
+        .ok()
+        .and_then(|text| adlc_ticket::spec::parse(&text).ok())
+    else {
+        return Ok(Vec::new());
+    };
+    let tests: Vec<_> = commands
+        .iter()
+        .map(|command| (command, adlc_packs::command::words(command)))
+        .collect();
+    let mut problems = Vec::new();
+    for check in spec.checks() {
+        let words = adlc_packs::command::words(&check.command);
+        if !words.is_empty()
+            && let Some((test, _)) = tests
+                .iter()
+                .find(|(_, test_words)| words.iter().all(|word| test_words.contains(word)))
+        {
+            problems.push(adlc_ticket::Problem {
+                file: "spec.md",
+                line: Some(check.line),
+                message: format!(
+                    "Check {} (`{}`) repeats the test command `{test}`. Build runs that command itself, so this check would run the same tests or more a second time in the same step budget.",
+                    check.number, check.command
+                ),
+                next: format!(
+                    "Change Check {} to a narrower command, such as one test by name, then call done.",
+                    check.number
+                ),
+            });
+        }
+    }
+    Ok(problems)
 }
 
 pub(crate) fn ticket_write_error(

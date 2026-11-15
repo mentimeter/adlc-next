@@ -55,6 +55,15 @@ pub fn test_command(top: &Path) -> Result<Option<String>, PackError> {
     Ok(test_config(top)?.map(|test| test.command))
 }
 
+pub fn test_commands(top: &Path) -> Result<Vec<String>, PackError> {
+    let Some(test) = test_config(top)? else {
+        return Ok(Vec::new());
+    };
+    Ok(std::iter::once(test.command)
+        .chain(test.scopes.into_iter().map(|scope| scope.command))
+        .collect())
+}
+
 pub fn check_test_settings(text: &str) -> Result<(), PackError> {
     parse_test_settings(text).map(|_| ())
 }
