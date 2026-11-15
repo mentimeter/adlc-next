@@ -1,7 +1,7 @@
 # Linux test disk use
 
 Each top-level file in `tests/` links a separate integration test binary. Shared helpers do not make it one binary.
-Linux normally copies dependency debug info into each executable. The restored Serve test exposed that build cost,
+Linux normally copies debug info into each executable. The restored Serve test exposed that build cost,
 not a Serve process or scratch-folder leak.
 
 [Issue #198's diagnostic run](https://github.com/mentimeter/adlc-next/actions/runs/43712111288) measured cold builds
@@ -26,6 +26,7 @@ objects. Keep those files when debugging: copying only an executable loses its f
 Windows keep their defaults. Stable Cargo profiles cannot scope `split-debuginfo` by OS, so this uses a target flag
 instead of a global dev-profile setting. It applies to Linux builds with debug info, including custom profiles;
 the normal release profile still generates no debug info. Existing third-party line-table limits remain unchanged.
+Setting `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` replaces this flag rather than merging it, so the disk saving is lost.
 
 Prefer adding cases to an existing test binary when practical. Do not remove Serve coverage to save disk. `Serve`
 kills and waits for its child when dropped; scratch repositories remain under `target/tmp` for inspection.

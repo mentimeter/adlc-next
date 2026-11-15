@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use support::model::{Call, Model};
 
 #[test]
-fn dispatch_vectors_pass() {
+fn dispatch_vectors_pass_over_serve() {
     let vectors = include_str!("../../../conformance/vectors/adapter/dispatch.jsonl");
     for line in vectors.lines() {
         let v: Value = serde_json::from_str(line).unwrap();
