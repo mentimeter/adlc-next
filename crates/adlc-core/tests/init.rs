@@ -291,7 +291,10 @@ fn rust_crate_workspace_and_ambiguous_commands() {
             "cargo test --workspace",
         ),
         ("[workspace . package] # shared\n", "cargo test --workspace"),
-        ("[package]\nname = \"fixture\"\n\n[workspaces]\n", "cargo test"),
+        (
+            "[package]\nname = \"fixture\"\n\n[workspaces]\n",
+            "cargo test",
+        ),
         ("[dependencies.workspace]\n", "cargo test"),
         ("[[workspace]]\n", "cargo test"),
     ] {
@@ -532,7 +535,8 @@ fn guide_verbs_and_flags_are_in_help() {
     let guide = fs::read_to_string(path).expect("the getting-started guide must exist");
     let help = Command::new(BIN).arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(guide_mismatches(&guide, &help).is_empty());
+    let mismatches = guide_mismatches(&guide, &help);
+    assert!(mismatches.is_empty(), "{mismatches:?}");
     assert!(!guide_mismatches("`adlc-next approve --chain`", &help).is_empty());
     assert!(guide_mismatches("`adlc-next verify --chain T`", &help).is_empty());
     assert!(guide_mismatches("`adlc-next verify --remote origin`", &help).is_empty());
@@ -540,6 +544,24 @@ fn guide_verbs_and_flags_are_in_help() {
 }
 
 fn guide_mismatches(guide: &str, help: &str) -> Vec<String> {
+    let mut entries = std::collections::BTreeMap::<&str, String>::new();
+    let mut verb = None;
+    for line in help.lines().skip_while(|line| *line != "Verbs:").skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        let Some(indented) = line.strip_prefix("  ") else {
+            break;
+        };
+        if !indented.starts_with(char::is_whitespace) {
+            verb = indented.split_whitespace().next();
+        }
+        if let Some(verb) = verb {
+            let entry = entries.entry(verb).or_default();
+            entry.push(' ');
+            entry.push_str(indented);
+        }
+    }
     let mut mismatches = Vec::new();
     for (offset, _) in guide.match_indices("adlc-next ") {
         // Executable paths and the slash command are not binary invocations.
@@ -559,11 +581,15 @@ fn guide_mismatches(guide: &str, help: &str) -> Vec<String> {
         if verb.starts_with('<') {
             continue;
         }
-        if !help.contains(verb) {
+        let Some(entry) = entries.get(*verb) else {
             mismatches.push(format!("missing verb {verb}"));
-        }
+            continue;
+        };
         for flag in words.iter().filter(|word| word.starts_with("--")) {
-            if !help.contains(flag) {
+            if !entry
+                .split(|c: char| c.is_whitespace() || c == '[' || c == ']')
+                .any(|word| word == *flag)
+            {
                 mismatches.push(format!("missing flag {flag} for {verb}"));
             }
         }

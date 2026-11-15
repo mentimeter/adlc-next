@@ -358,6 +358,7 @@ from root manifests and git identity (§12). It reports detected packs; pack sel
 Outside a git working tree it refuses `no-repo` and names the next action. Extra arguments are a usage error.
 `adlc-next doctor` also checks git signing configuration, `AI_GATEWAY_API_KEY` and `gh auth status`, without showing
 the key or authentication output. Each prerequisite prints `<name>: ok` or `<name>: missing: <what>. Fix: <command>`.
+`gh auth status` gets five seconds; a stall prints `gh-auth: missing` (**decided**, #260).
 Missing prerequisites exit zero; plugin, config-folder and
 PATH failures still exit one. New checks appear before the signing-key limit note; `OK`, when printed, stays last.
 A `git-signing: note:` line follows the prerequisite checks when `commit.gpgsign` is set.
