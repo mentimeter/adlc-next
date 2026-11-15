@@ -67,6 +67,43 @@ pub(crate) const DONE_CLEAN_NEXT: (&str, &str) = (
 
 /// Signal-driven starts and checked or closing statements need a clean tree.
 /// The caller supplies next actions for changed paths and hidden index flags.
+pub(crate) struct CleanHead<'a> {
+    repo: &'a Repo,
+    head: String,
+}
+
+impl CleanHead<'_> {
+    pub(crate) fn head(&self) -> &str {
+        &self.head
+    }
+}
+
+pub(crate) fn clean_head<'a>(repo: &'a Repo, step: &str) -> Result<CleanHead<'a>, Refusal> {
+    require_clean(repo, step, DONE_CLEAN_NEXT)?;
+    Ok(CleanHead {
+        repo,
+        head: head(repo)?,
+    })
+}
+
+pub(crate) fn require_clean_or_head(
+    repo: &Repo,
+    step: &str,
+    proof: Option<&CleanHead<'_>>,
+) -> Result<(), Refusal> {
+    let Some(proof) = proof else {
+        return require_clean(repo, step, DONE_CLEAN_NEXT);
+    };
+    if proof.repo != repo || head(repo)? != proof.head {
+        return Err(Refusal::new(
+            "uncommitted-changes",
+            "HEAD changed after the clean-tree check.",
+            "Restore the checked HEAD, review any changes, then retry done.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn require_clean(
     repo: &Repo,
     step: &str,
@@ -490,16 +527,17 @@ fn record_test_scope(
 
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
-pub fn record(
+pub(crate) fn record(
     repo: &Repo,
     st: &RunState,
     step: &str,
     table: &StepTable,
+    proof: Option<&CleanHead<'_>>,
 ) -> Result<Recorded, Refusal> {
     if !checked(step) {
         return Ok(Recorded::default());
     }
-    require_clean(repo, step, DONE_CLEAN_NEXT)?;
+    require_clean_or_head(repo, step, proof)?;
     if closed(repo, st)? {
         return Ok(Recorded::default());
     }
@@ -718,6 +756,30 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clean_head_proof_is_bound_to_the_repository_and_commit() {
+        let repo = flagged_repo("clean-proof");
+        let other = flagged_repo("other-clean-proof");
+        let proof = super::clean_head(&repo, "build").unwrap();
+        super::require_clean_or_head(&repo, "build", Some(&proof)).unwrap();
+        assert!(super::require_clean_or_head(&other, "build", Some(&proof)).is_err());
+        super::git(
+            &repo.top,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Later commit",
+            ],
+        )
+        .unwrap();
+        assert!(super::require_clean_or_head(&repo, "build", Some(&proof)).is_err());
+        std::fs::write(repo.top.join("base.txt"), "dirty\n").unwrap();
+        assert!(super::require_clean_or_head(&repo, "build", None).is_err());
+    }
+
     #[test]
     fn planning_clean_check_keeps_rename_sources_and_ignores_sibling_folders() {
         let repo = flagged_repo("planning-clean-prefix");

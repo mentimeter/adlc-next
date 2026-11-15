@@ -769,26 +769,32 @@ fn checked_done_checks_the_clean_tree_twice() {
         return;
     }
     let run = Run::build_open();
-    let trace = run.repo.0.join(".git/clean-count.jsonl");
-    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
-    assert_eq!(reply["step"], "static-checks", "{reply}");
-    let count = std::fs::read_to_string(trace)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|event| event["event"] == "start")
-        .filter(|event| {
-            event["argv"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|arg| arg == "status")
-        })
-        .count();
-    assert_eq!(
-        count, 2,
-        "one checked done needs only the pre-check and post-check status reads"
-    );
+    for (index, next) in [json!("static-checks"), Value::Null]
+        .into_iter()
+        .enumerate()
+    {
+        let trace = run.repo.0.join(format!(".git/clean-count-{index}.jsonl"));
+        let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["step"], next, "{reply}");
+        let count = std::fs::read_to_string(trace)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["event"] == "start")
+            .filter(|event| {
+                event["argv"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|arg| arg == "status")
+            })
+            .count();
+        assert_eq!(
+            count, 2,
+            "one checked done needs only the pre-check and post-check status reads"
+        );
+    }
 }
 
 #[test]

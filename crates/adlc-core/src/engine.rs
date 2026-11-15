@@ -465,16 +465,19 @@ impl Engine {
                 next: error.next,
             },
         };
-        if let Some(head) = checked_head {
-            crate::statements::require_clean(repo, open.id, crate::statements::DONE_CLEAN_NEXT)?;
-            if crate::statements::head(repo)? != head {
+        let clean = if let Some(head) = checked_head {
+            let clean = crate::statements::clean_head(repo, open.id)?;
+            if clean.head() != head {
                 return Err(Refusal::new(
                     "uncommitted-changes",
                     "The check changed HEAD, so its result does not certify the original commit.",
                     "Review the check's commit, restore the intended HEAD, then retry done.",
                 ));
             }
-        }
+            Some(clean)
+        } else {
+            None
+        };
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         // Review can finish with an owner question or a stale-snapshot refusal,
         // not just Pass. Record its terminal facts before returning any of them.
@@ -482,7 +485,7 @@ impl Engine {
             && crate::second_opinion_step::terminal(&dir, open.id)
                 .is_ok_and(|result| result.is_some());
         let review_record = if terminal_review {
-            crate::statements::record(repo, st, open.id, &self.table)?
+            crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())?
         } else {
             crate::statements::Recorded::default()
         };
@@ -547,7 +550,8 @@ impl Engine {
                 {
                     // Even fixed review-only tables must use the same writer.
                     // record() refuses a Pass without a terminal review payload.
-                    crate::statements::record(repo, st, open.id, &self.table)?.notice
+                    crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())?
+                        .notice
                 } else {
                     None
                 };
@@ -589,11 +593,7 @@ impl Engine {
                 }
                 if last {
                     if self.table.signal_driven() {
-                        crate::statements::require_clean(
-                            repo,
-                            open.id,
-                            crate::statements::DONE_CLEAN_NEXT,
-                        )?;
+                        crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
                     let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
                         repo: &repo.top,
