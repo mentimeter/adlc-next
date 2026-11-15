@@ -148,7 +148,8 @@ pub(crate) fn check(
             ));
         }
     }
-    let expected = adlc_evidence::subject(top, head, Some(base))?;
+    let change_context = adlc_evidence::Change { base, run: id };
+    let expected = adlc_evidence::subject(top, head, Some(change_context))?;
     for statement in latest.values() {
         let changes: Vec<_> = statement
             .subject
@@ -180,7 +181,7 @@ pub(crate) fn check(
         }
         let Some(subject) = matching_subject(
             top,
-            base,
+            change_context,
             head,
             digest,
             statement.predicate.step == "plan-approval",
@@ -227,11 +228,12 @@ pub(crate) fn check(
 
 fn matching_subject(
     top: &Path,
-    base: &str,
+    change: adlc_evidence::Change<'_>,
     head: &str,
     digest: &adlc_evidence::Digest,
     allow_base: bool,
 ) -> Result<Option<String>, Error> {
+    let base = change.base;
     // Resolve before invoking merge-base so a subject can never become an option.
     let recorded = git::resolve(top, &digest.git_commit).ok();
     if let Some(subject) = recorded.as_deref()
@@ -242,7 +244,7 @@ fn matching_subject(
         if digest.git_commit != subject || !allow_base && git::is_ancestor(top, subject, base)? {
             return Ok(None);
         }
-        let actual = adlc_evidence::subject(top, subject, Some(base))?;
+        let actual = adlc_evidence::subject(top, subject, Some(change))?;
         return Ok((actual.git_tree == digest.git_tree
             && (digest.patch_id.is_none() || actual.patch_id == digest.patch_id))
             .then(|| subject.into()));
@@ -254,7 +256,7 @@ fn matching_subject(
     };
     let verbatim = recorded
         .as_deref()
-        .map(|subject| git::verbatim_patch_id(top, subject, base))
+        .map(|subject| git::verbatim_patch_id(top, subject, change))
         .transpose()?;
     let candidates = git::text(
         top,
@@ -267,10 +269,10 @@ fn matching_subject(
         ],
     )?;
     for candidate in candidates.lines() {
-        let actual = adlc_evidence::subject(top, candidate, Some(base))?;
+        let actual = adlc_evidence::subject(top, candidate, Some(change))?;
         if actual.patch_id.as_ref() == Some(patch_id) {
             if let Some(expected) = &verbatim
-                && git::verbatim_patch_id(top, candidate, base)? != *expected
+                && git::verbatim_patch_id(top, candidate, change)? != *expected
             {
                 continue;
             }

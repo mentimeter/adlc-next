@@ -6,6 +6,270 @@ use repo::{Repo, git, git_bytes};
 use serde_json::json;
 use std::cell::RefCell;
 
+fn subject(repo: &std::path::Path, head: &str, base: Option<&str>) -> Result<Digest, Error> {
+    adlc_evidence::subject(repo, head, base.map(|base| Change { base, run: ID }))
+}
+
+#[path = "../../adlc-evidence/tests/support/run_data.rs"]
+mod run_data_vectors;
+
+#[test]
+fn run_data_verbatim_patch_id_vectors() {
+    run_data_vectors::check("--verbatim");
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_0() {
+    check_run_data_matching_subject(0, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_1() {
+    check_run_data_matching_subject(1, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_2() {
+    check_run_data_matching_subject(2, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_3() {
+    check_run_data_matching_subject(3, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_4() {
+    check_run_data_matching_subject(4, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_5() {
+    check_run_data_matching_subject(5, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_6() {
+    check_run_data_matching_subject(6, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_7() {
+    check_run_data_matching_subject(7, 8);
+}
+
+fn matching_subject_vectors(slice: usize, of: usize) -> impl Iterator<Item = serde_json::Value> {
+    assert!(slice < of);
+    run_data_vectors::vectors().skip(slice).step_by(of)
+}
+
+#[test]
+fn run_data_matching_subject_slices_cover_every_vector_once() {
+    let mut expected: Vec<_> = run_data_vectors::vectors().map(|v| v.to_string()).collect();
+    let mut actual: Vec<_> = (0..8)
+        .flat_map(|slice| matching_subject_vectors(slice, 8))
+        .map(|v| v.to_string())
+        .collect();
+    expected.sort();
+    actual.sort();
+    assert_eq!(actual, expected);
+}
+
+fn check_run_data_matching_subject(slice: usize, of: usize) {
+    for v in matching_subject_vectors(slice, of) {
+        // An unsafe ticket cannot reach matching_subject: ticket validation
+        // refuses it first. The pure and diff runners check those two vectors.
+        if ["", ".."].contains(&v["run"].as_str().unwrap()) {
+            continue;
+        }
+        let mut f = Fixture::standard();
+        let mut tree = run_data_vectors::Tree::head(&f.repo);
+        let mut path = v["path"].as_str().unwrap().replace("T-1", ID).into_bytes();
+        if v["nonUtf8"] == true {
+            path.insert(path.len() - 5, 0xff);
+        }
+        let old = v["oldMode"].as_str().unwrap();
+        let new = v["newMode"].as_str().unwrap();
+        if old != "000000" {
+            tree.entry(&f.repo, &path, old, b"old data\n");
+        }
+        if v["id"] == "patch-id.rename-in" {
+            tree.entry(&f.repo, b"source.md", "100644", b"new data\n");
+        }
+        tree.entry(&f.repo, b"vector-setup.txt", "100644", b"setup\n");
+        let built = tree.commit(&f.repo);
+        tree.entry(&f.repo, &path, new, b"new data\n");
+        if v["id"] == "patch-id.rename-in" {
+            tree.entry(&f.repo, b"source.md", "000000", b"");
+        } else {
+            for other in v["otherPaths"].as_array().unwrap() {
+                let other = other.as_str().unwrap().replace("T-1", ID);
+                tree.entry(&f.repo, other.as_bytes(), "100644", b"old data\n");
+            }
+        }
+        f.head = tree.commit(&f.repo);
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "build" {
+                st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+            }
+        });
+        let report = f.report(Mode::Enforce);
+        let unchanged = v["exempt"] == true && v["otherPaths"].as_array().unwrap().is_empty();
+        assert_eq!(
+            report.verdict,
+            if unchanged {
+                Verdict::Pass
+            } else {
+                Verdict::Fail
+            },
+            "{}: {}",
+            v["id"],
+            report.text
+        );
+        if !unchanged {
+            // The committed-diff reader refuses non-UTF-8 paths before it
+            // checks statements. It must still fail closed for this vector.
+            let finding = if v["nonUtf8"] == true {
+                "Cannot read the committed diff"
+            } else {
+                "patch id for `build`"
+            };
+            assert!(
+                report.text.contains(finding),
+                "{}: {}",
+                v["id"],
+                report.text
+            );
+        }
+    }
+}
+
+#[test]
+fn run_data_after_build_passes_verify() {
+    let mut f = Fixture::standard();
+    let built = f.head.clone();
+    f.head = f
+        .repo
+        .commit(&format!(".adlc/changes/{ID}/verdicts.json"), "{}\n");
+    f.chain_steps(STEPS, true, |_, st| {
+        if ["build", "static-checks", "mutation"].contains(&st.predicate.step.as_str()) {
+            st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+        }
+    });
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
+fn run_data_only_change_fails_verify() {
+    let mut f = Fixture::standard();
+    f.base = f.head.clone();
+    let path = format!(".adlc/changes/{ID}/ticket.json");
+    let mut ticket: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.repo.0.join(&path)).unwrap()).unwrap();
+    ticket["title"] = json!("Updated synthetic change");
+    f.head = f.repo.commit(&path, &ticket.to_string());
+    assert_eq!(
+        subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().patch_id,
+        None
+    );
+    f.chain(None, None, true);
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("Missing or different patch id for `build`"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn run_data_after_rebase_matches_verbatim_subject() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    f.rebase();
+    f.head = f.repo.commit(
+        &format!(".adlc/changes/{ID}/review-notes.md"),
+        "Reviewed.\n",
+    );
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
+fn run_data_amended_into_head_matches_verbatim_subject() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    let recorded = f.head.clone();
+    let path = format!(".adlc/changes/{ID}/verdicts.json");
+    std::fs::write(f.repo.0.join(&path), "{}\n").unwrap();
+    git(&f.repo.0, &["add", "--", &path]);
+    git(
+        &f.repo.0,
+        &["commit", "--quiet", "--no-gpg-sign", "--amend", "--no-edit"],
+    );
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(&f.repo.0, &["rev-parse", &format!("{recorded}^{{commit}}")]),
+        recorded
+    );
+    assert_ne!(recorded, f.head);
+    assert_eq!(
+        git(&f.repo.0, &["merge-base", &recorded, &f.head]),
+        git(&f.repo.0, &["rev-parse", &format!("{recorded}^")])
+    );
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
+fn code_named_like_run_data_after_build_fails_verify() {
+    for suffix in ["code.rs", "data.json/code.rs"] {
+        let mut f = Fixture::standard();
+        let built = f.head.clone();
+        let path = format!(".adlc/changes/{ID}/{suffix}");
+        std::fs::create_dir_all(f.repo.0.join(&path).parent().unwrap()).unwrap();
+        f.head = f.repo.commit(&path, "fn hidden() {}\n");
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "build" {
+                st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+            }
+        });
+        let report = f.report(Mode::Enforce);
+        assert_eq!(report.verdict, Verdict::Fail, "{suffix}: {}", report.text);
+        assert!(
+            report.text.contains("patch id for `build`"),
+            "{}",
+            report.text
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_named_like_run_data_after_build_fails_verify() {
+    let mut f = Fixture::standard();
+    let built = f.head.clone();
+    let path = format!(".adlc/changes/{ID}/data.json");
+    std::os::unix::fs::symlink("../../../src.rs", f.repo.0.join(&path)).unwrap();
+    git(&f.repo.0, &["add", "--", &path]);
+    f.commit_index();
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "build" {
+            st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+        }
+    });
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains("patch id for `build`"),
+        "{}",
+        report.text
+    );
+}
+
 const ID: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 const STEPS: &[&str] = &[
     "test-first",
@@ -224,17 +488,18 @@ impl Fixture {
         });
     }
     fn chain_steps(&self, steps: &[&str], signed: bool, edit: impl Fn(usize, &mut Statement)) {
+        // Appending statements changes the certificate ref, not these commit objects.
+        let mut digests = std::collections::BTreeMap::new();
         for (index, step) in steps.iter().enumerate() {
-            let digest = subject(
-                &self.repo.0,
-                if *step == "test-first" {
-                    &self.first
-                } else {
-                    &self.head
-                },
-                Some(&self.base),
-            )
-            .unwrap();
+            let head = if *step == "test-first" {
+                &self.first
+            } else {
+                &self.head
+            };
+            let digest = digests
+                .entry(head)
+                .or_insert_with(|| subject(&self.repo.0, head, Some(&self.base)).unwrap())
+                .clone();
             let mut st = Statement {
                 _type: STATEMENT_TYPE.into(),
                 subject: vec![Subject {

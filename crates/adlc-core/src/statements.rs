@@ -547,7 +547,13 @@ pub fn record(
             "Fetch missing history; for a shallow clone, run `git fetch --unshallow origin`. If fetching does not help, check that the default branch and run branch share history. Repair the history, then retry done.",
         ));
     }
-    let digest = adlc_evidence::subject(&repo.top, &head, base.as_deref()).map_err(failure)?;
+    let digest = adlc_evidence::subject(
+        &repo.top,
+        &head,
+        base.as_deref()
+            .map(|base| adlc_evidence::Change { base, run: &st.run }),
+    )
+    .map_err(failure)?;
     let review = if crate::second_opinion_step::review_like(step) {
         Some(
             crate::second_opinion_step::terminal(&state::run_dir(&repo.common_dir, &st.run), step)

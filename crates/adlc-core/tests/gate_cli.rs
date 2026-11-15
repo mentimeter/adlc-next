@@ -184,7 +184,15 @@ fn cli_complete_chain_checks_every_commit_with_host() {
             _type: STATEMENT_TYPE.into(),
             subject: vec![Subject {
                 name: "change".into(),
-                digest: subject(&repo.0, &head, Some(&base)).unwrap(),
+                digest: subject(
+                    &repo.0,
+                    &head,
+                    Some(Change {
+                        base: &base,
+                        run: id,
+                    }),
+                )
+                .unwrap(),
             }],
             predicate_type: PREDICATE_TYPE.into(),
             predicate: Predicate {

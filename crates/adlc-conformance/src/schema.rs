@@ -80,6 +80,20 @@ const TEST_REPO_FILE: &str = "mutator/<pack>-test-repo.jsonl";
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "evidence/patch-id.jsonl",
+        id_prefix: "patch-id.",
+        fields: &[
+            req("run", Ty::Str),
+            req("path", Ty::NonEmptyStr),
+            req("oldMode", Ty::NonEmptyStr),
+            req("newMode", Ty::NonEmptyStr),
+            req("otherPaths", Ty::StrList),
+            req("exempt", Ty::Bool),
+            opt("nonUtf8", Ty::Bool),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "lint/*.jsonl",
         id_prefix: "",
         fields: &[

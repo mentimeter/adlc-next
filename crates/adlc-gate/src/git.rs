@@ -120,36 +120,12 @@ pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Resul
     }
 }
 
-pub(crate) fn verbatim_patch_id(top: &Path, commit: &str, base: &str) -> Result<String, Error> {
-    let merge_base = text(top, &["merge-base", base, commit])?;
-    // Match adlc_evidence::subject's diff exactly, but retain whitespace in the id.
-    let diff = run(
-        top,
-        &[
-            "-c",
-            "core.quotePath=true",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--binary",
-            "--text",
-            "--submodule=short",
-            "--ignore-submodules=none",
-            "--full-index",
-            "--diff-algorithm=myers",
-            "--unified=3",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--inter-hunk-context=0",
-            "--indent-heuristic",
-            &merge_base,
-            commit,
-            "--",
-        ],
-        &[],
-    )?;
+pub(crate) fn verbatim_patch_id(
+    top: &Path,
+    commit: &str,
+    change: adlc_evidence::Change<'_>,
+) -> Result<String, Error> {
+    let diff = adlc_evidence::run_data::change_diff(top, commit, change)?;
     let id = run(top, &["patch-id", "--verbatim"], &diff)?;
     let id = std::str::from_utf8(&id).map_err(|_| error("Git returned non-UTF-8 data."))?;
     // An empty diff has no patch id and cannot equal a non-empty candidate diff.
