@@ -94,8 +94,8 @@ fn request_shows_the_part_above_the_line_and_names_the_appendix() {
     ] {
         assert!(!text.contains(hidden), "{hidden}: {text}");
     }
-    let without =
-        covered(&SPEC.replace("## Behavior choices\n- Rows export as plain text.\n\n", ""));
+    // An empty section is left out. No newline in the pattern: Windows checkouts may use CRLF.
+    let without = covered(&SPEC.replace("- Rows export as plain text.", ""));
     assert!(
         !without.text().contains("Behavior choices"),
         "{}",
