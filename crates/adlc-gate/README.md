@@ -65,6 +65,9 @@ is a known limit. No recorded patch id or no match gives `Wrong subject`. Frozen
 checks start at the equivalent `test-first` commit. Hand-resolved conflicts are
 outside this rule.
 
+`git patch-id --verbatim` requires git 2.39 or later. If it fails, verification
+fails closed. Upgrade git to 2.39 or later, then retry verify.
+
 The CI-only statement-removal
 store in contract 9.5 is reported as `not-checked`. Inline threads, fork pull
 requests and other hosts are outside this version.
