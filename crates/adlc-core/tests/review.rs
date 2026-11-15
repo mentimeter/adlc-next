@@ -310,6 +310,8 @@ fn review_instruction_relays_only_core_questions() {
     ] {
         for required in [
             "Relay only the owner questions that done returns",
+            "If a subagent asks for leave",
+            "do not wait in chat",
             "call done again",
         ] {
             assert!(
@@ -414,6 +416,49 @@ fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
     // requests from Git's root, which is the spelling the core compares against.
     let root = adlc_core::git::discover(&repo.top).unwrap().top;
     engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"write","args":{"filePath":root.join(path),"content":"synthetic write"}}))
+}
+
+#[test]
+fn an_empty_fix_hands_over_after_three_tries() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    for _ in 0..2 {
+        let refused = ask(&engine, "done");
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("made no change"),
+            "{refused}"
+        );
+        let next = ask(&engine, "next");
+        assert_eq!(next["waitingFor"], "agent", "{next}");
+        assert!(next["questions"].is_null(), "{next}");
+    }
+    let third = ask(&engine, "done");
+    assert_eq!(third["refusal"]["code"], "not-ready", "{third}");
+    assert!(
+        third["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("handover-review"),
+        "{third}"
+    );
+    let next = ask(&engine, "next");
+    assert_eq!(next["waitingFor"], "owner", "{next}");
+    assert_eq!(next["questions"][0]["id"], "handover-review", "{next}");
+    assert_eq!(
+        next["questions"][0]["options"],
+        json!(["retry", "stop"]),
+        "{next}"
+    );
 }
 
 #[test]
