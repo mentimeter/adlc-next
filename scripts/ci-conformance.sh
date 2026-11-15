@@ -3,8 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'Run: bash scripts/ci-conformance.sh [--check-log <log> <os>]' >&2
-  echo 'Run: bash scripts/ci-conformance.sh --check-log <log> <os> (Linux, macOS or Windows).' >&2
+  echo 'Run: bash scripts/ci-conformance.sh --check-log <log> <os> (Linux, macOS or Windows), or run it without arguments.' >&2
   exit 1
 }
 
@@ -23,8 +22,8 @@ check_log() {
     case "$line" in
       *skipped:*)
         skip="skipped:${line#*skipped:}"
-        # Only a named vector's Unix-symlink skip is allowed, and only on Windows.
-        if [[ "$os" == Windows && "$skip" =~ ^skipped:\ [^[:space:]]+\ needs\ Unix\ symlinks$ ]]; then
+        # Tool-before fixture paths are Unix-only; allow their skips only on Windows.
+        if [[ "$os" == Windows && "$skip" =~ ^skipped:\ tool-before\.[^[:space:]]+\ needs\ Unix\ symlinks$ ]]; then
           continue
         fi
         echo "$line" >&2
@@ -59,10 +58,11 @@ if [ -z "$os" ]; then
   esac
 fi
 if [ "$os" = Windows ]; then
-  export ADLC_NEXT_BIN="$(pwd -W)/target/debug/adlc-next.exe"
+  ADLC_NEXT_BIN="$(pwd -W)/target/debug/adlc-next.exe"
 else
-  export ADLC_NEXT_BIN="$PWD/target/debug/adlc-next"
+  ADLC_NEXT_BIN="$PWD/target/debug/adlc-next"
 fi
+export ADLC_NEXT_BIN
 "$ADLC_NEXT_BIN" --version
 log=$(mktemp "$PWD/target/ci-conformance.XXXXXX")
 echo "Conformance log: $log"
