@@ -19,82 +19,129 @@ fn run_data_verbatim_patch_id_vectors() {
 }
 
 #[test]
-fn run_data_vectors_check_matching_subject() {
-    let vectors: Vec<_> = run_data_vectors::vectors().collect();
-    std::thread::scope(|scope| {
-        for batch in vectors.chunks(6) {
-            scope.spawn(move || {
-                for v in batch {
-                    // An unsafe ticket cannot reach matching_subject: ticket validation
-                    // refuses it first. The pure and diff runners check those two vectors.
-                    if ["", ".."].contains(&v["run"].as_str().unwrap()) {
-                        continue;
-                    }
-                    let mut f = Fixture::standard();
-                    let mut tree = run_data_vectors::Tree::head(&f.repo);
-                    let mut path = v["path"].as_str().unwrap().replace("T-1", ID).into_bytes();
-                    if v["nonUtf8"] == true {
-                        path.insert(path.len() - 5, 0xff);
-                    }
-                    let old = v["oldMode"].as_str().unwrap();
-                    let new = v["newMode"].as_str().unwrap();
-                    if old != "000000" {
-                        tree.entry(&f.repo, &path, old, b"old data\n");
-                    }
-                    if v["id"] == "patch-id.rename-in" {
-                        tree.entry(&f.repo, b"source.md", "100644", b"new data\n");
-                    }
-                    tree.entry(&f.repo, b"vector-setup.txt", "100644", b"setup\n");
-                    let built = tree.commit(&f.repo);
-                    tree.entry(&f.repo, &path, new, b"new data\n");
-                    if v["id"] == "patch-id.rename-in" {
-                        tree.entry(&f.repo, b"source.md", "000000", b"");
-                    } else {
-                        for other in v["otherPaths"].as_array().unwrap() {
-                            let other = other.as_str().unwrap().replace("T-1", ID);
-                            tree.entry(&f.repo, other.as_bytes(), "100644", b"old data\n");
-                        }
-                    }
-                    f.head = tree.commit(&f.repo);
-                    f.chain_steps(STEPS, true, |_, st| {
-                        if st.predicate.step == "build" {
-                            st.subject[0].digest =
-                                subject(&f.repo.0, &built, Some(&f.base)).unwrap();
-                        }
-                    });
-                    let report = f.report(Mode::Enforce);
-                    let unchanged =
-                        v["exempt"] == true && v["otherPaths"].as_array().unwrap().is_empty();
-                    assert_eq!(
-                        report.verdict,
-                        if unchanged {
-                            Verdict::Pass
-                        } else {
-                            Verdict::Fail
-                        },
-                        "{}: {}",
-                        v["id"],
-                        report.text
-                    );
-                    if !unchanged {
-                        // The committed-diff reader refuses non-UTF-8 paths before it
-                        // checks statements. It must still fail closed for this vector.
-                        let finding = if v["nonUtf8"] == true {
-                            "Cannot read the committed diff"
-                        } else {
-                            "patch id for `build`"
-                        };
-                        assert!(
-                            report.text.contains(finding),
-                            "{}: {}",
-                            v["id"],
-                            report.text
-                        );
-                    }
-                }
-            });
+fn run_data_vectors_check_matching_subject_0() {
+    check_run_data_matching_subject(0, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_1() {
+    check_run_data_matching_subject(1, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_2() {
+    check_run_data_matching_subject(2, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_3() {
+    check_run_data_matching_subject(3, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_4() {
+    check_run_data_matching_subject(4, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_5() {
+    check_run_data_matching_subject(5, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_6() {
+    check_run_data_matching_subject(6, 8);
+}
+
+#[test]
+fn run_data_vectors_check_matching_subject_7() {
+    check_run_data_matching_subject(7, 8);
+}
+
+fn matching_subject_vectors(slice: usize, of: usize) -> impl Iterator<Item = serde_json::Value> {
+    assert!(slice < of);
+    run_data_vectors::vectors().skip(slice).step_by(of)
+}
+
+#[test]
+fn run_data_matching_subject_slices_cover_every_vector_once() {
+    let mut expected: Vec<_> = run_data_vectors::vectors().map(|v| v.to_string()).collect();
+    let mut actual: Vec<_> = (0..8)
+        .flat_map(|slice| matching_subject_vectors(slice, 8))
+        .map(|v| v.to_string())
+        .collect();
+    expected.sort();
+    actual.sort();
+    assert_eq!(actual, expected);
+}
+
+fn check_run_data_matching_subject(slice: usize, of: usize) {
+    for v in matching_subject_vectors(slice, of) {
+        // An unsafe ticket cannot reach matching_subject: ticket validation
+        // refuses it first. The pure and diff runners check those two vectors.
+        if ["", ".."].contains(&v["run"].as_str().unwrap()) {
+            continue;
         }
-    });
+        let mut f = Fixture::standard();
+        let mut tree = run_data_vectors::Tree::head(&f.repo);
+        let mut path = v["path"].as_str().unwrap().replace("T-1", ID).into_bytes();
+        if v["nonUtf8"] == true {
+            path.insert(path.len() - 5, 0xff);
+        }
+        let old = v["oldMode"].as_str().unwrap();
+        let new = v["newMode"].as_str().unwrap();
+        if old != "000000" {
+            tree.entry(&f.repo, &path, old, b"old data\n");
+        }
+        if v["id"] == "patch-id.rename-in" {
+            tree.entry(&f.repo, b"source.md", "100644", b"new data\n");
+        }
+        tree.entry(&f.repo, b"vector-setup.txt", "100644", b"setup\n");
+        let built = tree.commit(&f.repo);
+        tree.entry(&f.repo, &path, new, b"new data\n");
+        if v["id"] == "patch-id.rename-in" {
+            tree.entry(&f.repo, b"source.md", "000000", b"");
+        } else {
+            for other in v["otherPaths"].as_array().unwrap() {
+                let other = other.as_str().unwrap().replace("T-1", ID);
+                tree.entry(&f.repo, other.as_bytes(), "100644", b"old data\n");
+            }
+        }
+        f.head = tree.commit(&f.repo);
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "build" {
+                st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+            }
+        });
+        let report = f.report(Mode::Enforce);
+        let unchanged = v["exempt"] == true && v["otherPaths"].as_array().unwrap().is_empty();
+        assert_eq!(
+            report.verdict,
+            if unchanged {
+                Verdict::Pass
+            } else {
+                Verdict::Fail
+            },
+            "{}: {}",
+            v["id"],
+            report.text
+        );
+        if !unchanged {
+            // The committed-diff reader refuses non-UTF-8 paths before it
+            // checks statements. It must still fail closed for this vector.
+            let finding = if v["nonUtf8"] == true {
+                "Cannot read the committed diff"
+            } else {
+                "patch id for `build`"
+            };
+            assert!(
+                report.text.contains(finding),
+                "{}: {}",
+                v["id"],
+                report.text
+            );
+        }
+    }
 }
 
 #[test]
@@ -441,17 +488,18 @@ impl Fixture {
         });
     }
     fn chain_steps(&self, steps: &[&str], signed: bool, edit: impl Fn(usize, &mut Statement)) {
+        // Appending statements changes the certificate ref, not these commit objects.
+        let mut digests = std::collections::BTreeMap::new();
         for (index, step) in steps.iter().enumerate() {
-            let digest = subject(
-                &self.repo.0,
-                if *step == "test-first" {
-                    &self.first
-                } else {
-                    &self.head
-                },
-                Some(&self.base),
-            )
-            .unwrap();
+            let head = if *step == "test-first" {
+                &self.first
+            } else {
+                &self.head
+            };
+            let digest = digests
+                .entry(head)
+                .or_insert_with(|| subject(&self.repo.0, head, Some(&self.base)).unwrap())
+                .clone();
             let mut st = Statement {
                 _type: STATEMENT_TYPE.into(),
                 subject: vec![Subject {

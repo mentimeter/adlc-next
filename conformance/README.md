@@ -99,7 +99,26 @@ Each new adapter must add its own scripted run to the Adapter row.
 | Adapter | [`adlc-conformance/tests/core.rs::adapter_serve`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::adapter_binary_missing`](../crates/adlc-conformance/tests/core.rs), [`adlc-core/tests/opencode_adapter.rs::opencode_shim_drives_a_run`](../crates/adlc-core/tests/opencode_adapter.rs) |
 | The whole run | [Real-model checkpoint](../docs/checkpoints/m0.1.md) |
 
-Patch-id checks: [`adlc-evidence/tests/patch_id.rs::run_data_patch_id_vectors`](../crates/adlc-evidence/tests/patch_id.rs), [`adlc-gate/tests/gate.rs::run_data_verbatim_patch_id_vectors`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::run_data_after_build_passes_verify`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::run_data_amended_into_head_matches_verbatim_subject`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::run_data_after_rebase_matches_verbatim_subject`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::code_named_like_run_data_after_build_fails_verify`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::symlink_named_like_run_data_after_build_fails_verify`](../crates/adlc-gate/tests/gate.rs), [`adlc-gate/tests/gate.rs::run_data_only_change_fails_verify`](../crates/adlc-gate/tests/gate.rs), [`adlc-core/tests/review_statements.rs::review_statement_keeps_patch_id_after_run_data_commit`](../crates/adlc-core/tests/review_statements.rs).
+Patch-id checks:
+
+- [`adlc-evidence/tests/patch_id.rs::run_data_patch_id_vectors`](../crates/adlc-evidence/tests/patch_id.rs)
+- [`adlc-gate/tests/gate.rs::run_data_verbatim_patch_id_vectors`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject_0`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject_1`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject_2`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject_3`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject_4`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject_5`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject_6`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject_7`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_matching_subject_slices_cover_every_vector_once`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_after_build_passes_verify`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_amended_into_head_matches_verbatim_subject`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_after_rebase_matches_verbatim_subject`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::code_named_like_run_data_after_build_fails_verify`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::symlink_named_like_run_data_after_build_fails_verify`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-gate/tests/gate.rs::run_data_only_change_fails_verify`](../crates/adlc-gate/tests/gate.rs)
+- [`adlc-core/tests/review_statements.rs::review_statement_keeps_patch_id_after_run_data_commit`](../crates/adlc-core/tests/review_statements.rs).
 
 ## How the runner calls the binary
 
