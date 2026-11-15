@@ -26,6 +26,19 @@ fn started(e: &Engine) -> Value {
 }
 
 #[test]
+fn settings_command_embeds_core_questions() {
+    let (_, e) = engine();
+    for arguments in ["settings", "/adlc-next settings"] {
+        let reply = ask(&e, "s-1", "command", json!({"arguments":arguments}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let text = reply["text"].as_str().unwrap();
+        for fragment in ["\"select\"", "\"ask\"", "worktree.mode", "adlc-next settings set", "word for word"] {
+            assert!(text.contains(fragment), "{text}");
+        }
+    }
+}
+
+#[test]
 fn dispatch_vectors_include_explicit_model_settings() {
     for line in include_str!("../../../conformance/vectors/adapter/dispatch.jsonl").lines() {
         let v: Value = serde_json::from_str(line).unwrap();
