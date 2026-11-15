@@ -28,6 +28,11 @@ the core reads the worktree choice but does not yet act on it (#325).
 The `adlc_next` tool forwards `start`, `next`, `done`, `answer`, `status` and `why` to the core.
 The core supplies command text, write decisions and session-scoped nudges.
 
+To stop an open run, type `adlc-next stop` in your terminal and confirm with `stop`. Use `--run ID` from another
+branch or worktree in the same clone. This is not an `adlc_next` action or a serve operation. The core denies agent
+tool calls that invoke it, including shell wrappers; relaying a person's handover answer `stop` stays allowed.
+Stopping releases this run's guard, not any other open run's guard. See [the contract](../../docs/contract.md#71-for-people).
+
 On `start` and `next`, the shim reports harness naming separately from capabilities. It forwards the session's
 `model.providerID`, reports provider-prefix model naming and the `general` default agent. The core produces
 harness-ready `dispatch.model` and `dispatch.agent`; `gatewayModel` and `role` keep the workflow names. Pass the

@@ -700,6 +700,10 @@ For governed tool calls in every step, the core makes a best-effort check that d
 pull and send-pack refspecs that write `refs/adlc/` (including glob destinations), `fast-import`, `receive-pack`, and
 `hash-object -w` for commit or tag objects or with `--literally`. Plain blob writes stay allowed. It also checks:
 
+- **Proposed (#240).** Agent tool calls cannot run `adlc-next stop`, including through shell and environment wrappers.
+  The denial says "Stopping a run is reserved for the person." Its next action asks the owner to run
+  `adlc-next stop` in their terminal. Only the verb position is reserved: `answer handover-<step> stop` stays allowed.
+
 - **Names:** program names in any case, with Windows extensions and trailing dots or spaces, and dashed `git-<sub>`
   names. Ref names are compared without case.
 - **Prefixes and wrappers:** shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p` and zsh's `-`;
@@ -1096,8 +1100,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per try at a step. A refused `done` that counts
   as a flail (§7.2) starts a new count; a refusal that does not count, such as `uncommitted-changes`, keeps it. On resume
-  the core adopts the new session. Every holder, its recorded ancestors, and their subagents stay guarded until the run finishes
-  or stops.
+  the core adopts the new session. Every holder, its recorded ancestors, and their subagents stay guarded
+  [until the run finishes or stops](#71-for-people).
   Ancestors learned later count too. The guard checks every distinct open run that any session in the caller's whole
   parent chain belongs to. All must allow the call; the first denial supplies the reason and next action. With several
   runs, a denial names the run that denied it. A loop or more than 32 parent links denies the call.
@@ -1724,6 +1728,8 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
 
 - Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
   (**decided**). The log holds every request and its answer.
+- **Proposed (#240).** A confirmed stop appends `{"ts":…, "request":{"op":"stop","session":"cli","run":"T-…","source":"terminal"}, "reply":{…}}`
+  with the stop reply from §7.1. Cancelled or refused stops leave state and log unchanged.
 - Build and static checks take frozen tests and config from the last passing test-first statement's subject commit,
   and the built tree from the last passing build statement (or a fresh checked minimal run). `frozen.json`
   and `built.json` are caches, not authority: dropping a frozen path or replacing its hash refuses; replacing a build
