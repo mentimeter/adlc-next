@@ -22,6 +22,7 @@ Verbs:
   why [signal, step or reviewer.<id>]  why a signal, step or reviewer applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
   approve [--run ID]      approve the covered plan in a person's terminal
+  stop [--run ID]         stop an open run in a person's terminal
   approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
   verify --chain TICKET [--mode warn|enforce] [--repo owner/name]
                           check one statement chain's links and identities
@@ -95,6 +96,34 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 crate::settings::set(&cwd, &rest[1], &rest[2])
             };
             let reply = result.unwrap_or_else(|error| error.to_json());
+            println!("{reply}");
+            return Ok(if reply["ok"] == true { 0 } else { 1 });
+        }
+        "stop" => {
+            match rest.as_slice() {
+                [] => {}
+                [flag, id] if flag == "--run" => run_id = Some(id.clone()),
+                _ => return Err(usage("stop takes only --run ID.")),
+            }
+            let result = (|| {
+                if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                    return Err(crate::refusal::Refusal::new(
+                        "person-stop-required",
+                        "Only a person can stop a run.",
+                        "Run adlc-next stop in your terminal.",
+                    ));
+                }
+                let cwd = std::env::current_dir().map_err(|_| {
+                    crate::refusal::Refusal::new(
+                        "no-repo",
+                        "Cannot read the current folder.",
+                        "Run adlc-next stop from a git repository.",
+                    )
+                })?;
+                let repo = crate::git::discover(&cwd)?;
+                crate::stop::stop(&repo, run_id.as_deref(), &mut TerminalConfirm)
+            })();
+            let reply = result.unwrap_or_else(|refusal| refusal.to_json());
             println!("{reply}");
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
@@ -270,6 +299,18 @@ fn approve_chat() -> i32 {
 }
 
 struct TerminalConfirm;
+impl crate::stop::Confirm for TerminalConfirm {
+    fn confirm(&mut self, text: &str) -> bool {
+        // Keep stdout for the machine-readable result.
+        eprintln!("{text}\n\nType stop to stop this run:");
+        if io::stderr().flush().is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == "stop"
+    }
+}
+
 impl crate::approve::Confirm for TerminalConfirm {
     fn confirm(&mut self, text: &str, digest: &str) -> bool {
         println!("{text}\n\nDigest: {digest}\nType approve to sign this plan:");
