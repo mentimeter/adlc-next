@@ -554,8 +554,10 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
     assert_eq!(core.len(), 3, "{r:?}");
     assert_eq!(core[1]["op"], "tool-before", "{r:?}");
     assert_eq!(core[2]["op"], "done", "{r:?}");
-    // Count only the shim's wait, not the delayed fake-core round trips.
-    let held = core[2]["sent"].as_u64().unwrap() - core[1]["answered"].as_u64().unwrap();
+    // Include the done's before-hook wait, but exclude its fake-core round trip.
+    let held = core[2]["sent"].as_u64().unwrap()
+        - core[0]["answered"].as_u64().unwrap()
+        - (core[1]["answered"].as_u64().unwrap() - core[1]["sent"].as_u64().unwrap());
     assert!(
         held < 150000,
         "orphaned admission outlived the 120 s done cap: {r:?}"
@@ -568,12 +570,15 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
 
 #[test]
 fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
-    // The write takes 40 seconds on the scaled clock. Requests keep their real 10 s timeout.
+    // The write takes 40 scaled seconds. Only the first request timer uses real time.
     let Some(r) = fake_scaled_with(
         "valid",
         0.1,
-        json!({"firstReplyLatency":1500,"realTimeouts":[10000]}),
-        &[json!({"kind":"slow-admitted-write","delay":4000,"deadline":7000})],
+        json!({"firstReplyLatency":1500,"realFirst":1}),
+        &[
+            json!({"kind":"slow-admitted-write","delay":4000,"deadline":7000}),
+            json!({"kind":"timers"}),
+        ],
     ) else {
         return;
     };
@@ -583,6 +588,8 @@ fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
         "done stopped waiting at the 10 s prune: {r:?}"
     );
     assert_eq!(r[0]["done"]["result"]["step"], "fixture-step", "{r:?}");
+    assert_eq!(r[1][0], 10000, "{r:?}");
+    assert!(r[1].as_array().unwrap().contains(&json!(600000)), "{r:?}");
 }
 
 #[test]
