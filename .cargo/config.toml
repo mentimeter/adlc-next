@@ -1,0 +1,4 @@
+# Keep Linux debug info in .dwo files instead of copying it into every test binary.
+# Cargo profiles cannot scope split-debuginfo by OS; macOS and Windows keep their defaults.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "split-debuginfo=unpacked"]
