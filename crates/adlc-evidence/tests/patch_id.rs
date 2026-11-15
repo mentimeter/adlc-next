@@ -69,7 +69,6 @@ fn head_symlink_into_adlc_keeps_run_data_in_both_patch_ids() {
     }
 }
 
-// Plumbing keeps non-ASCII names and gitlinks independent of filesystem support.
 #[test]
 fn head_symlink_inside_adlc_keeps_run_data_in_both_patch_ids() {
     for (path, target, source, expected_change) in [
@@ -139,6 +138,7 @@ fn head_symlink_inside_adlc_keeps_run_data_in_both_patch_ids() {
     }
 }
 
+// Plumbing keeps non-ASCII names and gitlinks independent of filesystem support.
 fn commit_blob(repo: &std::path::Path, name: &str, data: &[u8]) -> String {
     let blob = String::from_utf8(git_bytes(repo, &["hash-object", "-w", "--stdin"], data)).unwrap();
     git(

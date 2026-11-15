@@ -283,6 +283,7 @@ mod tests {
     #[test]
     fn symlink_targets_use_portable_adlc_components() {
         for target in [
+            b".adlc".as_slice(),
             b"../.adlc".as_slice(),
             b"..\\.ADLC",
             b".adlc.",
@@ -301,6 +302,14 @@ mod tests {
         ] {
             assert!(!adlc_link(target), "{target:?}");
         }
+    }
+
+    #[test]
+    fn root_adlc_symlink_disables_exclusions() {
+        let repo = crate::git::fixtures::Repo::new();
+        let target = git::blob(&repo.0, b"somewhere").unwrap();
+        let tree = git::tree(&repo.0, format!("120000 blob {target}\t.adlc\0").as_bytes()).unwrap();
+        assert!(has_adlc_link(&repo.0, &tree).unwrap());
     }
 
     #[test]
