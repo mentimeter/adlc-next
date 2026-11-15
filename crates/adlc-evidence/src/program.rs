@@ -874,7 +874,14 @@ mod local_path_tests {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static PUBLICATION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn publication_keys(repo: &Path, trusted: &TrustedProgram) -> Result<Vec<String>, Error> {
+    #[cfg(test)]
+    PUBLICATION_SCANS.set(PUBLICATION_SCANS.get() + 1);
     let output = publish_base(repo, trusted)
         .0
         .args([
@@ -1077,6 +1084,30 @@ impl Publisher {
 mod bundled_tests {
     use super::*;
     use crate::git::fixtures as fixture;
+
+    #[test]
+    fn publication_settings_are_read_once_in_one_request_scope() {
+        let repo = fixture::Repo::new();
+        PUBLICATION_SCANS.set(0);
+        crate::reuse_object_reads(|| {
+            for _ in 0..3 {
+                super::git_publish_command(&repo.0).unwrap();
+            }
+            assert_eq!(
+                PUBLICATION_SCANS.get(),
+                1,
+                "one request must run config --list once"
+            );
+        });
+        crate::reuse_object_reads(|| {
+            super::git_publish_command(&repo.0).unwrap();
+        });
+        assert_eq!(
+            PUBLICATION_SCANS.get(),
+            2,
+            "a new request must read settings again"
+        );
+    }
 
     fn verifier(root: &Path) -> PathBuf {
         let bin = root.join("usr/bin");

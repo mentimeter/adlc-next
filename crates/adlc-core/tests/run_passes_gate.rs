@@ -798,6 +798,30 @@ fn checked_done_checks_the_clean_tree_twice() {
 }
 
 #[test]
+fn done_reads_publication_settings_once() {
+    if fixture::isolated("done_reads_publication_settings_once") {
+        return;
+    }
+    let run = Run::build_open();
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let trace = run.repo.0.join(".git/publisher-count.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    let count = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "start")
+        .filter(|event| {
+            let args = event["argv"].as_array().unwrap();
+            args.iter().any(|arg| arg == "config") && args.iter().any(|arg| arg == "--list")
+        })
+        .count();
+    assert_eq!(count, 1, "one request must read publication settings once");
+}
+
+#[test]
 fn index_flags_cannot_hide_tracked_edits() {
     if fixture::isolated("index_flags_cannot_hide_tracked_edits") {
         return;
