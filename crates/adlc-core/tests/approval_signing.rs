@@ -1075,9 +1075,21 @@ fn chat_prompt_lists_each_covered_line_and_leaves_out_empty_sections() {
     assert_eq!(
         text,
         format!(
-            "### Export rows\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Out of scope\n- Remote storage.\n\nApprove this plan? [See the full spec]({}).",
-            repo.join(format!(".adlc/changes/{run}/spec.md")).display()
+            "### Export rows\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Out of scope\n- Remote storage.\n\nApprove this plan? {}.",
+            approve::link(
+                "See the full spec",
+                &git::discover(&repo)
+                    .unwrap()
+                    .top
+                    .join(format!(".adlc/changes/{run}/spec.md"))
+            )
         )
+    );
+    assert!(text.contains("[See the full spec]("), "{text}");
+    assert!(text.contains(&format!("{run}/spec.md")), "{text}");
+    assert!(
+        !cfg!(windows) || !text.contains('\\'),
+        "one separator: {text}"
     );
     let options = &reply["approvalPrompt"]["args"]["questions"][0]["options"];
     assert!(
@@ -1100,4 +1112,24 @@ fn chat_prompt_keeps_list_items_and_shows_decisions() {
         approve::prompt_body(&covered),
         "#### Done when\n1. Rows are exported.\n   Even long ones.\n2. Empty input works.\n\n#### Out of scope\n- Remote storage.\n\n#### Decisions\n- Use plain text"
     );
+}
+
+#[test]
+fn spec_link_brackets_paths_that_need_it() {
+    let plain = Path::new("/work/repo/.adlc/changes/T-x/spec.md");
+    assert_eq!(
+        approve::link("Spec", plain),
+        "[Spec](/work/repo/.adlc/changes/T-x/spec.md)"
+    );
+    let spaced = Path::new("/work/my repo (1)/.adlc/changes/T-x/spec.md");
+    assert_eq!(
+        approve::link("Spec", spaced),
+        "[Spec](</work/my repo (1)/.adlc/changes/T-x/spec.md>)"
+    );
+    if cfg!(windows) {
+        assert_eq!(
+            approve::link("Spec", Path::new("D:/work/repo\\.adlc/changes/T-x/spec.md")),
+            "[Spec](D:/work/repo/.adlc/changes/T-x/spec.md)"
+        );
+    }
 }

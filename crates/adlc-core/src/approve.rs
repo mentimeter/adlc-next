@@ -98,8 +98,12 @@ pub fn prompt_body(covered: &Covered) -> String {
 }
 
 /// A local file as a Markdown link destination, in angle brackets when it needs them.
-fn link(label: &str, path: &std::path::Path) -> String {
-    let path = path.to_string_lossy();
+/// Windows paths use `/` only, as git reports the repository root that way.
+pub fn link(label: &str, path: &std::path::Path) -> String {
+    let mut path = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        path = path.replace('\\', "/");
+    }
     if path.contains([' ', '(', ')', '<', '>', '\\']) {
         format!("[{label}](<{}>)", path.replace(['<', '>'], ""))
     } else {
