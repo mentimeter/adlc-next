@@ -326,6 +326,7 @@ Outside a git working tree it refuses `no-repo` and names the next action. Extra
 the key or authentication output. Each prerequisite prints `<name>: ok` or `<name>: missing: <what>. Fix: <command>`.
 Missing prerequisites exit zero; plugin, config-folder and
 PATH failures still exit one. New checks appear before the signing-key limit note; `OK`, when printed, stays last.
+A `git-signing: note:` line follows the prerequisite checks when `commit.gpgsign` is set.
 
 One command, `/adlc-next` for now and `/adlc` after the final switch (**decided**):
 

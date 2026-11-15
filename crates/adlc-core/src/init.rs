@@ -22,6 +22,14 @@ fn refused(message: impl Into<String>) -> Refusal {
     )
 }
 
+fn manifest_error(file: &str, message: impl Into<String>) -> Refusal {
+    Refusal::new(
+        "init-config",
+        message,
+        format!("Fix {file}, then run adlc-next init again."),
+    )
+}
+
 #[derive(Debug)]
 struct Detection {
     packs: Vec<String>,
@@ -63,9 +71,7 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
         match pack.test {
             TestKind::Cargo => {
                 let cargo = fs::read_to_string(top.join("Cargo.toml")).map_err(|e| {
-                    refused(format!(
-                        "Cannot read Cargo.toml: {e}. Restore it before retrying."
-                    ))
+                    manifest_error("Cargo.toml", format!("Cannot read Cargo.toml: {e}."))
                 })?;
                 let workspace = cargo
                     .lines()
@@ -83,14 +89,10 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
                 let package = top.join("package.json");
                 let value: Value = if package.is_file() {
                     let text = fs::read_to_string(package).map_err(|e| {
-                        refused(format!(
-                            "Cannot read package.json: {e}. Restore it before retrying."
-                        ))
+                        manifest_error("package.json", format!("Cannot read package.json: {e}."))
                     })?;
                     serde_json::from_str(&text).map_err(|e| {
-                        refused(format!(
-                            "Invalid package.json: {e}. Fix its JSON before retrying."
-                        ))
+                        manifest_error("package.json", format!("Invalid package.json: {e}."))
                     })?
                 } else {
                     json!({})
@@ -171,11 +173,9 @@ fn check_type(path: &Path, directory: bool) -> Result<bool, Refusal> {
 }
 
 fn validate(text: &str) -> Result<(), Refusal> {
-    adlc_evidence::signing_settings(text)
-        .map_err(|e| refused(format!(".adlc/config.json: {} {}", e.message, e.next)))?;
+    adlc_evidence::signing_settings(text).map_err(|e| refused(e.message))?;
     adlc_models::ModelsConfig::from_config_json(Some(text)).map_err(|e| refused(e.to_string()))?;
-    adlc_packs::config::check_test_settings(text)
-        .map_err(|e| refused(format!("{} {}", e.message, e.next)))?;
+    adlc_packs::config::check_test_settings(text).map_err(|e| refused(e.message))?;
     Ok(())
 }
 
@@ -364,10 +364,14 @@ fn write_config(
             .create_new(true)
             .open(path)
             .map_err(io_error)?;
-        return file
+        let written = file
             .write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(io_error);
+            .and_then(|()| file.sync_all());
+        drop(file);
+        if written.is_err() {
+            let _ = fs::remove_file(path);
+        }
+        return written.map_err(io_error);
     };
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nonce = std::time::SystemTime::now()
@@ -384,8 +388,9 @@ fn write_config(
         .create_new(true)
         .open(&tmp)
         .map_err(io_error)?;
-    let written = file
-        .write_all(text.as_bytes())
+    let written = fs::metadata(path)
+        .and_then(|metadata| file.set_permissions(metadata.permissions()))
+        .and_then(|()| file.write_all(text.as_bytes()))
         .and_then(|()| file.sync_all());
     drop(file);
     let result = (|| {

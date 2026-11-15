@@ -29,7 +29,7 @@ Verbs:
                           check the pull request with trusted-base policy
   conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub, substitute, run-tests or mutate
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
-  doctor                  install or update the user-level OpenCode plugin
+  doctor                  install the OpenCode plugin and check signing, gateway key and gh
   init                    add missing repository test, signing and model settings
 
 The session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.";
