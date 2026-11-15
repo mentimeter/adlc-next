@@ -24,7 +24,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/signing/local-signature.jsonl`](vectors/signing/local-signature.jsonl) | Local approval signature shape, not signature verification (contract 9.3, issue #49) |
 | [`vectors/evidence/statements.jsonl`](vectors/evidence/statements.jsonl) | Statement shape, exact bytes, subject binding, chain links and replaced static-check evidence names (contract 9.2, issues #38 and #71) |
 | [`adlc-ticket/tests/spec.rs`](../crates/adlc-ticket/tests/spec.rs), [`approval.rs`](../crates/adlc-ticket/tests/approval.rs) | The spec's two parts around the `---` line, the Appendix parts with `### Checks` last, the refusals and their fixes, and the text an approval covers and shows (contract 3 and 4, issue #293) |
-| [`vectors/evidence/patch-id.jsonl`](vectors/evidence/patch-id.jsonl) | Exact run-data names, including owner-granted reviewer rounds in 1 through 255 (the `u8` counter's range), unlisted and case-variant negatives (contract 9.2, issues #296 and #308); stable and verbatim runners, plus evidence and gate tests for symlinks inside or into `.adlc` |
+| [`vectors/evidence/patch-id.jsonl`](vectors/evidence/patch-id.jsonl) | Exact run-data names, including owner-granted reviewer rounds in 1 through 255 (the `u8` counter's range), unlisted and case-variant negatives (contract 9.2, issues #296 and #308); head gitlinks at root and nested paths turn exemptions off (#317). Stable and verbatim runners, plus evidence and gate tests for symlinks inside or into `.adlc` |
 | [`adlc-core/tests/certificate.rs`](../crates/adlc-core/tests/certificate.rs) | `certificate_pushes_run_branch_at_certified_commit`, `start_does_not_push_the_run_branch`, `certificate_fast_forwards_older_remote_branch`, `diverged_remote_branch_refuses_and_pushes_nothing`, `remote_branch_ahead_of_certificate_refuses`, `retry_republishes_branch_when_it_differs`, `default_branch_is_not_pushed` and `default_branch_without_origin_head_is_not_pushed` (contract 6 and 9.3, issue #226) |
 | [`adlc-core/tests/init.rs`](../crates/adlc-core/tests/init.rs) | Root detection, workspace header forms, default models, owned-key validation, byte-preserving append, idempotence, untouched refusals and guide flags checked against their own verb (contract 7.1 and 12, issues #235 and #260) |
 | [`adlc-core/tests/planning.rs`](../crates/adlc-core/tests/planning.rs) | A check that repeats `test.command` or a `test.scopes` command is refused at plan and questions; a narrower check passes (contract 6, issue #277) |
@@ -102,6 +102,8 @@ Each new adapter must add its own scripted run to the Adapter row.
 
 Patch-id checks:
 
+- [`adlc-evidence/tests/patch_id.rs::head_gitlinks_keep_run_data_in_both_patch_ids`](../crates/adlc-evidence/tests/patch_id.rs) covers root, nested and `.adlc/` gitlinks, and base-only removals.
+- [`adlc-gate/tests/gate.rs::head_gitlink_keeps_run_data_after_build_and_fails_verify`](../crates/adlc-gate/tests/gate.rs)
 - [`adlc-evidence/tests/patch_id.rs::run_data_patch_id_vectors`](../crates/adlc-evidence/tests/patch_id.rs)
 - [`adlc-gate/tests/gate.rs::run_data_verbatim_patch_id_vectors`](../crates/adlc-gate/tests/gate.rs)
 - [`adlc-gate/tests/gate.rs::run_data_vectors_check_matching_subject_0`](../crates/adlc-gate/tests/gate.rs)
@@ -122,6 +124,12 @@ Patch-id checks:
 - [`adlc-core/tests/review_statements.rs::review_statement_keeps_patch_id_after_run_data_commit`](../crates/adlc-core/tests/review_statements.rs).
 
 ## How the runner calls the binary
+
+The patch-id vectors' optional `headGitlink` adds an unchanged gitlink at that
+path in both compared heads. `exempt` still describes the path's pure name/mode
+rule; a head gitlink overrides it for both patch-id modes and gate verification.
+Lint vectors do not accept size limits. The small-limit checks live in
+[`size_limits.rs`](../crates/adlc-lint/tests/engine/size_limits.rs).
 
 **Proposed.** The contract does not define these yet. The first core pull request settles them, with the contract.
 
