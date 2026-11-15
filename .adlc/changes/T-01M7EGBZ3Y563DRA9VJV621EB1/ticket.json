@@ -1,0 +1,27 @@
+{
+  "schema": "adlc.ticket/1",
+  "id": "T-01M7EGBZ3Y563DRA9VJV621EB1",
+  "title": "Name the git upgrade required by the rebase check",
+  "request": {
+    "text": "Fix the \"Old git\" item of issue #103 in this repository (mentimeter/adlc-next). `git patch-id --verbatim` needs git 2.39 or later. On older git, the gate's rebase check in `crates/adlc-gate` fails closed with an error whose next action tells the person to fetch the required objects, which is the wrong action. When `git patch-id --verbatim` fails, the gate's error must tell the person to upgrade git to 2.39 or later, then retry verify. Say the same in `crates/adlc-gate/README.md`. Add a test under `crates/adlc-gate/tests` that proves the error names upgrading git. Keep the whole change inside `crates/adlc-gate`, and leave the other items of #103 alone.",
+    "source": {
+      "kind": "text",
+      "ref": null
+    }
+  },
+  "scope": ["crates/adlc-gate/**"],
+  "signals": [],
+  "steps": ["plan"],
+  "size": "standard",
+  "decisions": [],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/103",
+    "stack": {
+      "parent": null
+    }
+  }
+}
