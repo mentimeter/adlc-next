@@ -686,6 +686,80 @@ fn complete_chain_passes() {
 }
 
 #[test]
+fn verify_reads_each_statement_object_once() {
+    const CHILD: &str = "ADLC_GATE_OBJECT_READS_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let f = Fixture::standard();
+        f.chain(None, None, true);
+        let entries = read_chain(&f.repo.0, ID).unwrap();
+        let trace = std::env::var_os("GIT_TRACE2_EVENT").unwrap();
+        std::fs::write(&trace, "").unwrap();
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+        let mut reads = std::collections::BTreeSet::new();
+        for line in std::fs::read_to_string(trace).unwrap().lines() {
+            let event: serde_json::Value = serde_json::from_str(line).unwrap();
+            if event["event"] != "start" {
+                continue;
+            }
+            let args: Vec<_> = event["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap())
+                .collect();
+            let (form, oid) = match args.as_slice() {
+                [.., "cat-file", "commit", oid] => ("commit", *oid),
+                [.., "ls-tree", "-z", oid] => ("tree", *oid),
+                [.., "show", "-s", "--format=%B", oid] => ("message", *oid),
+                [.., "show", path] => {
+                    let Some(oid) = path.strip_suffix(":statement.json") else {
+                        continue;
+                    };
+                    ("statement", oid)
+                }
+                _ => continue,
+            };
+            if !entries.iter().any(|(commit, _)| commit == oid) {
+                continue;
+            }
+            assert!(
+                reads.insert((form.to_string(), oid.to_string())),
+                "repeated {form} read for {oid}"
+            );
+        }
+        for (oid, _) in entries {
+            for form in ["commit", "tree", "message", "statement"] {
+                assert!(
+                    reads.contains(&(form.to_string(), oid.clone())),
+                    "missing {form} read for {oid}"
+                );
+            }
+        }
+        return;
+    }
+    let home = Repo::new();
+    let trace = home.0.join("object-reads.jsonl");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "verify_reads_each_statement_object_once",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("GIT_TRACE2_EVENT", &trace);
+    let out = repo::run_command(&mut child, &[], repo::command::ISOLATED_TIMEOUT).unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed;"));
+}
+
+#[test]
 fn verify_names_failed_certificate_fetch() {
     check_failed_certificate_fetch(None);
 }

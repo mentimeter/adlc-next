@@ -247,6 +247,117 @@ mod tests {
     use super::*;
 
     #[test]
+    fn subjects_by_full_ids_compute_once_per_scope() {
+        let repo = fixtures::Repo::new();
+        let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        let head = repo.commit("change.txt", "Synthetic change\n");
+        SPAWNS.set(0);
+        let expected = crate::reuse_object_reads(|| {
+            let first = subject(&repo.0, &head, Some(&base)).unwrap();
+            let once = SPAWNS.get();
+            assert!(once > 0);
+            assert_eq!(subject(&repo.0, &head, Some(&base)).unwrap(), first);
+            crate::reuse_object_reads(|| {
+                assert_eq!(subject(&repo.0, &head, Some(&base)).unwrap(), first);
+            });
+            assert_eq!(
+                SPAWNS.get(),
+                once,
+                "subject must compute once per full-id pair"
+            );
+            assert!(
+                subject(&repo.0, &head, Some(&head))
+                    .unwrap()
+                    .patch_id
+                    .is_none()
+            );
+            assert!(subject(&repo.0, &head, None).unwrap().patch_id.is_none());
+            assert_eq!(subject(&repo.0, &head, Some(&base)).unwrap(), first);
+            first
+        });
+        for _ in 0..2 {
+            let before = SPAWNS.get();
+            assert_eq!(subject(&repo.0, &head, Some(&base)).unwrap(), expected);
+            assert!(SPAWNS.get() > before, "no subject reuse outside a scope");
+        }
+        let before = SPAWNS.get();
+        crate::reuse_object_reads(|| {
+            assert_eq!(subject(&repo.0, &head, Some(&base)).unwrap(), expected);
+        });
+        assert!(
+            SPAWNS.get() > before,
+            "a new scope must recompute the subject"
+        );
+    }
+
+    #[test]
+    fn subject_refs_are_live_and_never_memoized() {
+        let repo = fixtures::Repo::new();
+        let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        let head = repo.commit("change.txt", "Synthetic change\n");
+        fixtures::git(&repo.0, &["update-ref", "refs/heads/base", &base]);
+        crate::reuse_object_reads(|| {
+            for (head, base) in [("HEAD", base.as_str()), (head.as_str(), "refs/heads/base")] {
+                let first = subject(&repo.0, head, Some(base)).unwrap();
+                let before = SPAWNS.get();
+                assert_eq!(subject(&repo.0, head, Some(base)).unwrap(), first);
+                assert!(
+                    SPAWNS.get() > before,
+                    "refs must not qualify for subject reuse"
+                );
+            }
+            let old = subject(&repo.0, "HEAD", Some(&base)).unwrap();
+            let new = repo.commit("later.txt", "Later change\n");
+            let current = subject(&repo.0, "HEAD", Some(&base)).unwrap();
+            assert_ne!(current.git_commit, old.git_commit);
+            assert_eq!(current.git_commit, new);
+            fixtures::git(&repo.0, &["update-ref", "refs/heads/base", &new]);
+            assert!(
+                subject(&repo.0, &new, Some("refs/heads/base"))
+                    .unwrap()
+                    .patch_id
+                    .is_none()
+            );
+        });
+    }
+
+    #[test]
+    fn failed_subjects_are_never_memoized() {
+        let repo = fixtures::Repo::new();
+        let head = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        let absent = "0".repeat(head.len());
+        crate::reuse_object_reads(|| {
+            for (head, base) in [(&absent, &head), (&head, &absent)] {
+                for _ in 0..2 {
+                    let before = SPAWNS.get();
+                    assert!(subject(&repo.0, head, Some(base)).is_err());
+                    assert!(SPAWNS.get() > before, "failed subjects must retry git");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn chain_signals_resolves_the_cert_ref_once_per_call() {
+        let repo = fixtures::Repo::new();
+        SPAWNS.set(0);
+        crate::reuse_object_reads(|| {
+            for expected in 1..=2 {
+                assert!(
+                    crate::chain_signals(&repo.0, "synthetic")
+                        .unwrap()
+                        .is_empty()
+                );
+                assert_eq!(
+                    SPAWNS.get(),
+                    expected,
+                    "resolve the live cert ref once per call"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn object_reads_by_full_id_spawn_once_per_scope() {
         let repo = fixtures::Repo::new();
         let oid = repo.commit("statement.json", "{}\n");

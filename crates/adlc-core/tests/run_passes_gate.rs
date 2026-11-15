@@ -781,6 +781,31 @@ fn done_reads_each_statement_object_once() {
 }
 
 #[test]
+fn done_discovers_the_repository_once() {
+    if fixture::isolated("done_discovers_the_repository_once") {
+        return;
+    }
+    let run = Run::build_open();
+    let trace = run.repo.0.join(".git/discovery.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let discoveries = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "start")
+        .filter(|event| {
+            event["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "--show-toplevel")
+        })
+        .count();
+    assert_eq!(discoveries, 1, "one done must discover the repository once");
+}
+
+#[test]
 fn index_flags_cannot_hide_tracked_edits() {
     if fixture::isolated("index_flags_cannot_hide_tracked_edits") {
         return;
