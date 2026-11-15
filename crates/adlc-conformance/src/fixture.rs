@@ -32,6 +32,13 @@ impl Drop for Scratch {
     }
 }
 
+/// Whether a tool-before vector needs Unix symlink support.
+pub fn needs_symlinks(input: &serde_json::Value) -> bool {
+    input["fixture"]["symlinks"]
+        .as_array()
+        .is_some_and(|links| !links.is_empty())
+}
+
 /// Builds a tool-before fixture and expands `{fixture}` in its input.
 /// Keep the returned scratch folder alive until the decision has been checked.
 pub fn materialise_paths(
@@ -44,6 +51,19 @@ pub fn materialise_paths(
     crate::schema::check_path_fixture(fixture)?;
     let scratch = Scratch::new(base, "paths").map_err(|e| e.to_string())?;
     let root = fs::canonicalize(&scratch.path).map_err(|e| e.to_string())?;
+    let text_root = root.to_string_lossy();
+    #[cfg(windows)]
+    let text_root = {
+        if text_root.starts_with(r"\\?\UNC\") {
+            return Err(
+                "UNC fixture roots are unsupported; run the vectors on a local drive".into(),
+            );
+        }
+        text_root
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&text_root)
+            .replace('\\', "/")
+    };
     // Create all real entries before links, so no write can follow a fixture link.
     for key in ["dirs", "files"] {
         for entry in fixture[key].as_array().into_iter().flatten() {
@@ -105,7 +125,7 @@ pub fn materialise_paths(
     }
     for key in ["context", "request"] {
         if let Some(value) = input.get_mut(key) {
-            expand(value, &root.to_string_lossy());
+            expand(value, &text_root);
         }
     }
     input

@@ -2,7 +2,7 @@
 //! The binary is checked by `adlc-conformance`; this checks the code that the
 //! binary will call, on every `cargo test`.
 
-use adlc_conformance::fixture::materialise_paths;
+use adlc_conformance::fixture::{materialise_paths, needs_symlinks};
 use adlc_conformance::vectors::{self, Case};
 use adlc_paths::conformance::{glob_reply, tool_before_reply};
 use serde_json::{Map, Value, json};
@@ -55,8 +55,11 @@ fn tool_before_vectors_pass() {
     let cases = cases("path-rules/tool-before.jsonl");
     let mut failures = Vec::new();
     for case in &cases {
-        if !cfg!(unix) && case.value.get("fixture").is_some() {
-            eprintln!("skipped: {} needs Unix symlinks", case.id());
+        if !cfg!(unix) && needs_symlinks(&case.value) {
+            eprintln!(
+                "skipped: {} needs Unix symlinks (fixture.symlinks)",
+                case.id()
+            );
             continue;
         }
         let mut input = input_of(case, &["expect"]);

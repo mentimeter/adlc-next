@@ -8,7 +8,8 @@ usage() {
 }
 
 check_log() {
-  local log=$1 os=$2 line skip failed=0
+  local log=$1 os=$2 line skip id failed=0
+  local vectors="$(dirname "${BASH_SOURCE[0]}")/../conformance/vectors/path-rules/tool-before.jsonl"
   case "$os" in
     Linux|macOS|Windows) ;;
     *) echo "Unknown OS: $os. Choose Linux, macOS or Windows for --check-log." >&2; exit 1 ;;
@@ -22,9 +23,12 @@ check_log() {
     case "$line" in
       *skipped:*)
         skip="skipped:${line#*skipped:}"
-        # Tool-before fixture paths are Unix-only; allow their skips only on Windows.
-        if [[ "$os" == Windows && "$skip" =~ ^skipped:\ tool-before\.[^[:space:]]+\ needs\ Unix\ symlinks$ ]]; then
-          continue
+        # Only real symlink fixtures may be skipped on Windows.
+        if [[ "$os" == Windows && "$skip" =~ ^skipped:\ (tool-before\.[^[:space:]]+)\ needs\ Unix\ symlinks\ \(fixture\.symlinks\)$ ]]; then
+          id=${BASH_REMATCH[1]}
+          if grep -F "\"id\":\"$id\"" "$vectors" | grep -Fq '"symlinks"'; then
+            continue
+          fi
         fi
         echo "$line" >&2
         failed=1 ;;
