@@ -19,12 +19,12 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The ruleset requires the check names rust (ubuntu-latest), rust (macos-latest) and
-  # secret-scan. Keep them stable. Windows is not required and does not run on pull
-  # requests; it runs after a merge to main and on demand. See
-  # docs/decisions/windows-after-merge.md.
+  # The ruleset requires the check names rust (macos-latest) and secret-scan. Keep them
+  # stable. Ubuntu and Windows are not required and do not run on pull requests; they run
+  # after a merge to main and on demand. See docs/decisions/windows-after-merge.md.
   rust:
     name: rust (${{ matrix.os }})
+    if: ${{ github.event_name != 'pull_request' || matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
