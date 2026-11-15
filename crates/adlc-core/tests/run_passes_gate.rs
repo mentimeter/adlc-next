@@ -764,6 +764,34 @@ fn done_discovers_the_repository_once() {
 }
 
 #[test]
+fn checked_done_checks_the_clean_tree_twice() {
+    if fixture::isolated("checked_done_checks_the_clean_tree_twice") {
+        return;
+    }
+    let run = Run::build_open();
+    let trace = run.repo.0.join(".git/clean-count.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let count = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "start")
+        .filter(|event| {
+            event["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "status")
+        })
+        .count();
+    assert_eq!(
+        count, 2,
+        "one checked done needs only the pre-check and post-check status reads"
+    );
+}
+
+#[test]
 fn index_flags_cannot_hide_tracked_edits() {
     if fixture::isolated("index_flags_cannot_hide_tracked_edits") {
         return;
