@@ -95,6 +95,70 @@ fn fixer_dispatch_names_no_verifier_output() {
 }
 
 #[test]
+fn rereview_packet_names_frozen_tests_the_fix_did_not_touch() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change\n");
+    repo.write("src/b.rs", "unrelated initial change\n");
+    repo.write(
+        "tests/frozen.rs",
+        "#[test]\nfn frozen_regression_test() {}\n",
+    );
+    let provider = StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    let config = ModelsConfig::builtin();
+    let ctx = Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into(), "tests".into()],
+        may_write: vec!["src/**".into()],
+        frozen: vec!["tests/frozen.rs".into()],
+        signals: vec!["behavior-change".into()],
+        config: &config,
+        provider: Some(&provider),
+    };
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+    repo.write("src/a.rs", "fixed change\n");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let requests = provider.requests.lock().unwrap();
+    let first: serde_json::Value =
+        serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
+    assert!(first.get("earlier").is_none());
+    let request = requests.last().unwrap();
+    let json = request.packet.split_once('\n').unwrap().1;
+    let packet: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(packet["files"].as_array().unwrap().len(), 1);
+    assert_eq!(packet["files"][0]["path"], "src/a.rs");
+    let earlier = packet["earlier"].as_array().expect("earlier context");
+    let frozen = earlier
+        .iter()
+        .find(|f| f["path"] == "tests/frozen.rs")
+        .unwrap();
+    assert_eq!(frozen["frozen"], true);
+    assert!(
+        frozen["diff"]
+            .as_str()
+            .unwrap()
+            .contains("fn frozen_regression_test")
+    );
+    let other = earlier.iter().find(|f| f["path"] == "src/b.rs").unwrap();
+    assert!(other.get("diff").is_none());
+    assert!(!json.contains("unrelated initial change"));
+    assert!(
+        earlier
+            .iter()
+            .all(|f| !f["path"].as_str().unwrap().starts_with(".adlc/changes/"))
+    );
+    assert!(request.system.contains(support::EARLIER_RULE));
+}
+
+#[test]
 fn confirmed_finding_dispatches_fixer_and_rereview_holds_only_fix_diff() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");

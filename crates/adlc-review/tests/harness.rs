@@ -70,6 +70,47 @@ fn keyless_review_dispatches_each_reviewer_and_passes() {
 }
 
 #[test]
+fn keyless_rereview_packet_names_frozen_tests_and_refuses_findings_on_them() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change\n");
+    repo.write("src/b.rs", "unrelated initial change\n");
+    repo.write(
+        "tests/frozen.rs",
+        "#[test]\nfn frozen_regression_test() {}\n",
+    );
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.frozen = vec!["tests/frozen.rs".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(
+        &repo,
+        1,
+        "correctness",
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
+    );
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+    repo.write("src/a.rs", "fixed change\n");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+    assert!(packet.contains("frozen_regression_test"));
+    assert!(packet.contains(support::EARLIER_RULE));
+    assert!(!packet.contains("unrelated initial change"));
+    answer(
+        &repo,
+        2,
+        "correctness",
+        json!({"findings":[{"severity":"high","path":"tests/frozen.rs","line":1,"text":"Context is not a changed line"}]}),
+    );
+    let error = step::advance(&ctx).unwrap_err();
+    assert!(error.contains("does not cite a changed line"), "{error}");
+}
+
+#[test]
 fn keyless_medium_finding_goes_to_verifier_then_fixer_and_rereview_uses_harness() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");

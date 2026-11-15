@@ -11,6 +11,7 @@ use std::{
 };
 
 pub const RUN: &str = "T-0000000000000000000000000A";
+pub const EARLIER_RULE: &str = "In a later round, `earlier` lists the paths this run changed before the fix, with the diff of its frozen tests. Round 1 reviewed them. Raise findings only on `files`, and do not report as missing a test or code that `earlier` holds.";
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 pub struct Repo {
     pub top: PathBuf,
