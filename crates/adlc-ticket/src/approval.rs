@@ -77,7 +77,7 @@ pub fn active_planner_change(state_dir: &Path, answers: &[(&str, &str)]) -> Opti
     let covered = request(state_dir, value["id"].as_str()?).ok()?;
     planner_change(state_dir, &covered, answers)
 }
-pub fn record_terminal_approval(state_dir: &Path, now: &Covered) -> io::Result<()> {
+pub fn record_person_approval(state_dir: &Path, now: &Covered) -> io::Result<()> {
     current(state_dir, &id(now), "approved")
 }
 

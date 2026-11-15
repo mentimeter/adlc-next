@@ -66,6 +66,22 @@ fn verification_error(commit: &str, program: &Path, output: &std::process::Outpu
     )
 }
 
+/// Where a person approved a plan: in a terminal, or in the harness chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalSource {
+    Terminal,
+    Chat,
+}
+
+impl ApprovalSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Chat => "chat",
+        }
+    }
+}
+
 pub(crate) fn commit(
     repo: &Path,
     tree: &str,
@@ -73,11 +89,15 @@ pub(crate) fn commit(
     message: &str,
     signer: &Signer,
     actor: &str,
+    source: Option<ApprovalSource>,
 ) -> Result<String, Error> {
     let mode = match signer {
         Signer::Unsigned => "unsigned",
         Signer::Git => "git",
     };
+    let source = source.map_or(String::new(), |source| {
+        format!("Adlc-Approval-Source: {}\n", source.as_str())
+    });
     let mut args = vec!["commit-tree", tree];
     if let Some(parent) = parent {
         args.extend(["-p", parent]);
@@ -86,7 +106,7 @@ pub(crate) fn commit(
         Signer::Unsigned => "--no-gpg-sign",
         Signer::Git => "-S",
     });
-    let message = format!("{message}\n\nAdlc-Actor: {actor}\nAdlc-Signer: {mode}\n");
+    let message = format!("{message}\n\nAdlc-Actor: {actor}\n{source}Adlc-Signer: {mode}\n");
     args.extend(["-F", "-"]);
     git::text(repo, &args, message.as_bytes()).map_err(|error| {
         let missing_identity = [
@@ -163,6 +183,26 @@ pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
         "run"
     }
     .into())
+}
+
+/// The approval source of a person statement. A person statement without the
+/// trailer is from the terminal, the only source before chat approval. Other
+/// actors, unknown values and repeated trailers have no source.
+pub fn approval_source(repo: &Path, commit: &str) -> Result<Option<ApprovalSource>, Error> {
+    if actor(repo, commit)? != "person" {
+        return Ok(None);
+    }
+    let message = git::run(repo, &["show", "-s", "--format=%B", commit], &[])?;
+    let text = String::from_utf8_lossy(&message);
+    let values: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("Adlc-Approval-Source: "))
+        .collect();
+    Ok(match values.as_slice() {
+        [] | ["terminal"] => Some(ApprovalSource::Terminal),
+        ["chat"] => Some(ApprovalSource::Chat),
+        _ => None,
+    })
 }
 
 pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), Error> {

@@ -91,6 +91,7 @@ pub fn put_evidence(
         "Store raw evidence",
         &Signer::Unsigned,
         "run",
+        None,
     )?;
     git::update(repo, &reference, &commit, old.as_deref())?;
     Ok(result)

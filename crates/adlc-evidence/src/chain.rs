@@ -1,6 +1,6 @@
 use crate::{
     ChainReport, Digest, Error, PREDICATE_TYPE, STATEMENT_TYPE, Signer, Statement, Subject, Verify,
-    git, sha, sign, statement,
+    git, sha, sign, sign::ApprovalSource, statement,
 };
 use std::path::Path;
 
@@ -223,7 +223,7 @@ pub fn check_statements(
 
 /// Appends with compare-and-swap; it never changes HEAD, the index or files.
 pub fn append(repo: &Path, ticket: &str, st: Statement, signer: &Signer) -> Result<String, Error> {
-    append_actor(repo, ticket, st, signer, "run", true)
+    append_actor(repo, ticket, st, signer, "run", None, true)
 }
 
 /// Stages a statement locally for publication with the rest of a step's refs.
@@ -233,7 +233,7 @@ pub fn append_local(
     st: Statement,
     signer: &Signer,
 ) -> Result<String, Error> {
-    append_actor(repo, ticket, st, signer, "run", false)
+    append_actor(repo, ticket, st, signer, "run", None, false)
 }
 
 /// The terminal approval boundary uses `person`; the engine always uses `append`.
@@ -242,6 +242,18 @@ pub fn append_person(
     ticket: &str,
     st: Statement,
     signer: &Signer,
+) -> Result<String, Error> {
+    append_person_from(repo, ticket, st, signer, ApprovalSource::Terminal)
+}
+
+/// A person approval from `source`. When the same person already approved the
+/// same plan, the existing statement stays, with its first source.
+pub fn append_person_from(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+    source: ApprovalSource,
 ) -> Result<String, Error> {
     if st.predicate.step != "plan-approval" {
         return Err(Error::new(
@@ -279,7 +291,7 @@ pub fn append_person(
             return Ok(commit.clone());
         }
     }
-    append_actor(repo, ticket, st, signer, "person", true)
+    append_actor(repo, ticket, st, signer, "person", Some(source), true)
 }
 
 fn same_person(repo: &Path, commit: &str) -> Result<bool, Error> {
@@ -296,6 +308,7 @@ fn append_actor(
     mut st: Statement,
     signer: &Signer,
     actor: &str,
+    source: Option<ApprovalSource>,
     publish: bool,
 ) -> Result<String, Error> {
     let reference = git::reference("cert", ticket)?;
@@ -337,6 +350,7 @@ fn append_actor(
         &format!("Record {}", st.predicate.step),
         signer,
         actor,
+        source,
     )?;
     if actor == "person" && matches!(signer, Signer::Git) && !sign::signature_shaped(repo, &commit)?
     {

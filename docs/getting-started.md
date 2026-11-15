@@ -82,13 +82,15 @@ In OpenCode, or in OpenChamber connected to that server, type:
 ```
 
 The agent plans, writes tests and code, and handles review. The core runs checks itself.
-Answer questions when asked. When the plan needs your approval, run this yourself in a terminal:
+Answer questions when asked. When the plan needs your approval, OpenCode shows an approval prompt in the chat
+that started the run. It shows the covered text and its digest. Pick **Approve** to sign the plan with your git
+signing key, or **Change** to ask for edits. You can also approve in a terminal:
 
 ```sh
 adlc-next approve
 ```
 
-Read the covered text before typing `approve`. Agents cannot approve for you.
+Read the covered text before you approve. Agents cannot approve for you.
 Use `/adlc-next` with no request to resume. After certification, the run pushes its branch and opens a pull request.
 Review it yourself; the tool never merges it.
 

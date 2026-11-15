@@ -1,6 +1,6 @@
 //! Install the user-level adapter.
 pub const OPENCODE_PLUGIN: &str = include_str!("../../../adapters/opencode/index.ts");
-pub const SIGNING_KEY_NOTE: &str = "signing: note: a process started earlier (in a build step, in the background, or outside a run) can still drive adlc-next approve. Use a signing key that needs a touch or a passphrase for each signature to close that.";
+pub const SIGNING_KEY_NOTE: &str = "signing: note: a process started earlier (in a build step, in the background, or outside a run) can still drive adlc-next approve or answer the chat approval prompt. Use a signing key that needs a touch or a passphrase for each signature to close that.";
 
 use std::ffi::OsString;
 use std::io::{self, Write};

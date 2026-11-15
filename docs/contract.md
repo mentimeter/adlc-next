@@ -83,7 +83,7 @@ requires its bytes to match the last core seal. An edit to scope, title, request
 is refused with the next action to restore the ticket; `test-first` cannot adopt that edit as its initial freeze.
 
 Planner writing is allowed only in `plan`, `questions`, and a `plan-approval` change dispatched by the core after the
-owner supplied the requested change. The core re-seals those drafts. A new approval request or terminal approval
+owner supplied the requested change. The core re-seals those drafts. A new approval request or a person's approval
 closes that change-writing permission. Invalid drafts get normal schema or planning feedback, not a request to
 restart the run. No other step may change the ticket directly.
 
@@ -241,7 +241,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `minimal` (**Proposed #5**) | Makes the change | The signals of the diff; new ones add steps | No signal |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions; submits the answers; commits plan files | Every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
-| `plan-approval` | Shows the approval request; commits any changed plan files | A `plan-approval` statement from `adlc-next approve` whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
+| `plan-approval` | Shows the approval request; commits any changed plan files | A person's `plan-approval` statement, from the terminal or the chat prompt, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
 | `test-first` | Writes the failing test | The test command fails and no format check of the packs that own the changed test files fails on a changed test file; the test files are then frozen | `behavior-change` |
@@ -337,9 +337,28 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 | `/adlc-next settings` | Personal settings |
 | `/adlc-next bug-report` | Reports a bug, a wrong result, a slow run, an idea or a question |
 
-`adlc-next approve`, typed in a terminal, approves the open plan. It shows the covered text and its digest, asks the
-person to type `approve`, and writes a signed `plan-approval` statement. It works only while `plan-approval` is open.
-It is not an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
+A person approves the open plan in one of two places. Both show the same covered text and digest, and both write the
+same signed `plan-approval` statement. Both work only while `plan-approval` is open.
+
+- **Terminal:** `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the person to
+  type `approve`.
+- **Chat (proposed, #276):** with an adapter that reports `approvalPrompt` (§8), the step packet carries the prompt
+  (§7.2). The agent shows it with the harness's own question prompt, which only the person's client answers. The
+  person picks `Approve` or `Change` in the chat that holds the run. The adapter gives the answered prompt to
+  `adlc-next approve --chat`, which reads one JSON object on stdin:
+  `{"session": S, "input": <question arguments>, "answers": [[label]]}`.
+  It prints `{"ok": true, "text": T}`, where `T` replaces the tool result that the agent reads, or is `null` for a
+  question that is not the approval prompt. It signs only when all of these are true:
+  - the session holds the run;
+  - the run's approval question for the current covered plan is open;
+  - the prompt has one question with the header `Plan approval`;
+  - the prompt shows the covered text and the digest exactly as the core wrote them;
+  - the answer is `Approve`.
+
+  Any other answer signs nothing; `T` names the `change` flow. `approve --chat` takes no `--run`; the session names
+  the run. Bad JSON on stdin refuses `bad-json`.
+
+Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
 ### 7.2 For the agent
@@ -363,7 +382,8 @@ Four verbs (**decided**), on the command line or over the adapter:
 
 Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
 
-No verb writes a `plan-approval` statement. `answer` with `approve` is refused; ask the owner to run `adlc-next approve`.
+No verb or serve op writes a `plan-approval` statement. `answer` with `approve` is refused; its next action names the
+chat prompt and `adlc-next approve`.
 
 For signal-driven step tables (`builtin` and `signals-fixture`), `start` requires a clean working tree under §9.2's
 rules. After checking for detached HEAD and an open run, it refuses `uncommitted-changes` before creating a run folder
@@ -412,6 +432,11 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
 - `questions`, when present, is a list of `{ id, text, options }`. The agent relays them and submits each answer with
   `answer`. A reply that is not an answer keeps the question open (**decided**).
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`.
+- `approvalPrompt` (**proposed**, #276) is present only in `plan-approval`, only while the approval question of the
+  current covered plan is open, and only when the adapter reported `approvalPrompt` at `start`. It is
+  `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`. The question shows the run id,
+  the covered text and its digest. The header is `Plan approval`; the options are `Approve` and `Change`. The agent
+  calls the tool once with `args` exactly and never answers the prompt itself.
 
 A **refusal** always names the next action (**decided**):
 
@@ -550,8 +575,8 @@ tools. The core calls it, not the main agent, at three points:
 
 An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in spike 4). It does four things:
 
-For governed tool calls in every step, the core makes a best-effort check that denies `adlc-next approve` and git
-commands that write `refs/adlc/` or sign statement commits: `commit-tree`, `update-ref`, `symbolic-ref`, push, fetch,
+For governed tool calls in every step, the core makes a best-effort check that denies `adlc-next approve` (including
+`--chat`), requests that answer a harness prompt, and git commands that write `refs/adlc/` or sign statement commits: `commit-tree`, `update-ref`, `symbolic-ref`, push, fetch,
 pull and send-pack refspecs that write `refs/adlc/` (including glob destinations), `fast-import`, `receive-pack`, and
 `hash-object -w` for commit or tag objects or with `--literally`. Plain blob writes stay allowed. It also checks:
 
@@ -588,6 +613,10 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
 - **Git config:** aliases and includes supplied by `-c`, `--config-env`, `GIT_CONFIG_*` or `git config`; config values
   with reserved text or glob refspec destinations. Notes and unknown git subcommands that name `refs/adlc` are denied;
   read-only git commands and ordinary commit messages may name the refs.
+- **Harness replies (proposed, #276):** text that names a form or permission reply: `/form/` or `/permission/`
+  followed later by `/reply`, `form.reply` or `permission.reply`. The check reads the arguments of `curl`, `wget`,
+  `http`, `https`, `xh`, `xhs`, `opencode`, `nc`, `ncat`, `netcat`, `socat` and `telnet`, and the code text of
+  inline runners and Code Mode. Listing forms, and file paths read by other programs, stay allowed.
 - **Other tools:** command-like arguments of tools outside the known mappings, with key names compared without case,
   `_` or `-`. The walk is capped at depth 8 and 1,024 string values; exceeding either cap is denied. String arrays are
   checked individually and as quoted words, except `args`, `argv`, `arguments`, `params` and `parameters`, which
@@ -629,9 +658,11 @@ root. Git can run configured helpers even for inspection, so read tools replace 
 Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`. The normal path
 rules still apply to writes and redirects. `approve` works only while `plan-approval` is open.
 Only the known read, write and shell tools and `adlc_next` are allowed in these steps; other tools are denied.
+The read tools include `question`, which shows the chat approval prompt.
 
-**The terminal check is not a security boundary.** A process the agent started earlier, in a build step, in the
-background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens. Only a signing key
+**Neither the terminal check nor the chat prompt is a security boundary.** A process the agent started earlier, in a
+build step, in the background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens.
+It can also run `adlc-next approve --chat`, which has no terminal check, or answer the harness's prompt. Only a signing key
 that requires a person's touch or passphrase for each signature stops that attack. The host cannot report whether
 that happened. `adlc-next doctor` says so too. Tool-call checks cannot close the runtime limits below.
 
@@ -683,6 +714,10 @@ that happened. `adlc-next doctor` says so too. Tool-call checks cannot close the
 - **L10 — argument names outside the map:** unknown tools can carry command text or arguments under other names, such
   as `payload`, `body`, `message`, `chars` or `flags`. Those values are not interpreted as commands. Vector
   `tool-before.limit-sign-unmapped-key` pins command text under `payload`.
+- **L11 — harness server reach (proposed, #276):** the agent's shell can hold the harness server's address and
+  password (OpenCode puts `OPENCODE_SERVER_PASSWORD` in its environment), and the harness's own client can find the
+  server without them. A request built from parts the check cannot read, a script file, or an earlier process can
+  answer the chat approval prompt. Vectors `tool-before.sign-reply-*` pin the forms the check reads.
 
 The limit vectors live in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl). A signing key that
 needs a person's touch or a passphrase for each signature is the only close for these runtime limits.
@@ -694,6 +729,7 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
 | Supply the command text | `command` | The text of `/adlc-next` |
+| Forward an answered approval prompt (proposed, #276) | `adlc-next approve --chat` with the session, the `question` arguments and the answers | Text that replaces the tool result, or `null` |
 
 - The core, not the adapter, knows which argument of which tool is a path. It checks paths, not content (**decided**,
   spike 4: a content match gave a false block). Shell commands and patches are parsed by the core.
@@ -947,9 +983,14 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   OpenCode lists an idle event and never emits it).
 - **When the binary is missing, reads pass and writes are blocked**, with a message that says how to install it
   (**decided**).
+- **Proposed (#276).** `approvalPrompt` means the adapter gives every completed `question` call, with its arguments
+  and answers, to `adlc-next approve --chat`, and replaces the tool result with the returned text. A harness without
+  a question prompt that only the person's client answers does not report it; its runs keep the terminal path. In
+  OpenCode 2.3.0 a plugin cannot create a form, and a permission request can be answered by auto-accept modes, so
+  the adapter uses the built-in `question` tool. The client shows the session as waiting for that form.
 
 At `start` the adapter reports the harness's **capabilities**: `toolHook`, `subagents`, `modelPerDispatch`, `turnEnded`,
-`questions`, `notifications`, `commandExpansion`. A run on a harness that lacks one still runs. The certificate lists
+`questions`, `notifications`, `commandExpansion`, `approvalPrompt`. A run on a harness that lacks one still runs. The certificate lists
 what was missing, and a policy can require capabilities where the gate enforces (**decided**).
 
 At `start` and `next`, the adapter may also report a top-level `harness` object, separate from boolean capabilities:
@@ -1092,7 +1133,7 @@ writing a statement, even when the check itself reports failure. Planning checks
   committer email is in the allowed domain. This works for commits that only a `refs/adlc/...` ref reaches, and needs
   only a read token in CI.
 - The core stages a step's statements locally and publishes the run's differing refs together in one atomic push.
-  Publication runs at `start`, during terminal approval, at most once per `done` when the step is checked, the refs
+  Publication runs at `start`, during a person's approval, at most once per `done` when the step is checked, the refs
   changed, unpublished local refs remain or the run waits for the owner, and at close. Run state records the last
   successfully published ref tips; a failed publication leaves them unchanged, so unchecked retries still publish.
   A checked step's retry still attempts publication. Unchanged refs need no push. This lets
@@ -1137,7 +1178,11 @@ writing a statement, even when the check itself reports failure. Planning checks
 - An allowed email has exactly one `@`, a non-empty local part, and an exact, case-insensitive domain match. Subdomains,
   look-alikes, and trailing dots do not match. Policy domains are lowercase ASCII; `github.com` and its subdomains
   cannot be allowed. `verified: true` alone is never enough: a host-signed commit with a noreply email is evidence only.
-- Each statement commit carries `Adlc-Actor: run`, or `Adlc-Actor: person` when written by terminal approval. A
+- Each statement commit carries `Adlc-Actor: run`, or `Adlc-Actor: person` when written by a person's approval. A
+  person approval also carries `Adlc-Approval-Source: terminal` or `chat` (**proposed**, #276), before
+  `Adlc-Signer`. A person approval without the trailer is from the terminal. The source is a record; the gate accepts
+  both. When the same person already approved the same plan, the existing statement and its first source stay. The run
+  log also gets a `plan-approved` event with `source`, `commit` and `digest`. A
   `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`). Approval binds the ticket,
   the preceding statement, and `{name: "approved-plan", digest: Covered::hash()}`. Changed covered text voids it.
 - GitHub verification uses the commits API with only `contents: read`. Unexpected status, payload, or commit SHA fails
@@ -1499,7 +1544,7 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
   step may initialize a seal; a non-planning step with an unsealed ticket must first finish planning and approval.
   No core or planner write may re-seal the ticket after this boundary.
 - `current-approval.json` records the approval request and phase. Its change phase permits the dispatched planner to
-  write the draft until the next approval request or terminal approval, but only before the ticket is frozen;
+  write the draft until the next approval request or a person's approval, but only before the ticket is frozen;
   ordinary approval waiting does not.
 - `state.json` holds `signals_sha256` and `previous_signals_sha256`. Before replacing `signals.json`, the core saves
   its new digest and the digest of the previous file without saving unfinished workflow progress. Either digest is

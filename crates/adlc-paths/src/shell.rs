@@ -190,9 +190,23 @@ fn program_key(word: &Word) -> Option<String> {
     Some(name)
 }
 
+/// Text that names a harness endpoint or client method which answers a form
+/// or a permission request, such as the chat approval prompt (issue 276).
+fn reply_markers(text: &str) -> bool {
+    let after = |start: &str| {
+        text.match_indices(start)
+            .any(|(at, _)| text[at + start.len()..].contains("/reply"))
+    };
+    after("/form/")
+        || after("/permission/")
+        || text.contains("form.reply")
+        || text.contains("permission.reply")
+}
+
 fn signing_markers(text: &str) -> bool {
     fn contains(text: &str) -> bool {
         (text.contains("adlc-next") && text.contains("approve"))
+            || reply_markers(text)
             || [
                 "refs/adlc",
                 "commit-tree",
@@ -1390,6 +1404,18 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             "adlc-next" => args
                 .iter()
                 .any(|w| w.text == "approve" || w.literal().is_err()),
+            // Network clients can reach the harness server, which answers
+            // approval prompts. Deny a request that names a reply endpoint.
+            "curl" | "wget" | "http" | "https" | "xh" | "xhs" | "opencode" | "nc" | "ncat"
+            | "netcat" | "socat" | "telnet" => {
+                signing_markers(
+                    &args
+                        .iter()
+                        .map(|word| word.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ) || facts.markers && args.iter().any(|word| word.literal().is_err())
+            }
             "git" => facts.names.git_config() || signing_git(args),
             "busybox" => program(args, depth + 1, state, facts, piped, redirects),
             "." | "source" => {

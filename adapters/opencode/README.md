@@ -39,6 +39,13 @@ Use your configured provider id instead of `bridge`. The session provider takes 
 the core returns `model: null` and a repair action; it never assumes a provider. Call `next` after repair to replace
 the run's saved report. The dispatch fix has scripted coverage and is **pending a live re-run**.
 
+At `plan-approval` the packet carries `approvalPrompt`: arguments for OpenCode's built-in `question` tool, with the
+covered text and its digest. The agent shows that prompt in the chat. When a `question` call completes, the plugin
+gives its arguments and answers to `adlc-next approve --chat` and shows the core's reply text to the agent in place
+of the tool result. The core signs only an `Approve` answer to its own prompt, in the chat that holds the run.
+OpenCode 2.3.0 does not let a plugin create a form, and auto-accept modes answer permission requests, so the
+plugin uses the `question` tool. While the prompt is open, the client shows the session as waiting for it.
+
 The plugin asks the core before every tool call, including child sessions. It reports
 `session.execution.succeeded` as a turn ending. Nudges use `session.synthetic` with `resume: true`;
 if delivery fails, the plugin queues a prompt in the same session. Cleanup aborts the event stream and stops the core.
