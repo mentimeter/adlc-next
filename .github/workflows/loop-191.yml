@@ -22,8 +22,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # One baseline run of the old fixed schedule before checking the fix.
-          ref: 674853f3c7cb1577ce911a7edcdca8b010cd3b8a
 
       - uses: ./.github/actions/rust-setup
 
