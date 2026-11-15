@@ -87,6 +87,40 @@ fn keyless_review_dispatches_each_reviewer_and_passes() {
 }
 
 #[test]
+fn keyless_rereview_shows_earlier_lines_of_a_fixed_file_and_refuses_findings_on_them() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change with lock\n");
+    let config = ModelsConfig::builtin();
+    let ctx = context(&repo, &config);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(
+        &repo,
+        1,
+        "correctness",
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
+    );
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+    repo.write("src/a.rs", "test hook\nfirst change with lock\n");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+    assert!(packet.contains("+first change with lock"));
+    assert!(packet.contains(adlc_review::findings::EARLIER_RULE));
+    answer(
+        &repo,
+        2,
+        "correctness",
+        json!({"findings":[{"severity":"high","path":"src/a.rs","line":2,"text":"Lock line is context"}]}),
+    );
+    let error = step::advance(&ctx).unwrap_err();
+    assert!(error.contains("does not cite a changed line"), "{error}");
+}
+
+#[test]
 fn keyless_rereview_packet_names_frozen_tests_and_refuses_findings_on_them() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");
