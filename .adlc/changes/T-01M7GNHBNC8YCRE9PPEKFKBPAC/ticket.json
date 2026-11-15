@@ -1,0 +1,33 @@
+{
+  "schema": "adlc.ticket/1",
+  "id": "T-01M7GNHBNC8YCRE9PPEKFKBPAC",
+  "title": "Add contributor docs and issue forms for the PR intake gate",
+  "request": {
+    "text": "Add the contributor docs for the PR intake gate (tracking issue #263). The gate itself is merged: `.github/workflows/pr-intake.yml` and `.github/scripts/pr-intake.ts`.\n\n## Goal\n\nThe repository will go public, and it is maintainer-led. Contributors need to know how to report bugs, propose features, and when a pull request is welcome. The gate's closing comment already links `.github/ISSUE_TEMPLATE/bug_report.yml`, `.github/ISSUE_TEMPLATE/feature_request.yml` and `CONTRIBUTING.md`; none of them exist yet.\n\n## Decisions already made (do not reopen them)\n\n- `CONTRIBUTING.md` says:\n  - the project is maintainer-led;\n  - issues and discussion are open to everyone;\n  - a bug fix needs a linked bug report (`Fixes #N`);\n  - anything else needs an issue that a maintainer marked `accepted`;\n  - other pull requests are closed automatically and reopen on their own once they link such an issue, and `/recheck-intake` rechecks one.\n  Neutral wording. Give no reasons that name a company, its teams or its employees.\n- `.github/ISSUE_TEMPLATE/bug_report.yml` is an issue form that applies the label `bug`.\n- `.github/ISSUE_TEMPLATE/feature_request.yml` is an issue form that applies no label. A maintainer adds `accepted`.\n- `.github/ISSUE_TEMPLATE/config.yml` sets `blank_issues_enabled: false`.\n- The gate creates the labels `accepted` and `needs-accepted-issue` when they are missing, before it uses them, with a short description each. `bug` already exists and is left alone. Use the same `fetch` layer with `GITHUB_TOKEN`; the workflow's `issues: write` permission already allows it. A label that already exists (422 on create) is not an error.\n- Tests in `.github/scripts/` with `node:test`: they read the three issue-template files and `CONTRIBUTING.md` as text and check the decisions above (the bug form applies `bug`, the feature form applies no label, blank issues are off, `CONTRIBUTING.md` names `accepted`, `bug` and `/recheck-intake`), check that every file the gate's closing comment links exists, and cover label creation with a fake `fetch` (missing labels created, existing ones left alone, a 422 ignored).\n- Keep the gate's existing behavior and tests unchanged otherwise. No new runtime dependencies.",
+    "source": {
+      "kind": "text",
+      "ref": null
+    }
+  },
+  "scope": [
+    "CONTRIBUTING.md",
+    ".github/ISSUE_TEMPLATE/**",
+    ".github/scripts/**"
+  ],
+  "signals": [],
+  "steps": [
+    "plan"
+  ],
+  "size": "standard",
+  "decisions": [],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  }
+}
