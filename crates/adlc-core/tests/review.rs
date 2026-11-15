@@ -242,6 +242,95 @@ fn verifier_and_fixer_cannot_write_or_commit_round_answers() {
 }
 
 #[test]
+fn fixer_adds_a_new_test_file_without_owner() {
+    fn check_test_finding(ctx: &CheckCtx) -> Outcome {
+        let answer = if ctx.top.join("tests/regression.rs").exists() {
+            json!({"findings":[]})
+        } else {
+            json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Add a regression test for the changed behavior."}]})
+        };
+        adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
+    }
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        r#"{"review":{"rounds":2},"signing":{"mode":"unsigned"}}"#,
+    );
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![
+            Step {
+                check: check_test_finding,
+                ..adlc_core::review_step::step()
+            },
+            Step {
+                id: "build",
+                instruction: "Continue after review.",
+                may_write: &["**"],
+                why: "Synthetic next step",
+                check: |_| Outcome::Continue,
+                dispatch: None,
+            },
+        ])
+        .unwrap(),
+    );
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    let fixing = ask(&engine, "done");
+    assert_eq!(fixing["dispatch"]["role"], "fixer", "{fixing}");
+    assert_eq!(fixing["mayWrite"], json!(["**"]));
+    assert_eq!(
+        write_decision(&engine, &repo, "tests/regression.rs")["decision"],
+        "allow"
+    );
+    repo.write(
+        "tests/regression.rs",
+        "#[test]\nfn regression() { assert_eq!(2 + 2, 4); }\n",
+    );
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "build", "{reply}");
+    assert_ne!(reply["waitingFor"], "owner", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!(state.round, 2);
+    assert_eq!(state.phase, adlc_review::state::Phase::Passed);
+}
+
+#[test]
+fn review_instruction_relays_only_core_questions() {
+    for step in [
+        adlc_core::review_step::step(),
+        adlc_core::second_opinion_step::step(),
+    ] {
+        for required in [
+            "Relay only the owner questions that done returns",
+            "If a subagent asks for leave",
+            "do not wait in chat",
+            "call done again",
+        ] {
+            assert!(
+                step.instruction.contains(required),
+                "{} missing {required}: {}",
+                step.id,
+                step.instruction
+            );
+        }
+        assert!(
+            !step.instruction.contains("Relay any owner question"),
+            "{}: {}",
+            step.id,
+            step.instruction
+        );
+    }
+}
+
+#[test]
 fn confirmed_finding_leads_to_fixer_dispatch() {
     let repo = Repo::default();
     let engine = engine(&repo);
@@ -327,6 +416,92 @@ fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
     // requests from Git's root, which is the spelling the core compares against.
     let root = adlc_core::git::discover(&repo.top).unwrap().top;
     engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"write","args":{"filePath":root.join(path),"content":"synthetic write"}}))
+}
+
+#[test]
+fn an_empty_fix_hands_over_after_three_tries() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    for _ in 0..2 {
+        let refused = ask(&engine, "done");
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("made no change"),
+            "{refused}"
+        );
+        let next = ask(&engine, "next");
+        assert_eq!(next["waitingFor"], "agent", "{next}");
+        assert!(next["questions"].is_null(), "{next}");
+    }
+    let third = ask(&engine, "done");
+    assert_eq!(third["refusal"]["code"], "not-ready", "{third}");
+    assert!(
+        third["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("handover-review"),
+        "{third}"
+    );
+    let next = ask(&engine, "next");
+    assert_eq!(next["waitingFor"], "owner", "{next}");
+    assert_eq!(next["questions"][0]["id"], "handover-review", "{next}");
+    assert_eq!(
+        next["questions"][0]["options"],
+        json!(["retry", "stop"]),
+        "{next}"
+    );
+}
+
+#[test]
+fn fixer_cannot_change_a_frozen_test() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let path = "tests/regression.rs";
+    let test = "#[test]\nfn regression() { assert_eq!(2 + 2, 4); }\n";
+    repo.write(path, test);
+    adlc_packs::freeze::freeze(&repo.top, &[path.into()])
+        .unwrap()
+        .save(&repo.top, &dir)
+        .unwrap();
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!(state.phase, adlc_review::state::Phase::Fixing);
+    assert!(state.frozen.contains(&path.into()));
+    let decision = write_decision(&engine, &repo, path);
+    assert_eq!(decision["decision"], "deny", "{decision}");
+    assert!(
+        decision["reason"].as_str().unwrap().contains("frozen"),
+        "{decision}"
+    );
+    repo.write(path, &format!("{test}\n// Changed after test-first.\n"));
+    let error = adlc_review::fix::check_fix(&repo.top, &state.to, &state.may_write, &state.frozen)
+        .unwrap_err();
+    assert!(error.contains("frozen") && error.contains(path), "{error}");
+    commit(&repo);
+    let refused = ask(&engine, "done");
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("frozen"),
+        "{refused}"
+    );
 }
 
 #[test]

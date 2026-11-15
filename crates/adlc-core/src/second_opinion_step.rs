@@ -22,7 +22,7 @@ pub fn may_write(ctx: &CheckCtx, id: &str) -> Vec<String> {
 pub fn step() -> Step {
     Step {
         id: "second-opinion",
-        instruction: "Call done for an independent whole-change second opinion. Dispatch the verifier or fresh-context fixer exactly as given. Commit second-opinion-verdicts.json and any fix before calling done. Relay owner questions without deciding them yourself.",
+        instruction: "Call done for an independent whole-change second opinion. Dispatch the verifier or fresh-context fixer exactly as given. Commit second-opinion-verdicts.json and any fix before calling done. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must.",
         may_write: &[],
         why: "A model of another family checks sensitive changes; confirmed findings are fixed and the fix is re-reviewed.",
         check,

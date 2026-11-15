@@ -122,13 +122,19 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
     let brief = brief
         .replace("review-findings.json", &kind.file("-findings.json"))
         .replace("review-verdicts.json", &kind.file("-verdicts.json"));
+    let mut brief = format!(
+        "{brief}\nRead findings from `{}`.",
+        dir.join(kind.file("-findings.json")).display()
+    );
+    if state.phase == Phase::Verifying {
+        brief.push_str(&format!(
+            " Write verifier output to `.adlc/changes/{{run}}/{}`, not the core state folder.",
+            kind.file("-verdicts.json")
+        ));
+    }
     Ok(Some(Handoff {
         role: role.into(),
-        brief: format!(
-            "{brief}\nRead findings from `{}`. Write verifier output to `.adlc/changes/{{run}}/{}`, not the core state folder.",
-            dir.join(kind.file("-findings.json")).display(),
-            kind.file("-verdicts.json")
-        ),
+        brief,
         file: dir.join(kind.file("-findings.json")),
     }))
 }
