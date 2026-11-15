@@ -1,0 +1,1 @@
+{"command":"node .github/scripts/run-tests.ts","paths":[".github/scripts/**",".github/workflows/pr-intake.yml"]}
