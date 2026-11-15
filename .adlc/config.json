@@ -6,8 +6,6 @@
         "paths": [
           ".github/scripts/**",
           ".github/workflows/pr-intake.yml",
-          ".github/workflows/main-watch.yml",
-          "scripts/wait-checks.sh",
           ".github/ISSUE_TEMPLATE/**",
           "CONTRIBUTING.md"
         ],
