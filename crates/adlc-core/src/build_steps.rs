@@ -215,6 +215,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn mutation_brief_and_instruction_name_the_notes_shape() {
+        let steps = table();
+        let instruction = steps
+            .steps()
+            .iter()
+            .find(|step| step.id == "mutation")
+            .unwrap()
+            .instruction;
+        for text in [MUTATION_BRIEF, instruction] {
+            for part in ["adlc.mutation-notes/1", "explanations", "{mutant, reason}"] {
+                assert!(text.contains(part), "missing {part}: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn empty_repository_run_passes_build_and_static_checks_but_refuses_a_forged_base() {
         let top = crate::testutil::temp_repo("empty-repository-build");
         let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
