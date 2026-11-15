@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
   merge_group:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,8 +19,10 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The ruleset requires the check names rust (ubuntu-latest), rust (macos-latest),
-  # rust (windows-latest) and secret-scan. Keep them stable.
+  # The ruleset requires the check names rust (ubuntu-latest), rust (macos-latest) and
+  # secret-scan. Keep them stable. Windows is not required and does not run on pull
+  # requests; it runs after a merge to main and on demand. See
+  # docs/decisions/windows-after-merge.md.
   rust:
     name: rust (${{ matrix.os }})
     strategy:
@@ -56,6 +59,7 @@ jobs:
   # rust (windows-latest) below passes only when all of them pass.
   windows-lint:
     name: rust (windows-latest, lint)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -79,6 +83,7 @@ jobs:
 
   windows-tests:
     name: rust (windows-latest, tests ${{ matrix.slice }}/8)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     strategy:
       fail-fast: false
       matrix:
@@ -98,6 +103,7 @@ jobs:
 
   windows-conformance:
     name: rust (windows-latest, conformance)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -116,7 +122,7 @@ jobs:
     needs: [windows-lint, windows-tests, windows-conformance]
     # always(), not !cancelled(): a skipped required check counts as passed, so on
     # a cancelled run this job must still run and fail.
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
