@@ -285,6 +285,15 @@ fn rust_crate_workspace_and_ambiguous_commands() {
     for (cargo, expected) in [
         ("[package]\nname = \"fixture\"\n", "cargo test"),
         ("[workspace]\nmembers = []\n", "cargo test --workspace"),
+        ("[ workspace ]\nmembers = []\n", "cargo test --workspace"),
+        (
+            "[package]\nname = \"fixture\"\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+            "cargo test --workspace",
+        ),
+        ("[workspace . package] # shared\n", "cargo test --workspace"),
+        ("[package]\nname = \"fixture\"\n\n[workspaces]\n", "cargo test"),
+        ("[dependencies.workspace]\n", "cargo test"),
+        ("[[workspace]]\n", "cargo test"),
     ] {
         let r = Repo::new();
         r.put("Cargo.toml", cargo);
@@ -523,6 +532,15 @@ fn guide_verbs_and_flags_are_in_help() {
     let guide = fs::read_to_string(path).expect("the getting-started guide must exist");
     let help = Command::new(BIN).arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
+    assert!(guide_mismatches(&guide, &help).is_empty());
+    assert!(!guide_mismatches("`adlc-next approve --chain`", &help).is_empty());
+    assert!(guide_mismatches("`adlc-next verify --chain T`", &help).is_empty());
+    assert!(guide_mismatches("`adlc-next verify --remote origin`", &help).is_empty());
+    assert!(guide_mismatches("`adlc-next approve --chat`", &help).is_empty());
+}
+
+fn guide_mismatches(guide: &str, help: &str) -> Vec<String> {
+    let mut mismatches = Vec::new();
     for (offset, _) in guide.match_indices("adlc-next ") {
         // Executable paths and the slash command are not binary invocations.
         if offset > 0 && !guide[..offset].ends_with(|c: char| c.is_whitespace() || c == '`') {
@@ -541,9 +559,14 @@ fn guide_verbs_and_flags_are_in_help() {
         if verb.starts_with('<') {
             continue;
         }
-        assert!(help.contains(verb), "missing verb {verb}");
+        if !help.contains(verb) {
+            mismatches.push(format!("missing verb {verb}"));
+        }
         for flag in words.iter().filter(|word| word.starts_with("--")) {
-            assert!(help.contains(flag), "missing flag {flag}");
+            if !help.contains(flag) {
+                mismatches.push(format!("missing flag {flag} for {verb}"));
+            }
         }
     }
+    mismatches
 }

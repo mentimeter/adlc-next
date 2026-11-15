@@ -82,6 +82,11 @@ fn prerequisite_command(program: &str, args: &[&str]) -> Option<String> {
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 }
+
+#[cfg(test)]
+fn status_within(_program: &Path, _args: &[&str], _limit: std::time::Duration) -> Option<bool> {
+    Some(false)
+}
 #[derive(Debug, PartialEq)]
 pub enum BinaryCheck {
     Found(PathBuf),
@@ -325,6 +330,51 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_gh(script: &str) -> PathBuf {
+        let root = crate::testutil::temp_dir("doctor-gh");
+        let path = root.join(if cfg!(windows) { "gh.cmd" } else { "gh" });
+        let tmp = root.join("gh.tmp");
+        let mut file = std::fs::File::create(&tmp).unwrap();
+        if cfg!(unix) {
+            writeln!(file, "#!/bin/sh").unwrap();
+        }
+        writeln!(file, "{script}").unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::rename(tmp, &path).unwrap();
+        path
+    }
+
+    #[test]
+    fn gh_auth_stall_is_missing_within_the_limit() {
+        let gh = fake_gh(if cfg!(windows) {
+            "@ping -n 30 127.0.0.1 >nul"
+        } else {
+            "exec sleep 30"
+        });
+        let start = std::time::Instant::now();
+        let status = status_within(&gh, &["auth", "status"], std::time::Duration::from_millis(200));
+        assert_eq!(status, None);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn gh_auth_quick_exit_is_reported() {
+        for (code, expected) in [(0, true), (1, false)] {
+            let gh = fake_gh(&format!("exit {code}"));
+            assert_eq!(
+                status_within(&gh, &["auth", "status"], std::time::Duration::from_secs(2)),
+                Some(expected)
+            );
+        }
+    }
+
     #[test]
     fn userprofile_warning_aligns_home_with_opencode() {
         assert_eq!(
