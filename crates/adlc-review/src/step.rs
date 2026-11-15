@@ -383,6 +383,16 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     } else {
         None
     };
+    let ids = waiting_reviewers(state);
+    if state.round > 1 {
+        packet.add_earlier(
+            ctx.top,
+            ctx.base,
+            ctx.run,
+            &state.frozen,
+            run::system_bytes(ctx.config, &ids)?,
+        )?;
+    }
     // Oversized packets are a preparation error, not a reviewer to retry.
     let manifest = packet.manifest()?;
     pin_snapshot(ctx, state, &packet.to)?;
@@ -396,7 +406,6 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         )
         .map_err(|e| e.to_string())?,
     );
-    let ids = waiting_reviewers(state);
     let Some(provider) = ctx.provider else {
         return start_harness(ctx, state, &packet, &ids);
     };
