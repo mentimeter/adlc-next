@@ -988,6 +988,7 @@ fn check_serve(v: &Value) -> Result<(), String> {
                 opt("decision", DECISION),
                 // `"nudge": null` means the reply must hold no nudge.
                 opt("nudge", Ty::Null),
+                opt("nudgeIncludes", Ty::StrList),
                 opt("textNonEmpty", Ty::Bool),
                 opt("refusal", Ty::Bool),
                 opt("nextIncludes", Ty::StrList),
@@ -1305,5 +1306,16 @@ mod tests {
         v["exchange"][0]["expect"]["nudge"] = json!(null);
         v["exchange"][0]["raw"] = json!("x");
         assert!(check_vector(spec, &v).unwrap_err().contains("exactly one"));
+    }
+
+    #[test]
+    fn serve_nudge_includes_needs_a_string_list() {
+        let spec = "adapter/serve.jsonl";
+        let mut v = json!({"id":"serve.a","section":"8","exchange":[{"send":{"id":"1","session":"s","op":"turn-ended"},"expect":{"ok":true,"nudgeIncludes":["`plan`"]}}]});
+        check_vector(spec, &v).unwrap();
+        for bad in [json!("`plan`"), json!([false]), json!(null)] {
+            v["exchange"][0]["expect"]["nudgeIncludes"] = bad;
+            assert!(check_vector(spec, &v).is_err());
+        }
     }
 }

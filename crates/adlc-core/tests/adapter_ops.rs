@@ -173,6 +173,85 @@ fn turn_ended_stops_after_three_nudges_per_step() {
     assert!(turn(&e, "s-1")["nudge"].is_null());
 }
 #[test]
+fn turn_ended_nudges_again_after_a_counted_try() {
+    let (_, e) = engine();
+    started(&e);
+    for _ in 0..3 {
+        let reply = turn(&e, "s-1");
+        assert!(
+            reply["nudge"].as_str().unwrap().contains("`plan`"),
+            "{reply}"
+        );
+    }
+    assert!(turn(&e, "s-1")["nudge"].is_null());
+    let refused = ask(&e, "s-1", "done", json!({}));
+    support::model::assert_refusal(&refused, "not-ready");
+    let status = ask(&e, "s-1", "status", json!({}));
+    assert_eq!(status["flail"], json!({"count":1,"limit":3}), "{status}");
+    for _ in 0..3 {
+        let reply = turn(&e, "s-1");
+        assert!(
+            reply["nudge"]
+                .as_str()
+                .is_some_and(|s| s.contains("`plan`")),
+            "{reply}"
+        );
+    }
+    assert!(turn(&e, "s-1")["nudge"].is_null());
+}
+#[test]
+fn turn_ended_nudges_again_after_owner_retry() {
+    let (_, e) = engine();
+    started(&e);
+    for _ in 0..3 {
+        let reply = turn(&e, "s-1");
+        assert!(
+            reply["nudge"].as_str().unwrap().contains("`plan`"),
+            "{reply}"
+        );
+    }
+    for _ in 0..3 {
+        let refused = ask(&e, "s-1", "done", json!({}));
+        support::model::assert_refusal(&refused, "not-ready");
+    }
+    let status = ask(&e, "s-1", "status", json!({}));
+    assert_eq!(status["waitingFor"], "owner", "{status}");
+    assert_eq!(status["flail"], json!({"count":3,"limit":3}), "{status}");
+    let packet = ask(&e, "s-1", "next", json!({}));
+    assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
+    assert!(turn(&e, "s-1")["nudge"].is_null());
+    let answer = ask(
+        &e,
+        "s-1",
+        "answer",
+        json!({"question":"handover-plan","text":"retry"}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let reply = turn(&e, "s-1");
+    assert!(
+        reply["nudge"]
+            .as_str()
+            .is_some_and(|s| s.contains("`plan`")),
+        "{reply}"
+    );
+}
+#[test]
+fn turn_ended_keeps_count_after_uncommitted_changes() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    for _ in 0..3 {
+        let reply = turn(&e, "s-1");
+        assert!(
+            reply["nudge"].as_str().unwrap().contains("`plan`"),
+            "{reply}"
+        );
+    }
+    support::planning::write_plan(&repo, run["run"].as_str().unwrap());
+    let refused = ask(&e, "s-1", "done", json!({}));
+    support::model::assert_refusal(&refused, "uncommitted-changes");
+    assert!(turn(&e, "s-1")["nudge"].is_null());
+}
+#[test]
 fn turn_ended_after_resume_nudges_the_new_session() {
     let (_, e) = engine();
     started(&e);
