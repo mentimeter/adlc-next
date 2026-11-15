@@ -19,6 +19,11 @@ A change with no signals takes the minimal path. See [the step contract](docs/co
 The [pull-request tail](docs/decisions/015-pull-request-step.md) checks the open pull request after certification;
 personal `pullRequest.hold` stops before that tail, leaving the pull request to you.
 
+Use `/adlc-next-settings` (or `/adlc-next settings`) to pick personal settings in OpenCode.
+`adlc-next settings` lists choices and their sources; `adlc-next settings set pullRequest.hold true` changes one.
+Only `pullRequest.hold` and `worktree.mode` are available. The core reads the worktree choice; its behaviour is pending #325.
+See [settings and policy](docs/contract.md#12-settings-and-policy) for defaults and advisory locks.
+
 The [gate's status comments](crates/adlc-gate/src/comment.rs) reuse marked bot comments when the author is hidden.
 They try newest first within each group (GitHub Actions, then other bots), skip only 403/404 edit errors, and create
 a comment only when none can be edited.

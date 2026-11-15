@@ -16,6 +16,7 @@ here says why. A newer record replaces an older one where they disagree.
 - [Reviewers through the harness](0200-harness-reviewers.md)
 - [Scoped test commands](0202-scoped-test-commands.md)
 - [Add missing repository settings](0235-init.md)
+- [Personal settings](0330-personal-settings.md)
 - [M1: early adopters](m1-early-adopters.md)
 - [Honest mutation outcomes](0078-honest-mutation-outcomes.md)
 - [Lint rules inside the core](0182-adlc-lint.md)

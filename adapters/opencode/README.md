@@ -20,7 +20,11 @@ Unset the override or align the config folders, then run doctor again.
 Run it again to check the install; an unchanged, healthy install ends with `OK`.
 OpenCode loads user-level plugin folders automatically. No repository config is needed.
 
-Use `/adlc-next <request>` to start and `/adlc-next` to resume. `settings` and `bug-report` are not built yet.
+Use `/adlc-next <request>` to start and `/adlc-next` to resume. `bug-report` is not built yet.
+Use `/adlc-next-settings` or `/adlc-next settings` for personal choices. The core supplies the settings JSON and
+question arguments; the agent asks which settings to change, asks their values, then runs `adlc-next settings set`
+for changed answers. The adapter only forwards the core text. Available keys are `pullRequest.hold` and `worktree.mode`;
+the core reads the worktree choice but does not yet act on it (#325).
 The `adlc_next` tool forwards `start`, `next`, `done`, `answer`, `status` and `why` to the core.
 The core supplies command text, write decisions and session-scoped nudges.
 
@@ -88,8 +92,8 @@ The earlier process tool's pull request check and CLI treat that file as immutab
 Land adlc-next's sections on the default branch first, through a route the repository's code owners accept.
 Expect that check to flag any later edit to the file.
 
-adlc-next does not yet create a worktree per run; the
-[contract plans one](../../docs/contract.md#12-settings-and-policy). Until it does, do not start a run on a branch where
+adlc-next does not yet manage worktrees; the
+[contract defaults to reuse](../../docs/contract.md#12-settings-and-policy). Until it does, do not start a run on a branch where
 the earlier tool has an open ticket or has registered the branch, because some of its plugins react to the branch or
 the ticket. Watch for the earlier process tool's triggers:
 

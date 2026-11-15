@@ -391,8 +391,16 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 |---|---|
 | `/adlc-next <request>` | Starts a run |
 | `/adlc-next` | Resumes the run of this branch, or shows there is none |
-| `/adlc-next settings` | Personal settings |
+| `/adlc-next settings` | Pick personal settings with the harness question tool |
+| `/adlc-next-settings` | The same settings flow in OpenCode |
 | `/adlc-next bug-report` | Reports a bug, a wrong result, a slow run, an idea or a question |
+
+`adlc-next settings` prints settings and ready-made question arguments as JSON. `adlc-next settings set <key> <value>`
+changes a personal choice without a run or engine. The core's `command` operation supplies the settings flow:
+one multiple-choice selection, one question call for the picked settings in order, shell calls for changed answers,
+then one summary line per setting asked. No selection changes nothing. Refusals are relayed word for word.
+During an open run, the shell guard allows only literal `adlc-next settings set` calls with a known key and value
+or quoted option label; assignments, wrappers and chained commands keep the usual guard.
 
 A person approves the open plan in one of two places. Both show the same covered plan, and both write the same
 signed `plan-approval` statement. Both work only while `plan-approval` is open.
@@ -1591,17 +1599,30 @@ Three levels (**decided**). A lower level cannot change what a higher level lock
 |---|---|---|
 | Organisation | A policy file, named by `policy` in the repository's `.adlc/config.json` (**decided**) | Release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate mode |
 | Repository | `.adlc/config.json` | Language packs and test commands, signals added or relaxed per directory, review rounds, rule packs, gate mode, `signing: { mode: "git" \| "unsigned", emailDomain }` |
-| Personal | `~/.config/adlc/settings.json` (`USERPROFILE` replaces `~` off Unix); `ADLC_NEXT_SETTINGS` overrides the path, with an empty value selecting defaults | `pullRequest.hold` (boolean, default false) finishes after certification without a pull request; session title, how many decisions to ask, team review of a plan, visual check, keep the pull request a draft, notifications, worktree per run |
+| Personal | `~/.config/adlc/settings.json` (`USERPROFILE` replaces `~` off Unix); `ADLC_NEXT_SETTINGS` overrides the path, with an empty value selecting personal defaults for reads and refusing writes | `pullRequest.hold` (boolean, default false) finishes after certification without a pull request; `worktree.mode` (`reuse` by default, `new`, `ask` or `off`) is read but its behaviour belongs to #325 |
 
-**Proposed (#15).** A missing personal settings file uses defaults. An unreadable file, invalid JSON or non-boolean
-`pullRequest.hold` refuses `settings-invalid`, naming the file and key to fix.
+A missing personal settings file uses defaults. The settings JSON lists only these two keys, with title, meaning,
+labelled and described options, default, current, source and `lockedBy`. Sources are `default`, `repository`, `personal`
+and `organisation`, in increasing precedence. The working tree's `.adlc/config.json` may set `{"worktree":{"mode":"new"}}`.
+Its `policy` names a repository-relative JSON object; `{"lock":{"worktree.mode":"off"}}` locks that choice.
+`lockedBy` is null or `{"level":"organisation","file":"<policy path>"}`. These working-tree locks advise;
+no gate enforces a worktree mode. Outside git, only personal choices and defaults apply.
+
+An unreadable file, invalid JSON, non-object, non-boolean `pullRequest.hold` or invalid `worktree.mode` refuses
+`settings-invalid`, naming the file and key to fix. Setting an unknown key refuses `setting-unknown` with the known keys;
+an invalid value refuses `setting-value` with allowed values; a locked key refuses `setting-locked`, naming the level,
+policy file and who to ask. `settings set` accepts a value or option label, ignoring case. It creates missing folders
+and atomically writes a same-folder temporary file, syncs it, then renames it, keeping existing permissions and unknown
+keys in their original order. A choice equal to the effective value reports `unchanged` and writes nothing.
+An empty `ADLC_NEXT_SETTINGS` refuses writes and tells the person to unset it.
 
 Finding the policy (**decided**): the repository's `.adlc/config.json` names the policy file with `policy`. The gate
 reads that setting from the protected base branch, never from the change under review, so a change cannot point its own
 gate at a weaker policy. A repository that drops the setting has no organisation lock; code-owner review of
 `.adlc/config.json` guards against that. Personal settings cannot name a policy.
 
-Defaults (**decided**): gate mode `warn`; consent guard off; no allowed-models list; no spend limit; a worktree per run;
+Defaults (**decided**): gate mode `warn`; consent guard off; no allowed-models list; no spend limit; `worktree.mode` is
+`reuse` (behaviour in #325);
 the tool does not merge.
 
 Signing defaults to `git`, using the person's normal GPG or SSH git signing configuration without overriding it.
