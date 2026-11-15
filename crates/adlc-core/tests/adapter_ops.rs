@@ -269,6 +269,55 @@ fn turn_ended_while_waiting_for_owner_is_silent() {
     assert_eq!(turn(&e, "s-1"), json!({"ok":true,"nudge":null}));
 }
 #[test]
+#[cfg(unix)]
+fn failed_start_leaves_no_run_directory() {
+    use std::collections::BTreeSet;
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = scratch_repo("failed-start");
+    let committed = std::process::Command::new("git")
+        .args(["commit", "--quiet", "--allow-empty", "-m", "Synthetic base"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(committed.success());
+    let runs = repo.join(".git/adlc-next/runs");
+    std::fs::create_dir_all(runs.join("existing")).unwrap();
+    let entries = || -> BTreeSet<_> {
+        std::fs::read_dir(&runs)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    };
+    let before = entries();
+    // Mask writes only in the child: new_run_dir succeeds, but recording the
+    // base inside its new directory fails. Other test threads keep their umask.
+    let output = core::isolated_command("sh")
+        .args(["-c", "umask 0222; exec \"$@\"", "failed-start", BIN])
+        .args(["start", "Synthetic change"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    let after = entries();
+    // Restore permissions before assertions, including on the failing path.
+    for entry in &after {
+        std::fs::set_permissions(runs.join(entry), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::remove_dir_all(&repo).unwrap();
+
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    support::model::assert_refusal(&reply, "state-io");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cannot record the run base"),
+        "{reply}"
+    );
+    assert_eq!(after, before, "failed start left a new run directory");
+}
+#[test]
 fn start_records_capabilities() {
     let (repo, e) = engine();
     let caps = json!({"toolHook":true,"subagents":true,"modelPerDispatch":true,"turnEnded":true,"questions":true,"notifications":false,"commandExpansion":true});
