@@ -223,8 +223,8 @@ fn canonical_tree(raw: &[u8], width: usize) -> Option<&str> {
     if !matches!(width, 40 | 64) {
         return None;
     }
-    let mut lines = raw.split(|b| *b == b'\n');
-    let tree = lines.next()?.strip_prefix(b"tree ")?;
+    let mut lines = raw.split_inclusive(|b| *b == b'\n').peekable();
+    let tree = lines.next()?.strip_suffix(b"\n")?.strip_prefix(b"tree ")?;
     let full_id = |oid: &[u8]| {
         oid.len() == width
             && oid
@@ -234,10 +234,27 @@ fn canonical_tree(raw: &[u8], width: usize) -> Option<&str> {
     if !full_id(tree) {
         return None;
     }
-    for parent in lines.take_while(|line| line.starts_with(b"parent ")) {
-        if !full_id(&parent[b"parent ".len()..]) {
+    while lines
+        .peek()
+        .is_some_and(|line| line.starts_with(b"parent "))
+    {
+        let parent = lines.next()?;
+        if !full_id(&parent.strip_suffix(b"\n")?[b"parent ".len()..]) {
             return None;
         }
+    }
+    // Fast-path only ordinary Git-written headers. Let Git decide the validity
+    // of truncated or noncanonical identity/header layouts too.
+    let author = lines
+        .next()?
+        .strip_prefix(b"author ")?
+        .strip_suffix(b"\n")?;
+    let committer = lines
+        .next()?
+        .strip_prefix(b"committer ")?
+        .strip_suffix(b"\n")?;
+    if author.contains(&0) || committer.contains(&0) {
+        return None;
     }
     std::str::from_utf8(tree).ok()
 }
