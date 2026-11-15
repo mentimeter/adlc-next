@@ -303,6 +303,27 @@ mod tests {
     }
 
     #[test]
+    fn symlinks_with_an_adlc_path_disable_exclusions() {
+        let repo = crate::git::fixtures::Repo::new();
+        let target = git::blob(&repo.0, b"changes").unwrap();
+        let directory =
+            git::tree(&repo.0, format!("120000 blob {target}\tc\0").as_bytes()).unwrap();
+        for (name, expected) in [
+            (".adlc", true),
+            (".ADLC", true),
+            (".AdLc. ", true),
+            (".adlcx", false),
+        ] {
+            let tree = git::tree(
+                &repo.0,
+                format!("040000 tree {directory}\t{name}\0").as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(has_adlc_link(&repo.0, &tree).unwrap(), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn confirm_requires_exactly_the_planned_paths() {
         let code = b"code.rs".to_vec();
         let data = b".adlc/changes/T-1/ticket.json".to_vec();

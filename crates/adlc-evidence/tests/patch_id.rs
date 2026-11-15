@@ -70,6 +70,75 @@ fn head_symlink_into_adlc_keeps_run_data_in_both_patch_ids() {
 }
 
 // Plumbing keeps non-ASCII names and gitlinks independent of filesystem support.
+#[test]
+fn head_symlink_inside_adlc_keeps_run_data_in_both_patch_ids() {
+    for (path, target, source, expected_change) in [
+        (
+            ".adlc/c",
+            "changes",
+            "include_str!(\"../.adlc/c/T-1/spec.md\");\n",
+            true,
+        ),
+        (
+            ".ADLC/c",
+            "changes/T-1/spec.md",
+            "include_str!(\"../.ADLC/c\");\n",
+            true,
+        ),
+        (
+            ".AdLc. /c",
+            "changes",
+            "include_str!(\"../.AdLc. /c/T-1/spec.md\");\n",
+            true,
+        ),
+        (
+            ".adlcx/c",
+            "changes",
+            "include_str!(\"../.adlcx/c/T-1/spec.md\");\n",
+            false,
+        ),
+    ] {
+        let repo = Repo::new();
+        let base = git(&repo.0, &["rev-parse", "HEAD"]);
+        let mut tree = run_data_vectors::Tree::head(&repo);
+        tree.entry(&repo, path.as_bytes(), "120000", target.as_bytes());
+        tree.entry(&repo, b"src/lib.rs", "100644", source.as_bytes());
+        tree.entry(
+            &repo,
+            b".adlc/changes/T-1/spec.md",
+            "100644",
+            b"old record\n",
+        );
+        let before = tree.commit(&repo);
+        tree.entry(
+            &repo,
+            b".adlc/changes/T-1/spec.md",
+            "100644",
+            b"new record\n",
+        );
+        let after = tree.commit(&repo);
+        for mode in ["--stable", "--verbatim"] {
+            let patch = |head: &str| {
+                let diff = run_data::change_diff(
+                    &repo.0,
+                    head,
+                    Change {
+                        base: &base,
+                        run: "T-1",
+                    },
+                )
+                .unwrap();
+                git_bytes(&repo.0, &["patch-id", mode], &diff)
+            };
+            assert_eq!(
+                patch(&before) != patch(&after),
+                expected_change,
+                "{path} -> {target} {mode}"
+            );
+        }
+    }
+}
+
 fn commit_blob(repo: &std::path::Path, name: &str, data: &[u8]) -> String {
     let blob = String::from_utf8(git_bytes(repo, &["hash-object", "-w", "--stdin"], data)).unwrap();
     git(
