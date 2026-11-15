@@ -67,16 +67,16 @@ for (const scenario of [
         const { query, variables } = JSON.parse(String(init?.body));
         if (query.includes("pullRequests(")) {
           enumerated = true;
-          assert.match(query, /states: \$states, labels: \$labels/);
-          const matches = variables.states.includes(scenario.state) &&
-            (variables.labels === null || variables.labels.some(
-              (label: string) => (scenario.labels as readonly string[]).includes(label),
-            ));
+          assert.match(query, /states: \[OPEN, CLOSED\]/);
           response = {
             data: {
               repository: {
                 pullRequests: {
-                  nodes: matches ? [{ number: 42, state: scenario.state }] : [],
+                  nodes: [{
+                    number: 42,
+                    state: scenario.state,
+                    labels: { nodes: scenario.labels.map((name) => ({ name })) },
+                  }],
                   pageInfo: { hasNextPage: false },
                 },
               },
@@ -146,7 +146,7 @@ for (const scenario of [
 }
 
 test("issue fan-out paginates open and gate-closed PRs without loading closed history", async () => {
-  const enumerations: { state: string; cursor: string | null }[] = [];
+  const enumerations: (string | null)[] = [];
   const loaded: number[] = [];
   const reopened: number[] = [];
   const mockFetch: typeof fetch = async (resource, init) => {
@@ -155,20 +155,24 @@ test("issue fan-out paginates open and gate-closed PRs without loading closed hi
     let response: unknown = {};
     if (url.endsWith("/graphql")) {
       if (body.query.includes("pullRequests(")) {
-        assert.match(body.query, /states: \$states, labels: \$labels/);
-        const { states, labels, cursor } = body.variables;
-        assert.equal(states.length, 1);
-        const state = states[0];
-        assert.ok(state === "OPEN" || state === "CLOSED");
-        assert.deepEqual(labels, state === "CLOSED" ? [gateLabel] : null);
-        enumerations.push({ state, cursor });
-        const number = (state === "OPEN" ? 40 : 50) + (cursor ? 1 : 0);
+        assert.match(body.query, /states: \[OPEN, CLOSED\]/);
+        const { cursor } = body.variables;
+        enumerations.push(cursor);
+        const offset = cursor ? 1 : 0;
         response = {
           data: {
             repository: {
               pullRequests: {
-                nodes: [{ number, state }],
-                pageInfo: { hasNextPage: !cursor, endCursor: `${state}-next` },
+                nodes: [
+                  { number: 40 + offset, state: "OPEN", labels: { nodes: [] } },
+                  {
+                    number: 50 + offset,
+                    state: "CLOSED",
+                    labels: { nodes: [{ name: gateLabel }] },
+                  },
+                  { number: 60 + offset, state: "CLOSED", labels: { nodes: [] } },
+                ],
+                pageInfo: { hasNextPage: !cursor, endCursor: "next-prs" },
               },
             },
           },
@@ -224,12 +228,7 @@ test("issue fan-out paginates open and gate-closed PRs without loading closed hi
     token: ["synthetic", "test", "value"].join("-"),
     fetch: mockFetch,
   });
-  assert.deepEqual(enumerations, [
-    { state: "OPEN", cursor: null },
-    { state: "OPEN", cursor: "OPEN-next" },
-    { state: "CLOSED", cursor: null },
-    { state: "CLOSED", cursor: "CLOSED-next" },
-  ]);
-  assert.deepEqual(loaded, [40, 41, 50, 51]);
+  assert.deepEqual(enumerations, [null, "next-prs"]);
+  assert.deepEqual(loaded, [40, 50, 41, 51]);
   assert.deepEqual(reopened, [50, 51]);
 });
