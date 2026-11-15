@@ -159,7 +159,7 @@ impl Run {
         std::fs::write(path, ticket.to_string()).unwrap();
         std::fs::write(
             folder.join("spec.md"),
-            support::planning::SPEC.replace("cargo test", "git --version"),
+            support::planning::SPEC.replace("cargo test", "git version"),
         )
         .unwrap();
         assert_eq!(run.call(&["done"])["step"], "questions");

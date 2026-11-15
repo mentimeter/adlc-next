@@ -154,6 +154,8 @@ fn agent_commits_planning_files_before_test_first() {
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
     let folder = format!(".adlc/changes/{run}");
+    let spec = support::planning::SPEC.replace("cargo test", "cargo test --offline doubles");
+    std::fs::write(repo.join(&folder).join("spec.md"), &spec).unwrap();
     let ticket = repo.join(&folder).join("ticket.json");
     let signals = repo.join(format!(".git/adlc-next/runs/{run}/signals.json"));
     let first = ask(&mut serve, "done", json!({"step":"plan"}));
@@ -180,7 +182,7 @@ fn agent_commits_planning_files_before_test_first() {
     assert_eq!(packet["step"], "questions", "{packet}");
     std::fs::write(
         repo.join(&folder).join("spec.md"),
-        support::planning::SPEC.replace("Use plain text.", "Use CSV."),
+        spec.replace("Use plain text.", "Use CSV."),
     )
     .unwrap();
     packet = finish_dirty(&mut serve, &repo, run, "questions");
@@ -198,7 +200,7 @@ fn agent_commits_planning_files_before_test_first() {
     // Behavior is not covered text, so this edit keeps the owner's approval.
     std::fs::write(
         repo.join(&folder).join("spec.md"),
-        support::planning::SPEC.replace("Use plain text.", "Use TSV."),
+        spec.replace("Use plain text.", "Use TSV."),
     )
     .unwrap();
     packet = finish_dirty(&mut serve, &repo, run, "plan-approval");

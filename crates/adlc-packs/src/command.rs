@@ -66,6 +66,13 @@ fn assignment(word: &str) -> Option<(&str, &str)> {
     })
 }
 
+pub fn words(command: &str) -> Vec<&str> {
+    command
+        .split_whitespace()
+        .skip_while(|word| assignment(word).is_some())
+        .collect()
+}
+
 struct Capture {
     log: Option<File>,
     written: usize,

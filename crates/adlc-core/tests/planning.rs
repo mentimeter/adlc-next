@@ -7,6 +7,105 @@ use support::model::{Call, Model, assert_packet, assert_refusal};
 const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
 const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
+fn plan_with_check(label: &str, check: &str) -> Value {
+    let (mut model, run) = start(label);
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline","scopes":[{"paths":["crates/x/**"],"command":"cargo test --offline -p x"}]}}"#,
+    )]);
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    valid_files(&mut model, &run);
+    write(
+        &mut model,
+        &run,
+        "spec.md",
+        &SPEC
+            .replace("Check 1: `cargo test`", &format!("Check 1: `{check}`"))
+            .replace("Check 2: `cargo test`", "Check 2: `cargo fmt --check`"),
+    );
+    model.one(Call::send("done"))
+}
+
+#[test]
+fn plan_refuses_a_check_that_repeats_a_scoped_test_command() {
+    let reply = plan_with_check("planning-repeated-scoped-test", "cargo test -p x");
+    assert_refusal(&reply, "not-ready");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("Check 1 (`cargo test -p x`)"), "{reply}");
+    assert!(
+        message.contains("repeats the test command `cargo test --offline -p x`."),
+        "{reply}"
+    );
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("Check 1") && next.contains("one test by name"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn plan_refuses_a_check_that_repeats_the_test_command() {
+    let reply = plan_with_check("planning-repeated-test", "cargo test --offline");
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"].as_str().unwrap().contains(
+            "Check 1 (`cargo test --offline`) repeats the test command `cargo test --offline`."
+        ),
+        "{reply}"
+    );
+}
+
+#[test]
+fn plan_accepts_a_check_that_names_one_test() {
+    let reply = plan_with_check("planning-narrow-test", "cargo test -p x some_test");
+    assert_packet(&reply, "questions", [2, 7]);
+}
+
+#[test]
+fn plan_accepts_a_check_that_is_not_a_test_command() {
+    let reply = plan_with_check("planning-other-check", "cargo fmt --check");
+    assert_packet(&reply, "questions", [2, 7]);
+}
+
+#[test]
+fn questions_refuses_a_check_that_repeats_the_test_command() {
+    let (mut model, run) = start("planning-questions-repeated-test");
+    questions(&mut model, &run);
+    answer(&mut model, "D1", "CSV");
+    let mut value = ticket(&model, &run);
+    value["decisions"][0]["noChange"] = json!(true);
+    save_ticket(&mut model, &run, &value);
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline"}}"#,
+    )]);
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    for n in [1, 2] {
+        assert!(
+            message.contains(&format!(
+                "Check {n} (`cargo test`) repeats the test command `cargo test --offline`."
+            )),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn planner_brief_says_the_core_runs_the_test_command() {
+    let (mut model, _) = start("planning-brief-test-command");
+    let reply = model.one(Call::send("next"));
+    assert!(
+        reply["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("The core runs the test command itself"),
+        "{reply}"
+    );
+}
+
 #[test]
 fn recording_an_owner_answer_records_the_core_ticket_digest() {
     let mut model = Model::builtin("planning-ticket-seal");
@@ -208,7 +307,7 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
         &mut model,
         &run,
         "spec.md",
-        &SPEC.replace("cargo test", "git --version"),
+        &SPEC.replace("cargo test", "git version"),
     );
     model.replay(vec![Call::write(".adlc/config.json", "{")]);
     let reply = model.one(Call::send("done"));

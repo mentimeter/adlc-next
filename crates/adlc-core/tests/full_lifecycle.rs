@@ -56,11 +56,12 @@ fn scenario(pack: &str, held: bool) {
         }
     }
     let repo = Repo::new();
-    let (source, test, command, files) = if pack == "rust" {
+    let (source, test, command, check, files) = if pack == "rust" {
         (
             "src/lib.rs",
             "tests/new.rs",
             "cargo test --offline --test new",
+            "cargo test --offline --test new fees_at_every_boundary",
             vec!["Cargo.toml", "Cargo.lock", "src/lib.rs"],
         )
     } else {
@@ -68,6 +69,7 @@ fn scenario(pack: &str, held: bool) {
             "src/shipping.ts",
             "test/new.test.ts",
             "node --test test/new.test.ts",
+            "node --test --test-name-pattern=boundaries test/new.test.ts",
             vec![
                 "package.json",
                 "package-lock.json",
@@ -155,7 +157,7 @@ fn scenario(pack: &str, held: bool) {
     let changes = repo.0.join(format!(".adlc/changes/{run}"));
     std::fs::write(
         changes.join("spec.md"),
-        support::planning::SPEC.replace("cargo test", command),
+        support::planning::SPEC.replace("cargo test", check),
     )
     .unwrap();
     let first = ask(&mut serve, "done");

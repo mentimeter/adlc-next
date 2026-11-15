@@ -89,7 +89,7 @@ fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
     ticket["id"] = json!(run);
     ticket["tests"] = json!({"required":true,"skipReason":""});
     ticket["decisions"] = json!([]);
-    let spec = "# Shipping\n\n## Intent\nCharge freight at weight 30.\n\n## Done when\nFreight starts at 30.\n\n## Out of scope\n\n## Appendix\nCheck 1: `node --test test/new.test.ts`\n";
+    let spec = "# Shipping\n\n## Intent\nCharge freight at weight 30.\n\n## Done when\nFreight starts at 30.\n\n## Out of scope\n\n## Appendix\nCheck 1: `node --test --test-name-pattern=freight test/new.test.ts`\n";
     model.replay(vec![
         Call::write(
             format!(".adlc/changes/{run}/ticket.json"),
