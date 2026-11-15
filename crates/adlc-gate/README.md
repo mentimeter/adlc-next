@@ -65,7 +65,7 @@ is a known limit. No recorded patch id or no match gives `Wrong subject`. Frozen
 checks start at the equivalent `test-first` commit. Hand-resolved conflicts are
 outside this rule.
 
-Both patch-id modes share the exact run-data name list in [contract 9.2](../../docs/contract.md#92-a-statement); unlisted names count, and a head symlink into `.adlc` turns exclusions off.
+Both patch-id modes share the finite exact run-data name set in [contract 9.2](../../docs/contract.md#92-a-statement); reviewer answers cover rounds 1 through 255, the `u8` counter's range that an owner's granted rounds can reach. Unlisted names count, and a head symlink into `.adlc` turns exclusions off.
 
 `git patch-id --verbatim` requires git 2.39 or later. If it fails, verification
 fails closed. Upgrade git to 2.39 or later, then retry verify.

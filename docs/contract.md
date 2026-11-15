@@ -1122,8 +1122,9 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   needs a review of the difference (**to verify**).
 - Both patch-id modes omit only `.adlc/changes/<run>/<file>` for this run's safe ASCII letter/digit/hyphen ticket id:
   `ticket.json`, `spec.md`, `questions.json`, `mutation.json`, `review-verdicts.json`, `second-opinion-verdicts.json`,
-  and `review-r<round>-<id>.json` for rounds 1 through 5 and ids `accessibility`, `contract`, `correctness`, `security`,
-  `spec-diff`, `tests` and `second-opinion`. The shared exact list is in
+  and `review-r<round>-<id>.json` for rounds 1 through 255 and ids `accessibility`, `contract`, `correctness`, `security`,
+  `spec-diff`, `tests` and `second-opinion`. This is the `u8` round counter's range, which an owner's granted rounds
+  can reach. Round numbers use canonical decimal, with no sign or leading zero. The shared finite exact set is in
   [`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Names match byte for byte, with case preserved.
   Any other name, such as `package.json`, `AGENTS.override.md` or `Spec.md`, counts.
   Both sides must be absent or mode `100644`, with no changed descendant path. All other paths and modes count.

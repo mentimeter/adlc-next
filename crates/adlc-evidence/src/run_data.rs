@@ -44,43 +44,32 @@ pub fn listed(file: &str) -> bool {
         "mutation.json",
         "review-verdicts.json",
         "second-opinion-verdicts.json",
-        "review-r1-accessibility.json",
-        "review-r1-contract.json",
-        "review-r1-correctness.json",
-        "review-r1-security.json",
-        "review-r1-spec-diff.json",
-        "review-r1-tests.json",
-        "review-r1-second-opinion.json",
-        "review-r2-accessibility.json",
-        "review-r2-contract.json",
-        "review-r2-correctness.json",
-        "review-r2-security.json",
-        "review-r2-spec-diff.json",
-        "review-r2-tests.json",
-        "review-r2-second-opinion.json",
-        "review-r3-accessibility.json",
-        "review-r3-contract.json",
-        "review-r3-correctness.json",
-        "review-r3-security.json",
-        "review-r3-spec-diff.json",
-        "review-r3-tests.json",
-        "review-r3-second-opinion.json",
-        "review-r4-accessibility.json",
-        "review-r4-contract.json",
-        "review-r4-correctness.json",
-        "review-r4-security.json",
-        "review-r4-spec-diff.json",
-        "review-r4-tests.json",
-        "review-r4-second-opinion.json",
-        "review-r5-accessibility.json",
-        "review-r5-contract.json",
-        "review-r5-correctness.json",
-        "review-r5-security.json",
-        "review-r5-spec-diff.json",
-        "review-r5-tests.json",
-        "review-r5-second-opinion.json",
     ];
-    NAMES.contains(&file)
+    if NAMES.contains(&file) {
+        return true;
+    }
+    let Some((digits, id)) = file
+        .strip_prefix("review-r")
+        .and_then(|name| name.strip_suffix(".json"))
+        .and_then(|name| name.split_once('-'))
+    else {
+        return false;
+    };
+    // State::round in adlc-review is u8. Owner grants can reach its full range,
+    // beyond the configured limit. Canonical decimal keeps this an exact finite set.
+    digits
+        .parse::<u8>()
+        .is_ok_and(|round| round >= 1 && round.to_string() == digits)
+        && [
+            "accessibility",
+            "contract",
+            "correctness",
+            "security",
+            "spec-diff",
+            "tests",
+            "second-opinion",
+        ]
+        .contains(&id)
 }
 
 /// The broader signals-only file-name rule, without a run or mode exemption.
