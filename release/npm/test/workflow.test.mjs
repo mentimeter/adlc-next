@@ -9,6 +9,14 @@ import { spawnSync } from 'node:child_process';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const workflow = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
 
+function job(name) {
+  const lines = workflow.split('\n');
+  const start = lines.indexOf(`  ${name}:`);
+  assert.notEqual(start, -1, `missing job ${name}`);
+  const next = lines.findIndex((line, index) => index > start && /^  [\w-]+:$/.test(line));
+  return lines.slice(start, next === -1 ? undefined : next).join('\n');
+}
+
 function runScript(t, step, env) {
   const lines = workflow.split('\n');
   const start = lines.findIndex((line) => line === `  ${step}:`);
@@ -50,7 +58,17 @@ if (command === 'gh' && args[1] === 'view') {
     encoding: 'utf8',
     env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}`, WORKFLOW_LOG: log, GITHUB_OUTPUT: join(temp, 'output'), RUNNER_TEMP: temp },
   });
-  return { ...result, calls: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) };
+  return { ...result, output: result.status === 0 && step === 'plan' ? readFileSync(join(temp, 'output'), 'utf8') : '', calls: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) };
+}
+
+for (const version of ['0.1.0-alpha.1', '1.2.3']) {
+  test(`plan marks ${version} as prerelease=${version.includes('-')}`, (t) => {
+    const result = runScript(t, 'plan', { V: version, EVENT_NAME: 'push', REF: `refs/tags/v${version}`, REF_NAME: `v${version}`, GITHUB_SHA: 'HEAD', ANCESTOR: 'true' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.output, new RegExp(`^prerelease=${version.includes('-')}$`, 'm'));
+    assert.match(result.output, /^publish=true$/m);
+    assert.match(job('plan'), /prerelease: \$\{\{ steps\.plan\.outputs\.prerelease \}\}/);
+  });
 }
 
 for (const version of ['1.2.3', '1.2.3-rc.1']) {
@@ -95,26 +113,50 @@ test('plan refuses a tag outside main before enabling publication', (t) => {
 });
 
 test('release approval and final publication surround npm trusted publishing', () => {
-  const job = (name) => {
-    const lines = workflow.split('\n');
-    const start = lines.indexOf(`  ${name}:`);
-    assert.notEqual(start, -1, `missing job ${name}`);
-    const next = lines.findIndex((line, index) => index > start && /^  [\w-]+:$/.test(line));
-    return lines.slice(start, next === -1 ? undefined : next).join('\n');
-  };
   for (const name of ['release', 'npm-publish', 'publish-release']) {
     const text = job(name);
     assert.match(text, /^    environment: release$/m);
-    assert.match(text, /^    if: needs\.plan\.outputs\.publish == 'true' && github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m);
+    if (name !== 'publish-release') {
+      const condition = "needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
+      const expected = name === 'npm-publish' ? `${condition} && needs.plan.outputs.prerelease == 'false'` : condition;
+      assert.ok(text.includes(`\n    if: ${expected}\n`));
+    }
     assert.match(text, name === 'npm-publish'
       ? /    permissions:\n      contents: read\n      id-token: write\n    timeout/
       : /    permissions:\n      contents: write\n    timeout/);
   }
   assert.match(job('plan'), /fetch-depth: 0/);
-  assert.match(job('publish-release'), /needs: \[plan, npm-publish\]/);
+  assert.match(job('npm-publish'), /needs: \[plan, npm-install, release\]/);
+  assert.match(job('publish-release'), /needs: \[plan, release, npm-publish\]/);
   assert.match(job('publish-release'), /gh release edit "v\$V" --draft=false/);
   assert.match(job('npm-publish'), /actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1/);
   assert.match(job('npm-publish'), /ref: \$\{\{ github.sha \}\}/);
   assert.match(job('npm-publish'), /persist-credentials: false/);
   assert.doesNotMatch(workflow, /npm-publish-script/);
+});
+
+test('final publication requires successful staging and npm success or a prerelease skip', () => {
+  const condition = job('publish-release').match(/^    if: (.+)$/m)?.[1];
+  assert.ok(condition);
+  assert.match(condition, /!cancelled\(\)/);
+  const expression = condition.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('needs.npm-publish', 'needs["npm-publish"]');
+  const evaluate = new Function('needs', 'github', 'cancelled', 'startsWith', `return (${expression});`);
+  const results = ['success', 'failure', 'skipped', 'cancelled'];
+  for (const plan of results) for (const release of results) for (const npm of results) {
+    for (const prerelease of ['true', 'false']) for (const publish of ['true', 'false']) {
+      for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
+        for (const ref of ['refs/tags/v1.2.3', 'refs/tags/other', 'refs/heads/main']) {
+          for (const cancelled of [true, false]) {
+            const needs = { plan: { result: plan, outputs: { publish, prerelease } }, release: { result: release }, 'npm-publish': { result: npm } };
+            const github = { event_name: event, ref };
+            const expected = !cancelled && plan === 'success' && release === 'success'
+              && (npm === 'success' || (npm === 'skipped' && prerelease === 'true'))
+              && publish === 'true' && event === 'push' && ref.startsWith('refs/tags/v');
+            assert.equal(evaluate(needs, github, () => cancelled, (value, prefix) => value.startsWith(prefix)), expected,
+              JSON.stringify({ needs, github, cancelled }));
+          }
+        }
+      }
+    }
+  }
 });
