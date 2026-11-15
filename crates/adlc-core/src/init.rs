@@ -1,2 +1,411 @@
 //! Create repository settings without changing kept values.
-pub const DEFAULT_MODELS: &str = "{}";
+use crate::refusal::Refusal;
+use serde_json::{Value, json};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const DEFAULT_MODELS: &str = r#"{
+  "strengths": {
+    "cheap": "openai/gpt-6-luna",
+    "mid": ["openai/gpt-6.1-sol", "anthropic/claude-sonnet-5.5"],
+    "frontier": "anthropic/claude-opus-5.5"
+  }
+}"#;
+
+fn refused(message: impl Into<String>) -> Refusal {
+    Refusal::new(
+        "init-config",
+        message,
+        "Fix .adlc/config.json or its folder, then run adlc-next init again.",
+    )
+}
+
+#[derive(Debug)]
+struct Detection {
+    packs: Vec<&'static str>,
+    tests: Vec<String>,
+    missing_typescript: bool,
+}
+
+fn detect(top: &Path) -> Result<Detection, Refusal> {
+    let mut found = Detection {
+        packs: Vec::new(),
+        tests: Vec::new(),
+        missing_typescript: false,
+    };
+    if top.join("Cargo.toml").is_file() {
+        found.packs.push("rust (Cargo.toml)");
+        let cargo = fs::read_to_string(top.join("Cargo.toml")).map_err(|e| {
+            refused(format!(
+                "Cannot read Cargo.toml: {e}. Restore it before retrying."
+            ))
+        })?;
+        let workspace = cargo
+            .lines()
+            .any(|line| line.split('#').next().unwrap_or("").trim() == "[workspace]");
+        found.tests.push(
+            if workspace {
+                "cargo test --workspace"
+            } else {
+                "cargo test"
+            }
+            .into(),
+        );
+    }
+    let package = top.join("package.json");
+    if package.is_file() || top.join("tsconfig.json").is_file() {
+        found.packs.push(if package.is_file() {
+            "typescript (package.json)"
+        } else {
+            "typescript (tsconfig.json)"
+        });
+        let value: Value = if package.is_file() {
+            let text = fs::read_to_string(package).map_err(|e| {
+                refused(format!(
+                    "Cannot read package.json: {e}. Restore it before retrying."
+                ))
+            })?;
+            serde_json::from_str(&text).map_err(|e| {
+                refused(format!(
+                    "Invalid package.json: {e}. Fix its JSON before retrying."
+                ))
+            })?
+        } else {
+            json!({})
+        };
+        found.missing_typescript = !["dependencies", "devDependencies"]
+            .iter()
+            .any(|key| value[*key].get("typescript").is_some());
+        if let Some(test) = value["scripts"]["test"]
+            .as_str()
+            .filter(|test| !test.trim().is_empty() && !test.contains("no test specified"))
+        {
+            let _ = test; // The package manager runs the script; do not copy its shell text.
+            let manager = [
+                ("pnpm-lock.yaml", "pnpm"),
+                ("yarn.lock", "yarn"),
+                ("bun.lock", "bun"),
+                ("bun.lockb", "bun"),
+            ]
+            .into_iter()
+            .find(|(lock, _)| top.join(lock).is_file())
+            .map_or("npm", |(_, manager)| manager);
+            found.tests.push(format!("{manager} test"));
+        }
+    }
+    Ok(found)
+}
+
+/// Run from any folder in the working tree. Never stage or commit settings.
+pub fn run(out: &mut impl Write) -> i32 {
+    let result = std::env::current_dir()
+        .map_err(|e| {
+            refused(format!(
+                "Cannot read the working folder: {e}. Change to the repository."
+            ))
+        })
+        .and_then(|cwd| initialize(&cwd));
+    match result {
+        Ok(lines) => {
+            for line in lines {
+                if writeln!(out, "{line}").is_err() {
+                    return 1;
+                }
+            }
+            0
+        }
+        Err(error) => {
+            let _ = writeln!(out, "{}: {} {}", error.code, error.message, error.next);
+            1
+        }
+    }
+}
+
+fn check_type(path: &Path, directory: bool) -> Result<bool, Refusal> {
+    match fs::symlink_metadata(path) {
+        Ok(meta)
+            if !meta.file_type().is_symlink()
+                && if directory {
+                    meta.is_dir()
+                } else {
+                    meta.is_file()
+                } =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(refused(format!(
+            "{} is a symlink or the wrong file type. Replace it with a regular {}.",
+            path.display(),
+            if directory { "folder" } else { "file" }
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(refused(format!("Cannot inspect {}: {e}.", path.display()))),
+    }
+}
+
+fn validate(text: &str) -> Result<(), Refusal> {
+    adlc_evidence::signing_settings(text)
+        .map_err(|e| refused(format!(".adlc/config.json: {} {}", e.message, e.next)))?;
+    adlc_models::ModelsConfig::from_config_json(Some(text)).map_err(|e| refused(e.to_string()))?;
+    adlc_packs::config::check_test_settings(text)
+        .map_err(|e| refused(format!("{} {}", e.message, e.next)))?;
+    Ok(())
+}
+
+fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
+    let repo = crate::git::discover(cwd)?;
+    let folder = repo.top.join(".adlc");
+    let path = folder.join("config.json");
+    check_type(&folder, true)?;
+    let exists = check_type(&path, false)?;
+    let original = if exists {
+        Some(
+            fs::read_to_string(&path)
+                .map_err(|e| refused(format!("Cannot read .adlc/config.json: {e}.")))?,
+        )
+    } else {
+        None
+    };
+    let value: Value = serde_json::from_str(original.as_deref().unwrap_or("{}"))
+        .map_err(|e| refused(format!("Invalid JSON in .adlc/config.json: {e}.")))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| refused(".adlc/config.json must be an object."))?;
+    validate(original.as_deref().unwrap_or("{}"))?;
+    let found = detect(&repo.top)?;
+    let mut lines = vec![format!(
+        "packs: {}",
+        if found.packs.is_empty() {
+            "none found (built in: rust, typescript)".into()
+        } else {
+            found.packs.join(", ")
+        }
+    )];
+    if found.missing_typescript {
+        lines.push("typescript: warning: no typescript dependency found. Fix: add typescript to devDependencies with your package manager.".into());
+    }
+    let mut additions = Vec::new();
+    if object.contains_key("test") {
+        lines.push("test: kept".into());
+    } else if found.tests.len() == 1 {
+        let command = &found.tests[0];
+        additions.push(("test", json!({"command": command})));
+        lines.push(format!("test: added ({command})"));
+    } else if found.tests.len() > 1 {
+        lines.push(format!(
+            "test: skipped (choose {} or {}; set test.command in .adlc/config.json)",
+            found.tests[0], found.tests[1]
+        ));
+    } else {
+        lines.push(
+            "test: skipped (no test command found; set test.command in .adlc/config.json)".into(),
+        );
+    }
+    if object.contains_key("signing") {
+        lines.push("signing: kept".into());
+    } else {
+        let email = crate::git::git(&repo.top, &["config", "user.email"]).unwrap_or_default();
+        let domain = email
+            .trim()
+            .split_once('@')
+            .filter(|(local, _)| !local.is_empty() && !local.contains(char::is_whitespace))
+            .map(|(_, domain)| domain.to_ascii_lowercase());
+        if let Some(domain) = domain.filter(|domain| adlc_evidence::Domain::parse(domain).is_ok()) {
+            additions.push(("signing", json!({"mode": "git", "emailDomain": domain})));
+            lines.push(format!("signing: added (emailDomain {domain})"));
+        } else {
+            lines.push("signing: skipped (git user.email has no allowed domain). Fix: git config user.email you@example.test; use your signing identity, not a github.com address.".into());
+        }
+    }
+    if object.contains_key("models") {
+        lines.push("models: kept".into());
+    } else {
+        additions.push((
+            "models",
+            serde_json::from_str(DEFAULT_MODELS).expect("built-in models are JSON"),
+        ));
+        lines.push("models: added".into());
+    }
+    if !additions.is_empty() {
+        let merged = append(
+            original.as_deref().unwrap_or("{\n}\n"),
+            !object.is_empty(),
+            &additions,
+        );
+        validate(&merged)?;
+        write_config(&folder, &path, original.as_deref(), &merged)?;
+    }
+    let other_keys = object
+        .keys()
+        .filter(|key| !["test", "signing", "models"].contains(&key.as_str()))
+        .count();
+    let action = if additions.is_empty() {
+        "unchanged".into()
+    } else {
+        format!(
+            "added {}",
+            additions
+                .iter()
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    lines.push(format!(
+        ".adlc/config.json: {action}; kept {other_keys} other keys"
+    ));
+    lines.push(
+        "next: review .adlc/config.json, commit it, then type /adlc-next <request> in OpenCode"
+            .into(),
+    );
+    Ok(lines)
+}
+
+fn append(original: &str, has_members: bool, additions: &[(&str, Value)]) -> String {
+    let newline = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let indent = original
+        .lines()
+        .find_map(|line| {
+            let trimmed = line.trim_start_matches([' ', '\t']);
+            (trimmed.starts_with('"') && trimmed.len() < line.len())
+                .then_some(&line[..line.len() - trimmed.len()])
+        })
+        .unwrap_or("  ");
+    let end = original
+        .rfind('}')
+        .expect("validated object has a closing brace");
+    let mut result = original[..end].trim_end().to_owned();
+    if has_members {
+        result.push(',');
+    }
+    result.push_str(newline);
+    for (index, (key, value)) in additions.iter().enumerate() {
+        if index > 0 {
+            result.push(',');
+            result.push_str(newline);
+        }
+        result.push_str(indent);
+        result.push('"');
+        result.push_str(key);
+        result.push_str("\": ");
+        let pretty = serde_json::to_string_pretty(value).expect("JSON values serialize");
+        for (line_index, line) in pretty.lines().enumerate() {
+            if line_index > 0 {
+                result.push_str(newline);
+                result.push_str(indent);
+            }
+            let spaces = line.len() - line.trim_start_matches(' ').len();
+            for _ in 0..spaces / 2 {
+                result.push_str(indent);
+            }
+            result.push_str(&line[spaces..]);
+        }
+    }
+    result.push_str(newline);
+    result.push('}');
+    result.push_str(&original[end + 1..]);
+    result
+}
+
+fn write_config(
+    folder: &Path,
+    path: &Path,
+    original: Option<&str>,
+    text: &str,
+) -> Result<(), Refusal> {
+    let io_error = |e| {
+        refused(format!(
+            "Cannot write .adlc/config.json: {e}. Check folder permissions and retry."
+        ))
+    };
+    fs::create_dir_all(folder).map_err(io_error)?;
+    check_type(folder, true)?;
+    let Some(original) = original else {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(io_error)?;
+        return file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(io_error);
+    };
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = folder.join(format!(
+        ".config.{}.{nonce:x}.{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(io_error)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let result = (|| {
+        written.map_err(io_error)?;
+        check_type(folder, true)?;
+        check_type(path, false)?;
+        if fs::read(path).map_err(io_error)? != original.as_bytes() {
+            return Err(refused(
+                ".adlc/config.json changed during init. Review the change before retrying.",
+            ));
+        }
+        fs::rename(&tmp, path).map_err(io_error)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn detection_uses_only_root_manifests_and_prefers_the_first_lockfile() {
+        let root = crate::testutil::temp_dir("init-detection");
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::write(root.join("nested/Cargo.toml"), "[workspace]").unwrap();
+        assert!(detect(&root).unwrap().packs.is_empty());
+        fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"test":"node test.js"},"devDependencies":{"typescript":"*"}}"#,
+        )
+        .unwrap();
+        for lock in ["pnpm-lock.yaml", "yarn.lock", "bun.lock"] {
+            fs::write(root.join(lock), "").unwrap();
+        }
+        let found = detect(&root).unwrap();
+        assert_eq!(found.tests, ["pnpm test"]);
+        assert!(!found.missing_typescript);
+    }
+    #[test]
+    fn text_append_handles_empty_and_inline_objects() {
+        for original in ["{}", "{ }", "{\n}\n", "{\"unknown\": \"}\\\"\"}  \n"] {
+            let value: Value = serde_json::from_str(original).unwrap();
+            let merged = append(
+                original,
+                !value.as_object().unwrap().is_empty(),
+                &[("test", json!({"command":"cargo test"}))],
+            );
+            let merged: Value = serde_json::from_str(&merged).unwrap();
+            assert_eq!(merged["test"]["command"], "cargo test");
+            assert_eq!(merged.get("unknown"), value.get("unknown"));
+        }
+    }
+}

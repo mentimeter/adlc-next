@@ -8,10 +8,79 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 pub fn prerequisite_checks(
-    _env: impl Fn(&str) -> Option<String>,
-    _command: impl Fn(&str, &[&str]) -> Option<String>,
+    env: impl Fn(&str) -> Option<String>,
+    command: impl Fn(&str, &[&str]) -> Option<String>,
 ) -> Vec<String> {
-    Vec::new()
+    let key = command("git", &["config", "--get", "user.signingkey"]);
+    let format = command("git", &["config", "--get", "gpg.format"]);
+    let signing = key.is_some_and(|key| !key.trim().is_empty())
+        && matches!(
+            format.as_deref().map(str::trim),
+            None | Some("openpgp" | "ssh")
+        );
+    let gateway = env("AI_GATEWAY_API_KEY").is_some_and(|value| !value.trim().is_empty());
+    let auth = command("gh", &["auth", "status"]).is_some();
+    let mut lines = [
+        (
+            "git-signing",
+            signing,
+            "no supported git signing key",
+            "git config user.signingkey <key>; git config gpg.format openpgp (or ssh)",
+        ),
+        (
+            "gateway",
+            gateway,
+            "AI_GATEWAY_API_KEY is not set",
+            "set AI_GATEWAY_API_KEY in the shell or app that starts OpenCode",
+        ),
+        (
+            "gh-auth",
+            auth,
+            "gh is missing or not signed in",
+            "gh auth login",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, ready, what, fix)| {
+        if ready {
+            format!("{name}: ok")
+        } else {
+            format!("{name}: warning: {what}. Fix: {fix}")
+        }
+    })
+    .collect::<Vec<_>>();
+    if let Some(value) = command("git", &["config", "--get", "commit.gpgsign"]) {
+        // The signing path signs explicitly, independently of commit.gpgsign.
+        let enabled = value.trim().eq_ignore_ascii_case("true");
+        lines.push(format!(
+            "git-signing: note: commit.gpgsign is {}; adlc-next requests signatures explicitly.",
+            if enabled { "enabled" } else { "not enabled" }
+        ));
+    }
+    lines
+}
+
+fn prerequisite_command(program: &str, args: &[&str]) -> Option<String> {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if program == "gh" {
+        // Authentication output can contain account details. Keep only the status.
+        command
+            .stdout(std::process::Stdio::null())
+            .status()
+            .ok()?
+            .success()
+            .then(String::new)
+    } else {
+        let output = command.output().ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
 }
 #[derive(Debug, PartialEq)]
 pub enum BinaryCheck {
@@ -242,6 +311,9 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     match adlc_models::check_curl(adlc_models::curl_program()) {
         Ok((major, minor, patch)) => writeln!(out, "curl: {major}.{minor}.{patch}")?,
         Err(message) => writeln!(out, "curl: warning: {message}")?,
+    }
+    for line in prerequisite_checks(|name| std::env::var(name).ok(), prerequisite_command) {
+        writeln!(out, "{line}")?;
     }
     writeln!(out, "{SIGNING_KEY_NOTE}")?;
     if state == PluginState::UpToDate {

@@ -55,8 +55,8 @@ pub fn test_command(top: &Path) -> Result<Option<String>, PackError> {
     Ok(test_config(top)?.map(|test| test.command))
 }
 
-pub fn check_test_settings(_text: &str) -> Result<(), PackError> {
-    Ok(())
+pub fn check_test_settings(text: &str) -> Result<(), PackError> {
+    parse_test_settings(text).map(|_| ())
 }
 
 struct ScopedCommand {
@@ -109,6 +109,20 @@ pub fn select_test_command(
 }
 
 fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
+    let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(PackError::new(
+                format!(".adlc/config.json: Cannot read the file: {e}."),
+                "Set test.command to a nonempty command, such as cargo test --offline, then call done.",
+            ));
+        }
+    };
+    parse_test_settings(&text)
+}
+
+fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
     let error = |message| {
         PackError::new(
             format!(".adlc/config.json: {message}"),
@@ -121,13 +135,8 @@ fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
             "Set test.scopes to a list of {paths, command} entries with relative path globs and a nonempty command, then call done.",
         )
     };
-    let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(error(format!("Cannot read the file: {e}."))),
-    };
     let value: Value =
-        serde_json::from_str(&text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
+        serde_json::from_str(text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
     let object = value
         .as_object()
         .ok_or_else(|| error("Expected an object.".into()))?;

@@ -315,6 +315,44 @@ fn defaults_equal_repository_models_and_parse() {
 }
 
 #[test]
+fn doctor_missing_prerequisites_warn_without_failing_and_ok_is_last() {
+    let r = Repo::new();
+    for _ in 0..2 {
+        let output = r
+            .command(BIN)
+            .arg("doctor")
+            .env("PATH", Path::new(BIN).parent().unwrap())
+            .env("XDG_CONFIG_HOME", r.0.join("config"))
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("AI_GATEWAY_API_KEY")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        for name in ["git-signing", "gateway", "gh-auth"] {
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&format!("{name}: warning:")))
+                .unwrap();
+            assert!(line.contains("Fix:"), "{line}");
+            assert!(text.find(line).unwrap() < text.find("signing: note:").unwrap());
+        }
+    }
+    let output = r
+        .command(BIN)
+        .arg("doctor")
+        .env("PATH", Path::new(BIN).parent().unwrap())
+        .env("XDG_CONFIG_HOME", r.0.join("config"))
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().lines().last(),
+        Some("OK")
+    );
+}
+
+#[test]
 fn guide_verbs_and_flags_are_in_help() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/getting-started.md");
     let guide = fs::read_to_string(path).expect("the getting-started guide must exist");

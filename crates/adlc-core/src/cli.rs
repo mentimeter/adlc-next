@@ -30,6 +30,7 @@ Verbs:
   conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub, substitute, run-tests or mutate
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
   doctor                  install or update the user-level OpenCode plugin
+  init                    add missing repository test, signing and model settings
 
 The session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.";
 
@@ -192,6 +193,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         "doctor" => {
             no_more(&rest, &verb)?;
             return Ok(crate::doctor::run(&mut io::stdout().lock()));
+        }
+        "init" => {
+            no_more(&rest, &verb)?;
+            return Ok(crate::init::run(&mut io::stdout().lock()));
         }
         other => return Err(usage(&format!("`{other}` is not a verb."))),
     }
