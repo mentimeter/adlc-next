@@ -1,4 +1,4 @@
-# Windows tests run after a merge
+# Ubuntu and Windows tests run after a merge
 
 Windows is not a first-release target (the release builds macOS and Linux), and its test shards were the slowest and
 the least stable part of CI. They are the source of most flaky-test issues and take about 20 minutes with the whole
@@ -6,10 +6,10 @@ run.
 
 ## Decision
 
-- Pull requests run Ubuntu, macOS and the secret scan. Those are the required checks.
-- The Windows jobs run on every push to `main` and on demand (`workflow_dispatch`), not on pull requests.
-- The aggregate `rust (windows-latest)` check is no longer required. A red Windows run on `main` is a signal to fix,
-  not a block for other work.
+- Pull requests run macOS and the secret scan. Those are the required checks.
+- The Ubuntu and Windows jobs run on every push to `main` and on demand (`workflow_dispatch`), not on pull requests.
+- The checks `rust (ubuntu-latest)` and `rust (windows-latest)` are not required. A red Ubuntu or Windows run on `main`
+  is a signal to fix, not a block for other work. A Linux-only failure is found after the merge, not before it.
 
 ## What stays
 
@@ -18,5 +18,5 @@ run.
 
 ## Turning it back on
 
-Add `rust (windows-latest)` to the required checks of the `protect-main` ruleset and remove the `if` lines from the
-Windows jobs in `.github/workflows/ci.yml`.
+Add `rust (ubuntu-latest)` or `rust (windows-latest)` to the required checks of the `protect-main` ruleset and remove
+the matching `if` lines from `.github/workflows/ci.yml`.

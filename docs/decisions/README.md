@@ -21,4 +21,4 @@ here says why. A newer record replaces an older one where they disagree.
 - [Lint rules inside the core](0182-adlc-lint.md)
 - [Modular packs](modular-packs.md)
 - [Website and workspace](website-and-workspace.md)
-- [Windows tests run after a merge](windows-after-merge.md)
+- [Ubuntu and Windows tests run after a merge](windows-after-merge.md)
