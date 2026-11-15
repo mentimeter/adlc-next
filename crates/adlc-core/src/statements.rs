@@ -531,13 +531,20 @@ pub fn record(
         &repo.top,
         &["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"],
     )
-    .ok()
-    .filter(|base| git(&repo.top, &["merge-base", base, &head]).is_ok());
+    .ok();
     if origin && base.is_none() {
         return Err(Refusal::new(
             "evidence",
             "The origin default branch has no usable base commit.",
             "Run `git remote set-head origin --auto`, then retry done.",
+        ));
+    }
+    let base = base.filter(|base| git(&repo.top, &["merge-base", base, &head]).is_ok());
+    if origin && base.is_none() {
+        return Err(Refusal::new(
+            "evidence",
+            "The origin default branch and the run branch have no usable shared history.",
+            "Fetch missing history; for a shallow clone, run `git fetch --unshallow origin`. If fetching does not help, check that the default branch and run branch share history. Repair the history, then retry done.",
         ));
     }
     let digest = adlc_evidence::subject(&repo.top, &head, base.as_deref()).map_err(failure)?;
