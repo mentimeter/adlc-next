@@ -1,0 +1,225 @@
+type Run = {
+  id: number;
+  run_attempt: number;
+  head_sha: string;
+  head_branch: string;
+  event: string;
+  status: string;
+  conclusion: string | null;
+  head_repository: { full_name: string } | null;
+};
+type Job = { id: number; name: string; conclusion: string; html_url?: string };
+type Comment = { body: string; user?: { login: string } };
+type Issue = Comment & { number: number; labels: { name: string }[]; pull_request?: unknown };
+type Input = {
+  repository: string;
+  runs: Run[];
+  jobs: Job[];
+  issue: Issue | null;
+  comments: Comment[];
+};
+type Action =
+  | { type: "createIssue"; title: string; body: string; labels: string[] }
+  | { type: "updateIssue"; title: string; labels: string[] }
+  | { type: "createComment"; body: string }
+  | { type: "close" };
+type Options = { repository: string; token: string; fetch?: typeof fetch };
+
+const api = "https://api.github.com";
+const labels = [
+  { name: "main-red", color: "b60205", description: "CI on main is red on a required platform. Fix or revert before merging." },
+  { name: "main-windows", color: "fbca04", description: "CI on main fails only on Windows. A signal, not a block." },
+];
+const watchMarker = /<!-- main-watch:v1 run=\d+:\d+ -->/;
+
+function validateRepository(repository: string): void {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
+    throw new Error("Set GITHUB_REPOSITORY to owner/repository and retry the main watch.");
+  }
+}
+
+function checkedId(id: number): number {
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    throw new Error("GitHub returned an invalid identifier; check the run and retry the main watch.");
+  }
+  return id;
+}
+
+function decisiveRun(runs: Run[], repository: string): Run | undefined {
+  for (const run of runs) {
+    if (!["push", "workflow_dispatch"].includes(run.event) ||
+        run.head_branch !== "main" || run.head_repository?.full_name !== repository) continue;
+    if (run.status !== "completed") {
+      // A re-run replaces the previous attempt; do not fall back to an older run.
+      if (run.run_attempt > 1) return;
+      continue;
+    }
+    if (run.conclusion === null ||
+        ["cancelled", "skipped", "neutral", "stale", "action_required"].includes(run.conclusion)) continue;
+    return run;
+  }
+}
+
+function isWatchIssue(issue: Issue | null): issue is Issue {
+  return Boolean(issue && !("pull_request" in issue) &&
+    issue.user?.login === "github-actions[bot]" && watchMarker.test(issue.body));
+}
+
+export function decide(input: Input): { actions: Action[] } {
+  validateRepository(input.repository);
+  const actions: Action[] = [];
+  const run = decisiveRun(input.runs, input.repository);
+  if (!run) return { actions };
+  checkedId(run.id);
+  checkedId(run.run_attempt);
+  if (!/^[a-fA-F0-9]{40}$/.test(run.head_sha)) {
+    throw new Error("GitHub returned an invalid commit SHA; check the run and retry the main watch.");
+  }
+  const issue = isWatchIssue(input.issue) ? input.issue : null;
+  const marker = `<!-- main-watch:v1 run=${run.id}:${run.run_attempt} -->`;
+  if (issue && (issue.body.includes(marker) || input.comments.some((comment) =>
+    comment.user?.login === "github-actions[bot]" && comment.body.includes(marker),
+  ))) return { actions };
+  const root = `https://github.com/${input.repository}`;
+  const sha7 = run.head_sha.slice(0, 7);
+  const links = `[Run](${root}/actions/runs/${run.id}) at [${sha7}](${root}/commit/${run.head_sha}).
+
+See [the red-main rule](${root}/blob/main/docs/decisions/red-main.md).`;
+  if (run.conclusion === "success") {
+    if (issue) {
+      actions.push({ type: "createComment", body: `${marker}\nCI on main is green again.\n\n${links}` });
+      actions.push({ type: "close" });
+    }
+    return { actions };
+  }
+  const failed = input.jobs.filter((job) =>
+    ["failure", "timed_out", "cancelled", "startup_failure"].includes(job.conclusion),
+  );
+  const name = (job: Job) => job.name.replace(/[^A-Za-z0-9 ()/,._-]/g, "?");
+  const label = failed.length && failed.every((job) => /^rust \(windows-latest(?:\)|,)/.test(job.name))
+    ? "main-windows" : "main-red";
+  const summary = !input.jobs.length ? "workflow file invalid or no jobs ran"
+    : failed.length ? `${failed.map(name).join(", ")} failed` : "CI failed";
+  const suffix = ` at ${sha7}`;
+  const title = `main: ${summary.slice(0, 200 - "main: ".length - suffix.length)}${suffix}`;
+  const jobs = failed.map((job) =>
+    `- [${name(job)}](${root}/actions/runs/${run.id}/job/${checkedId(job.id)})`,
+  ).join("\n");
+  const body = `${marker}\n${summary}.\n\n${jobs ? `${jobs}\n\n` : ""}${links}`;
+  if (issue) {
+    actions.push({
+      type: "updateIssue", title,
+      labels: [...issue.labels.map((item) => item.name).filter((name) =>
+        name !== "main-red" && name !== "main-windows"), label],
+    });
+    actions.push({ type: "createComment", body });
+  } else {
+    actions.push({ type: "createIssue", title, body, labels: [label] });
+  }
+  return { actions };
+}
+
+class GitHubError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function githubRequest(options: Options) {
+  validateRepository(options.repository);
+  if (!options.token) throw new Error("Provide GITHUB_TOKEN and retry the main watch.");
+  const fetcher = options.fetch ?? fetch;
+  return async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+    const response = await fetcher(`${api}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${options.token}`,
+        accept: "application/vnd.github+json",
+        "content-type": "application/json",
+        "x-github-api-version": "2022-11-28",
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) {
+      // Never echo API bodies: they can contain untrusted run or issue content.
+      throw new GitHubError(response.status, `GitHub ${method} ${path} failed (${response.status}); check the token permissions and retry the main watch.`);
+    }
+    return response.status === 204 ? undefined as T : await response.json() as T;
+  };
+}
+
+export async function runWatch(options: Options): Promise<void> {
+  const request = githubRequest(options);
+  const repoPath = `/repos/${options.repository}`;
+  for (const label of labels) {
+    try {
+      await request(`${repoPath}/labels/${label.name}`);
+      continue;
+    } catch (error) {
+      if (!(error instanceof GitHubError) || error.status !== 404) throw error;
+    }
+    try {
+      await request(`${repoPath}/labels`, "POST", label);
+    } catch (error) {
+      // Another invocation may have created the label since the read.
+      if (!(error instanceof GitHubError) || error.status !== 422) throw error;
+    }
+  }
+  const { workflow_runs: runs } = await request<{ workflow_runs: Run[] }>(
+    `${repoPath}/actions/workflows/ci.yml/runs?branch=main&per_page=30`,
+  );
+  const run = decisiveRun(runs, options.repository);
+  if (!run) return;
+  async function list<T>(path: string): Promise<T[]> {
+    const items: T[] = [];
+    for (let page = 1; ; page++) {
+      const batch = await request<T[]>(`${path}${page === 1 ? "" : `&page=${page}`}`);
+      items.push(...batch);
+      if (batch.length < 100) return items;
+    }
+  }
+  const issues = await list<Issue>(`${repoPath}/issues?state=open&creator=github-actions[bot]&per_page=100`);
+  const issue = issues.find(isWatchIssue) ?? null;
+  const issuePath = issue ? `${repoPath}/issues/${checkedId(issue.number)}` : "";
+  const comments = issue ? await list<Comment>(`${issuePath}/comments?per_page=100`) : [];
+  const jobs: Job[] = [];
+  if (run.conclusion !== "success") {
+    const jobsPath = `${repoPath}/actions/runs/${checkedId(run.id)}/attempts/${checkedId(run.run_attempt)}/jobs?per_page=100`;
+    for (let page = 1; ; page++) {
+      const batch = await request<{ jobs: Job[] }>(`${jobsPath}${page === 1 ? "" : `&page=${page}`}`);
+      jobs.push(...batch.jobs);
+      if (batch.jobs.length < 100) break;
+    }
+  }
+  const result = decide({ repository: options.repository, runs, jobs, issue, comments });
+  for (const action of result.actions) {
+    switch (action.type) {
+      case "createIssue":
+        await request(`${repoPath}/issues`, "POST", { title: action.title, body: action.body, labels: action.labels });
+        break;
+      case "updateIssue":
+        await request(issuePath, "PATCH", { title: action.title, labels: action.labels });
+        break;
+      case "createComment":
+        await request(`${issuePath}/comments`, "POST", { body: action.body });
+        break;
+      case "close":
+        await request(issuePath, "PATCH", { state: "closed" });
+        break;
+    }
+  }
+}
+
+if (import.meta.main) {
+  try {
+    await runWatch({
+      repository: process.env.GITHUB_REPOSITORY ?? "",
+      token: process.env.GITHUB_TOKEN ?? "",
+    });
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Main watch failed; rerun the workflow.");
+    process.exitCode = 1;
+  }
+}
