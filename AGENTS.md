@@ -22,6 +22,14 @@ Write every file, commit message, issue and pull request as if it were public to
   wrong, say so in the pull request and leave it failing.
 - A change to the contract comes with the matching change to the conformance tests, in the same pull request.
 
+## A red main
+
+- The CI session or whoever is free fixes open issues labelled `main-red`. See [the red-main rule](docs/decisions/red-main.md).
+- Stop merging unrelated changes while `main` is red. Fix or revert first.
+- If no fix merges within two hours, open a revert pull request for the commit that broke `main`. The owner merges with bypass.
+- Windows-only failures (`main-windows`) are a signal, not a block.
+- [wait-checks.sh](scripts/wait-checks.sh) exits 3 while `main` is red. Set `ADLC_MAIN_FIX=1` only when the pull request fixes it.
+
 ## Rust
 
 - Stable Rust. Format with `cargo fmt`; lint with `cargo clippy -- -D warnings`.

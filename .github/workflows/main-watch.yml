@@ -1,0 +1,44 @@
+# An invalid ci.yml gives a run named by its path and no jobs. workflow_run matches names,
+# so the schedule also reads runs by workflow file. The payload is only a nudge, never state.
+name: Main watch
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: main-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      ((github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    permissions:
+      issues: write
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Watch main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/main-watch.ts
