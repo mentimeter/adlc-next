@@ -634,7 +634,7 @@ fn unreadable_mutation_notes_name_the_run_file_and_required_schema() {
     assert_eq!(
         next,
         format!(
-            "Fix .adlc/changes/{RUN}/mutation.json to schema adlc.mutation-notes/1 with {{mutant, reason}} entries."
+            "Fix .adlc/changes/{RUN}/mutation.json to {{\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}}]}} with {{mutant, reason}} entries."
         )
     );
 }
@@ -644,7 +644,7 @@ fn malformed_mutation_notes_name_the_run_file_and_required_schema() {
     let s = mutation_ready("mutation-notes-schema");
     let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));
     let expected = format!(
-        "Fix .adlc/changes/{RUN}/mutation.json to schema adlc.mutation-notes/1 with {{mutant, reason}} entries."
+        "Fix .adlc/changes/{RUN}/mutation.json to {{\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}}]}} with {{mutant, reason}} entries."
     );
     for text in [
         "{".to_string(),

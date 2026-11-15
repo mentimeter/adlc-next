@@ -1248,7 +1248,12 @@ mod tests {
                     assert_eq!(packet["questions"][0]["id"], "handover-stub-one");
                     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
                     let text = packet["questions"][0]["text"].as_str().unwrap();
-                    assert!(text.contains("3 more tries"), "{text}");
+                    assert!(
+                        text.contains(&format!("{FLAIL_LIMIT} more tries")),
+                        "{text}"
+                    );
+                    assert!(text.contains("\nTo fix it, the agent should: "), "{text}");
+                    assert!(text.contains("\nReply retry to give the agent "), "{text}");
                     assert!(
                         reply["refusal"]["next"].as_str().unwrap().contains(text),
                         "{reply}"
