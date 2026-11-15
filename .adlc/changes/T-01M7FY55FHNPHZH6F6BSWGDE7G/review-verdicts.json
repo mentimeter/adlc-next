@@ -1,0 +1,9 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-tests-1",
+      "verdict": "dismissed",
+      "reason": "Read the run spec, engine.rs:294-335 and 843-917, adapter_ops.rs:271-337, planning.rs:419-464, and the diff against the run base. The new regression test does fail at record_base, but the claim that packet-refusal cleanup is untested is false: invalid_models_config_refuses_start_with_the_fix asserts an empty runs directory after both an initial packet config refusal and a retry, then verifies a successful start after fixing config. All fallible post-allocation operations, including request.txt and persist, remain inside the same closure and reach the same cleanup on error. The spec explicitly requires one unwritable-directory regression test, not separate fault injection for each operation. Ran cargo test -p adlc-core --test adapter_ops failed_start_leaves_no_run_directory; cargo test -p adlc-core --test planning invalid_models_config_refuses_start_with_the_fix; and cargo test -p adlc-core --test adapter_ops start_records_capabilities. Each passed (one test each). Additional request-write and persist fault-injection tests would improve coverage, but the finding does not demonstrate a defect or an unmet run requirement."
+    }
+  ]
+}
