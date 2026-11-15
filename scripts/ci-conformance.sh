@@ -64,6 +64,7 @@ else
 fi
 export ADLC_NEXT_BIN
 "$ADLC_NEXT_BIN" --version
+bash scripts/check-no-fixture-tables.sh "$ADLC_NEXT_BIN"
 log=$(mktemp "$PWD/target/ci-conformance.XXXXXX")
 echo "Conformance log: $log"
 cargo nextest run --locked -p adlc-conformance --profile ci --no-capture 2>&1 | tee "$log"

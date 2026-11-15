@@ -44,6 +44,10 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
+      - name: cargo clippy (no fixture tables)
+        run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
+
       - name: cargo nextest
         run: cargo nextest run --locked --workspace --profile ci
 
@@ -76,6 +80,10 @@ jobs:
 
       - name: cargo clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
+      - name: cargo clippy (no fixture tables)
+        run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
 
       # nextest does not run doc tests.
       - name: cargo test --doc
