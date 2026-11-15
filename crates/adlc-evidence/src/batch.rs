@@ -104,15 +104,13 @@ fn trace(event: serde_json::Value) {
     #[cfg(feature = "test-trace")]
     if let Some(path) =
         std::env::var_os("GIT_TRACE2_EVENT").filter(|path| Path::new(path).is_absolute())
-    {
-        if let Ok(mut file) = std::fs::OpenOptions::new()
+        && let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
-        {
-            let line = format!("{event}\n");
-            let _ = file.write_all(line.as_bytes());
-        }
+    {
+        let line = format!("{event}\n");
+        let _ = file.write_all(line.as_bytes());
     }
     #[cfg(not(feature = "test-trace"))]
     let _ = event;
@@ -144,8 +142,20 @@ pub(crate) fn statement(repo: &Path, commit: &str, raw: &[u8]) -> Option<Result<
             return Err(invalid());
         }
         let tree = crate::memo::object(repo, tree, "tree").ok_or_else(invalid)??;
-        let blob = tree
-            .strip_prefix(b"100644 statement.json\0")
+        let space = tree.iter().position(|b| *b == b' ').ok_or_else(invalid)?;
+        let mode = &tree[..space];
+        if mode.is_empty() || !mode.iter().all(|b| (b'0'..=b'7').contains(b)) {
+            return Err(invalid());
+        }
+        let mode = u32::from_str_radix(std::str::from_utf8(mode).map_err(|_| invalid())?, 8)
+            .map_err(|_| invalid())?;
+        // ls-tree normalizes non-executable regular modes (including 100600)
+        // to 100644. Match that check, not just the canonical tree spelling.
+        if mode & 0o170000 != 0o100000 || mode & 0o100 != 0 {
+            return Err(invalid());
+        }
+        let blob = tree[space + 1..]
+            .strip_prefix(b"statement.json\0")
             .ok_or_else(invalid)?;
         if blob.len() != commit.len() / 2 {
             return Err(invalid());
