@@ -102,13 +102,14 @@ fn response(reader: &mut impl BufRead, oid: &str, kind: &str) -> Result<Vec<u8>,
 // nor write these events. They count actual stdin requests, not cache lookups.
 fn trace(event: serde_json::Value) {
     #[cfg(feature = "test-trace")]
-    if let Some(path) = std::env::var_os("GIT_TRACE2_EVENT") {
+    if let Some(path) = std::env::var_os("GIT_TRACE2_EVENT").filter(|path| Path::new(path).is_absolute()) {
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
         {
-            let _ = writeln!(file, "{event}");
+            let line = format!("{event}\n");
+            let _ = file.write_all(line.as_bytes());
         }
     }
     #[cfg(not(feature = "test-trace"))]
