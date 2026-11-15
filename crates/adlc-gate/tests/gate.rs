@@ -98,7 +98,15 @@ fn check_run_data_matching_subject(slice: usize, of: usize) {
         }
         tree.entry(&f.repo, b"vector-setup.txt", "100644", b"setup\n");
         let built = tree.commit(&f.repo);
-        tree.entry(&f.repo, &path, new, b"new data\n");
+        // A listed ticket path must remain a valid ticket at head, so the
+        // type-change vector reaches patch-id matching rather than parsing.
+        let ticket_path = format!(".adlc/changes/{ID}/ticket.json");
+        let content = if path == ticket_path.as_bytes() {
+            std::fs::read(f.repo.0.join(ticket_path)).unwrap()
+        } else {
+            b"new data\n".to_vec()
+        };
+        tree.entry(&f.repo, &path, new, &content);
         if v["id"] == "patch-id.rename-in" {
             tree.entry(&f.repo, b"source.md", "000000", b"");
         } else {
