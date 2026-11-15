@@ -1108,6 +1108,52 @@ mod tests {
             .unwrap(),
         )
     }
+
+    #[test]
+    fn check_starts_without_request_readers_or_publication_settings() {
+        fn check(ctx: &CheckCtx) -> Outcome {
+            if ctx.on_done {
+                assert_eq!(
+                    adlc_evidence::request_resource_counts(),
+                    (0, 0),
+                    "the check must not inherit an open batch or a Publisher"
+                );
+            }
+            Outcome::Continue
+        }
+        let repo = temp_repo("check-reader-boundary");
+        git::git(
+            &repo,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic base",
+            ],
+        )
+        .unwrap();
+        let engine = custom(&repo, check);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap();
+        adlc_evidence::not_run(&adlc_evidence::NotRun {
+            repo: &repo,
+            ticket: run,
+            step: "build",
+            reason: "Synthetic evidence",
+            signals: &[],
+            signer: &adlc_evidence::Signer::Unsigned,
+        })
+        .unwrap();
+        adlc_evidence::reuse_object_reads(|| {
+            adlc_evidence::read_chain(&repo, run).unwrap();
+            adlc_evidence::git_publish_command(&repo).unwrap();
+            assert_eq!(adlc_evidence::request_resource_counts(), (1, 1));
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["ok"], true, "{reply}");
+        });
+    }
     #[test]
     fn probe_applies_ask_on_open() {
         let repo = temp_repo("probe-ask");

@@ -55,6 +55,12 @@ pub(crate) fn batch_count() -> usize {
     MEMO.with_borrow(|memo| memo.batches.len())
 }
 
+#[cfg(feature = "test-trace")]
+#[doc(hidden)]
+pub fn request_resource_counts() -> (usize, usize) {
+    MEMO.with_borrow(|memo| (memo.batches.len(), memo.publishers.len()))
+}
+
 pub(crate) fn publisher(
     repo: &Path,
     build: impl FnOnce() -> Result<crate::program::Publisher, crate::Error>,

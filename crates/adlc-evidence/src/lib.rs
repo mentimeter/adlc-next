@@ -29,6 +29,9 @@ pub use flagged::crlf_checkout;
 pub use git::{subject, untracked};
 pub use github::{GitHub, Secret};
 pub use identity::*;
+#[cfg(feature = "test-trace")]
+#[doc(hidden)]
+pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::reuse_object_reads;
 pub use program::{GitReader, git_publish_command, git_read_command, publication_programs};

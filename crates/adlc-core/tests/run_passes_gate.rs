@@ -822,6 +822,74 @@ fn done_reads_publication_settings_once() {
 }
 
 #[test]
+fn done_closes_batches_before_check_commands() {
+    if fixture::isolated("done_closes_batches_before_check_commands") {
+        return;
+    }
+    let run = Run::build_open();
+    let trace = run.repo.0.join(".git/check-command-boundary.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let mut open = 0;
+    let mut commands = 0;
+    for line in std::fs::read_to_string(trace).unwrap().lines() {
+        let event: Value = serde_json::from_str(line).unwrap();
+        if event["event"] == "adlc_batch_closed" {
+            open -= 1;
+        }
+        if event["event"] != "start" {
+            continue;
+        }
+        let args: Vec<_> = event["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        if args.ends_with(&["cat-file", "--batch"]) {
+            open += 1;
+        }
+        if args.last() == Some(&"--version") {
+            assert_eq!(
+                open, 0,
+                "a person's check command must not inherit a live batch"
+            );
+            commands += 1;
+        }
+    }
+    assert!(commands > 0);
+    assert_eq!(open, 0);
+}
+
+#[test]
+fn done_builds_its_first_publisher_after_the_check() {
+    if fixture::isolated("done_builds_its_first_publisher_after_the_check") {
+        return;
+    }
+    let run = Run::build_open();
+    let trace = run.repo.0.join(".git/publisher-order.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let events: Vec<Value> = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let checked = events
+        .iter()
+        .position(|e| e["event"] == "adlc_check_finished")
+        .expect("check completion must be traced");
+    let publisher = events
+        .iter()
+        .position(|e| e["event"] == "adlc_publisher_build")
+        .expect("Publisher construction must be traced");
+    assert!(
+        publisher > checked,
+        "publication settings must be read after the person's check"
+    );
+}
+
+#[test]
 fn index_flags_cannot_hide_tracked_edits() {
     if fixture::isolated("index_flags_cannot_hide_tracked_edits") {
         return;
