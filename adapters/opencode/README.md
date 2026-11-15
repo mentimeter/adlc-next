@@ -66,8 +66,11 @@ the checked tool name and arguments.
 
 ## Next to the earlier process tool
 
+Some repositories also use an earlier process tool. It keeps its settings in `.adlc/config.json` and its plugins in
+`.opencode/plugins/`.
+
 Both tools load. adlc-next's user-level plugin registers first; the repository's project plugins load after it.
-See [Known limitation](#known-limitation) for later hooks that rewrite calls. In the trial, none of the earlier
+See [Known limitation](#known-limitation) for later hooks that rewrite calls. In the trial for issue #237, none of the earlier
 process tool's plugins refused or rewrote an adlc-next call.
 
 Both tools share [`.adlc/config.json`](../../docs/contract.md#12-settings-and-policy) and accept each other's
@@ -76,20 +79,23 @@ The earlier process tool's pull request check and CLI treat that file as immutab
 Land adlc-next's sections on the default branch first, through a route the repository's code owners accept.
 Expect that check to flag any later edit to the file.
 
-Keep the two tools' runs on separate branches or worktrees. Watch for the earlier process tool's triggers:
+adlc-next runs in its own worktree by default. Do not start a run on a branch where the earlier tool has an open ticket:
+some of its plugins react to the branch or the ticket. Watch for the earlier process tool's triggers:
 
-- Its rail plugin refuses every `adlc_next` call when enforcement is on and one of its own tickets is active.
-- Its consent guard can write log files into the tree when its manifest names the current branch.
-  `done` then refuses with uncommitted changes.
-- Its review-dispatch guard refuses any shell command or Code Mode code containing `/api/session`.
+- When the earlier tool's enforcement switch is on and one of its tickets is open, one of its plugins refuses every
+  `adlc_next` call and most shell commands. Turn enforcement off before you start an adlc-next run.
+- On branches the earlier tool has registered, one of its plugins writes log files into the working tree.
+  adlc-next's `done` then refuses with `uncommitted-changes`.
+- Its review-dispatch guard refuses any shell command or Code Mode code containing `/api/session` even as plain text.
   Do not drive a nested OpenCode server from inside a guarded session.
 - Its timing plugin reads adlc-next run ids (`T-` followed by a ULID) as its own ticket ids.
   It writes timing files under the person's home folder. This is harmless.
 
 The earlier process tool's pull request check covers adlc-next pull requests because they change the
 [change folder under `.adlc/`](../../docs/contract.md#2-what-lives-where).
-For authors outside its allowed-authors list, only its integrity check runs; it passes.
-For allowed authors, its ticket and review checks fail with "No ADLC ticket": it does not read adlc-next's
+If the pull request's author is not among the authors its check is set to cover, only its integrity check runs.
+It passes unless the pull request changes `.adlc/config.json`.
+For covered authors, its ticket and review checks fail with "No ADLC ticket": it does not read adlc-next's
 ticket or certificate. That failure is advisory unless the repository makes the check required.
 There is no per-pull-request skip today. The fix belongs to the earlier process tool.
 
