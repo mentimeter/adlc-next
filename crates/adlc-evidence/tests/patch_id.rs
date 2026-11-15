@@ -21,7 +21,7 @@ fn run_data_commit_keeps_the_subject_patch_id() {
     repo.commit("code.rs", "fn answer() {}\n");
     let before = subject(&repo.0, "HEAD", Some(&base)).unwrap();
     std::fs::create_dir_all(repo.0.join(".adlc/changes/T-1")).unwrap();
-    repo.commit(".adlc/changes/T-1/verdicts.json", "{}\n");
+    repo.commit(".adlc/changes/T-1/review-verdicts.json", "{}\n");
     let after = subject(&repo.0, "HEAD", Some(&base)).unwrap();
     assert_ne!(before.git_commit, after.git_commit);
     assert_eq!(before.patch_id, after.patch_id);

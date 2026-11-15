@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn confirm_requires_exactly_the_planned_paths() {
         let code = b"code.rs".to_vec();
-        let data = b".adlc/changes/T-1/data.json".to_vec();
+        let data = b".adlc/changes/T-1/ticket.json".to_vec();
         let header = b":000000 100644 old new A".to_vec();
         let entries = Entries::from([
             (code.clone(), header.clone()),
@@ -231,20 +231,45 @@ mod tests {
 
     #[test]
     fn descendant_check_uses_whole_components() {
-        let path = b".adlc/changes/T-1/data.json";
+        let path = b".adlc/changes/T-1/ticket.json";
         assert!(exempt(
             "T-1",
             path,
             b"100644",
             b"000000",
-            &[b".adlc/changes/T-1/data.json-other/code.rs".to_vec()]
+            &[b".adlc/changes/T-1/ticket.json-other/code.rs".to_vec()]
         ));
         assert!(!exempt(
             "T-1",
             path,
             b"100644",
             b"000000",
-            &[b".adlc/changes/T-1/data.json/code.rs".to_vec()]
+            &[b".adlc/changes/T-1/ticket.json/code.rs".to_vec()]
         ));
+    }
+
+    #[test]
+    fn only_exact_core_names_are_exempt() {
+        for name in [
+            "package.json",
+            "project.json",
+            "AGENTS.override.md",
+            "CLAUDE.local.md",
+            "Spec.md",
+            "Ticket.json",
+            "review-r6-security.json",
+            "review-r1-unknown.json",
+        ] {
+            assert!(
+                !exempt(
+                    "T-1",
+                    format!(".adlc/changes/T-1/{name}").as_bytes(),
+                    b"000000",
+                    b"100644",
+                    &[]
+                ),
+                "{name}"
+            );
+        }
     }
 }

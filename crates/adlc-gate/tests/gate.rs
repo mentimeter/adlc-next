@@ -150,7 +150,7 @@ fn run_data_after_build_passes_verify() {
     let built = f.head.clone();
     f.head = f
         .repo
-        .commit(&format!(".adlc/changes/{ID}/verdicts.json"), "{}\n");
+        .commit(&format!(".adlc/changes/{ID}/review-verdicts.json"), "{}\n");
     f.chain_steps(STEPS, true, |_, st| {
         if ["build", "static-checks", "mutation"].contains(&st.predicate.step.as_str()) {
             st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
@@ -191,7 +191,7 @@ fn run_data_after_rebase_matches_verbatim_subject() {
     f.chain(None, None, true);
     f.rebase();
     f.head = f.repo.commit(
-        &format!(".adlc/changes/{ID}/review-notes.md"),
+        &format!(".adlc/changes/{ID}/review-r2-security.json"),
         "Reviewed.\n",
     );
     let report = f.report(Mode::Enforce);
@@ -203,7 +203,7 @@ fn run_data_amended_into_head_matches_verbatim_subject() {
     let mut f = Fixture::standard();
     f.chain(None, None, true);
     let recorded = f.head.clone();
-    let path = format!(".adlc/changes/{ID}/verdicts.json");
+    let path = format!(".adlc/changes/{ID}/review-verdicts.json");
     std::fs::write(f.repo.0.join(&path), "{}\n").unwrap();
     git(&f.repo.0, &["add", "--", &path]);
     git(
@@ -226,7 +226,7 @@ fn run_data_amended_into_head_matches_verbatim_subject() {
 
 #[test]
 fn code_named_like_run_data_after_build_fails_verify() {
-    for suffix in ["code.rs", "data.json/code.rs"] {
+    for suffix in ["code.rs", "spec.md/code.rs"] {
         let mut f = Fixture::standard();
         let built = f.head.clone();
         let path = format!(".adlc/changes/{ID}/{suffix}");
@@ -252,10 +252,73 @@ fn code_named_like_run_data_after_build_fails_verify() {
 fn symlink_named_like_run_data_after_build_fails_verify() {
     let mut f = Fixture::standard();
     let built = f.head.clone();
-    let path = format!(".adlc/changes/{ID}/data.json");
+    let path = format!(".adlc/changes/{ID}/questions.json");
     std::os::unix::fs::symlink("../../../src.rs", f.repo.0.join(&path)).unwrap();
     git(&f.repo.0, &["add", "--", &path]);
     f.commit_index();
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "build" {
+            st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+        }
+    });
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains("patch id for `build`"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn unlisted_run_data_after_build_fails_verify() {
+    for name in [
+        "package.json",
+        "project.json",
+        "AGENTS.override.md",
+        "CLAUDE.local.md",
+        "Spec.md",
+        "Ticket.json",
+    ] {
+        let mut f = Fixture::standard();
+        let built = f.head.clone();
+        let mut tree = run_data_vectors::Tree::head(&f.repo);
+        tree.entry(
+            &f.repo,
+            format!(".adlc/changes/{ID}/{name}").as_bytes(),
+            "100644",
+            b"{}\n",
+        );
+        f.head = tree.commit(&f.repo);
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "build" {
+                st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+            }
+        });
+        let report = f.report(Mode::Enforce);
+        assert_eq!(report.verdict, Verdict::Fail, "{name}: {}", report.text);
+        assert!(
+            report.text.contains("patch id for `build`"),
+            "{}",
+            report.text
+        );
+    }
+}
+
+#[test]
+fn symlink_into_run_data_disables_exclusions_after_build() {
+    let mut f = Fixture::standard();
+    let mut tree = run_data_vectors::Tree::head(&f.repo);
+    tree.entry(&f.repo, b"src/data", "120000", b"../.adlc");
+    f.head = tree.commit(&f.repo);
+    let built = f.head.clone();
+    tree.entry(
+        &f.repo,
+        format!(".adlc/changes/{ID}/review-verdicts.json").as_bytes(),
+        "100644",
+        b"{}\n",
+    );
+    f.head = tree.commit(&f.repo);
     f.chain_steps(STEPS, true, |_, st| {
         if st.predicate.step == "build" {
             st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
