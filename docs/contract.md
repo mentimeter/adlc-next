@@ -1131,16 +1131,19 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   If any symlink in the head tree has an `.adlc` component in its own path or target, nothing is omitted.
   This check splits both paths on `/` and `\`, trims trailing dots and spaces from each component,
   and compares ASCII case-insensitively.
+  If the head tree has a gitlink at any path, nothing is omitted.
   A change with nothing left after this exclusion has no patch id, so `verify` fails for every step that requires one.
 - Run data is a record, not checked code. The common rule `run-data-reference` refuses a changed line outside
   `.adlc/` that names `.adlc/changes`, including paths split at path separators on one line (§11.3).
-  It cannot see a path assembled at run time, escaped or encoded text, or a path split across lines.
+  It cannot see a path assembled at run time or escaped or encoded text.
   It cannot see a name split inside a component, such as `"c", "hanges"`.
   It cannot see link spellings that only some filesystems fold, such as short names, stream suffixes or ignorable
-  code points. It cannot see a whole-folder embed or glob that
-  never names `changes`, code under `.adlc/`, the contents of a submodule, or a file above the lint size limit.
-  It cannot see a reference, symlink or helper already on the base. Adding a file under `.adlc/` outside §5's
-  run-data exemption first raises `trust-root-change`. Adding a submodule through `.gitmodules` does too (§5).
+  code points. Three kept limits are code under `.adlc/`, whole-folder reads at build time (such as an embed or
+  glob that never names `changes`), and multi-line splits. A line rule cannot see them. Widening it to every
+  `.adlc` mention would flag config reads and teach people to ignore the rule.
+  It cannot see a reference, symlink or helper already on the base. A new helper under `.adlc/` raises
+  `trust-root-change` under §5; a helper already on the base is a base problem.
+  Adding a submodule through `.gitmodules` also raises `trust-root-change` (§5).
 - The gate does not act on the spec title or Appendix, including `### Checks`. In the ticket, record-only fields are
   `title`, `request`, `scope`, `size`, `tests`, `links`, signal `from` and `reason`, and decision `question`, `by`,
   `specSection` and `noChange`. Schema-valid edits to these fields after certification do not fail `verify` on their
@@ -1506,14 +1509,20 @@ The [report schema](../crates/adlc-lint/schema/adlc.lint-report-1.schema.json), 
 `findings`, `ignores`, `listed` and `skipped` lists. Static checks remove `<run dir>/lint.json` before checking and
 write the report afterwards, on pass or failure. It is a diagnostic only: nothing reads it back as evidence or to
 skip checks. One `adlc-lint` failure entry lists up to fifty errors with path, line, column, rule, message and fix,
-then counts the rest. Parse and query limits produce `lint-incomplete` errors; the text-size limit produces advice.
+then counts the rest. Parse and query limits produce `lint-incomplete` errors. A changed file above the text-size
+limit produces one `lint-incomplete` error if any error-severity text rule selects it. If only advice text rules
+select it, it produces advice instead. No selected text rule means no size finding. Split the file and retry.
+A file at exactly the limit is scanned.
 
 The review packet's optional `lint` field is recomputed from the reviewed tree and the packet's changed lines, never
 from the run folder. It uses every owning pack's built-in lint data, even when the repository replaced that check.
 `ignores` holds own ignores (`kind: "adlc-lint"`, rules, reason, line, target and scope) and
 listed disable findings (`kind: "other-tool"`, rule and line), each with its path. Rule names and reasons use the existing secret
-scrub. `advice` holds rule, path, line and message. Each list keeps at most two hundred entries; `ignoresMore` and
-`adviceMore` count omitted entries when nonzero. No entries means no `lint` key, preserving packet bytes and hash.
+scrub. `advice` holds rule, path, line and message. Every listed ignore naming `run-data-reference` comes first,
+with its reason; the two-hundred-entry cap never cuts these ignores. They raise no signal on their own.
+Other ignores fill any room left under that cap. Advice keeps at most two hundred entries.
+`ignoresMore` counts only omitted other ignores; `adviceMore` counts omitted advice. Counts appear when nonzero.
+No entries means no `lint` key, preserving packet bytes and hash.
 Security and correctness reviewers audit every ignore for a false reason or a hidden defect.
 
 ## 12. Settings and policy

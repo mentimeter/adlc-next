@@ -97,6 +97,9 @@ fn check_run_data_matching_subject(slice: usize, of: usize) {
             tree.entry(&f.repo, b"source.md", "100644", b"new data\n");
         }
         tree.entry(&f.repo, b"vector-setup.txt", "100644", b"setup\n");
+        if let Some(path) = v["headGitlink"].as_str() {
+            tree.entry(&f.repo, path.as_bytes(), "160000", b"");
+        }
         let built = tree.commit(&f.repo);
         // A listed ticket path must remain a valid ticket at head, so the
         // type-change vector reaches patch-id matching rather than parsing.
@@ -122,7 +125,9 @@ fn check_run_data_matching_subject(slice: usize, of: usize) {
             }
         });
         let report = f.report(Mode::Enforce);
-        let unchanged = v["exempt"] == true && v["otherPaths"].as_array().unwrap().is_empty();
+        let unchanged = v["exempt"] == true
+            && v["otherPaths"].as_array().unwrap().is_empty()
+            && v["headGitlink"].is_null();
         assert_eq!(
             report.verdict,
             if unchanged {
@@ -342,6 +347,33 @@ fn symlink_into_run_data_disables_exclusions_after_build() {
 }
 
 const ID: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+#[test]
+fn head_gitlink_keeps_run_data_after_build_and_fails_verify() {
+    let mut f = Fixture::standard();
+    let mut tree = run_data_vectors::Tree::head(&f.repo);
+    tree.entry(&f.repo, b"vendor/dependency", "160000", b"");
+    let built = tree.commit(&f.repo);
+    tree.entry(
+        &f.repo,
+        format!(".adlc/changes/{ID}/review-verdicts.json").as_bytes(),
+        "100644",
+        b"{}\n",
+    );
+    f.head = tree.commit(&f.repo);
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "build" {
+            st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+        }
+    });
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains("patch id for `build`"),
+        "{}",
+        report.text
+    );
+}
+
 const STEPS: &[&str] = &[
     "test-first",
     "build",

@@ -162,8 +162,11 @@ range changed. A text or file-name finding counts only on its own line.
 Default limits are five seconds per parse, a shared five-second query budget
 per file, and 4 MiB for text rules. Query cancellation produces an error
 `lint-incomplete` at line 1 of a changed file. A non-UTF-8 file
-that needs a syntax check does too. An oversized text file produces advice and
-a `skipped` entry. The fix names splitting the file. These engine findings count
+that needs a syntax check does too. A changed file above the text limit produces
+one `lint-incomplete` error when any error-severity text rule selects it. If only
+advice text rules select it, it produces advice instead. Both add a `skipped`
+entry. No selected text rule means no size finding. A file at exactly the limit
+is scanned. The fix names splitting the file. These engine findings count
 when any line changed, not just line 1.
 
 [`adlc.lint-report/1`](schema/adlc.lint-report-1.schema.json) holds `findings`,
@@ -219,5 +222,18 @@ File-name findings count only when line 1 changes (or the file is new). Edits to
 other lines in an existing secret-named file do not produce a file-name finding.
 Blanket disable comments are skipped in generated files only when a generated-file marker appears in the first five lines.
 Markdown and MDX are not checked for disable comments, so `<!-- eslint-disable -->` in Markdown is not reported.
-The common `run-data-reference` rule checks changed lines outside `.adlc/`, tests included, for text naming `.adlc/changes`, including paths split at path separators on one line. Text that only names the folder can use a reasoned ignore. The rule cannot see runtime assembly, escaped or encoded text, paths split across lines, names split inside a component, link spellings that only some filesystems fold (short names, stream suffixes or ignorable code points), whole-folder embeds or globs that never name `changes`, code under `.adlc/`, submodule contents, files above the lint size limit, or references, symlinks or helpers already on the base. See [contract 9.2](../../docs/contract.md#92-a-statement) for the trust-root checks and limits.
+The common `run-data-reference` rule checks changed lines outside `.adlc/`, tests included,
+for text naming `.adlc/changes`, including paths split at path separators on one line.
+Text that only names the folder can use a reasoned ignore. When listed, these ignores
+come first with their reason; the packet's entry cap never cuts them. They raise no signal.
+The rule cannot see runtime assembly, escaped or encoded text,
+names split inside a component, or link spellings that only some filesystems fold
+(short names, stream suffixes or ignorable code points). It cannot see references,
+symlinks or helpers already on the base. A line rule cannot see the three kept limits:
+code under `.adlc/`, whole-folder reads at build time that never name `changes`, and multi-line splits.
+Matching every `.adlc` mention would flag config reads and teach people to ignore the rule.
+A new helper under `.adlc/` raises `trust-root-change`; one already on the base is a base problem.
+Head gitlinks turn off the run-data patch-id exemption. Oversized files fail when
+an error-severity text rule selects them, as described above.
+See [contract 9.2](../../docs/contract.md#92-a-statement) for the trust-root checks and limits.
 The separate [patch-id set](../../docs/contract.md#92-a-statement) covers reviewer answers for rounds 1 through 255, the `u8` counter's range that an owner's granted rounds can reach.

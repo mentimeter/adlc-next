@@ -306,7 +306,8 @@ impl Linter {
             let mut hits = Vec::new();
             let mut budget = limits.query;
             let mut incomplete = false;
-            let mut oversized = false;
+            let mut oversized_error = false;
+            let mut oversized_advice = false;
             for doc in &mut self.docs {
                 if !adlc_paths::glob::any_match(&doc.files, &input.path) {
                     continue;
@@ -360,7 +361,10 @@ impl Linter {
                             Err(()) => incomplete = true,
                         }
                     } else if input.bytes.len() > limits.text_bytes && rule.data.pattern.is_some() {
-                        oversized = true;
+                        match rule.data.severity {
+                            Severity::Error => oversized_error = true,
+                            Severity::Advice => oversized_advice = true,
+                        }
                     } else {
                         hits.extend(rule.text.run(&rule.data, input));
                     }
@@ -374,11 +378,15 @@ impl Linter {
                         "Syntax checks did not finish.",
                     ));
                 }
-                if oversized {
+                if oversized_error || oversized_advice {
                     hits.push(incomplete_hit(
                         input,
-                        Severity::Advice,
-                        "Text checks exceeded the file-size limit.",
+                        if oversized_error {
+                            Severity::Error
+                        } else {
+                            Severity::Advice
+                        },
+                        "Text checks exceeded the file-size limit; split the file and retry.",
                     ));
                     report.skipped.push(Skipped {
                         path: input.path.clone(),
