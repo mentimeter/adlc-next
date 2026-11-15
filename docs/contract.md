@@ -224,12 +224,12 @@ otherwise the core names `gh pr create`. Passing writes no statement and finishe
 the run, waiting for the owner. There is no merge path or merge setting. An unavailable tail is silently omitted.
 
 **Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
-reviewers and each choice's reasons in `review.json`. Later rounds run only reviewers that raised confirmed findings,
-on the fix's diff. A later-round packet also lists, as read-only context, the other paths the run changed since its
-base, with the diff of its frozen tests; findings still cite only the fix's diff. Frozen-test diffs are capped at
-128 KiB of serialized entries. Entries drop their diff, then are dropped, before context would exceed the packet's
-size cap, including its system prompt. Omit `earlier` when empty. The same packet, family rule, verifier, fixer and
-stop rule apply to every reviewer.
+reviewers and each choice's reasons in `review.json`. Later rounds run only reviewers that raised confirmed findings, on
+the fix's diff. A later-round packet also lists, as read-only context, the paths the run changed since its base before
+the fix. It carries the earlier diff of each file the fix changes again and of its frozen tests, in that order of
+priority; findings still cite only the fix's diff. These diffs are capped at 128 KiB of serialized entries. Entries drop
+their diff, then are dropped, before context would exceed the packet's size cap, including its system prompt. Omit
+`earlier` when empty. The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
 
 **Proposed (#200).** Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness
 at a time. Each reviewer reads only its prepared packet and writes a strict findings answer. The main agent commits

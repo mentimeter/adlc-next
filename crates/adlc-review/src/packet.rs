@@ -158,13 +158,19 @@ impl Packet {
         let mut earlier = vec![];
         let mut diff_room = MAX_EARLIER_DIFF_BYTES;
         let mut full = false;
-        for path in snapshot::paths(top, base, &self.from)? {
-            if path.starts_with(&run_dir) || self.files.iter().any(|file| file.path == path) {
-                continue;
-            }
+        let fixed = |path: &str| self.files.iter().any(|file| file.path == path);
+        let (touched, others): (Vec<_>, Vec<_>) = snapshot::paths(top, base, &self.from)?
+            .into_iter()
+            .filter(|path| !path.starts_with(&run_dir))
+            .partition(|path| fixed(path));
+        for (path, in_fix) in touched
+            .into_iter()
+            .map(|path| (path, true))
+            .chain(others.into_iter().map(|path| (path, false)))
+        {
             check_path(&path)?;
             let frozen = frozen.contains(&path);
-            let include_diff = frozen && !path.starts_with(".adlc/") && !full;
+            let include_diff = (frozen || in_fix) && !path.starts_with(".adlc/") && !full;
             let mut entry = Earlier {
                 path,
                 frozen,
@@ -194,6 +200,7 @@ impl Packet {
             room -= bytes;
             earlier.push(entry);
         }
+        earlier.sort_by_key(|entry| fixed(&entry.path));
         self.earlier = earlier;
         Ok(())
     }
