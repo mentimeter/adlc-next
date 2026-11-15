@@ -39,7 +39,6 @@ jobs:
             E) echo 'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> "$GITHUB_ENV" ;;
           esac
           cat > "$RUNNER_TEMP/disk-198.py" <<'PY'
-          import json
           import os
           from pathlib import Path
           import subprocess
@@ -56,10 +55,14 @@ jobs:
           files = sorted(((p.stat().st_size, p) for p in deps.glob("*") if p.is_file()), reverse=True)
           lines.append("20 largest files in target/debug/deps (bytes):")
           lines.extend(f"{size}\t{path}" for size, path in files[:20])
-          metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"], text=True))
-          core = next(p for p in metadata["packages"] if p["name"] == "adlc-core")
-          names = {t["name"].replace("-", "_") for t in core["targets"] if t["kind"] == ["test"]}
-          binaries = [(size, p) for size, p in files if p.name.rsplit("-", 1)[0] in names and os.access(p, os.X_OK) and p.suffix == ""]
+          # Fingerprints bind the executable hash to its package; names alone
+          # also match integration tests in other workspace crates.
+          paths = set()
+          for fingerprint in Path("target/debug/.fingerprint").glob("adlc-core-*/test-integration-test-*.json"):
+              name = fingerprint.stem.removeprefix("test-integration-test-")
+              hash = fingerprint.parent.name.removeprefix("adlc-core-")
+              paths.add(deps / f"{name}-{hash}")
+          binaries = [(size, p) for size, p in files if p in paths and os.access(p, os.X_OK)]
           lines.append(f"adlc-core integration test binaries: count={len(binaries)} bytes={sum(s for s, _ in binaries)}")
           lines.extend(f"{size}\t{path}" for size, path in binaries)
           lines.extend(["```", ""])
@@ -86,7 +89,7 @@ jobs:
         run: |
           config=()
           if [ "$VARIANT" = C ]; then config=(--config 'profile.dev.package."*".debug=true'); fi
-          cargo "${config[@]}" nextest run --locked --workspace --profile ci --no-run
+          cargo nextest run "${config[@]}" --locked --workspace --profile ci --no-run
 
       - name: Disk after nextest --no-run
         if: always()
@@ -96,7 +99,7 @@ jobs:
         run: |
           config=()
           if [ "$VARIANT" = C ]; then config=(--config 'profile.dev.package."*".debug=true'); fi
-          cargo "${config[@]}" nextest run --locked --workspace --profile ci
+          cargo nextest run "${config[@]}" --locked --workspace --profile ci
 
       - name: Disk after tests
         if: always()
