@@ -1,0 +1,42 @@
+{
+  "decisions": [],
+  "id": "T-01M7GG2KNW0QENDFXFQ4CTHRBQ",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/241",
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Fix issue #241 in this repository (mentimeter/adlc-next): `turn_ended` in `crates/adlc-core/src/engine/adapter.rs` loads the run state and saves it without taking the run lock. A concurrent `next` or `done` from another process (a second harness on another worktree, or the CLI) can be overwritten by that stale save, and the overwrite can also drop new entries of `sessions`. Goal: every write of run state happens under the run lock, on freshly loaded state. Take `state::lock` in `turn_ended` and reload the state before deciding and saving. Add a test that a nudge does not undo an adoption saved after it loaded. Keep the whole change inside `crates/adlc-core`."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/**"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge: The request changes runtime behavior by locking and reloading run state before saving, and adds a regression test for concurrent updates."
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Keep reminders from overwriting newer run progress"
+}

@@ -80,9 +80,12 @@ impl Engine {
             Ok(repo) => repo,
             Err(_) => return Ok(silent),
         };
-        let Some(mut st) = state::find_open_run_of(&repo.common_dir, session) else {
+        let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
             return Ok(silent);
         };
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let _lock = state::lock(&dir)?;
+        let mut st = state::load(&repo.common_dir, &st.run)?;
         if st.session != session || st.waiting_for != WaitingFor::Agent {
             return Ok(silent);
         }
@@ -95,13 +98,7 @@ impl Engine {
         }
         *count += 1;
         let reply = json!({"ok":true,"nudge":format!("The open step is `{}`. {} Call adlc_next with action done when its work is ready, or next to see the packet again.",step.id,step.instruction_for(&st.run))});
-        persist(
-            &state::run_dir(&repo.common_dir, &st.run),
-            &st,
-            &Value::Object(obj.clone()),
-            &reply,
-            None,
-        )?;
+        persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
         Ok(reply)
     }
 }

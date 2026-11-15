@@ -1,0 +1,14 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-correctness-1",
+      "verdict": "dismissed",
+      "reason": "Read adapter.rs:77-102, state.rs:151-205 and 323-359, the run spec, and contract section 8. The existing check at adapter.rs:89 explicitly rejects st.session != session immediately after the locked reload and before either persist or the nudge. Session history can still match discovery after adoption, but the reloaded ownership check correctly rejects the former owner. Ran cargo test --offline -p adlc-core --test adapter_ops turn_ended_: all 9 tests passed, including concurrent adoption, owner-only, resumed-session, waiting-owner and reminder-limit coverage. Also ran cargo test --offline -p adlc-core turn_ended_does_not_undo_concurrent_adoption: the regression passed. A missing run can produce the existing state error through lock/load, but neither the run spec nor the cited contract requires suppressing that error; the spec explicitly calls for reusing existing error helpers."
+    },
+    {
+      "id": "R1-tests-1",
+      "verdict": "dismissed",
+      "reason": "Read adapter_ops.rs:262-348 and state.rs:323-359 against the run spec's deterministic synchronization requirement. Discovery explicitly reads each run state once, materializes all open runs, and only then selects a match. The test handles either directory order: whichever FIFO connects first supplies the old state, and the other supplies an unrelated run. Synchronous read_to_string must reach EOF on the first FIFO before discovery can open the second, making that connection an explicit synchronization point before adoption. Ran both specified commands: cargo test --offline -p adlc-core turn_ended_does_not_undo_concurrent_adoption passed, and cargo test --offline -p adlc-core --test adapter_ops turn_ended_ passed all 9 tests. Unix gating and the mkfifo dependency are real limitations, but no cross-platform regression requirement or current failure was established. Hypothetical future changes to discovery do not demonstrate a defect in this change."
+    }
+  ]
+}
