@@ -68,6 +68,10 @@ pub fn assert_batch_trace(trace: &Path, expected: &[String]) {
         if event["event"] != "start" {
             if event["event"] == "adlc_batch_closed" {
                 assert_eq!(event["reaped"], true, "batch child must be reaped");
+                assert_eq!(
+                    event["success"], true,
+                    "successful requests must shut down Git gracefully"
+                );
                 closed += 1;
             }
             continue;

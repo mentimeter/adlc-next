@@ -53,6 +53,9 @@ impl Batch {
                 Err(failure("object type does not match"))
             };
         }
+        if self.child.try_wait().map_err(failure)?.is_some() {
+            return Err(failure("batch process exited before the object request"));
+        }
         trace(serde_json::json!({"event":"adlc_batch_request", "oid":oid}));
         writeln!(self.input.as_mut().expect("open batch input"), "{oid}").map_err(failure)?;
         self.input
@@ -70,16 +73,21 @@ impl Batch {
 impl Drop for Batch {
     fn drop(&mut self) {
         self.input.take();
-        // Always reap, including protocol errors and unwinding. Killing also bounds
-        // shutdown when git is not reading stdin; this works on Windows too.
-        let _ = self.child.kill();
+        // EOF lets Git-for-Windows wrappers wait for their real worker. Killing
+        // only the wrapper can leave that worker holding the repository open.
+        // Drain unread object bytes too: otherwise a protocol error can leave git
+        // blocked on a full stdout pipe instead of observing stdin's EOF.
+        if std::io::copy(&mut self.output, &mut std::io::sink()).is_err() {
+            let _ = self.child.kill();
+        }
         let status = self.child.wait();
         #[cfg(test)]
         if status.as_ref().is_ok_and(|status| status.success()) {
             GRACEFUL_CLOSES.set(GRACEFUL_CLOSES.get() + 1);
         }
         let reaped = status.is_ok();
-        trace(serde_json::json!({"event":"adlc_batch_closed", "reaped":reaped}));
+        let success = status.is_ok_and(|status| status.success());
+        trace(serde_json::json!({"event":"adlc_batch_closed", "reaped":reaped, "success":success}));
     }
 }
 
@@ -294,6 +302,7 @@ mod tests {
         let head = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
         let mut batch = Batch::new(&repo.0).unwrap();
         batch.child.kill().unwrap();
+        batch.child.wait().unwrap();
         assert!(batch.read(&head, "commit").is_err());
         drop(batch);
         let result = std::panic::catch_unwind(|| {
