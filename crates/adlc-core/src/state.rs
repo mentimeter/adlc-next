@@ -314,6 +314,12 @@ fn session_chain(common_dir: &Path, session: &str) -> BTreeSet<String> {
     seen
 }
 
+/// Whether `session` is `holder` or one of its recorded ancestors, within the
+/// guard's depth limit. A sibling or an unrelated session is not.
+pub fn is_self_or_ancestor(common_dir: &Path, holder: &str, session: &str) -> bool {
+    session_chain(common_dir, holder).contains(session)
+}
+
 /// The open run that `session` belongs to: prefer its current run, else the newest.
 /// Finished and stopped runs no longer govern their sessions.
 pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {

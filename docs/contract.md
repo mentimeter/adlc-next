@@ -354,12 +354,15 @@ signed `plan-approval` statement. Both work only while `plan-approval` is open.
   type `approve`.
 - **Chat (proposed, #276):** with an adapter that reports `approvalPrompt` (§8), the step packet carries the prompt
   (§7.2). The agent shows it with the harness's own question prompt, which only the person's client answers. The
-  person picks `Approve` or `Change` in the chat that holds the run. The adapter gives the answered prompt to
+  person picks `Approve` or `Change` in the chat that holds the run, or in an ancestor of it (the chat that started the
+  subagent holding the run). The adapter gives the answered prompt to
   `adlc-next approve --chat`, which reads one JSON object on stdin:
   `{"session": S, "input": <question arguments>, "answers": [[label]]}`.
   It prints `{"ok": true, "text": T}`, where `T` replaces the tool result that the agent reads, or is `null` for a
-  question that is not the approval prompt. It signs only when all of these are true:
-  - the session holds the run;
+  question that is not the approval prompt. A refusal text asks the agent to tell the person the message word for word.
+  It signs only when all of these are true:
+  - the session holds the run or is an ancestor of the holder, within the same depth limit as the tool guard (a sibling
+    or an unrelated session signs nothing);
   - the run's approval question for the current covered plan is open;
   - the prompt has one question with the header `Plan approval`;
   - the prompt shows the core's rendering of the plan that is covered now;

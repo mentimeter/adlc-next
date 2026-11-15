@@ -314,6 +314,12 @@ impl Confirm for ChatConfirm<'_> {
 /// means the call was not an approval prompt, so the harness keeps its result.
 pub fn chat(repo: &Repo, request: &Value) -> Value {
     let text = |text: String| json!({"ok": true, "text": text});
+    // A refusal reaches the person through the agent, so ask for it word for word.
+    let refuse = |message: String| {
+        text(format!(
+            "{message} Tell the owner this message word for word, without rewording it."
+        ))
+    };
     let questions = request["input"]["questions"].as_array();
     let Some([question]) = questions.map(Vec::as_slice) else {
         return json!({"ok": true, "text": null});
@@ -322,22 +328,22 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
         return json!({"ok": true, "text": null});
     }
     let Some(session) = request["session"].as_str().filter(|s| !s.trim().is_empty()) else {
-        return text("The approval prompt came without a session id, so nothing was signed. Ask the owner to run adlc-next approve in a terminal.".into());
+        return refuse("The approval prompt came without a session id, so nothing was signed. Ask the owner to run adlc-next approve in a terminal.".into());
     };
     let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
-        return text(
+        return refuse(
             "This chat has no open run, so nothing was signed. Call adlc_next with action next."
                 .into(),
         );
     };
-    if st.session != session {
-        return text(format!(
+    if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
+        return refuse(format!(
             "This chat does not hold run {}, so nothing was signed. Show the approval prompt in the chat that holds the run, or ask the owner to run adlc-next approve in a terminal.",
             st.run
         ));
     }
     let Some(approval) = st.questions.iter().find(|q| q.id.starts_with("approval-")) else {
-        return text("There is no open plan approval, so nothing was signed. Call adlc_next with action next.".into());
+        return refuse("There is no open plan approval, so nothing was signed. Call adlc_next with action next.".into());
     };
     let answers = request["answers"].as_array().map(Vec::as_slice);
     let answer = match answers {
@@ -363,7 +369,7 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
         Ok(commit) => text(format!(
             "The owner approved the plan in the chat. The core wrote the signed plan-approval statement {commit}. Call adlc_next with action done."
         )),
-        Err(refusal) => text(format!(
+        Err(refusal) => refuse(format!(
             "The core did not sign the plan: {} {}{}",
             refusal.message,
             refusal.next,
