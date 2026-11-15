@@ -64,6 +64,38 @@ OpenCode 2.2.7 runs tool hooks in registration order. A later before-hook can re
 checked it**. This shim cannot validate that later version of the call. Only load plugins you trust to preserve
 the checked tool name and arguments.
 
+## Next to the earlier process tool
+
+Both tools load. adlc-next's user-level plugin registers first; the repository's project plugins load after it.
+See [Known limitation](#known-limitation) for later hooks that rewrite calls. In the trial, none of the earlier
+process tool's plugins refused or rewrote an adlc-next call.
+
+Both tools share [`.adlc/config.json`](../../docs/contract.md#12-settings-and-policy) and accept each other's
+top-level keys. adlc-next needs its own sections there, such as `test.command` for TypeScript.
+The earlier process tool's pull request check and CLI treat that file as immutable in a pull request.
+Land adlc-next's sections on the default branch first, through a route the repository's code owners accept.
+Expect that check to flag any later edit to the file.
+
+Keep the two tools' runs on separate branches or worktrees. Watch for the earlier process tool's triggers:
+
+- Its rail plugin refuses every `adlc_next` call when enforcement is on and one of its own tickets is active.
+- Its consent guard can write log files into the tree when its manifest names the current branch.
+  `done` then refuses with uncommitted changes.
+- Its review-dispatch guard refuses any shell command or Code Mode code containing `/api/session`.
+  Do not drive a nested OpenCode server from inside a guarded session.
+- Its timing plugin reads adlc-next run ids (`T-` followed by a ULID) as its own ticket ids.
+  It writes timing files under the person's home folder. This is harmless.
+
+The earlier process tool's pull request check covers adlc-next pull requests because they change the
+[change folder under `.adlc/`](../../docs/contract.md#2-what-lives-where).
+For authors outside its allowed-authors list, only its integrity check runs; it passes.
+For allowed authors, its ticket and review checks fail with "No ADLC ticket": it does not read adlc-next's
+ticket or certificate. That failure is advisory unless the repository makes the check required.
+There is no per-pull-request skip today. The fix belongs to the earlier process tool.
+
+The repository's own checks still apply, such as a pull request title rule.
+Give the agent that rule when you start the run.
+
 ## Local checks
 
 See the [live OpenCode check](live-check.md) for the recorded model-backed adapter run and its stopping point.
