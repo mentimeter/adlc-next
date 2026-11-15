@@ -182,7 +182,7 @@ fn agent_commits_planning_files_before_test_first() {
     assert_eq!(packet["step"], "questions", "{packet}");
     std::fs::write(
         repo.join(&folder).join("spec.md"),
-        spec.replace("Use plain text.", "Use CSV."),
+        spec.replace("Rows export as plain text.", "Rows export as CSV."),
     )
     .unwrap();
     packet = finish_dirty(&mut serve, &repo, run, "questions");
@@ -197,10 +197,11 @@ fn agent_commits_planning_files_before_test_first() {
     }
     adlc_core::approve::approve(&adlc_core::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
     ask(&mut serve, "next", json!({}));
-    // Behavior is not covered text, so this edit keeps the owner's approval.
+    // The Appendix is not covered text, so this edit keeps the owner's approval.
     std::fs::write(
         repo.join(&folder).join("spec.md"),
-        spec.replace("Use plain text.", "Use TSV."),
+        spec.replace("Rows export as plain text.", "Rows export as CSV.")
+            .replace("Reuse the existing line writer.", "Write a TSV writer."),
     )
     .unwrap();
     packet = finish_dirty(&mut serve, &repo, run, "plan-approval");

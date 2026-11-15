@@ -780,7 +780,7 @@ fn subject_before_pr_merge_base_fails() {
 #[test]
 fn plan_approval_on_base_passes() {
     let mut f = Fixture::standard();
-    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n## Appendix\nCheck 1: cargo test\n";
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
     let mut steps = vec!["plan-approval"];

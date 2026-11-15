@@ -28,17 +28,7 @@ pub trait Confirm {
 
 /// The covered text that a person approves, the same in every source.
 pub fn covered_text(covered: &Covered) -> String {
-    format!(
-        "## Done when\n{}\n\n## Out of scope\n{}\n\nDecisions\n{}",
-        covered.done_when,
-        covered.out_of_scope,
-        covered
-            .decisions
-            .iter()
-            .map(|(id, a)| format!("{id}: {a}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    )
+    covered.text()
 }
 
 /// A covered section as a Markdown list, so each line stays a line in the chat.
@@ -70,18 +60,21 @@ fn listed(text: &str, numbered: bool) -> String {
         .join("\n")
 }
 
-/// The covered plan as the chat prompt shows it: Done when, then Out of scope and
-/// Decisions when they hold anything. The core checks the prompt against this text.
+/// The covered plan as the chat prompt shows it: the sections above the spec's
+/// `---` line and the decisions, each when it holds anything, then a line that
+/// says the Appendix is not covered. The core checks the prompt against this text.
 pub fn prompt_body(covered: &Covered) -> String {
-    let mut blocks = vec![format!(
-        "#### Done when\n{}",
-        listed(&covered.done_when, true)
-    )];
-    if !covered.out_of_scope.trim().is_empty() {
-        blocks.push(format!(
-            "#### Out of scope\n{}",
-            listed(&covered.out_of_scope, false)
-        ));
+    let mut blocks = Vec::new();
+    for (name, body) in covered.sections() {
+        if body.trim().is_empty() {
+            continue;
+        }
+        let body = match name {
+            "Intent" => body.trim().to_string(),
+            "Done when" => listed(body, true),
+            _ => listed(body, false),
+        };
+        blocks.push(format!("#### {name}\n{body}"));
     }
     if !covered.decisions.is_empty() {
         blocks.push(format!(
@@ -94,6 +87,7 @@ pub fn prompt_body(covered: &Covered) -> String {
                 .join("\n")
         ));
     }
+    blocks.push(approval::APPENDIX_NOTE.into());
     blocks.join("\n\n")
 }
 

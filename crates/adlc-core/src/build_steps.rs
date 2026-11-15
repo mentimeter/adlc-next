@@ -248,7 +248,7 @@ mod tests {
         .unwrap();
         ticket["id"] = json!(run);
         std::fs::write(changes.join("ticket.json"), ticket.to_string()).unwrap();
-        std::fs::write(changes.join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+        std::fs::write(changes.join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
         std::fs::write(
             top.join(".adlc/config.json"),
             json!({

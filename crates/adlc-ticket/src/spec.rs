@@ -1,12 +1,14 @@
 use crate::{Problem, program};
 use std::collections::BTreeMap;
 
+/// The `##` sections of a spec, in their required order. Every section before
+/// [`Section::Appendix`] is the human part, above the `---` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
     Intent,
     DoneWhen,
+    BehaviorChoices,
     OutOfScope,
-    Behavior,
     Appendix,
 }
 
@@ -14,23 +16,32 @@ impl Section {
     pub const ALL: [Self; 5] = [
         Self::Intent,
         Self::DoneWhen,
+        Self::BehaviorChoices,
         Self::OutOfScope,
-        Self::Behavior,
         Self::Appendix,
     ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Intent => "Intent",
             Self::DoneWhen => "Done when",
+            Self::BehaviorChoices => "Behavior choices",
             Self::OutOfScope => "Out of scope",
-            Self::Behavior => "Behavior",
             Self::Appendix => "Appendix",
         }
     }
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.name() == name)
     }
+    /// Above the `---` line: what the owner reads and the approval covers.
+    pub fn is_human(self) -> bool {
+        self != Self::Appendix
+    }
 }
+
+/// The `###` parts of the Appendix, in their required order. Only Checks is required.
+const PARTS: [&str; 4] = ["Changes", "Implementation choices", "Test plan", "Checks"];
+const CHECKS: usize = 3;
+const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, a --- line, then Appendix, in that order.";
 
 #[derive(Debug)]
 pub struct DoneLine {
@@ -48,6 +59,8 @@ pub struct Check {
 pub struct Spec {
     sections: BTreeMap<Section, String>,
     starts: BTreeMap<Section, usize>,
+    checks: String,
+    checks_start: usize,
 }
 
 pub(crate) fn problem(line: Option<usize>, message: String, next: String) -> Problem {
@@ -72,21 +85,58 @@ fn track_fence(line: &str, fence: &mut Option<(char, usize)>) {
     }
 }
 
-/// Headings inside backtick or tilde fences are prose, not section boundaries.
+fn heading_problem(line: usize, name: &str, divider: bool) -> Problem {
+    if name == "Behavior" {
+        return problem(
+            Some(line),
+            "`## Behavior` is now `## Behavior choices`, above the --- line.".into(),
+            "Keep there only what a user, an API caller, another team or a CI job can see. Move the rest to ### Changes or ### Implementation choices in the Appendix.".into(),
+        );
+    }
+    let next = if divider && Section::named(name).is_some_and(Section::is_human) {
+        "Move the --- line down, so that it sits right above ## Appendix.".into()
+    } else {
+        ORDER.into()
+    };
+    problem(
+        Some(line),
+        format!("Heading `## {name}` is unknown, repeated or out of order."),
+        next,
+    )
+}
+
+/// Headings and the `---` line inside backtick or tilde fences are prose, not boundaries.
 pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
     let normalized = text.replace("\r\n", "\n");
     let mut spec = Spec {
         sections: BTreeMap::new(),
         starts: BTreeMap::new(),
+        checks: String::new(),
+        checks_start: 0,
     };
     let mut errors = Vec::new();
-    let mut current = None;
+    let mut current: Option<Section> = None;
     let mut title = false;
     let mut fence: Option<(char, usize)> = None;
+    // The divider and the lines between it and the next heading.
+    let mut divider = false;
+    let mut between = false;
+    let mut blank_before = true;
+    let mut part: Option<usize> = None;
     for (i, raw) in normalized.lines().enumerate() {
         let line = raw.trim_end();
+        let blank = line.trim().is_empty();
+        let was_blank = std::mem::replace(&mut blank_before, blank);
         let was_fenced = fence.is_some();
         track_fence(line, &mut fence);
+        if between && !blank && (was_fenced || !line.starts_with("## ")) {
+            errors.push(problem(
+                Some(i + 1),
+                "Text sits between the --- line and ## Appendix.".into(),
+                "Move the text above the --- line, or into a part of the Appendix.".into(),
+            ));
+            between = false;
+        }
         if !was_fenced && fence.is_none() {
             if let Some(name) = line.strip_prefix("# ") {
                 if title || current.is_some() || name.trim().is_empty() {
@@ -100,15 +150,56 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
                 continue;
             }
             if let Some(name) = line.strip_prefix("## ") {
+                between = false;
                 match Section::named(name) {
-                    Some(section) if title && !spec.sections.contains_key(&section) && current.is_none_or(|s| s < section) => {
-                        current = Some(section); spec.sections.insert(section, String::new()); spec.starts.insert(section, i + 2);
+                    Some(section)
+                        if title
+                            && !spec.sections.contains_key(&section)
+                            && current.is_none_or(|s| s < section)
+                            && section.is_human() != divider =>
+                    {
+                        current = Some(section);
+                        spec.sections.insert(section, String::new());
+                        spec.starts.insert(section, i + 2);
                     }
-                    _ => errors.push(problem(Some(i + 1), format!("Heading `## {name}` is unknown, repeated or out of order."), "Use Intent, Done when, Out of scope, optional Behavior, then Appendix, in that order.".into())),
+                    Some(Section::Appendix)
+                        if title && !spec.sections.contains_key(&Section::Appendix) =>
+                    {
+                        errors.push(problem(Some(i + 1), "There is no --- line above ## Appendix.".into(), "Put a blank line, then a line with only --- right above ## Appendix. Above it goes what the owner reads; below it, how the change is built.".into()));
+                        current = Some(Section::Appendix);
+                        spec.sections.insert(Section::Appendix, String::new());
+                        spec.starts.insert(Section::Appendix, i + 2);
+                    }
+                    _ => errors.push(heading_problem(i + 1, name, divider)),
                 }
                 continue;
             }
-            if !title && !line.trim().is_empty() {
+            if line.trim() == "---" && !divider && current.is_some_and(Section::is_human) {
+                if !was_blank {
+                    errors.push(problem(Some(i + 1), "The --- line has text right above it, so Markdown shows that text as a heading.".into(), "Put a blank line above the --- line.".into()));
+                }
+                divider = true;
+                between = true;
+                continue;
+            }
+            if current == Some(Section::Appendix)
+                && let Some(name) = line.strip_prefix("### ")
+            {
+                match PARTS.iter().position(|p| *p == name) {
+                    Some(k) if part.is_none_or(|p| p < k) => {
+                        part = Some(k);
+                        if k == CHECKS {
+                            spec.checks_start = i + 2;
+                        }
+                    }
+                    _ => errors.push(problem(Some(i + 1), format!("Heading `### {name}` in the Appendix is unknown, repeated or out of order."), "Use optional ### Changes, ### Implementation choices and ### Test plan, then ### Checks last.".into())),
+                }
+                let body = spec.sections.get_mut(&Section::Appendix).unwrap();
+                body.push_str(raw);
+                body.push('\n');
+                continue;
+            }
+            if !title && !blank {
                 errors.push(problem(
                     Some(i + 1),
                     "Content appears before the title.".into(),
@@ -116,10 +207,17 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
                 ));
             }
         }
+        if between {
+            continue;
+        }
         if let Some(section) = current {
             let body = spec.sections.get_mut(&section).unwrap();
             body.push_str(raw);
             body.push('\n');
+            if section == Section::Appendix && part == Some(CHECKS) {
+                spec.checks.push_str(raw);
+                spec.checks.push('\n');
+            }
         }
     }
     if !title {
@@ -129,19 +227,27 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
             "Add # <title> before Intent.".into(),
         ));
     }
-    for section in [
-        Section::Intent,
-        Section::DoneWhen,
-        Section::OutOfScope,
-        Section::Appendix,
-    ] {
+    for section in [Section::Intent, Section::DoneWhen, Section::OutOfScope] {
         if !spec.sections.contains_key(&section) {
             errors.push(problem(
                 None,
                 format!("Missing ## {}.", section.name()),
-                format!("Add ## {} in the required order.", section.name()),
+                format!("Add ## {} in the required order. {ORDER}", section.name()),
             ));
         }
+    }
+    if !spec.sections.contains_key(&Section::Appendix) {
+        errors.push(problem(
+            None,
+            "Missing ## Appendix.".into(),
+            "End the spec with a blank line, a --- line, then ## Appendix with ### Checks.".into(),
+        ));
+    } else if spec.checks_start == 0 {
+        errors.push(problem(
+            None,
+            "The Appendix has no ### Checks.".into(),
+            "Add ### Checks as the last part of the Appendix, with one Check N: `<command>` line for each Done when line.".into(),
+        ));
     }
     if errors.is_empty() {
         Ok(spec)
@@ -168,10 +274,10 @@ impl Spec {
             })
             .collect()
     }
+    /// The `Check N:` lines under `### Checks`. Check lines elsewhere are prose.
     pub fn checks(&self) -> Vec<Check> {
         let mut fence: Option<(char, usize)> = None;
-        self.section(Section::Appendix)
-            .unwrap_or_default()
+        self.checks
             .lines()
             .enumerate()
             .filter_map(|(offset, line)| {
@@ -189,7 +295,7 @@ impl Spec {
                 }
                 Some(Check {
                     number,
-                    line: self.starts[&Section::Appendix] + offset,
+                    line: self.checks_start + offset,
                     command: command.into(),
                 })
             })
@@ -203,7 +309,8 @@ impl Spec {
             problems.push(problem(
                 None,
                 "Done when has no outcomes.".into(),
-                "Add an outcome and its Check 1: `<command>` in Appendix.".into(),
+                "Add an outcome and its Check 1: `<command>` under ### Checks in the Appendix."
+                    .into(),
             ));
         }
         for outcome in outcomes {
@@ -219,7 +326,7 @@ impl Spec {
                         outcome.number, outcome.text
                     ),
                     format!(
-                        "Add Check {}: `<command>` once in Appendix, then call done.",
+                        "Add Check {}: `<command>` once under ### Checks in the Appendix, then call done.",
                         outcome.number
                     ),
                 ));

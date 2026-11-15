@@ -68,7 +68,7 @@ impl Scenario {
     }
     fn spec(&self, one: &str, two: &str) {
         std::fs::write(self.top.join(".adlc/changes").join(RUN).join("spec.md"),
-            format!("# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `{one}`\nCheck 2: `{two}`\n")).unwrap();
+            format!("# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `{one}`\nCheck 2: `{two}`\n")).unwrap();
     }
     fn red(&self) {
         std::fs::write(

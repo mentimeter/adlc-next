@@ -10,7 +10,7 @@ fn decisions() -> Vec<Decision> {
         question: "Format?".into(),
         answer: "CSV".into(),
         by: "owner".into(),
-        spec_section: Some("Behavior".into()),
+        spec_section: Some("Behavior choices".into()),
         no_change: false,
     }]
 }
@@ -18,30 +18,36 @@ fn covered(text: &str) -> Covered {
     approval::covered(&spec::parse(text).unwrap(), &decisions())
 }
 #[test]
-fn uncovered_edits_keep_hash() {
+fn appendix_edits_keep_hash() {
     for (old, new) in [
         ("# Export rows", "# Save rows"),
-        ("Keep exported rows readable.", "New intent."),
-        ("Use plain text.", "New behavior."),
+        ("Add a text writer.", "Add a stream writer."),
+        ("Reuse the existing line writer.", "Write a new one."),
+        ("One test per outcome.", "Two tests."),
         ("cargo test", "cargo check"),
     ] {
         assert_eq!(
             covered(SPEC).hash(),
-            covered(&SPEC.replace(old, new)).hash()
+            covered(&SPEC.replace(old, new)).hash(),
+            "{old}"
         );
     }
 }
 #[test]
-fn covered_edits_change_hash() {
+fn edits_above_the_line_change_hash() {
     let before = covered(SPEC);
-    assert_ne!(
-        before.hash(),
-        covered(&SPEC.replace("Rows are exported.", "Rows are saved.")).hash()
-    );
-    assert_ne!(
-        before.hash(),
-        covered(&SPEC.replace("Remote storage.", "Local storage.")).hash()
-    );
+    for (old, new) in [
+        ("Keep exported rows readable.", "Keep rows small."),
+        ("Rows are exported.", "Rows are saved."),
+        ("Rows export as plain text.", "Rows export as CSV."),
+        ("Remote storage.", "Local storage."),
+    ] {
+        assert_ne!(
+            before.hash(),
+            covered(&SPEC.replace(old, new)).hash(),
+            "{old}"
+        );
+    }
     let mut changed = before.clone();
     changed.decisions[0].1 = "TSV".into();
     assert_ne!(before.hash(), changed.hash());
@@ -57,13 +63,43 @@ fn line_endings_do_not_change_hash() {
 #[test]
 fn hash_is_pinned() {
     let value = Covered {
+        intent: "Export rows.".into(),
         done_when: "Rows work.".into(),
+        behavior_choices: "- Rows keep their order.".into(),
         out_of_scope: "".into(),
         decisions: vec![("D1".into(), "CSV".into())],
     };
     assert_eq!(
         value.hash(),
-        "sha256:0236a312911e61eedbc6e29ec5cb6ec25e4243ad5d5bdd63135fac0c34405111"
+        "sha256:05b023874263408b66938da57da49a375f6d0304008bcd3d9761dcfe5c53e32d"
+    );
+}
+#[test]
+fn request_shows_the_part_above_the_line_and_names_the_appendix() {
+    let text = covered(SPEC).text();
+    for shown in [
+        "## Intent\nKeep exported rows readable.",
+        "## Done when\nRows are exported.",
+        "## Behavior choices\n- Rows export as plain text.",
+        "## Out of scope\nRemote storage.",
+        "Decision D1\nCSV",
+        approval::APPENDIX_NOTE,
+    ] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    for hidden in [
+        "Add a text writer.",
+        "Reuse the existing line writer.",
+        "cargo test",
+    ] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    let without =
+        covered(&SPEC.replace("## Behavior choices\n- Rows export as plain text.\n\n", ""));
+    assert!(
+        !without.text().contains("Behavior choices"),
+        "{}",
+        without.text()
     );
 }
 #[test]
@@ -78,9 +114,33 @@ fn diff_shows_only_the_changed_section() {
     for excluded in [
         "Remote storage.",
         "Keep exported rows readable.",
-        "Use plain text.",
+        "Rows export as plain text.",
         "CSV",
     ] {
         assert!(!text.contains(excluded), "{text}");
     }
+}
+#[test]
+fn an_older_saved_request_shows_the_full_text() {
+    let state = std::env::temp_dir().join(format!(
+        "adlc-ticket-approval-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(state.join("approvals")).unwrap();
+    // The covered format before #293 had no intent or behavior choices.
+    std::fs::write(
+        state.join("approvals/0123456789ab.json"),
+        r#"{"hash":"sha256:00","covered":{"doneWhen":"Rows work.","outOfScope":"","decisions":[]}}"#,
+    )
+    .unwrap();
+    let now = covered(SPEC);
+    let state_now = approval::decide(&state, &now, &[("approval-0123456789ab", "approve")]);
+    let Ok(approval::State::Ask { text, .. }) = state_now else {
+        panic!("expected a new approval request, got {state_now:?}");
+    };
+    assert!(text.contains(&now.text()), "{text}");
 }

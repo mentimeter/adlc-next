@@ -123,6 +123,6 @@ impl Scenario {
     }
     pub fn spec(&self, first: &str, second: &str) {
         std::fs::write(self.top.join(format!(".adlc/changes/{}/spec.md", self.run)),
-            format!("# Shipping\n\n## Intent\nKeep checks core-driven.\n\n## Done when\nTests pass.\nNotes exist.\n\n## Out of scope\n\n## Appendix\nCheck 1: `{first}`\nCheck 2: `{second}`\n")).unwrap();
+            format!("# Shipping\n\n## Intent\nKeep checks core-driven.\n\n## Done when\nTests pass.\nNotes exist.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `{first}`\nCheck 2: `{second}`\n")).unwrap();
     }
 }

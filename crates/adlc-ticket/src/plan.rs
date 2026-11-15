@@ -135,7 +135,7 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
             continue;
         }
         if let Some(name) = decision.spec_section {
-            if let Some(section) = Section::named(&name) {
+            if let Some(section) = Section::named(&name).filter(|s| s.is_human()) {
                 let baseline = saved[id][&name].as_str();
                 if baseline.is_none()
                     || baseline == Some(section_hash(&plan.spec, section).as_str())
@@ -146,7 +146,11 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                     ));
                 }
             } else {
-                problems.push(decision_problem(id, "names an unknown spec section."));
+                problems.push(problem(
+                    "ticket.json",
+                    format!("Decision {id}: specSection `{name}` is not a section above the --- line."),
+                    format!("Write {id}'s answer into Intent, Done when, Behavior choices or Out of scope, so the owner sees it, and name that section in specSection. Call done again."),
+                ));
             }
         } else if !decision.no_change {
             problems.push(decision_problem(

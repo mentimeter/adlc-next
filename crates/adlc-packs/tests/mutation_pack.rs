@@ -192,7 +192,7 @@ fn mutation_step_fixture() -> (PathBuf, PathBuf) {
     ticket["id"] = serde_json::json!("T-00000000000000000000000000");
     ticket["tests"] = serde_json::json!({"required":true,"skipReason":""});
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
-    std::fs::write(change.join("spec.md"), "# Change\n\n## Intent\nClassify mutants.\n\n## Done when\nFirst check.\nSecond check.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+    std::fs::write(change.join("spec.md"), "# Change\n\n## Intent\nClassify mutants.\n\n## Done when\nFirst check.\nSecond check.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
     std::fs::write(
         top.join(".git/check.rs"),
         r#"

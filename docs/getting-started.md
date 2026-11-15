@@ -83,7 +83,7 @@ In OpenCode, or in OpenChamber connected to that server, type:
 
 The agent plans, writes tests and code, and handles review. The core runs checks itself.
 Answer questions when asked. When the plan needs your approval, OpenCode shows an approval prompt in the chat
-that started the run. It lists the plan's Done when, Out of scope and decisions, and links to the full spec.
+that started the run. It lists the part of the plan you approve and links to the full spec.
 Pick **Approve** to sign the plan with your git signing key, or **Change** to ask for edits.
 You can also approve in a terminal:
 
@@ -92,6 +92,9 @@ adlc-next approve
 ```
 
 Read the covered text before you approve. Agents cannot approve for you.
+The covered text is the part of `spec.md` above its `---` line: why, what is done when, the choices you can see, and
+what is out of scope. The Appendix below the line is for engineers. It says how the change is built and checked, and
+the approval does not cover it.
 Use `/adlc-next` with no request to resume. After certification, the run pushes its branch and opens a pull request.
 Review it yourself; the tool never merges it.
 

@@ -99,16 +99,25 @@ updates occur only in `plan`, `questions`, and the initial `plan-approval`, befo
 
 ## 4. The spec
 
-Markdown prose with no ids in it (**decided**). Required headings:
+Markdown prose with no ids in it (**decided**). A spec has two parts, split by a `---` line (**decided**, #293):
+
+- **Above the line:** what the change does, for anyone who uses it. A product manager or a designer reads this part,
+  approves it and trusts the rest. Plain words; no paths, code or commands.
+- **Below the line:** the Appendix, for engineers: how the change is built and how it is checked.
 
 | Heading | Content | Covered by the approval |
 |---|---|---|
 | `# <title>` | One line | No |
-| `## Intent` | Why, in a few sentences | No |
+| `## Intent` | Why, and the outcome, in a few sentences | **Yes** |
 | `## Done when` | Plain outcomes, one per line | **Yes** |
-| `## Out of scope` | What this change does not do (may be empty) | **Yes** |
-| `## Behavior` | Optional detail | No |
-| `## Appendix` | The check command for each done-when line; the test plan | No |
+| `## Behavior choices` | Optional. One line per choice someone who uses the change can see | **Yes** |
+| `## Out of scope` | What someone might assume this change does, and it does not (may be empty) | **Yes** |
+| `---` | A line with only `---`, with a blank line above it | — |
+| `## Appendix` | The parts below, in this order | No |
+| `### Changes` | Optional. The files touched and the mechanism | No |
+| `### Implementation choices` | Optional. One line per choice that only the code shows | No |
+| `### Test plan` | Optional. The tests to write | No |
+| `### Checks` | Last. One `Check N: <command>` line for each done-when line | No |
 
 At `plan`, `questions` and `plan-approval`, a check is refused when all its words, after leading `NAME=value` words,
 are words of `test.command` or of a `test.scopes` command. Build already runs the test command, so such a check would
@@ -116,9 +125,24 @@ likely run the same tests again. The rule compares words only: it also refuses a
 and it does not catch extra words such as `-- --nocapture`. A test config that cannot be read skips this rule; build
 refuses that config.
 
-An approval covers the text of `Done when` and `Out of scope` plus the answers in the ticket's `decisions`
-(**decided**). An edit elsewhere in the spec does not void it. An edit inside a covered section does, and the next
-approval request shows only what changed.
+Only blank lines may sit between the `---` line and `## Appendix`. The core reads `Check N:` lines only under
+`### Checks`. A heading or a `---` line inside a code fence is prose. Any other shape is refused, and the refusal names
+the fix. A spec in the shape before #293, with `## Behavior` and no `---` line, is refused too.
+
+Sort a choice by what someone who uses the change can see, not by whether the work is product or platform work. A
+**behavior choice** changes what a user, an API caller, another team or a CI job can see, or the owner answered it. An
+**implementation choice** has one clear answer that only the code shows.
+
+| | Behavior choice | Implementation choice |
+|---|---|---|
+| Product work | The link opens in the same tab. | Reuse the existing sanitizer. |
+| Platform work | The gate fails when the spec has no title. | Read the file once and cache it. |
+
+An approval covers the text of every section above the line plus the answers in the ticket's `decisions`
+(**decided**, #293). An edit in the Appendix or the title does not void it. An edit above the line does, and the next
+approval request shows only what changed. The request ends by saying that the Appendix is not covered. A decision's
+`specSection` names a section above the line, so the owner reads every answer in the part they approve. The checks are
+not covered; #214 decides whether they freeze at approval.
 
 **Known limit (#78):** the ticket's `tests.required` and `tests.skipReason` are not covered by that approval digest.
 The core derives them from signals and seals the whole ticket. Mutation verifies that seal before reading
@@ -450,9 +474,11 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`. The header is `Plan approval`;
   the options are `Approve` and `Change`, each with a description of what happens next. The question is Markdown:
   - the ticket title as a heading;
-  - `Done when`, then `Out of scope` and `Decisions` only when they hold anything. Each covered line is a list item;
-    a section that already holds list items or a code fence stays as written. Decisions show the answers, without
-    their ids;
+  - the sections above the spec's `---` line in spec order (`Intent`, `Done when`, `Behavior choices`, `Out of
+    scope`), then `Decisions`, each only when it holds anything. The Intent stays prose. Every other covered line is a
+    list item; a section that already holds list items or a code fence stays as written. Decisions show the answers,
+    without their ids;
+  - one line that says the Appendix is not covered;
   - `Approve this plan?`, then a link to the run's `spec.md` by its absolute path.
 
   The prompt shows no run id and no digest; the person does nothing with them on screen. The session that holds the

@@ -58,7 +58,7 @@ impl Scenario {
         ticket["tests"] =
             json!({"required":false,"skipReason":"This synthetic change needs no tests."});
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-        std::fs::write(dir.join("spec.md"), "# Change\n\n## Intent\nCheck the change.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+        std::fs::write(dir.join("spec.md"), "# Change\n\n## Intent\nCheck the change.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
         let mut overrides = serde_json::Map::new();
         for pack in manifest::builtin().unwrap() {
             for check in &pack.static_checks {
