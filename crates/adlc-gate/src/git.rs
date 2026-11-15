@@ -12,7 +12,9 @@ pub trait GitRead {
     fn repo(&self) -> &Path;
     fn certificate(&self, view: &Path, id: &str) -> Result<(), Error> {
         let reference = format!("refs/adlc/cert/{id}");
-        let sha = resolve(self.repo(), &reference)?;
+        let sha = resolve(self.repo(), &reference).map_err(|_| {
+            error("Missing certificate ref; publish refs/adlc/cert for this ticket and check the remote and job token.")
+        })?;
         run(view, &["update-ref", &reference, &sha], &[])?;
         Ok(())
     }
@@ -324,50 +326,74 @@ impl GitRead for FetchingGit {
             ));
         }
         let reference = format!("refs/adlc/cert/{id}");
-        let mut cmd = command(view)?;
-        cmd.args([
-            "-c",
-            "protocol.allow=never",
-            "-c",
-            "protocol.https.allow=always",
-            "-c",
-            "credential.helper=",
-            "-c",
-            "http.followRedirects=false",
-            "fetch",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--",
-            &url,
-            &format!("+{reference}:{reference}"),
-        ]);
-        if let Some(token) = &self.token {
-            if token.bytes().any(|b| b.is_ascii_control()) {
-                return Err(error(
-                    "Set GITHUB_TOKEN without control characters and retry.",
-                ));
-            }
-            let auth = basic(&format!("x-access-token:{token}"));
-            cmd.env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-                .env("GIT_CONFIG_VALUE_0", format!("Authorization: Basic {auth}"));
-        }
+        let mut cmd = fetch_command(view, &url, &reference, self.token.as_deref())?;
         let out = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
+            // Drop git's stderr on purpose so remote text stays out of the report.
             .stderr(Stdio::null())
             .status()
-            .map_err(|_| {
-                error("Cannot fetch certificate objects; check GitHub access and retry.")
+            .map_err(|_| Error {
+                message: "Cannot run git for the certificate fetch.".into(),
+                next: "Check that git is on PATH and runnable, then retry verify.".into(),
             })?;
         if !out.success() {
-            return Err(error(
-                "Cannot fetch the certificate ref; publish it and check the job token's contents: read permission.",
-            ));
+            return Err(if self.token.is_some() {
+                Error {
+                    message: format!("Cannot fetch {reference} with GITHUB_TOKEN."),
+                    next: format!(
+                        "Check that {reference} is on the remote, that GITHUB_TOKEN has contents: read on this repository, and that the runner can reach github.com over HTTPS without a proxy or custom CA, then retry verify."
+                    ),
+                }
+            } else {
+                Error {
+                    message: format!("Cannot fetch {reference}, and GITHUB_TOKEN is not set."),
+                    next: format!(
+                        "Set GITHUB_TOKEN with contents: read and check that {reference} is on the remote, then retry verify."
+                    ),
+                }
+            });
         }
         Ok(())
     }
+}
+fn fetch_command(
+    view: &Path,
+    url: &str,
+    reference: &str,
+    token: Option<&str>,
+) -> Result<Command, Error> {
+    let mut cmd = command(view)?;
+    cmd.env("GIT_ALLOW_PROTOCOL", "https");
+    cmd.args([
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.https.allow=always",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "http.followRedirects=false",
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--",
+        url,
+        &format!("+{reference}:{reference}"),
+    ]);
+    if let Some(token) = token {
+        if token.bytes().any(|b| b.is_ascii_control()) {
+            return Err(error(
+                "Set GITHUB_TOKEN without control characters and retry.",
+            ));
+        }
+        let auth = basic(&format!("x-access-token:{token}"));
+        cmd.env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+            .env("GIT_CONFIG_VALUE_0", format!("Authorization: Basic {auth}"));
+    }
+    Ok(cmd)
 }
 fn basic(text: &str) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -395,6 +421,103 @@ mod test_repo;
 mod tests {
     use super::test_repo as repo;
     use super::*;
+
+    #[test]
+    fn certificate_fetch_allows_https_only() {
+        let repo = repo::Repo::new();
+        let token = ["gh", "p_", &"x".repeat(36)].concat();
+        let cmd = fetch_command(
+            &repo.0,
+            "https://github.com/example/synthetic.git",
+            "refs/adlc/cert/synthetic",
+            Some(&token),
+        )
+        .unwrap();
+        let env: BTreeMap<_, _> = cmd.get_envs().collect();
+        for (key, value) in [
+            ("GIT_ALLOW_PROTOCOL", "https"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "http.extraHeader"),
+        ] {
+            assert_eq!(
+                env[std::ffi::OsStr::new(key)],
+                Some(value.as_ref()),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            env[std::ffi::OsStr::new("GIT_CONFIG_VALUE_0")],
+            Some(std::ffi::OsStr::new(&format!(
+                "Authorization: Basic {}",
+                basic(&format!("x-access-token:{token}"))
+            )))
+        );
+        let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+        for setting in [
+            "protocol.allow=never",
+            "protocol.https.allow=always",
+            "credential.helper=",
+            "http.followRedirects=false",
+        ] {
+            assert!(args.windows(2).any(|pair| pair == ["-c", setting]));
+        }
+        assert!(args.ends_with(&[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--",
+            "https://github.com/example/synthetic.git",
+            "+refs/adlc/cert/synthetic:refs/adlc/cert/synthetic",
+        ]));
+        assert!(args.iter().all(|arg| !arg.contains(&token)));
+        let read = command(&repo.0).unwrap();
+        assert!(read.get_envs().any(|(key, value)| {
+            key == "GIT_ALLOW_PROTOCOL" && value == Some(std::ffi::OsStr::new(""))
+        }));
+    }
+
+    #[test]
+    fn certificate_fetch_reaches_https_without_network() {
+        let repo = repo::Repo::new();
+        let mut cmd = fetch_command(
+            &repo.0,
+            "https://127.0.0.1:1/x",
+            "refs/adlc/cert/synthetic",
+            None,
+        )
+        .unwrap();
+        let out = repo::run_command(&mut cmd, &[], repo::COMMAND_TIMEOUT).unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(
+            !stderr.contains("transport 'https' not allowed"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("Failed to connect"), "{stderr}");
+    }
+
+    #[test]
+    fn certificate_fetch_refuses_file_transport() {
+        let repo = repo::Repo::new();
+        let remote = repo.bare();
+        let reference = "refs/adlc/cert/synthetic";
+        repo::git(&repo.0, &["push", "origin", &format!("HEAD:{reference}")]);
+        let view = View::new(&repo.0, "HEAD", "HEAD").unwrap();
+        let mut cmd = fetch_command(
+            &view.path,
+            &format!("file://{}", remote.display()),
+            reference,
+            None,
+        )
+        .unwrap();
+        let out = repo::run_command(&mut cmd, &[], repo::COMMAND_TIMEOUT).unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(stderr.contains("transport 'file' not allowed"), "{stderr}");
+        assert!(resolve(&view.path, reference).is_err());
+    }
 
     #[test]
     fn many_frozen_paths_pass_without_argv_limit() {
