@@ -58,9 +58,10 @@ fn fixer_brief_puts_tests_in_scope() {
     let brief = adlc_review::fix::BRIEF;
     for required in [
         "A fix may change code or tests",
-        "when a finding asks for a test, add a new test file or change a test that is not frozen",
-        "Every path inside mayWrite is already approved for this run",
-        "do not stop to ask for leave",
+        "add a new test file",
+        "not frozen",
+        "do not ask for leave",
+        "Never weaken a test",
         "Write only inside mayWrite and do not edit frozen files",
         "Do not change review verdicts or run state",
     ] {
