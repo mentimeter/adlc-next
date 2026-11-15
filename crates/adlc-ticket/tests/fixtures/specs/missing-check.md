@@ -5,5 +5,9 @@ Readable rows.
 Rows are exported.
 Empty input works.
 ## Out of scope
+
+---
+
 ## Appendix
+### Checks
 Check 1: `cargo test`

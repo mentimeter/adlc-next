@@ -100,7 +100,7 @@ impl Scenario {
             }
             changes::record_base(top, &state).unwrap();
         }
-        fs::write(dir.join("spec.md"), "# Change\n\n## Intent\nReport unmatched source.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+        fs::write(dir.join("spec.md"), "# Change\n\n## Intent\nReport unmatched source.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
         fs::write(top.join("tests/new.rs"), "// Synthetic red-test marker.\n").unwrap();
         let scenario = Self { scratch, state };
         freeze::accept_planner_ticket(&scenario.scratch.path, RUN, &scenario.state).unwrap();

@@ -10,27 +10,32 @@ use adlc_ticket::{
 };
 
 const BRIEF: &str = r#"Plan run {run}. Read the full request verbatim in `{requestFile}`. The owner's request: {request}
-Write .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md using the shapes below. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. To flag low confidence, add {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve every answer exactly. Link each decision to a changed specSection or mark noChange true with specSection null. Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.
+Write .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md using the shapes below. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. To flag low confidence, add {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve every answer exactly. Link each decision to the section above the --- line that it changed, or mark noChange true with specSection null. Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.
 Use this ticket shape; replace <placeholders>. The core owns steps/size/tests and adds its own signals.
 {"schema":"adlc.ticket/1","id":"{run}","title":"<title>","request":{"text":"<request text>","source":{"kind":"text","ref":null}},"scope":["<path>"],"signals":[],"steps":["plan"],"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}}
-A Done-when line carries no check marker. Line N gets exactly one Check N: `<command>` line in Appendix. Each command must run in this repo. The core runs the test command itself, so a check must not repeat it or a part of it; name a narrower command, such as one test by name.
+Above the --- line, write for a product manager: plain words, no paths, code or commands. Done-when line N gets exactly one Check N: `<command>` line. Each command must run in this repo. The core runs the test command itself, so a check must not repeat it or a part of it; name a narrower command, such as one test by name. Only Intent, Done when, Out of scope and Checks are required; delete empty optional sections.
 spec.md:
 # <title>
 ## Intent
 <why>
 ## Done when
-1. <outcome>
-2. <outcome>
+1. <observable outcome>
+## Behavior choices
+- <what users, API callers, other teams or CI see>
 ## Out of scope
 <excluded work>
-## Behavior
-<details>
+
+---
+
 ## Appendix
+### Changes
+### Implementation choices
+### Test plan
+### Checks
 Check 1: `<command>`
-Check 2: `<command>`
 End of spec.md."#;
 
-const CHANGE_BRIEF: &str = "Revise the plan for run {run}. Read the full owner's change verbatim in `{requestFile}` and the original request in request.txt beside that file. The owner's change: {request}\nUpdate .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. Keep a check in Appendix for each Done-when outcome. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done to request approval of the revised covered plan. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.";
+const CHANGE_BRIEF: &str = "Revise the plan for run {run}. Read the full owner's change verbatim in `{requestFile}` and the original request in request.txt beside that file. The owner's change: {request}\nUpdate .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. Keep one Check N under ### Checks for each Done-when line. Keep commands, paths and code below the --- line. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done to request approval of the revised covered plan. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.";
 
 pub(crate) fn commit_next(run: &str) -> String {
     format!(
@@ -40,9 +45,9 @@ pub(crate) fn commit_next(run: &str) -> String {
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
-        Step { id: "plan", instruction: "Dispatch the planner. Write .adlc/changes/{run}/ticket.json and spec.md. Give every Done-when outcome a runnable check in Appendix. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
+        Step { id: "plan", instruction: "Dispatch the planner. Write .adlc/changes/{run}/ticket.json and spec.md. Give every Done-when outcome a runnable check under ### Checks. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: "Relay the core's questions. Submit each owner's answer word for word with answer. Dispatch the planner to link each answer to a changed specSection or noChange: true. Commit .adlc/changes/{run}/ with `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
-        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPrompt, call its tool once with its args exactly, so the owner can approve in this chat. Never answer that prompt yourself. Otherwise, or if the owner prefers, ask the owner to run adlc-next approve in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, then call done for a new approval request. Commit .adlc/changes/{run}/ with `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. After the owner approves, call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves Done when, Out of scope and the decision answers, not unrelated prose.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPrompt, call its tool once with its args exactly, so the owner can approve in this chat. Never answer that prompt yourself. Otherwise, or if the owner prefers, ask the owner to run adlc-next approve in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, then call done for a new approval request. Commit .adlc/changes/{run}/ with `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. After the owner approves, call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(_: &CheckCtx) -> Option<Dispatch> {

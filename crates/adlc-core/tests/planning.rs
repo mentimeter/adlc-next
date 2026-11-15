@@ -791,10 +791,10 @@ fn decision_cannot_claim_a_section_change_and_no_change() {
         &mut model,
         &run,
         "spec.md",
-        &SPEC.replace("Use plain text.", "Use CSV."),
+        &SPEC.replace("Rows export as plain text.", "Rows export as CSV."),
     );
     let mut value = ticket(&model, &run);
-    value["decisions"][0]["specSection"] = json!("Behavior");
+    value["decisions"][0]["specSection"] = json!("Behavior choices");
     value["decisions"][0]["noChange"] = json!(true);
     save_ticket(&mut model, &run, &value);
     let reply = model.one(Call::send("done"));
@@ -928,7 +928,7 @@ fn spec_section_unchanged_is_refused() {
     questions(&mut model, &run);
     answer(&mut model, "D1", "CSV");
     let mut value = ticket(&model, &run);
-    value["decisions"][0]["specSection"] = json!("Behavior");
+    value["decisions"][0]["specSection"] = json!("Behavior choices");
     save_ticket(&mut model, &run, &value);
     let reply = model.one(Call::send("done"));
     assert_refusal(&reply, "not-ready");
@@ -937,7 +937,7 @@ fn spec_section_unchanged_is_refused() {
         &mut model,
         &run,
         "spec.md",
-        &SPEC.replace("Use plain text.", "Use CSV."),
+        &SPEC.replace("Rows export as plain text.", "Rows export as CSV."),
     );
     assert_eq!(model.one(Call::send("done"))["step"], "plan-approval");
 }
@@ -955,7 +955,7 @@ fn edited_answer_in_ticket_is_refused() {
     assert!(reply["refusal"]["message"].as_str().unwrap().contains("D1"));
 }
 #[test]
-fn behavior_edit_keeps_the_approval() {
+fn appendix_edit_keeps_the_approval() {
     let (mut model, run) = start("planning-behavior");
     let reply = approval(&mut model, &run);
     approve(&mut model, &reply);
@@ -963,7 +963,7 @@ fn behavior_edit_keeps_the_approval() {
         &mut model,
         &run,
         "spec.md",
-        &SPEC.replace("Use plain text.", "Use CSV."),
+        &SPEC.replace("Reuse the existing line writer.", "Write a CSV writer."),
     );
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["ok"], true, "{reply}");
@@ -991,13 +991,19 @@ fn done_when_edit_voids_approval_and_shows_only_its_diff() {
     assert_ne!(qs[0]["id"], old);
     assert!(qs[0]["id"].as_str().unwrap().starts_with("approval-"));
     let text = qs[0]["text"].as_str().unwrap();
-    for included in ["## Done when", "- Rows are exported.", "+ Rows are saved."] {
+    for included in [
+        "## Done when",
+        "- Rows are exported.",
+        "+ Rows are saved.",
+        "Unchanged: Intent, Behavior choices, Out of scope, Decision D1.",
+        adlc_ticket::approval::APPENDIX_NOTE,
+    ] {
         assert!(text.contains(included), "{text}");
     }
     for excluded in [
         "Remote storage.",
         "Keep exported rows readable.",
-        "Use plain text.",
+        "Rows export as plain text.",
         "CSV",
     ] {
         assert!(!text.contains(excluded), "{text}");

@@ -62,12 +62,132 @@ fn fenced_heading_ignored() {
 
 #[test]
 fn shorter_fence_does_not_expose_an_example_check() {
-    let text = "# Rows\n## Intent\nExport rows.\n## Done when\nRows work.\n## Out of scope\n## Appendix\n````markdown\n```\nCheck 1: `cargo test`\n```\n````\n";
+    let text = "# Rows\n## Intent\nExport rows.\n## Done when\nRows work.\n## Out of scope\n\n---\n\n## Appendix\n### Checks\n````markdown\n```\nCheck 1: `cargo test`\n```\n````\n";
     let problems = spec::parse(text).unwrap().check(&lookup(Path::new(".")));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].line, Some(5));
     assert!(problems[0].message.contains("line 1") && problems[0].message.contains("Rows work."));
     assert!(problems[0].next.contains("Check 1:"));
+}
+
+const HUMAN: &str =
+    "# Rows\n\n## Intent\nExport rows.\n\n## Done when\nRows work.\n\n## Out of scope\nNothing.\n";
+const APPENDIX: &str = "## Appendix\n### Checks\nCheck 1: `cargo test`\n";
+
+fn refusal(text: &str) -> Vec<adlc_ticket::Problem> {
+    spec::parse(text).expect_err("the spec should be refused")
+}
+fn says(problems: &[adlc_ticket::Problem], words: &str) -> bool {
+    problems
+        .iter()
+        .any(|p| format!("{} {}", p.message, p.next).contains(words))
+}
+
+#[test]
+fn appendix_without_divider_is_refused() {
+    let problems = refusal(&format!("{HUMAN}\n{APPENDIX}"));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(12));
+    assert!(problems[0].message.contains("no --- line"), "{problems:?}");
+}
+#[test]
+fn divider_needs_a_blank_line_above_it() {
+    let problems = refusal(&format!("{HUMAN}---\n\n{APPENDIX}"));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(11));
+    assert!(
+        problems[0].next.contains("blank line above"),
+        "{problems:?}"
+    );
+}
+#[test]
+fn text_between_divider_and_appendix_is_refused() {
+    for between in ["Stray note.\n", "```\nfenced\n```\n"] {
+        let problems = refusal(&format!("{HUMAN}\n---\n\n{between}\n{APPENDIX}"));
+        assert_eq!(problems.len(), 1, "{between}: {problems:?}");
+        assert_eq!(problems[0].line, Some(14), "{between}: {problems:?}");
+        assert!(says(&problems, "between the --- line"), "{problems:?}");
+    }
+}
+#[test]
+fn human_section_below_divider_is_refused() {
+    let text = "# Rows\n\n## Intent\nExport rows.\n\n## Done when\nRows work.\n\n---\n\n## Out of scope\nNothing.\n\n## Appendix\n### Checks\nCheck 1: `cargo test`\n";
+    let problems = refusal(text);
+    assert!(says(&problems, "Move the --- line down"), "{problems:?}");
+}
+#[test]
+fn old_behavior_heading_names_its_new_place() {
+    let text = format!("{HUMAN}\n## Behavior\nUse a helper.\n\n---\n\n{APPENDIX}");
+    let problems = refusal(&text);
+    assert!(says(&problems, "## Behavior choices"), "{problems:?}");
+    assert!(
+        says(&problems, "### Implementation choices"),
+        "{problems:?}"
+    );
+}
+#[test]
+fn behavior_choices_sit_between_done_when_and_out_of_scope() {
+    let good = "# Rows\n\n## Intent\nExport rows.\n\n## Done when\nRows work.\n\n## Behavior choices\n- Rows keep their order.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test`\n";
+    let spec = spec::parse(good).unwrap();
+    assert_eq!(
+        spec.section(spec::Section::BehaviorChoices).map(str::trim),
+        Some("- Rows keep their order.")
+    );
+    let late = format!("{HUMAN}\n## Behavior choices\n- Late.\n\n---\n\n{APPENDIX}");
+    assert!(says(&refusal(&late), "out of order"));
+}
+#[test]
+fn appendix_parts_have_one_order_and_end_with_checks() {
+    let divided = format!("{HUMAN}\n---\n\n## Appendix\n");
+    for (parts, words) in [
+        (
+            "### Test plan\nT.\n### Changes\nC.\n### Checks\nCheck 1: `cargo test`\n",
+            "### Changes",
+        ),
+        (
+            "### Notes\nN.\n### Checks\nCheck 1: `cargo test`\n",
+            "### Notes",
+        ),
+        (
+            "### Checks\nCheck 1: `cargo test`\n### Test plan\nT.\n",
+            "### Test plan",
+        ),
+        ("### Changes\nC.\nCheck 1: `cargo test`\n", "no ### Checks"),
+    ] {
+        let problems = refusal(&format!("{divided}{parts}"));
+        assert_eq!(problems.len(), 1, "{parts}: {problems:?}");
+        assert!(says(&problems, words), "{parts}: {problems:?}");
+    }
+    let all = "### Changes\nC.\n### Implementation choices\n- I.\n### Test plan\nT.\n### Checks\nCheck 1: `cargo test`\n";
+    assert!(spec::parse(&format!("{divided}{all}")).is_ok());
+}
+#[test]
+fn checks_are_read_only_under_the_checks_part() {
+    let text = format!(
+        "{HUMAN}\n---\n\n## Appendix\n### Test plan\nCheck 1: `cargo test`\n### Checks\nCheck 2: `cargo test`\n"
+    );
+    let spec = spec::parse(&text).unwrap();
+    let checks = spec.checks();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!((checks[0].number, checks[0].line), (2, 18));
+    let problems = spec.check(&lookup(Path::new(".")));
+    assert!(says(&problems, "under ### Checks"), "{problems:?}");
+}
+#[test]
+fn a_line_of_dashes_in_the_appendix_is_prose() {
+    let text = format!(
+        "{HUMAN}\n---\n\n## Appendix\n### Changes\nOne.\n\n---\n\nTwo.\n### Checks\nCheck 1: `cargo test`\n"
+    );
+    let spec = spec::parse(&text).unwrap();
+    assert_eq!(
+        spec.section(spec::Section::OutOfScope).map(str::trim),
+        Some("Nothing.")
+    );
+    assert!(
+        spec.section(spec::Section::Appendix)
+            .unwrap()
+            .contains("Two.")
+    );
 }
 #[test]
 fn missing_program_refused() {
@@ -163,4 +283,18 @@ fn crlf_parses_like_lf() {
         crlf.section(spec::Section::DoneWhen)
     );
     assert!(crlf.check(&lookup(Path::new("."))).is_empty());
+}
+#[test]
+fn committed_specs_use_the_current_shape() {
+    let changes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.adlc/changes");
+    let mut count = 0;
+    for entry in std::fs::read_dir(changes).unwrap() {
+        let path = entry.unwrap().path().join("spec.md");
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let parsed = spec::parse(&text);
+            assert!(parsed.is_ok(), "{}: {:?}", path.display(), parsed.err());
+            count += 1;
+        }
+    }
+    assert!(count > 0, "no committed spec found");
 }

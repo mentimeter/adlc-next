@@ -906,6 +906,11 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
         approve::covered_text(&covered),
         body.replace("2. Empty input works.", "2. Empty input fails."),
         body.replace("\n\n#### Out of scope\n- Remote storage.", ""),
+        body.replace("#### Intent\nKeep exported rows readable.\n\n", ""),
+        body.replace(
+            "\n\n#### Behavior choices\n- Rows export as plain text.",
+            "",
+        ),
     ] {
         input["questions"][0]["question"] = json!(shown);
         let answer = approve::chat(
@@ -1136,7 +1141,8 @@ fn chat_prompt_lists_each_covered_line_and_leaves_out_empty_sections() {
     assert_eq!(
         text,
         format!(
-            "### Export rows\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Out of scope\n- Remote storage.\n\nApprove this plan? {}.",
+            "### Export rows\n\n#### Intent\nKeep exported rows readable.\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Behavior choices\n- Rows export as plain text.\n\n#### Out of scope\n- Remote storage.\n\n{}\n\nApprove this plan? {}.",
+            adlc_ticket::approval::APPENDIX_NOTE,
             approve::link(
                 "See the full spec",
                 &git::discover(&repo)
@@ -1165,13 +1171,18 @@ fn chat_prompt_lists_each_covered_line_and_leaves_out_empty_sections() {
 #[test]
 fn chat_prompt_keeps_list_items_and_shows_decisions() {
     let covered = adlc_ticket::approval::Covered {
+        intent: "".into(),
         done_when: "1. Rows are exported.\n   Even long ones.\n2. Empty input works.".into(),
+        behavior_choices: "Rows keep their order.".into(),
         out_of_scope: "- Remote storage.".into(),
         decisions: vec![("D1".into(), "Use plain text".into())],
     };
     assert_eq!(
         approve::prompt_body(&covered),
-        "#### Done when\n1. Rows are exported.\n   Even long ones.\n2. Empty input works.\n\n#### Out of scope\n- Remote storage.\n\n#### Decisions\n- Use plain text"
+        format!(
+            "#### Done when\n1. Rows are exported.\n   Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n#### Decisions\n- Use plain text\n\n{}",
+            adlc_ticket::approval::APPENDIX_NOTE
+        )
     );
 }
 

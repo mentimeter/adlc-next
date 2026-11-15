@@ -9,9 +9,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The text an approval covers: the human part of the spec, above the `---`
+/// line, and the owner's decision answers. The Appendix is not covered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Covered {
+    pub intent: String,
     pub done_when: String,
+    pub behavior_choices: String,
     pub out_of_scope: String,
     pub decisions: Vec<(String, String)>,
 }
@@ -26,6 +30,9 @@ pub struct Change {
     pub text: String,
     pub file: PathBuf,
 }
+
+/// Ends every approval request, so the owner knows what the approval leaves out.
+pub const APPENDIX_NOTE: &str = "The Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it.";
 
 pub fn change_id(now: &Covered) -> String {
     format!("change-{}", &now.hash()[7..19])
@@ -96,9 +103,12 @@ pub(crate) fn canonical(text: &str) -> String {
 }
 
 pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
+    let text = |section| canonical(spec.section(section).unwrap_or_default());
     Covered {
-        done_when: canonical(spec.section(Section::DoneWhen).unwrap_or_default()),
-        out_of_scope: canonical(spec.section(Section::OutOfScope).unwrap_or_default()),
+        intent: text(Section::Intent),
+        done_when: text(Section::DoneWhen),
+        behavior_choices: text(Section::BehaviorChoices),
+        out_of_scope: text(Section::OutOfScope),
         decisions: decisions
             .iter()
             .map(|d| (d.id.clone(), d.answer.clone()))
@@ -116,21 +126,58 @@ impl Covered {
             .collect();
         decisions.sort_by(|a, b| a.0.cmp(&b.0));
         Self {
+            intent: canonical(&self.intent),
             done_when: canonical(&self.done_when),
+            behavior_choices: canonical(&self.behavior_choices),
             out_of_scope: canonical(&self.out_of_scope),
             decisions,
         }
     }
+    /// The human sections in spec order, with their headings.
+    pub fn sections(&self) -> [(&'static str, &str); 4] {
+        [
+            (Section::Intent.name(), &self.intent),
+            (Section::DoneWhen.name(), &self.done_when),
+            (Section::BehaviorChoices.name(), &self.behavior_choices),
+            (Section::OutOfScope.name(), &self.out_of_scope),
+        ]
+    }
+    /// All covered text, as the owner reads it. An empty section is left out.
+    pub fn text(&self) -> String {
+        let now = self.normalized();
+        let mut text = String::new();
+        for (name, body) in now.sections() {
+            if !body.is_empty() {
+                text.push_str(&format!(
+                    "## {name}
+{body}
+
+"
+                ));
+            }
+        }
+        for (id, answer) in &now.decisions {
+            text.push_str(&format!(
+                "Decision {id}
+{answer}
+
+"
+            ));
+        }
+        text.push_str(APPENDIX_NOTE);
+        text
+    }
     pub fn hash(&self) -> String {
         let normalized = self.normalized();
         let mut hash = Sha256::new();
-        hash.update(b"adlc.approval/1");
+        hash.update(b"adlc.approval/2");
         let mut field = |text: &str| {
             hash.update(format!("{}:", text.len()).as_bytes());
             hash.update(text.as_bytes());
         };
-        field(&normalized.done_when);
-        field(&normalized.out_of_scope);
+        for (_, body) in normalized.sections() {
+            field(body);
+        }
         for (id, answer) in &normalized.decisions {
             field(id);
             field(answer);
@@ -138,7 +185,7 @@ impl Covered {
         format!("sha256:{:x}", hash.finalize())
     }
     fn json(&self) -> Value {
-        json!({"doneWhen":self.done_when,"outOfScope":self.out_of_scope,"decisions":self.decisions})
+        json!({"intent":self.intent,"doneWhen":self.done_when,"behaviorChoices":self.behavior_choices,"outOfScope":self.out_of_scope,"decisions":self.decisions})
     }
     fn from_json(value: &Value) -> io::Result<Self> {
         let invalid = || {
@@ -146,9 +193,12 @@ impl Covered {
                 "Invalid approval request. Restore the run's approval files before continuing.",
             )
         };
+        let text = |key: &str| value[key].as_str().map(String::from).ok_or_else(invalid);
         Ok(Self {
-            done_when: value["doneWhen"].as_str().ok_or_else(invalid)?.into(),
-            out_of_scope: value["outOfScope"].as_str().ok_or_else(invalid)?.into(),
+            intent: text("intent")?,
+            done_when: text("doneWhen")?,
+            behavior_choices: text("behaviorChoices")?,
+            out_of_scope: text("outOfScope")?,
             decisions: value["decisions"]
                 .as_array()
                 .ok_or_else(invalid)?
@@ -226,17 +276,11 @@ pub fn decide(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> io::
             .map(|(q, _)| *q)
     });
     let now = now.normalized();
-    let text = if let Some(previous) = previous {
-        diff(&request(state_dir, previous)?, &now)
-    } else {
-        let mut text = format!(
-            "## Done when\n{}\n\n## Out of scope\n{}\n",
-            now.done_when, now.out_of_scope
-        );
-        for (id, answer) in &now.decisions {
-            text.push_str(&format!("\nDecision {id}\n{answer}\n"));
-        }
-        text
+    // A request saved before the covered text changed shape cannot be read.
+    // Then show the full text: the owner reads more, never less.
+    let text = match previous.map(|previous| request(state_dir, previous)) {
+        Some(Ok(before)) => format!("{}\n{APPENDIX_NOTE}", diff(&before, &now)),
+        _ => now.text(),
     };
     let path = request_path(state_dir, &id).expect("hash ids are safe filenames");
     std::fs::create_dir_all(path.parent().unwrap())?;

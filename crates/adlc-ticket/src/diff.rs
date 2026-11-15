@@ -45,12 +45,9 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
             out.push_str(&format!("{name}\n{}\n", lines(a, b)));
         }
     };
-    field("## Done when".into(), &before.done_when, &after.done_when);
-    field(
-        "## Out of scope".into(),
-        &before.out_of_scope,
-        &after.out_of_scope,
-    );
+    for ((name, a), (_, b)) in before.sections().into_iter().zip(after.sections()) {
+        field(format!("## {name}"), a, b);
+    }
     let a: BTreeMap<_, _> = before.decisions.iter().cloned().collect();
     let b: BTreeMap<_, _> = after.decisions.iter().cloned().collect();
     let ids: BTreeSet<_> = a.keys().chain(b.keys()).collect();

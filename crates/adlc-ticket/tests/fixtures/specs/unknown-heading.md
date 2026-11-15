@@ -5,5 +5,9 @@ Readable rows.
 Rows work.
 ## Out of scope
 ## Surprise
+
+---
+
 ## Appendix
+### Checks
 Check 1: `cargo test`

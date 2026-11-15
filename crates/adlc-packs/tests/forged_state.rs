@@ -33,7 +33,7 @@ impl Scenario {
         .unwrap();
         ticket["id"] = json!(RUN);
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-        std::fs::write(dir.join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+        std::fs::write(dir.join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
         std::fs::write(
             top.join(".adlc/config.json"),
             json!({
@@ -195,7 +195,7 @@ fn dropping_a_frozen_test_cannot_accept_its_rewrite() {
 fn forged_built_cache_cannot_skip_build_checks_and_rechecks_repeat() {
     let s = Scenario::new();
     s.red();
-    std::fs::write(s.top.join(".adlc/changes").join(RUN).join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `git config --file .git/check-marker fixture.checked true`\nCheck 2: `git --version`\n").unwrap();
+    std::fs::write(s.top.join(".adlc/changes").join(RUN).join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git config --file .git/check-marker fixture.checked true`\nCheck 2: `git --version`\n").unwrap();
     support::commit(&s.top);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     s.statement("build");

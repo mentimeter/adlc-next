@@ -206,7 +206,7 @@ impl TypeScriptScenario {
     }
     pub fn spec(&self, first: &str, second: &str) {
         std::fs::write(self.top.join(".adlc/changes").join(self.ctx().run).join("spec.md"),
-            format!("# Checks\n\n## Intent\nCheck shipping.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n## Appendix\nCheck 1: `{first}`\nCheck 2: `{second}`\n")).unwrap();
+            format!("# Checks\n\n## Intent\nCheck shipping.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `{first}`\nCheck 2: `{second}`\n")).unwrap();
     }
     pub fn tools(&self) {
         typescript_tools(&self.top);

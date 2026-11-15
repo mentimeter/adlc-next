@@ -7,12 +7,25 @@ Keep exported rows readable.
 Rows are exported.
 Empty input works.
 
+## Behavior choices
+- Rows export as plain text.
+
 ## Out of scope
 Remote storage.
 
-## Behavior
-Use plain text.
+---
 
 ## Appendix
+
+### Changes
+Add a text writer.
+
+### Implementation choices
+- Reuse the existing line writer.
+
+### Test plan
+One test per outcome.
+
+### Checks
 Check 1: `cargo test`
 Check 2: `cargo test`
