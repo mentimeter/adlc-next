@@ -242,10 +242,7 @@ pub(crate) fn classify_for_step(
     let name = tool.to_ascii_lowercase();
     match name.as_str() {
         n if READ_TOOLS.contains(&n) || n.starts_with("lsp") => Access::Read,
-        "write" | "edit" | "multiedit" => match text(args, "filePath") {
-            Some(path) => Access::Write(vec![Target::new(path)]),
-            None => unreadable(&name, "filePath"),
-        },
+        "write" | "edit" | "multiedit" => write_access(&name, args),
         "apply_patch" | "patch" => match text(args, "patchText") {
             Some(patch_text) => match patch::targets(patch_text) {
                 Ok(paths) => Access::Write(paths.into_iter().map(Target::new).collect()),
@@ -268,6 +265,26 @@ fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 fn unreadable(tool: &str, key: &str) -> Access {
     Access::Unreadable {
         why: format!("`{tool}` has no text under `{key}`"),
+    }
+}
+
+fn write_access(tool: &str, args: &Value) -> Access {
+    match (args.get("filePath"), args.get("path")) {
+        (Some(Value::String(path)), None) | (None, Some(Value::String(path))) => {
+            Access::Write(vec![Target::new(path)])
+        }
+        (Some(Value::String(file_path)), Some(Value::String(path))) if file_path == path => {
+            Access::Write(vec![Target::new(path)])
+        }
+        (None, None) => Access::Unreadable {
+            why: format!("`{tool}` has no text under `filePath` or `path`"),
+        },
+        (Some(Value::String(_)), Some(Value::String(_))) => Access::Unreadable {
+            why: format!("`{tool}` names different text under `filePath` and `path`"),
+        },
+        _ => Access::Unreadable {
+            why: format!("`{tool}` requires `filePath` and `path` to hold strings when present"),
+        },
     }
 }
 
