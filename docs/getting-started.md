@@ -83,8 +83,9 @@ In OpenCode, or in OpenChamber connected to that server, type:
 
 The agent plans, writes tests and code, and handles review. The core runs checks itself.
 Answer questions when asked. When the plan needs your approval, OpenCode shows an approval prompt in the chat
-that started the run. It shows the covered text and its digest. Pick **Approve** to sign the plan with your git
-signing key, or **Change** to ask for edits. You can also approve in a terminal:
+that started the run. It lists the plan's Done when, Out of scope and decisions, and links to the full spec.
+Pick **Approve** to sign the plan with your git signing key, or **Change** to ask for edits.
+You can also approve in a terminal:
 
 ```sh
 adlc-next approve
