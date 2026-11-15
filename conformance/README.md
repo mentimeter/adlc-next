@@ -62,8 +62,8 @@ bash scripts/ci-conformance.sh                                 # build once, che
 ```
 
 CI runs the binary checks on every pull request through [`scripts/ci-conformance.sh`](../scripts/ci-conformance.sh)
-on Linux, macOS and Windows. On Windows, tool-before vectors with a fixture print `needs Unix symlinks`
-and do not run yet: the runner's `{fixture}` path is Unix-only. All other skips fail the run.
+on Linux, macOS and Windows. On Windows, only tool-before fixtures with nonempty `symlinks` print
+`needs Unix symlinks (fixture.symlinks)` and do not run. All other skips fail the run.
 The script sets an absolute `ADLC_NEXT_BIN` and keeps the test output in a log under `target/`.
 
 Without `ADLC_NEXT_BIN`, the checks of the binary return at once and print `skipped: ADLC_NEXT_BIN not set (<test>)`.
@@ -218,9 +218,9 @@ Link targets are kept as written. Relative targets start at the link's own folde
 Absolute targets use `{fixture}` or start with `{fixture}/`, which expands to the canonical scratch path. After folding `.` and `..`,
 every target must stay inside scratch. Targets may be missing. Backslashes and colons are not allowed.
 
-The runner replaces `{fixture}` in `context` and `request` with the canonical scratch path. It removes `fixture` before
-sending the input. Fixture vectors run on Unix only; other hosts print a skip message, which CI allows only for
-tool-before vectors on Windows. On Unix, the library vector tests run them even when `ADLC_NEXT_BIN` is unset.
+The runner replaces `{fixture}` in `context` and `request` with the canonical scratch path, using `/` and no verbatim
+prefix on Windows. It removes `fixture` before sending the input. Only symlink fixtures need Unix; folders and files
+run on every host. The library vector tests run supported fixtures even when `ADLC_NEXT_BIN` is unset.
 
 ## The rule
 
