@@ -9,7 +9,7 @@ use adlc_conformance::fixture::{self, Scratch};
 use adlc_conformance::vectors::{self, Case};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 const TEST_REPO: &str = "conformance/packs/rust/test-repo";
 
@@ -68,17 +68,19 @@ fn listed_mutants_have_their_outcomes() {
     let mutants = cases("mutator/rust-fixture-mutants.jsonl");
     let mut errors = Vec::new();
     let mut hollow_survivors = 0;
-    let start = SystemTime::now();
-    for (n, case) in mutants.iter().enumerate() {
+    let mut last = None;
+    for case in &mutants {
         let path = repo.join(case.str("file"));
         let original = fs::read_to_string(&path).expect("read the file to mutate");
         let line = case.get("line").as_u64().unwrap_or(0) as usize;
         let mutated = fixture::replace_on_line(&original, line, case.str("from"), case.str("to"))
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let now = SystemTime::now();
         fs::write(&path, &mutated).expect("write the mutant");
-        // Give each mutant a later time stamp than the last build, so cargo
-        // rebuilds even on a file system with coarse time stamps.
-        let stamp = start + Duration::from_secs(2 * (n as u64 + 1));
+        // Follow the clock, not a fixed schedule, so even a slow build is
+        // older than this stamp on a file system with coarse time stamps.
+        let stamp = fixture::mutant_time(last, now);
+        last = Some(stamp);
         fs::File::options()
             .write(true)
             .open(&path)

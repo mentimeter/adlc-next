@@ -201,7 +201,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Gives a mutant a later time stamp so cargo rebuilds it.
 pub fn mutant_time(previous: Option<SystemTime>, now: SystemTime) -> SystemTime {
-    previous.unwrap_or(now) + Duration::from_secs(2)
+    now.max(previous.unwrap_or(now)) + Duration::from_secs(2)
 }
 
 /// The outcome of a test command.
@@ -277,7 +277,10 @@ mod tests {
         let now = start + Duration::from_secs(25);
         let last_build = start + Duration::from_secs(21);
         let stamp = mutant_time(Some(previous), now);
-        assert!(stamp > last_build, "mutant stamp must follow the last build");
+        assert!(
+            stamp > last_build,
+            "mutant stamp must follow the last build"
+        );
         assert_eq!(stamp, now + Duration::from_secs(2));
     }
 
