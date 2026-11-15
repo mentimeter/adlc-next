@@ -302,6 +302,22 @@ impl Run {
 }
 
 #[test]
+fn review_statement_keeps_patch_id_after_run_data_commit() {
+    let run = Run::new(clean, false);
+    let before = adlc_evidence::subject(&run.repo.top, "HEAD", Some(&run.base)).unwrap();
+    run.repo.write(
+        &format!(".adlc/changes/{}/review-notes.md", run.id),
+        "Reviewed the change.\n",
+    );
+    run.commit();
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let statement = run.assert_rich(StepResult::Pass);
+    assert_ne!(before.git_commit, statement.subject[0].digest.git_commit);
+    assert_eq!(before.patch_id, statement.subject[0].digest.patch_id);
+}
+
+#[test]
 fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
     let run = Run::new(unavailable, false);
     let mut reply = run.call("done");

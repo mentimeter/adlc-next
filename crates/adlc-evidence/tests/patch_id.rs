@@ -2,6 +2,27 @@ mod support;
 use adlc_evidence::*;
 use support::*;
 
+#[path = "support/run_data.rs"]
+mod run_data_vectors;
+
+#[test]
+fn run_data_patch_id_vectors() {
+    run_data_vectors::check("--stable");
+}
+
+#[test]
+fn run_data_commit_keeps_the_subject_patch_id() {
+    let repo = Repo::new();
+    let base = git(&repo.0, &["rev-parse", "HEAD"]);
+    repo.commit("code.rs", "fn answer() {}\n");
+    let before = subject(&repo.0, "HEAD", Some(&base)).unwrap();
+    std::fs::create_dir_all(repo.0.join(".adlc/changes/T-1")).unwrap();
+    repo.commit(".adlc/changes/T-1/verdicts.json", "{}\n");
+    let after = subject(&repo.0, "HEAD", Some(&base)).unwrap();
+    assert_ne!(before.git_commit, after.git_commit);
+    assert_eq!(before.patch_id, after.patch_id);
+}
+
 // Plumbing keeps non-ASCII names and gitlinks independent of filesystem support.
 fn commit_blob(repo: &std::path::Path, name: &str, data: &[u8]) -> String {
     let blob = String::from_utf8(git_bytes(repo, &["hash-object", "-w", "--stdin"], data)).unwrap();

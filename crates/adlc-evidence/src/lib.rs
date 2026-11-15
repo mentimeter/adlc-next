@@ -9,6 +9,7 @@ mod identity;
 mod memo;
 mod not_run;
 mod program;
+pub mod run_data;
 mod scrub;
 mod settings;
 mod sha;
@@ -30,6 +31,7 @@ pub use identity::*;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::reuse_object_reads;
 pub use program::{GitReader, git_publish_command, git_read_command, publication_programs};
+pub use run_data::Change;
 pub use scrub::scrub;
 pub use settings::{Settings, signing_settings};
 pub use sha::shard;

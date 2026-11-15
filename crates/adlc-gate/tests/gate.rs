@@ -6,6 +6,89 @@ use repo::{Repo, git, git_bytes};
 use serde_json::json;
 use std::cell::RefCell;
 
+#[path = "../../adlc-evidence/tests/support/run_data.rs"]
+mod run_data_vectors;
+
+#[test]
+fn run_data_verbatim_patch_id_vectors() {
+    run_data_vectors::check("--verbatim");
+}
+
+#[test]
+fn run_data_after_build_passes_verify() {
+    let mut f = Fixture::standard();
+    let built = f.head.clone();
+    f.head = f
+        .repo
+        .commit(&format!(".adlc/changes/{ID}/verdicts.json"), "{}\n");
+    f.chain_steps(STEPS, true, |_, st| {
+        if ["build", "static-checks", "mutation"].contains(&st.predicate.step.as_str()) {
+            st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+        }
+    });
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
+fn run_data_after_rebase_matches_verbatim_subject() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    f.rebase();
+    f.head = f.repo.commit(
+        &format!(".adlc/changes/{ID}/review-notes.md"),
+        "Reviewed.\n",
+    );
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
+fn code_named_like_run_data_after_build_fails_verify() {
+    for suffix in ["code.rs", "data.json/code.rs"] {
+        let mut f = Fixture::standard();
+        let built = f.head.clone();
+        let path = format!(".adlc/changes/{ID}/{suffix}");
+        std::fs::create_dir_all(f.repo.0.join(&path).parent().unwrap()).unwrap();
+        f.head = f.repo.commit(&path, "fn hidden() {}\n");
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "build" {
+                st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+            }
+        });
+        let report = f.report(Mode::Enforce);
+        assert_eq!(report.verdict, Verdict::Fail, "{suffix}: {}", report.text);
+        assert!(
+            report.text.contains("patch id for `build`"),
+            "{}",
+            report.text
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_named_like_run_data_after_build_fails_verify() {
+    let mut f = Fixture::standard();
+    let built = f.head.clone();
+    let path = format!(".adlc/changes/{ID}/data.json");
+    std::os::unix::fs::symlink("../../../src.rs", f.repo.0.join(&path)).unwrap();
+    git(&f.repo.0, &["add", "--", &path]);
+    f.commit_index();
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "build" {
+            st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+        }
+    });
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains("patch id for `build`"),
+        "{}",
+        report.text
+    );
+}
+
 const ID: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 const STEPS: &[&str] = &[
     "test-first",
