@@ -316,6 +316,87 @@ fn complete_chain_passes() {
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(r.text.contains("not-checked"));
 }
+
+#[test]
+fn verify_names_failed_certificate_fetch() {
+    struct FailedFetch(std::path::PathBuf);
+    impl GitRead for FailedFetch {
+        fn repo(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn certificate(&self, _: &std::path::Path, _: &str) -> Result<(), Error> {
+            Err(Error {
+                message: "Cannot fetch the certificate ref; synthetic fetch refusal.".into(),
+                next: "Check the remote and retry the fetch.".into(),
+            })
+        }
+    }
+    let f = Fixture::standard();
+    let r = verify(
+        Input {
+            base: &f.base,
+            head: &f.head,
+            pr: 7,
+            mode: Some(Mode::Enforce),
+            secret: &Secret::new(String::new()),
+        },
+        &FailedFetch(f.repo.0.clone()),
+        &Host("author@example.org"),
+        &f.comments,
+    );
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Cannot fetch the certificate ref"),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains("Check the remote and retry the fetch."),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("Missing certificate ref"), "{}", r.text);
+}
+
+#[test]
+fn verify_refuses_non_https_certificate_remote() {
+    let f = Fixture::standard();
+    let remote = f.repo.bare();
+    git(
+        &f.repo.0,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("file://{}", remote.display()),
+        ],
+    );
+    let r = verify(
+        Input {
+            base: &f.base,
+            head: &f.head,
+            pr: 7,
+            mode: Some(Mode::Enforce),
+            secret: &Secret::new(String::new()),
+        },
+        &adlc_gate::git::FetchingGit {
+            top: f.repo.0.clone(),
+            remote: "origin".into(),
+            token: None,
+        },
+        &Host("author@example.org"),
+        &f.comments,
+    );
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text
+            .contains("Set the certificate remote to a GitHub HTTPS URL"),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("Missing certificate ref"), "{}", r.text);
+}
+
 #[test]
 fn missing_review_fails_enforce() {
     let f = Fixture::standard();

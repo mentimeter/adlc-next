@@ -397,6 +397,103 @@ mod tests {
     use super::*;
 
     #[test]
+    fn certificate_fetch_allows_https_only() {
+        let repo = repo::Repo::new();
+        let token = ["gh", "p_", &"x".repeat(36)].concat();
+        let cmd = fetch_command(
+            &repo.0,
+            "https://github.com/example/synthetic.git",
+            "refs/adlc/cert/synthetic",
+            Some(&token),
+        )
+        .unwrap();
+        let env: BTreeMap<_, _> = cmd.get_envs().collect();
+        for (key, value) in [
+            ("GIT_ALLOW_PROTOCOL", "https"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "http.extraHeader"),
+        ] {
+            assert_eq!(
+                env[std::ffi::OsStr::new(key)],
+                Some(value.as_ref()),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            env[std::ffi::OsStr::new("GIT_CONFIG_VALUE_0")],
+            Some(std::ffi::OsStr::new(&format!(
+                "Authorization: Basic {}",
+                basic(&format!("x-access-token:{token}"))
+            )))
+        );
+        let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+        for setting in [
+            "protocol.allow=never",
+            "protocol.https.allow=always",
+            "credential.helper=",
+            "http.followRedirects=false",
+        ] {
+            assert!(args.windows(2).any(|pair| pair == ["-c", setting]));
+        }
+        assert!(args.ends_with(&[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--",
+            "https://github.com/example/synthetic.git",
+            "+refs/adlc/cert/synthetic:refs/adlc/cert/synthetic",
+        ]));
+        assert!(args.iter().all(|arg| !arg.contains(&token)));
+        let read = command(&repo.0).unwrap();
+        assert!(read.get_envs().any(|(key, value)| {
+            key == "GIT_ALLOW_PROTOCOL" && value == Some(std::ffi::OsStr::new(""))
+        }));
+    }
+
+    #[test]
+    fn certificate_fetch_reaches_https_without_network() {
+        let repo = repo::Repo::new();
+        let mut cmd = fetch_command(
+            &repo.0,
+            "https://127.0.0.1:1/x",
+            "refs/adlc/cert/synthetic",
+            None,
+        )
+        .unwrap();
+        let out = repo::run_command(&mut cmd, &[], repo::COMMAND_TIMEOUT).unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(
+            !stderr.contains("transport 'https' not allowed"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("Failed to connect"), "{stderr}");
+    }
+
+    #[test]
+    fn certificate_fetch_refuses_file_transport() {
+        let repo = repo::Repo::new();
+        let remote = repo.bare();
+        let reference = "refs/adlc/cert/synthetic";
+        repo::git(&repo.0, &["push", "origin", &format!("HEAD:{reference}")]);
+        let view = View::new(&repo.0, "HEAD", "HEAD").unwrap();
+        let mut cmd = fetch_command(
+            &view.path,
+            &format!("file://{}", remote.display()),
+            reference,
+            None,
+        )
+        .unwrap();
+        let out = repo::run_command(&mut cmd, &[], repo::COMMAND_TIMEOUT).unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(stderr.contains("transport 'file' not allowed"), "{stderr}");
+        assert!(resolve(&view.path, reference).is_err());
+    }
+
+    #[test]
     fn many_frozen_paths_pass_without_argv_limit() {
         let repo = repo::Repo::new();
         std::fs::create_dir(repo.0.join("tests")).unwrap();
