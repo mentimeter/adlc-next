@@ -57,7 +57,10 @@ fn limits_and_non_utf8_are_visible() {
     let mut i = input("");
     i.bytes = vec![255];
     assert!(!lint(vec![d], i, &Limits::default()).passes());
-    let d = doc(vec![rule(json!({"pattern":"hit"}))], false);
+    let d = doc(
+        vec![rule(json!({"pattern":"hit", "severity":"advice"}))],
+        false,
+    );
     let report = lint(
         vec![d],
         input("hit"),
@@ -77,7 +80,7 @@ fn syntax_and_text_limits_keep_both_incomplete_findings() {
         vec![doc(
             vec![
                 rule(json!({"id":"syntax-sample", "query":"(identifier) @finding"})),
-                rule(json!({"id":"text-sample", "pattern":"hit"})),
+                rule(json!({"id":"text-sample", "pattern":"hit", "severity":"advice"})),
             ],
             true,
         )],

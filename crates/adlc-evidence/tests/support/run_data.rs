@@ -129,6 +129,9 @@ pub fn fixture(v: &Value) -> (Repo, String, String, Vec<u8>) {
     tree.entry(&repo, b"setup.txt", "100644", b"setup\n");
     let base = tree.commit(&repo);
     tree.entry(&repo, b"code.rs", "100644", b"fn answer() {}\n");
+    if let Some(path) = v["headGitlink"].as_str() {
+        tree.entry(&repo, path.as_bytes(), "160000", b"");
+    }
     let before = tree.commit(&repo);
     tree.entry(&repo, &path, new, b"new data\n");
     if v["id"] == "patch-id.rename-in" {
@@ -184,7 +187,9 @@ pub fn check(mode: &str) {
         };
         // patch-id also prints its input commit id, which is all zeroes for a diff.
         let unchanged = id(&before) == id("HEAD");
-        let expected = v["exempt"] == true && v["otherPaths"].as_array().unwrap().is_empty();
+        let expected = v["exempt"] == true
+            && v["otherPaths"].as_array().unwrap().is_empty()
+            && v["headGitlink"].is_null();
         assert_eq!(unchanged, expected, "{} {mode}", v["id"]);
         if mode == "--stable" {
             let digest = |head: &str| {

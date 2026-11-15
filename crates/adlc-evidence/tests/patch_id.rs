@@ -139,6 +139,49 @@ fn head_symlink_inside_adlc_keeps_run_data_in_both_patch_ids() {
 }
 
 // Plumbing keeps non-ASCII names and gitlinks independent of filesystem support.
+#[test]
+fn head_gitlinks_keep_run_data_in_both_patch_ids() {
+    for path in ["dependency", "vendor/dependency", ".adlc/dependency"] {
+        for removed in [false, true] {
+            let repo = Repo::new();
+            let mut tree = run_data_vectors::Tree::head(&repo);
+            tree.entry(&repo, path.as_bytes(), "160000", b"");
+            let base = tree.commit(&repo);
+            if removed {
+                tree.entry(&repo, path.as_bytes(), "000000", b"");
+            }
+            tree.entry(&repo, b"code.rs", "100644", b"fn answer() {}\n");
+            let before = tree.commit(&repo);
+            tree.entry(
+                &repo,
+                b".adlc/changes/T-1/spec.md",
+                "100644",
+                b"new record\n",
+            );
+            let after = tree.commit(&repo);
+            for mode in ["--stable", "--verbatim"] {
+                let patch = |head: &str| {
+                    let diff = run_data::change_diff(
+                        &repo.0,
+                        head,
+                        Change {
+                            base: &base,
+                            run: "T-1",
+                        },
+                    )
+                    .unwrap();
+                    git_bytes(&repo.0, &["patch-id", mode], &diff)
+                };
+                assert_eq!(
+                    patch(&before) == patch(&after),
+                    removed,
+                    "{path} {mode} removed={removed}"
+                );
+            }
+        }
+    }
+}
+
 fn commit_blob(repo: &std::path::Path, name: &str, data: &[u8]) -> String {
     let blob = String::from_utf8(git_bytes(repo, &["hash-object", "-w", "--stdin"], data)).unwrap();
     git(

@@ -190,3 +190,46 @@ fn lint_lists_are_capped_and_count_the_remaining_entries() {
     assert_eq!(value["lint"]["ignoresMore"], 5);
     assert_eq!(value["lint"]["adviceMore"], 5);
 }
+
+#[test]
+fn run_data_ignores_survive_padding_with_scrubbed_reasons_and_multiple_rules() {
+    for count in [1, 201] {
+        let repo = Repo::default();
+        repo.write(
+            "notes.txt",
+            &"// eslint-disable-next-line x\ncall();\n".repeat(205),
+        );
+        let secret = ["ghp_", &"a".repeat(36)].concat();
+        let reason = format!("This fixture documents the recorded folder {secret}");
+        let text = format!(
+            "// adlc-lint-ignore-file run-data-reference,secret-token-format -- {reason}\n.adlc/changes/T-1/spec.md\n"
+        );
+        repo.write("z-notes.txt", &text.repeat(count));
+        let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+        let value = serde_json::to_value(&packet).unwrap();
+        let entries = value["lint"]["ignores"].as_array().unwrap();
+        assert_eq!(entries.len(), count.max(200));
+        for entry in &entries[..count] {
+            assert_eq!(entry["path"], "z-notes.txt");
+            assert_eq!(entry["scope"], "file");
+            assert_eq!(
+                entry["rules"],
+                serde_json::json!(["run-data-reference", "secret-token-format"])
+            );
+            assert_eq!(
+                entry["reason"],
+                "This fixture documents the recorded folder <redacted:token>"
+            );
+        }
+        assert_eq!(
+            value["lint"]["ignoresMore"],
+            205 - 200usize.saturating_sub(count)
+        );
+        assert!(!packet.render().unwrap().contains(&secret));
+        let rebuilt = Packet::between(
+            &repo.top, &repo.base, &repo.base, &packet.to, RUN, 1, &packet.to,
+        )
+        .unwrap();
+        assert_eq!(packet.render().unwrap(), rebuilt.render().unwrap());
+    }
+}

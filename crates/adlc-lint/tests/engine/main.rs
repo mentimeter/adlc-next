@@ -8,6 +8,7 @@ mod report;
 mod rule_cases;
 mod rust_rules;
 mod selective;
+mod size_limits;
 mod support;
 mod text;
 mod typescript_rules;

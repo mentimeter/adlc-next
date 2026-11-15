@@ -90,6 +90,7 @@ pub const SPECS: &[Spec] = &[
             req("otherPaths", Ty::StrList),
             req("exempt", Ty::Bool),
             opt("nonUtf8", Ty::Bool),
+            opt("headGitlink", Ty::NonEmptyStr),
         ],
         check: |_| Ok(()),
     },
