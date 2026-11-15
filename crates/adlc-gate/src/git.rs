@@ -12,7 +12,9 @@ pub trait GitRead {
     fn repo(&self) -> &Path;
     fn certificate(&self, view: &Path, id: &str) -> Result<(), Error> {
         let reference = format!("refs/adlc/cert/{id}");
-        let sha = resolve(self.repo(), &reference)?;
+        let sha = resolve(self.repo(), &reference).map_err(|_| {
+            error("Missing certificate ref; publish refs/adlc/cert for this ticket and check the remote and job token.")
+        })?;
         run(view, &["update-ref", &reference, &sha], &[])?;
         Ok(())
     }
@@ -324,35 +326,7 @@ impl GitRead for FetchingGit {
             ));
         }
         let reference = format!("refs/adlc/cert/{id}");
-        let mut cmd = command(view)?;
-        cmd.args([
-            "-c",
-            "protocol.allow=never",
-            "-c",
-            "protocol.https.allow=always",
-            "-c",
-            "credential.helper=",
-            "-c",
-            "http.followRedirects=false",
-            "fetch",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--",
-            &url,
-            &format!("+{reference}:{reference}"),
-        ]);
-        if let Some(token) = &self.token {
-            if token.bytes().any(|b| b.is_ascii_control()) {
-                return Err(error(
-                    "Set GITHUB_TOKEN without control characters and retry.",
-                ));
-            }
-            let auth = basic(&format!("x-access-token:{token}"));
-            cmd.env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-                .env("GIT_CONFIG_VALUE_0", format!("Authorization: Basic {auth}"));
-        }
+        let mut cmd = fetch_command(view, &url, &reference, self.token.as_deref())?;
         let out = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -368,6 +342,44 @@ impl GitRead for FetchingGit {
         }
         Ok(())
     }
+}
+fn fetch_command(
+    view: &Path,
+    url: &str,
+    reference: &str,
+    token: Option<&str>,
+) -> Result<Command, Error> {
+    let mut cmd = command(view)?;
+    cmd.env("GIT_ALLOW_PROTOCOL", "https");
+    cmd.args([
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.https.allow=always",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "http.followRedirects=false",
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--",
+        url,
+        &format!("+{reference}:{reference}"),
+    ]);
+    if let Some(token) = token {
+        if token.bytes().any(|b| b.is_ascii_control()) {
+            return Err(error(
+                "Set GITHUB_TOKEN without control characters and retry.",
+            ));
+        }
+        let auth = basic(&format!("x-access-token:{token}"));
+        cmd.env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+            .env("GIT_CONFIG_VALUE_0", format!("Authorization: Basic {auth}"));
+    }
+    Ok(cmd)
 }
 fn basic(text: &str) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

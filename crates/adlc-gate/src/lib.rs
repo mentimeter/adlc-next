@@ -49,9 +49,7 @@ pub fn verify(
             git::error("Cannot read the committed diff; fetch base and head objects.")
         })?;
         let (id, ticket) = ticket::find(&view.path, &view.head, &diff)?;
-        git.certificate(&view.path, &id).map_err(|_| {
-            git::error("Missing certificate ref; publish refs/adlc/cert for this ticket and check the remote and job token.")
-        })?;
+        git.certificate(&view.path, &id)?;
         checks::check(&view, &id, &ticket, &policy, host, &diff, input.secret)
     })();
     let findings = checked.unwrap_or_else(|e| vec![e.to_string()]);
