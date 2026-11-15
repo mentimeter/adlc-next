@@ -345,7 +345,10 @@ Smaller steps named in the signal table (`consumer-list`, `rollback-note`, `remo
 
 Review (**decided**): one full round; a re-review of each fix's diff with the reviewer that fits; then fix what that
 finds. The number of rounds is a repository setting. Lows become follow-ups. A high or critical finding that the verifier
-dismisses needs a person. After the last round the run hands over to a person.
+dismisses needs a person. After the last round the run hands over to a person, who answers `another round` or `stop`
+(#303). `another round` raises that step's rounds limit by one and re-reviews the last fix like any other round; a clean
+round passes the step with a passing statement, and a later limit asks again. Each answer grants one round. Other
+handovers, such as a dismissed high finding, offer only `stop`. This holds for `review` and `second-opinion`.
 
 A fix after the review passed stays on the same pull request and is reviewed on its own diff (**decided**).
 

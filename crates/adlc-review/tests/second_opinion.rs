@@ -236,6 +236,49 @@ fn second_opinion_round_limit_owner_message_includes_the_saved_note() {
 }
 
 #[test]
+fn second_opinion_owner_grant_rereviews_the_last_fix_once() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "change\n");
+    repo.write("src/b.rs", "unrelated change\n");
+    let finding = FixedReply(
+        json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
+    );
+    assert_eq!(advance(&repo, &finding), Action::Continue);
+    confirm(&repo, "confirmed");
+    assert_eq!(advance(&repo, &finding), Action::Continue);
+    let mut state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    state.limit = state.round;
+    adlc_review::state::save_kind(&repo.dir, &state, Kind::SecondOpinion).unwrap();
+    repo.write("src/a.rs", "fixed change\n");
+    assert!(matches!(advance(&repo, &finding), Action::Owner(_)));
+    assert!(
+        adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
+            .unwrap()
+            .unwrap()
+            .at_rounds_limit()
+    );
+    // The review state is separate: a grant for one step never moves the other.
+    assert!(!step::grant_round_kind(&repo.dir, Kind::Review, 1).unwrap());
+    assert!(step::grant_round_kind(&repo.dir, Kind::SecondOpinion, 1).unwrap());
+    assert!(!step::grant_round_kind(&repo.dir, Kind::SecondOpinion, 1).unwrap());
+    let clean = StandIn::default();
+    assert_eq!(advance(&repo, &clean), Action::Pass);
+    let requests = clean.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let packet: Value =
+        serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(packet["round"], 2);
+    assert_eq!(packet["files"].as_array().unwrap().len(), 1, "{packet}");
+    assert_eq!(packet["files"][0]["path"], "src/a.rs");
+    let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
+}
+
+#[test]
 fn second_opinion_names_the_step_when_the_provider_changes_the_tree() {
     struct MovingProvider<'a>(&'a Repo);
     impl adlc_models::Provider for MovingProvider<'_> {

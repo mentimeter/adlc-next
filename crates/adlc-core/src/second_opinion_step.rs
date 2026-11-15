@@ -19,6 +19,66 @@ pub fn terminal(dir: &Path, id: &str) -> adlc_review::Result<Option<step::Termin
 pub fn may_write(ctx: &CheckCtx, id: &str) -> Vec<String> {
     step::may_write_kind(ctx.state_dir, ctx.run, Kind::for_step(id)).unwrap_or_default()
 }
+
+/// The owner's answer that grants one more round after the rounds limit.
+pub const ANOTHER_ROUND: &str = "another round";
+
+fn handover_id(id: &str) -> String {
+    format!("handover-{id}")
+}
+
+/// How many rounds the owner granted for a review-like step. The review state
+/// counts the grants it applied, so each answer grants one round only.
+pub(crate) fn granted_rounds(ctx: &CheckCtx, id: &str) -> usize {
+    let question = handover_id(id);
+    ctx.answers
+        .iter()
+        .filter(|a| a.question == question && a.text.trim().eq_ignore_ascii_case(ANOTHER_ROUND))
+        .count()
+}
+
+/// Outside `done`: an owner handover still waits, unless the owner granted
+/// another round that the next `done` starts.
+pub(crate) fn waiting_owner(
+    ctx: &CheckCtx,
+    id: &str,
+) -> adlc_review::Result<Option<adlc_review::state::State>> {
+    Ok(load(ctx.state_dir, id)?.filter(|state| {
+        state.phase == adlc_review::state::Phase::Owner
+            && !state.round_grant_pending(granted_rounds(ctx, id))
+    }))
+}
+
+/// On `done`: apply a pending owner grant before the step advances.
+pub(crate) fn apply_grant(ctx: &CheckCtx, id: &str) -> adlc_review::Result<bool> {
+    step::grant_round_kind(ctx.state_dir, Kind::for_step(id), granted_rounds(ctx, id))
+}
+
+/// The owner question of a review-like step. Only the rounds limit offers
+/// another round; every other handover can only stop.
+pub(crate) fn handover(ctx: &CheckCtx, id: &str, text: String) -> Outcome {
+    let at_limit = load(ctx.state_dir, id)
+        .ok()
+        .flatten()
+        .is_some_and(|state| state.at_rounds_limit());
+    let (text, options) = if at_limit {
+        (
+            format!(
+                "{text} Reply `{ANOTHER_ROUND}` to raise the rounds limit by one and re-review the last fix, or `stop` to stop the run."
+            ),
+            vec![ANOTHER_ROUND.into(), "stop".into()],
+        )
+    } else {
+        (text, vec!["stop".into()])
+    };
+    Outcome::Ask {
+        questions: vec![Question {
+            id: handover_id(id),
+            text,
+            options,
+        }],
+    }
+}
 pub fn step() -> Step {
     Step {
         id: "second-opinion",
@@ -36,13 +96,13 @@ fn check(ctx: &CheckCtx) -> Outcome {
 pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
     let result = || -> Result<Action, String> {
         if !ctx.on_done {
-            return Ok(match load(ctx.state_dir, "second-opinion")? {
-                Some(state) if state.phase == adlc_review::state::Phase::Owner => Action::Owner(
+            return Ok(match waiting_owner(ctx, "second-opinion")? {
+                Some(state) => Action::Owner(
                     state
                         .notice()
                         .unwrap_or_else(|| "Ask the owner to inspect second-opinion.".into()),
                 ),
-                _ => Action::Continue,
+                None => Action::Continue,
             });
         }
         let signals = crate::signals::load(ctx.state_dir).map_err(|r| r.message)?;
@@ -62,6 +122,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         let mut frozen =
             adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
         frozen.extend(crate::review_step::frozen_paths(ctx.run));
+        apply_grant(ctx, "second-opinion")?;
         step::advance_kind(
             &Context {
                 top: ctx.top,
@@ -81,13 +142,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
     match result {
         Ok(Action::Pass) => Outcome::Pass,
         Ok(Action::Continue) => Outcome::Continue,
-        Ok(Action::Owner(text)) => Outcome::Ask {
-            questions: vec![Question {
-                id: "handover-second-opinion".into(),
-                text,
-                options: vec!["stop".into()],
-            }],
-        },
+        Ok(Action::Owner(text)) => handover(ctx, "second-opinion", text),
         Ok(Action::NotRun)
             if ctx.answers.iter().any(|a| {
                 a.question == "not-run-second-opinion"

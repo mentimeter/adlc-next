@@ -411,6 +411,159 @@ fn review_stops_after_configured_rounds() {
     );
 }
 
+/// Finds a high bug in `src/a.rs` until the file holds a good fix.
+fn until_good(ctx: &CheckCtx) -> Outcome {
+    let text = std::fs::read_to_string(ctx.top.join("src/a.rs")).unwrap_or_default();
+    let answer = if text.contains("good") {
+        json!({"findings":[]})
+    } else {
+        json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]})
+    };
+    adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
+}
+/// One review round, then a fix that reaches the configured limit of one.
+fn review_at_rounds_limit(last_fix: &str) -> (Repo, Engine, String, Value) {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        r#"{"review":{"rounds":1},"signing":{"mode":"unsigned"}}"#,
+    );
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: until_good,
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    repo.write("src/a.rs", last_fix);
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    (repo, engine, run, reply)
+}
+fn review_handover(reply: &Value) -> &Value {
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let question = &reply["questions"][0];
+    assert_eq!(question["id"], "handover-review", "{reply}");
+    question
+}
+fn answer_review(engine: &Engine, text: &str) -> Value {
+    engine.handle(
+        &json!({"session":"review-fixture","op":"answer","question":"handover-review","text":text}),
+    )
+}
+fn review_results(repo: &Repo, run: &str) -> Vec<adlc_evidence::StepResult> {
+    adlc_evidence::read_chain(&repo.top, run)
+        .unwrap()
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(bytes).unwrap())
+        .filter(|s| s.predicate.step == "review")
+        .map(|s| s.predicate.result)
+        .collect()
+}
+
+#[test]
+fn rounds_limit_handover_offers_another_round_and_a_clean_round_passes() {
+    let (repo, engine, run, reply) = review_at_rounds_limit("good fix\n");
+    let question = review_handover(&reply);
+    assert_eq!(question["options"], json!(["another round", "stop"]));
+    let text = question["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Review reached the configured rounds limit"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "`another round` to raise the rounds limit by one and re-review the last fix"
+        ) && text.contains("`stop` to stop the run"),
+        "{text}"
+    );
+    assert_eq!(
+        review_results(&repo, &run),
+        [adlc_evidence::StepResult::NeedsAttention]
+    );
+    let reply = answer_review(&engine, "another round");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["waitingFor"], "agent", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert!(ask(&engine, "next")["questions"].is_null());
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    assert_eq!(
+        review_results(&repo, &run),
+        [
+            adlc_evidence::StepResult::NeedsAttention,
+            adlc_evidence::StepResult::Pass
+        ]
+    );
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!(state.phase, adlc_review::state::Phase::Passed);
+    assert_eq!((state.round, state.limit, state.granted_rounds), (2, 2, 1));
+}
+
+#[test]
+fn one_another_round_answer_grants_exactly_one_review_round() {
+    let (repo, engine, run, reply) = review_at_rounds_limit("still bad\n");
+    review_handover(&reply);
+    assert_eq!(
+        answer_review(&engine, "another round")["waitingFor"],
+        "agent"
+    );
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    repo.write("src/a.rs", "still bad again\n");
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(
+        review_handover(&reply)["options"],
+        json!(["another round", "stop"])
+    );
+    // The first answer is spent: nothing starts a third round by itself.
+    review_handover(&ask(&engine, "next"));
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert!(state.at_rounds_limit());
+    assert_eq!((state.round, state.limit, state.granted_rounds), (2, 2, 1));
+    assert_eq!(
+        answer_review(&engine, "another round")["waitingFor"],
+        "agent"
+    );
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!((state.round, state.limit, state.granted_rounds), (3, 3, 2));
+}
+
+#[test]
+fn dismissed_high_handover_offers_only_stop() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    ask(&engine, "done");
+    verdict(&repo, &run, "dismissed");
+    let reply = ask(&engine, "done");
+    assert_eq!(review_handover(&reply)["options"], json!(["stop"]));
+    let refused = answer_review(&engine, "another round");
+    assert_eq!(refused["refusal"]["code"], "not-an-answer", "{refused}");
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("one of: stop."),
+        "{refused}"
+    );
+}
+
 fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
     // Windows temp_dir may use an 8.3 alias. Like tool_before.rs, build absolute
     // requests from Git's root, which is the spelling the core compares against.

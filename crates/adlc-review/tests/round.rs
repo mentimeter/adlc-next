@@ -557,6 +557,112 @@ fn configured_two_rounds_fix_the_second_findings_then_wait_for_owner() {
     );
 }
 
+fn reach_rounds_limit(repo: &Repo, provider: &StandIn) -> String {
+    repo.write("src/a.rs", "first change\n");
+    repo.write("src/b.rs", "unrelated change\n");
+    assert_eq!(advance(repo, provider), Action::Continue);
+    support::confirm(repo, "confirmed");
+    assert_eq!(advance(repo, provider), Action::Continue);
+    repo.write("src/a.rs", "first fix\n");
+    assert_eq!(advance(repo, provider), Action::Continue);
+    support::confirm(repo, "confirmed");
+    assert_eq!(advance(repo, provider), Action::Continue);
+    let before_fix = adlc_review::snapshot::tree(&repo.top).unwrap();
+    repo.write("src/a.rs", "second fix\n");
+    assert!(matches!(advance(repo, provider), Action::Owner(_)));
+    before_fix
+}
+
+#[test]
+fn owner_grant_rereviews_the_last_fix_and_a_clean_round_passes() {
+    let repo = Repo::default();
+    let provider = StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    let before_fix = reach_rounds_limit(&repo, &provider);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert!(state.at_rounds_limit());
+    assert!(!state.round_grant_pending(0));
+    assert!(state.round_grant_pending(1));
+    assert!(!step::grant_round_kind(&repo.dir, step::Kind::Review, 0).unwrap());
+    assert!(step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
+    let granted = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(
+        (granted.round, granted.limit, granted.granted_rounds),
+        (3, 3, 1)
+    );
+    assert_eq!(granted.phase, adlc_review::state::Phase::Reviewing);
+    assert_eq!(granted.from, before_fix);
+    assert_eq!(granted.reviewers, vec!["correctness".to_string()]);
+    assert!(granted.owner_reason.is_none() && !granted.at_rounds_limit());
+    // A stored answer applies once: the same count grants nothing more.
+    assert!(!step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
+    let clean = StandIn::default();
+    assert_eq!(advance(&repo, &clean), Action::Pass);
+    let requests = clean.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "only the reviewer with confirmed findings"
+    );
+    assert!(requests[0].system.contains("reviewer.correctness"));
+    let packet: serde_json::Value =
+        serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(packet["round"], 3);
+    assert_eq!(packet["files"].as_array().unwrap().len(), 1, "{packet}");
+    assert_eq!(packet["files"][0]["path"], "src/a.rs");
+    assert!(!requests[0].packet.contains("unrelated change"));
+    let statement = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(statement.result, adlc_evidence::StepResult::Pass);
+    assert_eq!(
+        statement.reviewed_tree,
+        adlc_review::snapshot::tree(&repo.top).unwrap()
+    );
+}
+
+#[test]
+fn one_owner_grant_is_one_round_and_the_next_limit_asks_again() {
+    let repo = Repo::default();
+    let provider = StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    reach_rounds_limit(&repo, &provider);
+    assert!(step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
+    assert_eq!(advance(&repo, &provider), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance(&repo, &provider), Action::Continue);
+    repo.write("src/a.rs", "third fix\n");
+    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert!(state.at_rounds_limit());
+    assert_eq!((state.round, state.limit), (3, 3));
+    assert!(!step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
+    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
+    assert!(step::grant_round_kind(&repo.dir, step::Kind::Review, 2).unwrap());
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!((state.round, state.limit, state.granted_rounds), (4, 4, 2));
+}
+
+#[test]
+fn dismissed_high_handover_is_not_a_rounds_limit() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "change\n");
+    let provider = StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    assert_eq!(advance(&repo, &provider), Action::Continue);
+    support::confirm(&repo, "dismissed");
+    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert!(!state.at_rounds_limit());
+    assert!(!state.round_grant_pending(1));
+    assert!(!step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
+    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
+}
+
 #[test]
 fn clean_fix_review_passes_and_evidence_never_contains_diff_copies() {
     let repo = Repo::default();

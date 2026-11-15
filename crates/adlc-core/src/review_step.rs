@@ -21,14 +21,16 @@ fn check(ctx: &CheckCtx) -> Outcome {
 pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
     let result = || -> Result<Action, String> {
         if !ctx.on_done {
-            return Ok(match adlc_review::state::load(ctx.state_dir)? {
-                Some(state) if state.phase == adlc_review::state::Phase::Owner => Action::Owner(
-                    state
-                        .owner_reason
-                        .unwrap_or_else(|| "Review needs the owner.".into()),
-                ),
-                _ => Action::Continue,
-            });
+            return Ok(
+                match crate::second_opinion_step::waiting_owner(ctx, "review")? {
+                    Some(state) => Action::Owner(
+                        state
+                            .owner_reason
+                            .unwrap_or_else(|| "Review needs the owner.".into()),
+                    ),
+                    None => Action::Continue,
+                },
+            );
         }
         let signals = crate::signals::load(ctx.state_dir).map_err(|r| r.message)?;
         let base = signals
@@ -49,6 +51,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         frozen.extend(frozen_paths(ctx.run));
         let may_write = vec!["**".into()];
         let signal_ids = signals.map_or_else(Vec::new, |s| s.signals.ids());
+        crate::second_opinion_step::apply_grant(ctx, "review")?;
         step::advance(&Context {
             top: ctx.top,
             run_dir: ctx.state_dir,
@@ -65,7 +68,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
     match result {
         Ok(Action::Pass) => Outcome::Pass,
         Ok(Action::Continue) => Outcome::Continue,
-        Ok(Action::Owner(text)) => Outcome::Ask { questions: vec![Question { id: "handover-review".into(), text, options: vec!["stop".into()] }] },
+        Ok(Action::Owner(text)) => crate::second_opinion_step::handover(ctx, "review", text),
         Ok(Action::NotRun) if ctx.answers.iter().any(|a| a.question == "not-run-review" && a.text.trim().eq_ignore_ascii_case("continue")) => Outcome::Pass,
         Ok(Action::NotRun) => Outcome::Ask { questions: vec![Question { id: "not-run-review".into(), text: "Review could not run without a provider key. Continue without review, or stop and configure the provider?".into(), options: vec!["continue".into(), "stop".into()] }] },
         Ok(Action::Failed) => {
