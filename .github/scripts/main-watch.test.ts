@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { decide, runWatch } from "./main-watch.ts";
+
+const repository = "example/project";
+const root = `https://github.com/${repository}`;
+const base = `https://api.github.com/repos/${repository}`;
+const sha = "a".repeat(40);
+const token = ["synthetic", "test", "value"].join("-");
+const bot = { login: "github-actions[bot]" };
+const marker = (id = 10, attempt = 1) => `<!-- main-watch:v1 run=${id}:${attempt} -->`;
+type Input = Parameters<typeof decide>[0];
+function run(overrides: Partial<Input["runs"][number]> = {}) {
+  return {
+    id: 10, run_attempt: 1, head_sha: sha, head_branch: "main", event: "push",
+    conclusion: "failure", head_repository: { full_name: repository }, ...overrides,
+  };
+}
+function job(name = "rust (ubuntu-latest)", conclusion = "failure", id = 20) {
+  return { id, name, conclusion, html_url: "https://untrusted.invalid/job" };
+}
+function issue(overrides: Partial<NonNullable<Input["issue"]>> = {}) {
+  return { number: 30, body: marker(9), labels: [{ name: "main-red" }], user: bot, ...overrides };
+}
+function input(overrides: Partial<Input> = {}): Input {
+  return { repository, runs: [run()], jobs: [job()], issue: null, comments: [], ...overrides };
+}
+function created(overrides: Partial<Input> = {}) {
+  const actions = decide(input(overrides)).actions;
+  assert.equal(actions.length, 1);
+  const action = actions[0];
+  assert.equal(action.type, "createIssue");
+  if (action.type !== "createIssue") throw new Error("Expected an issue.");
+  return action;
+}
+
+test("green main is left alone, or comments and closes the marked issue", () => {
+  const runs = [run({ conclusion: "success" })];
+  assert.deepEqual(decide(input({ runs })).actions, []);
+  const actions = decide(input({ runs, issue: issue() })).actions;
+  assert.deepEqual(actions.map((action) => action.type), ["createComment", "close"]);
+  assert.ok(actions[0].type === "createComment");
+  assert.ok(actions[0].body.includes(marker()));
+  assert.ok(actions[0].body.includes(`[aaaaaaa](${root}/commit/${sha})`));
+});
+
+for (const name of ["rust (ubuntu-latest)", "rust (macos-latest)", "secret-scan", "scripts", "unknown job"]) {
+  test(`${name} blocks main`, () => {
+    const action = created({ jobs: [job(name)] });
+    assert.deepEqual(action.labels, ["main-red"]);
+    assert.equal(action.title, `main: ${name} failed at aaaaaaa`);
+    assert.ok(action.body.includes(`[${name}](${root}/actions/runs/10/job/20)`));
+    assert.ok(action.body.includes(`${root}/actions/runs/10`));
+    assert.ok(action.body.includes(`[aaaaaaa](${root}/commit/${sha})`));
+    assert.ok(action.body.includes("docs/decisions/red-main.md"));
+    assert.ok(action.body.includes(marker()));
+    assert.ok(!action.body.includes("untrusted.invalid"));
+  });
+}
+
+test("only Windows failures are a signal; a mixed failure blocks", () => {
+  for (const name of ["rust (windows-latest)", "rust (windows-latest, tests 1/8)"]) {
+    assert.deepEqual(created({ jobs: [job(name), job("scripts", "success", 21)] }).labels, ["main-windows"]);
+  }
+  assert.deepEqual(created({ jobs: [job("rust (windows-latest)"), job("scripts", "failure", 21)] }).labels, ["main-red"]);
+  assert.deepEqual(created({ jobs: [job("rust (windows-latest-impostor)")] }).labels, ["main-red"]);
+});
+
+test("all failed-job conclusions count, but successful and skipped jobs do not", () => {
+  for (const conclusion of ["failure", "timed_out", "cancelled", "startup_failure"]) {
+    assert.equal(created({ jobs: [job("scripts", conclusion)] }).title, "main: scripts failed at aaaaaaa");
+  }
+  assert.equal(created({ jobs: [job("scripts", "success"), job("other", "skipped", 21)] }).title,
+    "main: CI failed at aaaaaaa");
+});
+
+test("zero jobs counts as a broken workflow", () => {
+  const action = created({ jobs: [] });
+  assert.deepEqual(action.labels, ["main-red"]);
+  assert.equal(action.title, "main: workflow file invalid or no jobs ran at aaaaaaa");
+});
+
+test("skip inconclusive runs and fall back to the previous decisive run", () => {
+  for (const conclusion of ["cancelled", "skipped", "neutral", "stale", "action_required"]) {
+    const ignored = run({ id: 11, conclusion });
+    assert.deepEqual(decide(input({ runs: [ignored] })).actions, []);
+    assert.ok(created({ runs: [ignored, run()] }).body.includes(marker()));
+  }
+});
+
+test("ignore fork, pull request, other branch and missing head repository runs", () => {
+  for (const overrides of [
+    { head_repository: { full_name: "example/fork" } }, { event: "pull_request" },
+    { head_branch: "topic" }, { head_repository: null },
+  ]) {
+    assert.deepEqual(decide(input({ runs: [run(overrides)] })).actions, []);
+    assert.ok(created({ runs: [run({ ...overrides, id: 11 }), run()] }).body.includes(marker()));
+  }
+  assert.deepEqual(created({ runs: [run({ event: "workflow_dispatch" })] }).labels, ["main-red"]);
+});
+
+test("deduplicate the run and attempt in the issue or bot comments, but handle reruns", () => {
+  assert.deepEqual(decide(input({ issue: issue({ body: marker() }) })).actions, []);
+  assert.deepEqual(decide(input({ issue: issue(), comments: [{ body: marker(), user: bot }] })).actions, []);
+  const actions = decide(input({ issue: issue({ body: marker() }), runs: [run({ run_attempt: 2 })] })).actions;
+  assert.ok(actions.some((action) => action.type === "createComment" && action.body.includes(marker(10, 2))));
+  assert.ok(decide(input({ issue: issue(), comments: [{ body: marker(), user: { login: "visitor" } }] })).actions.length);
+});
+
+test("red and Windows states swap labels and update titles without losing unrelated labels", () => {
+  for (const [before, after, jobs] of [
+    ["main-red", "main-windows", [job("rust (windows-latest)")]],
+    ["main-windows", "main-red", [job()]],
+  ] as const) {
+    const actions = decide(input({ issue: issue({ labels: [{ name: before }, { name: "triaged" }] }), jobs: [...jobs] })).actions;
+    assert.deepEqual(actions.map((action) => action.type), ["updateIssue", "createComment"]);
+    assert.ok(actions[0].type === "updateIssue");
+    assert.deepEqual(actions[0].labels, ["triaged", after]);
+    assert.equal(actions[0].title, `main: ${jobs[0].name} failed at aaaaaaa`);
+  }
+});
+
+test("a label alone, a marked pull request or another author's issue never identifies the watch", () => {
+  for (const candidate of [issue({ body: "unrelated" }), issue({ pull_request: {} }), issue({ user: { login: "visitor" } })]) {
+    assert.equal(created({ issue: candidate }).type, "createIssue");
+    assert.deepEqual(decide(input({ runs: [run({ conclusion: "success" })], issue: candidate })).actions, []);
+  }
+});
+
+test("sanitise job names, join them and bound the title without copying run text", () => {
+  const action = created({ jobs: [job("bad\n<script>@name"), job("second", "failure", 21)] });
+  assert.equal(action.title, "main: bad??script??name, second failed at aaaaaaa");
+  assert.ok(action.body.includes(`[bad??script??name](${root}/actions/runs/10/job/20)`));
+  assert.doesNotMatch(action.body, /<script>|@name/);
+  assert.ok(created({ jobs: [job("x".repeat(300))] }).title.length <= 200);
+});
+
+test("reject malformed SHA and non-integer identifiers before building URLs", () => {
+  for (const overrides of [{ head_sha: "not-a-sha" }, { id: 1.5 }, { run_attempt: 1.5 }, { id: -1 }]) {
+    assert.throws(() => decide(input({ runs: [run(overrides)] })), /retry|check/i);
+  }
+  assert.throws(() => decide(input({ jobs: [job("scripts", "failure", 1.5)] })), /retry|check/i);
+});
+
+function fixture(options: { labelStatus?: number; createStatus?: number; errorStatus?: number } = {}) {
+  let runs = [run()];
+  let jobs = [job()];
+  let openIssue: Input["issue"] = null;
+  const comments: Input["comments"] = [];
+  const writes: { method: string; path: string; body: Record<string, unknown> }[] = [];
+  const fetcher: typeof fetch = async (resource, init) => {
+    const path = String(resource).replace(base, "");
+    assert.ok(String(resource).startsWith(base));
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("authorization"), `Bearer ${token}`);
+    assert.equal(headers.get("accept"), "application/vnd.github+json");
+    assert.equal(headers.get("content-type"), "application/json");
+    assert.equal(headers.get("x-github-api-version"), "2022-11-28");
+    if (options.errorStatus) return Response.json({ message: "untrusted-api-body" }, { status: options.errorStatus });
+    if (method !== "GET") writes.push({ method, path, body });
+    if (method === "GET" && /^\/labels\/main-(red|windows)$/.test(path)) {
+      return Response.json({}, { status: options.labelStatus ?? 200 });
+    }
+    if (method === "POST" && path === "/labels") return Response.json({}, { status: options.createStatus ?? 201 });
+    if (method === "GET" && path === "/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=30") {
+      return Response.json({ workflow_runs: runs });
+    }
+    if (method === "GET" && path === `/actions/runs/${runs[0].id}/attempts/${runs[0].run_attempt}/jobs?per_page=100`) {
+      return Response.json({ jobs });
+    }
+    if (method === "GET" && path === "/issues?state=open&creator=github-actions[bot]&per_page=100") {
+      return Response.json([issue({ body: "unmarked" }), issue({ number: 31, pull_request: {} }), ...(openIssue ? [openIssue] : [])]);
+    }
+    if (method === "GET" && path === "/issues/30/comments?per_page=100") return Response.json(comments);
+    if (method === "POST" && path === "/issues") {
+      assert.equal(openIssue, null, "only one watch issue stays open");
+      openIssue = issue({ body: String(body.body), labels: (body.labels as string[]).map((name) => ({ name })) });
+      return Response.json(openIssue, { status: 201 });
+    }
+    if (method === "POST" && path === "/issues/30/comments") {
+      comments.push({ body: String(body.body), user: bot });
+      return Response.json({}, { status: 201 });
+    }
+    if (method === "PATCH" && path === "/issues/30") {
+      if (body.state === "closed") openIssue = null;
+      return Response.json({});
+    }
+    throw new Error(`Unexpected request: ${method} ${path}`);
+  };
+  return {
+    run: () => runWatch({ repository, token, fetch: fetcher }), writes,
+    setRuns: (value: typeof runs) => { runs = value; },
+    setJobs: (value: typeof jobs) => { jobs = value; },
+  };
+}
+
+test("fake API cycle opens, deduplicates, comments on a rerun, then closes one issue", async () => {
+  const api = fixture();
+  await api.run();
+  assert.deepEqual(api.writes.map(({ method, path }) => `${method} ${path}`), ["POST /issues"]);
+  await api.run();
+  assert.equal(api.writes.length, 1);
+  api.setRuns([run({ run_attempt: 2 })]);
+  await api.run();
+  assert.deepEqual(api.writes.slice(1).map(({ method, path }) => `${method} ${path}`), ["PATCH /issues/30", "POST /issues/30/comments"]);
+  await api.run();
+  assert.equal(api.writes.length, 3);
+  api.setRuns([run({ id: 11, conclusion: "success" })]);
+  api.setJobs([]);
+  await api.run();
+  assert.deepEqual(api.writes.slice(3).map(({ method, path }) => `${method} ${path}`), ["POST /issues/30/comments", "PATCH /issues/30"]);
+  assert.deepEqual(api.writes.at(-1)?.body, { state: "closed" });
+  await api.run();
+  assert.equal(api.writes.length, 5);
+});
+
+test("create missing labels with exact colours and descriptions, tolerating a 422 race", async () => {
+  const expected = [
+    { name: "main-red", color: "b60205", description: "CI on main is red on a required platform. Fix or revert before merging." },
+    { name: "main-windows", color: "fbca04", description: "CI on main fails only on Windows. A signal, not a block." },
+  ];
+  for (const createStatus of [201, 422]) {
+    const api = fixture({ labelStatus: 404, createStatus });
+    await api.run();
+    assert.deepEqual(api.writes.filter(({ path }) => path === "/labels").map(({ body }) => body), expected);
+  }
+  const api = fixture();
+  await api.run();
+  assert.ok(api.writes.every(({ path }) => path !== "/labels"));
+});
+
+test("API failures name the next action and never echo error bodies or credentials", async () => {
+  for (const errorStatus of [403, 500]) {
+    await assert.rejects(fixture({ errorStatus }).run, (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.ok(error.message.includes(String(errorStatus)));
+      assert.match(error.message, /retry|rerun/i);
+      assert.ok(!error.message.includes(token));
+      assert.doesNotMatch(error.message, /untrusted-api-body/);
+      return true;
+    });
+  }
+});
+
+test("invalid repository or absent token makes no API requests", async () => {
+  for (const overrides of [{ repository: "invalid" }, { repository: "example/project/extra" }, { token: "" }]) {
+    await assert.rejects(runWatch({ repository, token, ...overrides, fetch: async () => {
+      assert.fail("invalid options must not reach the API");
+    } }), /GITHUB_REPOSITORY|GITHUB_TOKEN/);
+  }
+});
+
+test("direct entry reads repository and token from env; importing never starts the watch", () => {
+  const script = fileURLToPath(new URL("./main-watch.ts", import.meta.url));
+  const preload = `
+    globalThis.fetch = async () => Response.json({ message: "untrusted-api-body" }, { status: 403 });
+  `;
+  const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, script], {
+    encoding: "utf8", timeout: 10_000,
+    env: { ...process.env, GITHUB_REPOSITORY: repository, GITHUB_TOKEN: token },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /403/);
+  assert.doesNotMatch(result.stderr, /untrusted-api-body/);
+  assert.ok(!result.stderr.includes(token));
+});
