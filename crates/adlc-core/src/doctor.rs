@@ -349,21 +349,24 @@ mod tests {
     fn fake_gh(script: &str) -> PathBuf {
         let root = crate::testutil::temp_dir("doctor-gh");
         let path = root.join(if cfg!(windows) { "gh.cmd" } else { "gh" });
-        let tmp = root.join("gh.tmp");
-        let mut file = std::fs::File::create(&tmp).unwrap();
-        if cfg!(unix) {
-            writeln!(file, "#!/bin/sh").unwrap();
-        }
-        writeln!(file, "{script}").unwrap();
-        file.sync_all().unwrap();
-        drop(file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        std::fs::rename(tmp, &path).unwrap();
+        let contents = if cfg!(unix) {
+            format!("#!/bin/sh\n{script}\n")
+        } else {
+            format!("{script}\n")
+        };
+        crate::testutil::write_executable(&path, &contents, 0o700);
         path
+    }
+
+    #[test]
+    fn gh_auth_limit_matches_the_message() {
+        assert_eq!(GH_AUTH_LIMIT, Duration::from_secs(5));
+        let lines = prerequisite_checks(|_| None, |_, _| None);
+        let auth = lines
+            .iter()
+            .find(|line| line.starts_with("gh-auth:"))
+            .unwrap();
+        assert!(auth.contains("5 seconds"), "{auth}");
     }
 
     #[test]
@@ -380,6 +383,7 @@ mod tests {
             std::time::Duration::from_millis(200),
         );
         assert_eq!(status, None);
+        assert!(start.elapsed() >= std::time::Duration::from_millis(200));
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 
