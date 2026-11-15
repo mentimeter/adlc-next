@@ -123,13 +123,13 @@ Patch-id checks:
 - [`adlc-gate/tests/gate.rs::run_data_only_change_fails_verify`](../crates/adlc-gate/tests/gate.rs)
 - [`adlc-core/tests/review_statements.rs::review_statement_keeps_patch_id_after_run_data_commit`](../crates/adlc-core/tests/review_statements.rs).
 
-## How the runner calls the binary
-
 The patch-id vectors' optional `headGitlink` adds an unchanged gitlink at that
 path in both compared heads. `exempt` still describes the path's pure name/mode
 rule; a head gitlink overrides it for both patch-id modes and gate verification.
 Lint vectors do not accept size limits. The small-limit checks live in
 [`size_limits.rs`](../crates/adlc-lint/tests/engine/size_limits.rs).
+
+## How the runner calls the binary
 
 **Proposed.** The contract does not define these yet. The first core pull request settles them, with the contract.
 

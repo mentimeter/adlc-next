@@ -224,14 +224,13 @@ Blanket disable comments are skipped in generated files only when a generated-fi
 Markdown and MDX are not checked for disable comments, so `<!-- eslint-disable -->` in Markdown is not reported.
 The common `run-data-reference` rule checks changed lines outside `.adlc/`, tests included,
 for text naming `.adlc/changes`, including paths split at path separators on one line.
-Text that only names the folder can use a reasoned ignore. These ignores always appear
-with their reason first in the review packet; its entry cap never cuts them. They raise no signal.
-The rule cannot see runtime assembly, escaped or encoded text, multi-line splits,
+Text that only names the folder can use a reasoned ignore. When listed, these ignores
+come first with their reason; the packet's entry cap never cuts them. They raise no signal.
+The rule cannot see runtime assembly, escaped or encoded text,
 names split inside a component, or link spellings that only some filesystems fold
-(short names, stream suffixes or ignorable code points). Whole-folder reads at build
-time that never name `changes`, code under `.adlc/`, and references, symlinks or helpers
-already on the base are also limits. A line rule cannot see the three kept limits:
-code under `.adlc/`, whole-folder reads at build time, and multi-line splits.
+(short names, stream suffixes or ignorable code points). It cannot see references,
+symlinks or helpers already on the base. A line rule cannot see the three kept limits:
+code under `.adlc/`, whole-folder reads at build time that never name `changes`, and multi-line splits.
 Matching every `.adlc` mention would flag config reads and teach people to ignore the rule.
 A new helper under `.adlc/` raises `trust-root-change`; one already on the base is a base problem.
 Head gitlinks turn off the run-data patch-id exemption. Oversized files fail when

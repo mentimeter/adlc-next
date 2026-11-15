@@ -1135,7 +1135,7 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   A change with nothing left after this exclusion has no patch id, so `verify` fails for every step that requires one.
 - Run data is a record, not checked code. The common rule `run-data-reference` refuses a changed line outside
   `.adlc/` that names `.adlc/changes`, including paths split at path separators on one line (§11.3).
-  It cannot see a path assembled at run time, escaped or encoded text, or a path split across lines.
+  It cannot see a path assembled at run time or escaped or encoded text.
   It cannot see a name split inside a component, such as `"c", "hanges"`.
   It cannot see link spellings that only some filesystems fold, such as short names, stream suffixes or ignorable
   code points. Three kept limits are code under `.adlc/`, whole-folder reads at build time (such as an embed or
