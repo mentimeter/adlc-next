@@ -111,8 +111,10 @@ Markdown prose with no ids in it (**decided**). Required headings:
 | `## Appendix` | The check command for each done-when line; the test plan | No |
 
 At `plan`, `questions` and `plan-approval`, a check is refused when all its words, after leading `NAME=value` words,
-are words of `test.command` or of a `test.scopes` command: build already runs the test command, so the check would
-run the same suite or a wider one. A test config that cannot be read skips this rule; build refuses that config.
+are words of `test.command` or of a `test.scopes` command. Build already runs the test command, so such a check would
+likely run the same tests again. The rule compares words only: it also refuses a check that drops a file or a package,
+and it does not catch extra words such as `-- --nocapture`. A test config that cannot be read skips this rule; build
+refuses that config.
 
 An approval covers the text of `Done when` and `Out of scope` plus the answers in the ticket's `decisions`
 (**decided**). An edit elsewhere in the spec does not void it. An edit inside a covered section does, and the next

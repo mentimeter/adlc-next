@@ -268,7 +268,7 @@ fn repeated_test_checks(
                 file: "spec.md",
                 line: Some(check.line),
                 message: format!(
-                    "Check {} (`{}`) repeats the test command `{test}`. Build runs that command itself, so this check would run the same tests or more a second time in the same step budget.",
+                    "Check {} (`{}`) repeats the test command `{test}`. It uses only words of that command, so it would likely run the same tests again; build already runs the test command in the same step budget.",
                     check.number, check.command
                 ),
                 next: format!(
