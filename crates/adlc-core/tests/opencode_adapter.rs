@@ -451,9 +451,10 @@ fn opencode_command_and_turn_requests_time_out() {
 }
 #[test]
 fn opencode_done_has_a_longer_but_finite_request_deadline() {
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_with(
         "silent-done",
         0.01,
+        json!({"coreLatency":200}),
         &[
             json!({"args":{"action":"done"},"deadline":12000}),
             json!({"kind":"timers"}),
@@ -523,7 +524,7 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
     let Some(r) = fake_scaled_with(
         "valid",
         0.01,
-        json!({"realTimeouts":[10000,600000]}),
+        json!({"realTimeouts":[10000,600000],"coreLatency":200}),
         &[
             json!({"kind":"clock"}),
             json!({"tool":"read","args":{"rejectAfterCheck":true}}),

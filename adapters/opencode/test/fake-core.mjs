@@ -9,6 +9,7 @@ if (process.argv.slice(3).join(" ") === "approve --chat") {
   console.log(JSON.stringify({ ok: true, text: header === "Plan approval" ? `chat ${r.session} ${JSON.stringify(r.answers)}` : null }));
   process.exit(0);
 }
+const latency = Number(process.argv[3] ?? 0);
 let first = true;
 process.send?.("ready");
 for await (const line of createInterface({ input: process.stdin })) {
@@ -33,5 +34,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "deny-write" && r.op === "tool-before" && r.tool === "write") {
     reply.decision = "deny"; reply.reason = "This write is outside the step."; reply.next = "Call next to see the allowed paths.";
   }
+  if (latency) await new Promise(resolve => setTimeout(resolve, latency));
   console.log(JSON.stringify(reply));
 }
