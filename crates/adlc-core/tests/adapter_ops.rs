@@ -259,6 +259,93 @@ fn turn_ended_after_resume_nudges_the_new_session() {
     assert!(turn(&e, "s-1")["nudge"].is_null());
     assert!(turn(&e, "s-2")["nudge"].is_string());
 }
+#[cfg(unix)]
+#[test]
+fn turn_ended_does_not_undo_concurrent_adoption() {
+    use adlc_core::{git, state};
+    use std::{fs, io::Write, sync::mpsc, thread, time::Duration};
+
+    let (repo, e) = engine();
+    let run = started(&e)["run"].as_str().unwrap().to_string();
+    let common = git::discover(&repo).unwrap().common_dir;
+    let original = state::load(&common, &run).unwrap();
+    let original_dir = state::run_dir(&common, &run);
+    let other_run = "T-0000000000000000000000000A";
+    let (connected, connections) = mpsc::channel();
+    let mut locks = Vec::new();
+    let mut writers = Vec::new();
+    for id in [run.as_str(), other_run] {
+        let dir = state::run_dir(&common, id);
+        fs::create_dir_all(&dir).unwrap();
+        if id != run {
+            fs::copy(original_dir.join("signals.json"), dir.join("signals.json")).unwrap();
+        }
+        locks.push(state::lock(&dir).unwrap());
+        let path = dir.join("state.json");
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let connected = connected.clone();
+        let id = id.to_string();
+        writers.push(thread::spawn(move || {
+            let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            connected.send((id, file)).unwrap();
+        }));
+    }
+    drop(connected);
+    let (completed, completion) = mpsc::channel();
+    let nudge = thread::spawn(move || completed.send(turn(&e, "s-1")).unwrap());
+
+    // Whichever directory discovery visits first supplies the old state.
+    // Opening the second FIFO proves the first state was fully read, without
+    // depending on directory order, sleeps, or a race between two saves.
+    let (loaded_run, mut first) = connections.recv_timeout(Duration::from_secs(10)).unwrap();
+    let mut old = original.clone();
+    old.run = loaded_run;
+    first.write_all(&serde_json::to_vec(&old).unwrap()).unwrap();
+    drop(first);
+    let (other_run, mut second) = connections.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // Model another writer's adoption and progress while it holds the lock.
+    let mut adopted = old.clone();
+    adopted.session = "s-2".into();
+    adopted.include_session(&common, "s-2");
+    adopted.open += 1;
+    adopted.flail.insert("plan".into(), 1);
+    state::save_atomic(&state::run_dir(&common, &adopted.run), &adopted).unwrap();
+
+    // The other run must not compete for the former owner's lookup.
+    let mut unrelated = original;
+    unrelated.run = other_run;
+    unrelated.session = "unrelated".into();
+    unrelated.sessions.clear();
+    second
+        .write_all(&serde_json::to_vec(&unrelated).unwrap())
+        .unwrap();
+    drop(second);
+    drop(locks);
+    let reply = completion
+        .recv_timeout(Duration::from_secs(10))
+        .expect("turn-ended must finish after the writer releases the run lock");
+    nudge.join().unwrap();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+
+    let saved = state::load(&common, &adopted.run).unwrap();
+    assert_eq!(saved.session, "s-2", "the nudge undid the adoption");
+    assert!(saved.sessions.contains("s-1"), "{saved:?}");
+    assert!(saved.sessions.contains("s-2"), "{saved:?}");
+    assert_eq!(saved, adopted, "the nudge overwrote saved progress");
+    assert_eq!(reply, json!({"ok":true,"nudge":null}));
+}
 #[test]
 fn turn_ended_while_waiting_for_owner_is_silent() {
     let (_, e) = engine();
