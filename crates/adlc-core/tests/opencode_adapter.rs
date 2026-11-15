@@ -448,6 +448,27 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
     assert!(timers.contains(&json!(600000)), "{r:?}");
     assert!(timers.contains(&json!(10000)), "{r:?}");
 }
+
+#[test]
+fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
+    let Some(r) = fake_scaled(
+        "silent-done",
+        0.01,
+        &[
+            json!({"args":{"action":"done"},"deadline":12000}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_recovery_message(&r[0]);
+    let timers = r[1].as_array().unwrap();
+    assert!(timers.contains(&json!(600000)), "{r:?}");
+    assert!(
+        adlc_packs::steps::STEP_BUDGET + std::time::Duration::from_secs(60)
+            <= std::time::Duration::from_millis(600000)
+    );
+}
 #[test]
 fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
     let Some(r) = fake_scaled(

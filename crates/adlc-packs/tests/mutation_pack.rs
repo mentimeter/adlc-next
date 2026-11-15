@@ -164,7 +164,7 @@ fn recorded_timeout_uses_the_full_limit() {
         &top,
         &top.join(".git/mutation"),
         &mut mutants,
-        Instant::now(),
+        Instant::now() + Duration::from_secs(3600),
         Duration::from_secs(60),
         &mut Hanging,
     )
@@ -200,7 +200,13 @@ use std::{fs,io::Write,process};
 fn main() {
     if !std::path::Path::new(".git/green").exists() { process::exit(1); }
     let source = fs::read("src/lib.rs").unwrap();
-    if source != fs::read(".git/source").unwrap() { process::exit(1); }
+    if source != fs::read(".git/source").unwrap() {
+        if std::path::Path::new(".git/mutant-wait").exists() {
+            fs::write(".git/mutant-started", "yes").unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
+        process::exit(1);
+    }
     let mut log = fs::OpenOptions::new().create(true).append(true).open(".git/baselines").unwrap();
     writeln!(log, "baseline").unwrap();
 }
@@ -266,7 +272,7 @@ fn pending_run_reuses_baseline_and_version_change_misses_cache() {
         mutant["outcome"] = serde_json::json!("pending");
     }
     std::fs::write(&path, result.to_string()).unwrap();
-    ctx.deadline = Instant::now();
+    ctx.deadline = Instant::now() + Duration::from_secs(3600);
     let _ = adlc_packs::steps::mutation(&ctx);
     let resumed: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -315,4 +321,71 @@ fn mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests() {
     ticket["tests"]["required"] = serde_json::json!(false);
     std::fs::write(path, ticket.to_string()).unwrap();
     support::refusal(adlc_packs::steps::mutation(&ctx), "ticket");
+}
+
+#[test]
+fn slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget() {
+    if !support::isolate_cargo("slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget")
+    {
+        return;
+    }
+    let (top, state) = mutation_step_fixture();
+    assert_eq!(
+        adlc_packs::steps::mutation(&step_ctx(&top, &state)),
+        adlc_packs::steps::Verdict::Pass
+    );
+    let path = state.join("mutation/result.json");
+    let mut result: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    result["baselineMs"] = serde_json::json!(461109);
+    for mutant in result["mutants"].as_array_mut().unwrap() {
+        mutant["outcome"] = serde_json::json!("pending");
+    }
+    std::fs::write(&path, result.to_string()).unwrap();
+    std::fs::write(top.join(".git/mutant-wait"), "yes").unwrap();
+    let start = Instant::now();
+    let mut ctx = step_ctx(&top, &state);
+    ctx.deadline = start + Duration::from_secs(2);
+    support::refusal(adlc_packs::steps::mutation(&ctx), "mutant");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "a call must not receive the cached baseline's full mutant limit"
+    );
+    assert!(
+        top.join(".git/mutant-started").exists(),
+        "exercise the first mutant, not just setup"
+    );
+    let cut: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(cut["baselineMs"], 461109);
+    assert!(
+        cut["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["outcome"] == "pending")
+    );
+    assert_eq!(
+        std::fs::read(top.join("src/lib.rs")).unwrap(),
+        std::fs::read(top.join(".git/source")).unwrap()
+    );
+    assert!(!state.join("mutation/restore.json").exists());
+    ctx.deadline = Instant::now();
+    support::refusal(adlc_packs::steps::mutation(&ctx), "syntaxCheck");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        serde_json::to_vec(&cut)
+            .unwrap()
+            .into_iter()
+            .chain([b'\n'])
+            .collect::<Vec<_>>()
+    );
+    std::fs::remove_file(top.join(".git/mutant-wait")).unwrap();
+    assert_eq!(
+        adlc_packs::steps::mutation(&step_ctx(&top, &state)),
+        adlc_packs::steps::Verdict::Pass
+    );
+    assert_eq!(
+        std::fs::read_to_string(top.join(".git/baselines")).unwrap(),
+        "baseline\n"
+    );
 }

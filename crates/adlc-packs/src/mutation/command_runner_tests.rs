@@ -143,7 +143,7 @@ fn main() {
         top,
         &top.join("state"),
         &mut mutants,
-        Instant::now(),
+        Instant::now() + Duration::from_secs(3600),
         Duration::from_secs(2),
         &mut runner,
     )
