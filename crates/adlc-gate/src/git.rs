@@ -330,15 +330,29 @@ impl GitRead for FetchingGit {
         let out = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
+            // Drop git's stderr on purpose so remote text stays out of the report.
             .stderr(Stdio::null())
             .status()
-            .map_err(|_| {
-                error("Cannot fetch certificate objects; check GitHub access and retry.")
+            .map_err(|_| Error {
+                message: "Cannot fetch certificate objects; check GitHub access and retry.".into(),
+                next: "Check that git is on PATH and runnable, then retry verify.".into(),
             })?;
         if !out.success() {
-            return Err(error(
-                "Cannot fetch the certificate ref; publish it and check the job token's contents: read permission.",
-            ));
+            return Err(if self.token.is_some() {
+                Error {
+                    message: format!("Cannot fetch {reference} with GITHUB_TOKEN."),
+                    next: format!(
+                        "Check that {reference} is on the remote and that GITHUB_TOKEN has contents: read on this repository, then retry verify."
+                    ),
+                }
+            } else {
+                Error {
+                    message: format!("Cannot fetch {reference}, and GITHUB_TOKEN is not set."),
+                    next: format!(
+                        "Set GITHUB_TOKEN with contents: read and check that {reference} is on the remote, then retry verify."
+                    ),
+                }
+            });
         }
         Ok(())
     }
