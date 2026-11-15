@@ -1,0 +1,14 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-tests-1",
+      "verdict": "confirmed",
+      "reason": "Read AGENTS.md, spec.md done-when 7 and its test plan, pr-intake.ts:96-137, and both intake test files in full. Ran git grep for closed decision inputs and manual-close coverage: the only closed, unlabeled decide case is pr-intake.test.ts:191-203, which always sets author to maintainer and therefore passes. The failing closed/unlabeled branch at pr-intake.ts:132 has no assertion protecting its empty actions. The requested node --test command was blocked by the review-step command guard before execution; no runtime or mutation result is claimed."
+    },
+    {
+      "id": "R1-tests-3",
+      "verdict": "confirmed",
+      "reason": "Read spec.md appendix lines 56-58, pr-intake.ts:350-355 and 417-442, and both intake test files in full. Ran git grep for issue-event and fan-out tests. The issue-event fixtures at pr-intake.test.ts:484-509 each return one referencing PR, respectively gate-labeled/closed and open. The pagination fixture at pr-intake-mutation.test.ts:290-317 returns empty candidate lists. No test supplies a hand-closed unlabeled candidate or a candidate that does not link the changed issue, so neither filtering guard has negative coverage. The requested node --test command was blocked by the review-step command guard before execution; no runtime or mutation result is claimed."
+    }
+  ]
+}

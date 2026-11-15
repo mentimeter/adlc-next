@@ -1,0 +1,44 @@
+name: PR intake
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, ready_for_review]
+  issues:
+    types: [labeled, unlabeled]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: pr-intake-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  intake:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'issues' &&
+       (github.event.label.name == 'bug' || github.event.label.name == 'accepted')) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/recheck-intake'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Check PR intake
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_INTAKE_ALLOWLIST: ${{ vars.PR_INTAKE_ALLOWLIST }}
+        run: node .github/scripts/pr-intake.ts
