@@ -618,6 +618,8 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
+        // A counted try gives the agent a fresh set of nudges at this step.
+        st.nudges.remove(step);
         let count = st.flail.entry(step.to_string()).or_insert(0);
         *count += 1;
         if *count < FLAIL_LIMIT {

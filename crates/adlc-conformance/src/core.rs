@@ -346,6 +346,17 @@ fn check_serve_reply(step: &Value, reply: &Value) -> Option<String> {
     if expect.get("nudge").is_some() && !reply["nudge"].is_null() {
         return Some("there should be no nudge".into());
     }
+    if let Some(needles) = expect["nudgeIncludes"].as_array() {
+        let Some(nudge) = reply["nudge"].as_str() else {
+            return Some("nudge should be a string".into());
+        };
+        for needle in needles {
+            let needle = needle.as_str().unwrap();
+            if !nudge.contains(needle) {
+                return Some(format!("nudge should include {needle:?}"));
+            }
+        }
+    }
     if expect["textNonEmpty"] == Value::Bool(true) && !non_empty_str(&reply["text"]) {
         return Some("text should be a non-empty string".into());
     }

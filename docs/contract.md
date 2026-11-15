@@ -938,8 +938,10 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   - Unix roots compare frozen paths in the case written; disk roots canonicalize existing paths.
 
   Isolation needs an OS sandbox, a later design point (**decided**).
-- A nudge goes only to the session that owns the run, at most three times per step. On resume the core adopts the new
-  session. Every holder, its recorded ancestors, and their subagents stay guarded until the run finishes or stops.
+- A nudge goes only to the session that owns the run, at most three times per try at a step. A refused `done` that counts
+  as a flail (§7.2) starts a new count; a refusal that does not count, such as `uncommitted-changes`, keeps it. On resume
+  the core adopts the new session. Every holder, its recorded ancestors, and their subagents stay guarded until the run finishes
+  or stops.
   Ancestors learned later count too. The guard checks every distinct open run that any session in the caller's whole
   parent chain belongs to. All must allow the call; the first denial supplies the reason and next action. With several
   runs, a denial names the run that denied it. A loop or more than 32 parent links denies the call.
