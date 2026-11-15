@@ -972,6 +972,67 @@ fn chat_approval_refuses_a_session_that_does_not_hold_the_run() {
     }
 }
 
+/// A run at `plan-approval` held by `resumed`, a child of `synthetic` through `middle`.
+fn setup_child_holder() -> (std::path::PathBuf, String, Value) {
+    let (engine, repo, run, reply) = setup_chat();
+    let resumed = support::handle(&engine, &json!({"session": "resumed", "op": "next"}));
+    assert_eq!(resumed["step"], "plan-approval", "{resumed}");
+    let common = git::discover(&repo).unwrap().common_dir;
+    state::record_parent(&common, "resumed", "middle").unwrap();
+    state::record_parent(&common, "middle", "synthetic").unwrap();
+    (repo, run, reply)
+}
+
+#[test]
+fn chat_approval_signs_for_the_holder_and_each_ancestor_of_the_holder() {
+    for session in ["resumed", "middle", "synthetic"] {
+        let (repo, run, reply) = setup_child_holder();
+        let input = &reply["approvalPrompt"]["args"];
+        let answer = approve::chat(
+            &git::discover(&repo).unwrap(),
+            &chat_request(session, input, "Approve"),
+        );
+        let text = answer["text"].as_str().unwrap();
+        assert!(
+            text.contains("approved the plan in the chat"),
+            "{session}: {text}"
+        );
+        assert!(planning::has_approval(&repo, &run).unwrap(), "{session}");
+    }
+}
+
+#[test]
+fn chat_approval_refuses_a_sibling_or_descendant_of_the_holder() {
+    let (repo, run, reply) = setup_child_holder();
+    let input = &reply["approvalPrompt"]["args"];
+    let common = git::discover(&repo).unwrap().common_dir;
+    state::record_parent(&common, "sibling", "middle").unwrap();
+    state::record_parent(&common, "grandchild", "resumed").unwrap();
+    for session in ["sibling", "grandchild", "unrelated"] {
+        let answer = approve::chat(
+            &git::discover(&repo).unwrap(),
+            &chat_request(session, input, "Approve"),
+        );
+        let text = answer["text"].as_str().unwrap();
+        assert!(text.contains("nothing was signed"), "{session}: {text}");
+        assert!(!planning::has_approval(&repo, &run).unwrap(), "{session}");
+    }
+}
+
+#[test]
+fn chat_refusals_ask_the_agent_to_relay_them_word_for_word() {
+    let (_, repo, _, reply) = setup_chat();
+    let answer = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &chat_request("other", &reply["approvalPrompt"]["args"], "Approve"),
+    );
+    let text = answer["text"].as_str().unwrap();
+    assert!(
+        text.ends_with("Tell the owner this message word for word, without rewording it."),
+        "{text}"
+    );
+}
+
 #[test]
 fn chat_ignores_questions_that_are_not_the_approval_prompt() {
     let (_, repo, run, reply) = setup_chat();
