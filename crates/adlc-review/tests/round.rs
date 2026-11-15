@@ -130,12 +130,14 @@ fn rereview_packet_holds_earlier_diff_of_a_file_the_fix_changes_again() {
 #[test]
 fn rereview_gives_the_fixed_file_diff_before_frozen_diffs() {
     let repo = Repo::default();
-    repo.write("src/a.rs", "first change with lock\n");
-    repo.write("crates/t/tests/frozen.rs", &"t".repeat(128 * 1024));
+    // Each diff fits the budget alone, but not both, so only the order decides which keeps its diff.
+    let body = format!("first change with lock\n{}\n", "l".repeat(40 * 1024));
+    repo.write("src/a.rs", &body);
+    repo.write("crates/t/tests/frozen.rs", &"t".repeat(100 * 1024));
     let requests = rereview_with_frozen(
         &repo,
         vec!["crates/t/tests/frozen.rs".into()],
-        "test hook\nfirst change with lock\n",
+        &format!("test hook\n{body}"),
     );
     let packet: serde_json::Value =
         serde_json::from_str(requests.last().unwrap().packet.split_once('\n').unwrap().1).unwrap();

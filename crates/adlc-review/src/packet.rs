@@ -200,6 +200,7 @@ impl Packet {
             room -= bytes;
             earlier.push(entry);
         }
+        // Budgeting went fixed files first; the list keeps path order, with the fixed files after the rest.
         earlier.sort_by_key(|entry| fixed(&entry.path));
         self.earlier = earlier;
         Ok(())

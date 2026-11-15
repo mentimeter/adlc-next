@@ -226,7 +226,7 @@ the run, waiting for the owner. There is no merge path or merge setting. An unav
 **Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
 reviewers and each choice's reasons in `review.json`. Later rounds run only reviewers that raised confirmed findings, on
 the fix's diff. A later-round packet also lists, as read-only context, the paths the run changed since its base before
-the fix. It carries the earlier diff of each file the fix changes again and of its frozen tests, in that order of
+the fix. It carries the earlier diff of each file the fix changes again and of the run's frozen tests, in that order of
 priority; findings still cite only the fix's diff. These diffs are capped at 128 KiB of serialized entries. Entries drop
 their diff, then are dropped, before context would exceed the packet's size cap, including its system prompt. Omit
 `earlier` when empty. The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
