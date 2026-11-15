@@ -282,6 +282,47 @@ pub(crate) mod fixtures;
 mod tests {
     use super::*;
 
+    fn subject(repo: &Path, head: &str, base: Option<&str>) -> Result<Digest, Error> {
+        super::subject(
+            repo,
+            head,
+            base.map(|base| crate::Change {
+                base,
+                run: "T-synthetic",
+            }),
+        )
+    }
+
+    #[test]
+    fn subject_memo_keeps_run_specific_diff_exclusions_separate() {
+        let repo = fixtures::Repo::new();
+        let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        std::fs::create_dir_all(repo.0.join(".adlc/changes/T-first")).unwrap();
+        let head = repo.commit(".adlc/changes/T-first/note.md", "Synthetic run data\n");
+        let first = crate::Change {
+            base: &base,
+            run: "T-first",
+        };
+        let second = crate::Change {
+            base: &base,
+            run: "T-second",
+        };
+        let expected_first = super::subject(&repo.0, &head, Some(first)).unwrap();
+        let expected_second = super::subject(&repo.0, &head, Some(second)).unwrap();
+        assert_ne!(expected_first, expected_second);
+        crate::reuse_object_reads(|| {
+            assert_eq!(
+                super::subject(&repo.0, &head, Some(first)).unwrap(),
+                expected_first
+            );
+            assert_eq!(
+                super::subject(&repo.0, &head, Some(second)).unwrap(),
+                expected_second,
+                "the run is part of the immutable diff query"
+            );
+        });
+    }
+
     #[test]
     fn subjects_by_full_ids_compute_once_per_scope() {
         let repo = fixtures::Repo::new();
