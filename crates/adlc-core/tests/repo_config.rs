@@ -20,7 +20,23 @@ fn repository_config_is_accepted_by_every_reader() {
         .map(Result::unwrap)
         .filter(|entry| entry.file_type().unwrap().is_dir())
         .collect();
-    assert_eq!(scopes.len(), crates.len());
+    let scripts_paths =
+        serde_json::json!([".github/scripts/**", ".github/workflows/pr-intake.yml"]);
+    let scripts: Vec<_> = scopes
+        .iter()
+        .filter(|scope| scope["paths"] == scripts_paths)
+        .collect();
+    assert_eq!(
+        scripts.len(),
+        1,
+        "expected exactly one scope for .github/scripts"
+    );
+    assert_eq!(
+        scripts[0]["command"],
+        "node --test .github/scripts/*.test.ts"
+    );
+    // Every other scope belongs to exactly one crate.
+    assert_eq!(scopes.len(), crates.len() + 1);
     for entry in crates {
         let manifest = std::fs::read_to_string(entry.path().join("Cargo.toml")).unwrap();
         let mut in_package = false;
@@ -68,7 +84,19 @@ fn repository_config_is_accepted_by_every_reader() {
     .unwrap();
     assert_eq!(scoped.command, "cargo test --offline -p adlc-gate");
     assert_eq!(scoped.paths.unwrap(), ["crates/adlc-gate/**"]);
+    let scripts = select_test_command(
+        &root,
+        &[
+            ".github/scripts/pr-intake.ts".into(),
+            ".github/scripts/pr-intake.test.ts".into(),
+            ".github/workflows/pr-intake.yml".into(),
+        ],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(scripts.command, "node --test .github/scripts/*.test.ts");
     for files in [
+        vec![".github/workflows/ci.yml".into()],
         vec![
             "crates/adlc-gate/src/git.rs".into(),
             "crates/adlc-core/src/main.rs".into(),
