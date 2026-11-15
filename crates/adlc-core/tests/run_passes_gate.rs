@@ -697,20 +697,23 @@ fn detached_writer_cannot_hide_static_check_replacements() {
     let reply = run.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(run.repo.0.join(".git/replacement-writer.pid").exists());
-    // Wait for the detached writer to forge the record again after done returns.
+    // The first tick may follow a rename from before done returned. The second
+    // tick belongs to a later cycle, so its rename must follow done too.
     let tick = run.repo.0.join(".git/replacement-writer.tick");
-    match std::fs::remove_file(&tick) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => panic!("remove writer marker: {error}"),
-    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !tick.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "detached writer did not replace the record after done"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    for _ in 0..2 {
+        match std::fs::remove_file(&tick) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("remove writer marker: {error}"),
+        }
+        while !tick.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "detached writer did not replace the record after done"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
     let record = run
         .repo
