@@ -64,3 +64,11 @@ test('check-tag accepts only v followed by the exact version', () => {
     assert.match(result.stderr, /v1\.2\.3/);
   }
 });
+
+test('check-tag accepts the prerelease only with its exact version', () => {
+  const check = (version) => spawnSync(process.execPath, [pack, 'check-tag', 'v0.1.0-alpha.1', version], { encoding: 'utf8' });
+  assert.equal(check('0.1.0-alpha.1').status, 0);
+  const result = check('0.1.0');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /v0\.1\.0/);
+});
