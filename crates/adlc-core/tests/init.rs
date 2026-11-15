@@ -86,6 +86,122 @@ impl Drop for Repo {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn adding_sections_preserves_existing_config_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    r.put(".adlc/config.json", "{\"custom\":true}\n");
+    let path = r.0.join(".adlc/config.json");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    r.success();
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn invalid_owned_sections_have_only_the_init_next_step() {
+    for original in [r#"{"test":{"command":42}}"#, r#"{"signing":false}"#] {
+        let r = Repo::new();
+        r.put(".adlc/config.json", original);
+        let (code, text) = r.init();
+        assert_eq!(code, 1, "{text}");
+        assert_eq!(text.matches("then ").count(), 1, "{text}");
+        assert!(
+            !text.contains("call done") && !text.contains("then retry"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Fix .adlc/config.json or its folder, then run adlc-next init again."),
+            "{text}"
+        );
+        assert_eq!(r.config(), original);
+    }
+}
+
+#[test]
+fn invalid_manifests_name_the_manifest_to_fix() {
+    for (name, bytes) in [
+        ("package.json", &b"{"[..]),
+        ("package.json", &b"\xff"[..]),
+        ("Cargo.toml", &b"\xff"[..]),
+    ] {
+        let r = Repo::new();
+        fs::write(r.0.join(name), bytes).unwrap();
+        let (code, text) = r.init();
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains(&format!("Fix {name}, then run adlc-next init again.")),
+            "{text}"
+        );
+        assert!(!text.contains(".adlc/config.json or its folder"), "{text}");
+        assert_eq!(text.matches("then ").count(), 1, "{text}");
+        assert!(!r.0.join(".adlc").exists());
+        assert_eq!(fs::read(r.0.join(name)).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_new_config_write_removes_the_created_file() {
+    let r = Repo::new();
+    let output = r
+        .command("/bin/sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 0 || exit; exec \"$1\" init",
+            "init-write-failure",
+            BIN,
+        ])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("Cannot write .adlc/config.json"), "{text}");
+    assert!(
+        !r.0.join(".adlc/config.json").exists(),
+        "a failed write left a partial config"
+    );
+}
+
+#[test]
+fn doctor_help_names_the_plugin_and_prerequisite_checks() {
+    let output = Command::new(BIN).arg("--help").output().unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("doctor "))
+        .unwrap();
+    for word in ["OpenCode plugin", "signing", "gateway key", "gh"] {
+        assert!(line.contains(word), "{line}");
+    }
+}
+
+#[test]
+fn doctor_contract_records_the_commit_signing_note() {
+    let contract =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/contract.md"))
+            .unwrap();
+    let paragraph = contract
+        .split("### 7.1 For people")
+        .nth(1)
+        .unwrap()
+        .split("One command,")
+        .next()
+        .unwrap();
+    assert!(
+        paragraph.contains("`git-signing: note:`") && paragraph.contains("`commit.gpgsign`"),
+        "{paragraph}"
+    );
+}
+
 #[test]
 fn package_managers_and_missing_dependency() {
     for (lock, expected) in [
