@@ -1038,6 +1038,65 @@ fn clean_rebase_with_pruned_subjects_passes() {
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
 }
 
+#[cfg(unix)]
+#[test]
+fn failed_verbatim_patch_id_names_git_upgrade() {
+    const CHILD: &str = "ADLC_GATE_OLD_GIT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut f = Fixture::standard();
+        f.chain(None, None, true);
+        f.rebase();
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.exit_code(), 1, "{}", r.text);
+        assert!(
+            r.text.contains("Cannot read git objects (patch-id)."),
+            "{}",
+            r.text
+        );
+        assert!(
+            r.text
+                .contains("Upgrade git to 2.39 or later, then retry verify."),
+            "{}",
+            r.text
+        );
+        assert!(!r.text.to_ascii_lowercase().contains("fetch"), "{}", r.text);
+        return;
+    }
+    // Keep the shim outside the checkout and isolate PATH from parallel tests.
+    let tools = Repo::empty();
+    let actual = adlc_evidence::git_read_command(&tools.0)
+        .unwrap()
+        .get_program()
+        .to_owned();
+    let script = format!(
+        "#!/bin/sh\nprevious=\nfor arg do\n  if [ \"$previous\" = patch-id ] && [ \"$arg\" = --verbatim ]; then\n    echo 'error: unknown option verbatim' >&2\n    exit 129\n  fi\n  previous=$arg\ndone\nexec '{}' \"$@\"\n",
+        std::path::Path::new(&actual).display()
+    );
+    repo::write_executable(&tools.0.join("git"), &script, 0o755);
+    let path = std::env::join_paths(
+        std::iter::once(tools.0.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "failed_verbatim_patch_id_names_git_upgrade",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("PATH", path);
+    let out = repo::run_command(&mut child, &[], repo::command::ISOLATED_TIMEOUT).unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed;"));
+}
+
 #[test]
 fn frozen_edit_after_rebase_fails() {
     let mut f = Fixture::standard();
