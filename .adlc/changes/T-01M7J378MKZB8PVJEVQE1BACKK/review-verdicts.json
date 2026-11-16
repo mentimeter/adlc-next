@@ -1,9 +1,9 @@
 {
   "verdicts": [
     {
-      "id": "R1-tests-1",
-      "verdict": "confirmed",
-      "reason": "Read spec.md lines 22-38, Engine::start and persist, state::save_atomic/append_log, planning.rs lines 418-531, and the existing custom Step check fixtures in engine.rs. Ran cargo test --offline -p adlc-core start_failure_leaves_no_run_directory and cargo test --offline -p adlc-core invalid_models_config_refuses_start_with_the_fix; both passed. The only added test fails at record_base, before table binding, request writing, signals, packet creation, or persistence. The existing config test fails during packet creation. Neither exercises a persistence failure after state.json has been saved, as the spec explicitly requests where fixtures permit. Existing custom check callbacks receive state_dir during the startup probe, and existing provider tests demonstrate blocking log.jsonl with a directory, so deterministic late failure coverage is feasible without dependencies or production hooks. The implementation currently guards all these operations, but the claimed regression-coverage gap is real."
+      "id": "R2-tests-1",
+      "verdict": "dismissed",
+      "reason": "Read spec.md lines 22-38, Engine::start lines 308-349, StepTable lines 104-169, record_base, start_cleanup.rs, and planning.rs lines 418-531. Every specified fallible startup operation is inside the single guarded closure. The spec requires additional failure tests where existing fixtures permit deterministic failures, especially partial persistence; it does not require a separate failure test at every operation. StepTable is a concrete struct, not an injectable bind implementation: bind only writes step-table.json. The available dispatch hook runs after bind, request writing, and signal setup, so the proposed failing-table or intermediate-write injection is not supplied by these fixtures. Uniform directory permissions instead fail the earlier base write. Existing tests cover that failure, packet refusal with retries, state persistence, and log persistence after state writing. Ran cargo test --offline -p adlc-core --test start_cleanup (2 passed), cargo test --offline -p adlc-core --test planning start_failure_leaves_no_run_directory (1 passed), and cargo test --offline -p adlc-core --test planning invalid_models_config_refuses_start_with_the_fix (1 passed). The absence of per-operation injections does not establish the claimed spec violation."
     }
   ]
 }
