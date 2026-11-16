@@ -880,9 +880,4 @@ fn non_utf8_paths_serialize_lossily_and_have_panic_free_keys() {
     ] {
         assert_eq!(value, invalid.to_string_lossy().as_ref());
     }
-    let list = path.join("repos.json");
-    let actual = path.join(OsString::from_vec(b"repo-\xff".to_vec()));
-    std::fs::create_dir(&actual).unwrap();
-    repos::add_at(&list, &actual).unwrap();
-    assert!(std::fs::read_to_string(&list).unwrap().contains('\u{fffd}'));
 }

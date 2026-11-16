@@ -126,3 +126,23 @@ fn lock_bounded(file: &File) -> io::Result<()> {
         "The repository list is busy. Start another run later to retry registration.",
     ))
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    #[test]
+    fn repo_list_serializes_non_utf8_paths_lossily() {
+        // Some Unix filesystems reject these bytes as a filename. The list's
+        // serializer still has to accept a native path containing them.
+        let path = PathBuf::from(OsString::from_vec(b"/synthetic/repo-\xff".to_vec()));
+        let json = serde_json::to_string(&List {
+            repos: vec![path.clone()],
+        })
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["repos"][0], path.to_string_lossy().as_ref());
+        assert!(json.contains('\u{fffd}'));
+    }
+}
