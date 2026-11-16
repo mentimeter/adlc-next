@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance() {
+    let refusal = no_progress(
+        &json!({"id":"synthetic", "timeoutMs":0}),
+        Duration::from_millis(12),
+    );
+    assert_eq!(
+        refusal.message,
+        "No time was left for mutants after the baseline and syntaxCheck; no mutant started in this call."
+    );
+    assert_eq!(
+        refusal.next,
+        "Call done to continue. The next call reuses the saved baseline and gives mutants nearly the whole budget."
+    );
+}
+
+#[test]
+fn pending_cached_timeout_is_not_reported_as_time_given_this_call() {
+    let mut mutant = builtin("rust")
+        .unwrap()
+        .generate(vec![Input {
+            file: "source.rs".into(),
+            bytes: b"fn main() { let _ = 1; }".to_vec(),
+            lines: None,
+        }])
+        .unwrap()
+        .mutants
+        .remove(0);
+    reuse_outcome(
+        &mut mutant,
+        &json!({"outcome":"pending", "ms":123, "timeoutMs":987654321}),
+    )
+    .unwrap();
+    assert_eq!(mutant.ms, 0);
+    assert_eq!(mutant.timeout_ms, 0);
+    let baseline = Duration::from_millis(12);
+    let no_time = no_progress(&serde_json::to_value(&mutant).unwrap(), baseline);
+    assert!(no_time.message.contains("no mutant started"));
+    assert!(!no_time.message.contains("987654321"));
+    mutant.timeout_ms = 456;
+    let started = no_progress(&serde_json::to_value(&mutant).unwrap(), baseline);
+    assert!(started.message.contains("received 456 ms"));
+    assert!(!started.message.contains("987654321"));
+}
+
+#[test]
 fn reported_assertions_skip_classification_but_build_failures_do_not() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch =

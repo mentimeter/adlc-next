@@ -451,22 +451,22 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
 
 #[test]
 fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
-    let Some(r) = fake_scaled(
-        "silent-done",
-        0.01,
-        &[
-            json!({"args":{"action":"done"},"deadline":12000}),
-            json!({"kind":"timers"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_recovery_message(&r[0]);
-    let timers = r[1].as_array().unwrap();
-    assert!(timers.contains(&json!(600000)), "{r:?}");
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/index.ts"),
+    )
+    .unwrap();
+    let done_ms: u64 = source
+        .split_once("timeout: op === \"done\" ? ")
+        .expect("adapter done timeout")
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(
         adlc_packs::steps::STEP_BUDGET + std::time::Duration::from_secs(60)
-            <= std::time::Duration::from_millis(600000)
+            <= std::time::Duration::from_millis(done_ms)
     );
 }
 #[test]

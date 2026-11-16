@@ -309,13 +309,17 @@ for the next call, never counted as caught. The pinning tests are
 `a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it` in
 [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs), and
 `slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` in
-[`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs).
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
-A call with pending mutants returns `not-ready` and counts as a try. When it finished no mutant, the refusal names
+A call with pending mutants returns `not-ready` and counts as a try. When a mutant started but none finished, the refusal names
 the pending mutant, its full limit and the time it received. Its next action says to call done to continue; if it is
 cut again, it may hang longer than one call allows, so reduce the load or ask the owner to stop the run. This is pinned
 by `call_that_finishes_no_mutant_names_it_and_the_next_action` in
-[`steps.rs`](../crates/adlc-packs/tests/steps.rs).
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs). When no mutant received time,
+the refusal says no time was left after the baseline and `syntaxCheck`. Its next action says to call done: the next
+call reuses the saved baseline and gives mutants nearly the whole budget. It does not suggest a mutant hung.
+This is pinned by `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
+[`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs).
 
 The per-mutant limit is `max(60000, 5 * baselineMs)` milliseconds. `result.json` saves `baselineMs` under the same cache
 key as the outcomes before mutants run, so later `done` calls reuse the unchanged passing baseline and give mutants

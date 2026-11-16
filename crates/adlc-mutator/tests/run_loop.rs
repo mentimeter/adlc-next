@@ -13,6 +13,7 @@ struct Fake {
     result: RunResult,
     panic: bool,
     timeouts: Vec<Duration>,
+    exhaust_deadline: Option<Instant>,
 }
 impl Runner for Fake {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
@@ -40,6 +41,9 @@ impl Runner for Fake {
         self.last = modified;
         self.seen += 1;
         assert!(!self.panic, "synthetic runner panic");
+        if let Some(deadline) = self.exhaust_deadline {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        }
         Ok(self.result)
     }
 }
@@ -59,17 +63,21 @@ fn setup(label: &str) -> (Scratch, Vec<adlc_mutator::Mutant>, Vec<u8>, Fake) {
         result: RunResult::Failed,
         panic: false,
         timeouts: Vec::new(),
+        exhaust_deadline: None,
     };
     (scratch, mutants, source, runner)
 }
 #[test]
 fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     let (s, mut mutants, source, mut runner) = setup("run-loop");
+    assert!(mutants.len() > 1);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    runner.exhaust_deadline = Some(deadline);
     adlc_mutator::run(
         &s.path,
         &s.path.join("state"),
-        &mut mutants[..1],
-        Instant::now() + Duration::from_secs(3600),
+        &mut mutants,
+        deadline,
         Duration::from_secs(1),
         &mut runner,
     )
@@ -84,6 +92,7 @@ fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     assert_eq!(mutants[0].outcome, "killed");
     assert!(mutants[1..].iter().all(|m| m.outcome == "pending"));
     runner.result = RunResult::TimedOut;
+    runner.exhaust_deadline = None;
     runner.last = std::fs::metadata(&runner.file).unwrap().modified().unwrap();
     let resumed_at = SystemTime::now();
     adlc_mutator::run(

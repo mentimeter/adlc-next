@@ -495,6 +495,32 @@ pub(crate) fn check_with_packs(
 ) -> Verdict {
     check_inner(ctx, packs, &mut read).map_or_else(Verdict::from, |()| Verdict::Pass)
 }
+fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), PackError> {
+    mutant.outcome = field(old, "outcome")?.into();
+    if mutant.outcome != "pending" {
+        mutant.ms = old["ms"].as_u64().unwrap_or(0).into();
+        mutant.timeout_ms = old["timeoutMs"].as_u64().unwrap_or(0).into();
+    }
+    Ok(())
+}
+fn no_progress(mutant: &Value, baseline: Duration) -> PackError {
+    let received = mutant["timeoutMs"].as_u64().unwrap_or(0);
+    if received == 0 {
+        return PackError::new(
+            "No time was left for mutants after the baseline and syntaxCheck; no mutant started in this call.",
+            "Call done to continue. The next call reuses the saved baseline and gives mutants nearly the whole budget.",
+        );
+    }
+    PackError::new(
+        format!(
+            "No mutant finished in this call. Mutant `{}` has a full limit of {} ms and received {} ms; it stays pending.",
+            mutant["id"].as_str().unwrap_or(""),
+            timeout(baseline).as_millis(),
+            received
+        ),
+        "Call done to continue the saved mutation run. If it is cut again, the mutant may hang longer than one call allows; reduce the load or ask the owner to stop the run.",
+    )
+}
 fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
     let state = ctx.run_dir.join("mutation");
     fs::create_dir_all(&state).map_err(|e| error(e.to_string()))?;
@@ -677,11 +703,7 @@ fn check_inner(
                     .flatten()
                     .find(|v| v["id"] == mutant.id)
                 {
-                    mutant.outcome = field(old, "outcome")?.into();
-                    if mutant.outcome != "pending" {
-                        mutant.ms = old["ms"].as_u64().unwrap_or(0).into();
-                        mutant.timeout_ms = old["timeoutMs"].as_u64().unwrap_or(0).into();
-                    }
+                    reuse_outcome(mutant, old)?;
                 }
             }
         }
@@ -728,17 +750,9 @@ fn check_inner(
                 .iter()
                 .find(|m| m["outcome"] == "pending")
                 .expect("pending mutant");
-            let limit = timeout(Duration::from_millis(
-                result["baselineMs"].as_u64().unwrap_or(0),
-            ));
-            return Err(PackError::new(
-                format!(
-                    "No mutant finished in this call. Mutant `{}` has a full limit of {} ms and received {} ms; it stays pending.",
-                    mutant["id"].as_str().unwrap_or(""),
-                    limit.as_millis(),
-                    mutant["timeoutMs"].as_u64().unwrap_or(0)
-                ),
-                "Call done to continue the saved mutation run. If it is cut again, the mutant may hang longer than one call allows; reduce the load or ask the owner to stop the run.",
+            return Err(no_progress(
+                mutant,
+                Duration::from_millis(result["baselineMs"].as_u64().unwrap_or(0)),
             ));
         }
         return Err(PackError::new(

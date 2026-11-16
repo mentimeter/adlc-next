@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const RUN: &str = "T-00000000000000000000000000";
@@ -23,6 +23,9 @@ impl Scenario {
         Self::with_test(mixed, None)
     }
     fn with_test(mixed: bool, test: Option<Value>) -> Self {
+        Self::with_helper(mixed, test, None)
+    }
+    fn with_helper(mixed: bool, test: Option<Value>, helper: Option<&str>) -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let scratch = Scratch::new(&root.join("target/tmp"), "pack-step-unmatched").unwrap();
         let top = &scratch.path;
@@ -56,6 +59,21 @@ impl Scenario {
             );
         }
         let state = top.join(".git/run");
+        if let Some(source) = helper {
+            fs::write(top.join(".git/helper.rs"), source).unwrap();
+            assert!(
+                std::process::Command::new("rustc")
+                    .args([
+                        ".git/helper.rs",
+                        "-o",
+                        &format!(".git/helper{}", std::env::consts::EXE_SUFFIX)
+                    ])
+                    .current_dir(top)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
         fs::create_dir_all(&state).unwrap();
         changes::record_base(top, &state).unwrap();
         let dir = top.join(".adlc/changes").join(RUN);
@@ -282,5 +300,154 @@ fn resumed_mutation_rechecks_the_unmutated_syntax_baseline() {
         scenario.report(),
         report,
         "do not classify any pending mutant"
+    );
+}
+
+// Use a synthetic syntax check here, not cargo check: compilation belongs to
+// fixture setup, outside the two-second window being tested.
+struct DeadlineScenario {
+    scenario: Scenario,
+    pack: manifest::Pack,
+}
+impl DeadlineScenario {
+    fn new() -> Self {
+        let command = format!("./.git/helper{}", std::env::consts::EXE_SUFFIX);
+        let scenario = Scenario::with_helper(
+            true,
+            Some(json!({"command":command})),
+            Some(
+                r#"
+fn main() {
+    use std::{fs, path::Path, process, thread, time::Duration};
+    if !Path::new(".git/green").exists() { process::exit(1); }
+    if Path::new(".git/mutant-wait").exists() && fs::read("src/lib.rs").unwrap() != fs::read(".git/source").unwrap() {
+        fs::write(".git/mutant-started", "yes").unwrap();
+        thread::sleep(Duration::from_secs(3));
+    }
+    println!("test result: FAILED. 0 passed; 1 failed;");
+    if Path::new(".git/source").exists() && fs::read("src/lib.rs").unwrap() != fs::read(".git/source").unwrap() { process::exit(1); }
+    use std::io::Write;
+    writeln!(fs::OpenOptions::new().create(true).append(true).open(".git/baselines").unwrap(), "baseline").unwrap();
+}
+"#,
+            ),
+        );
+        let top = &scenario.scratch.path;
+        fs::copy(top.join("src/lib.rs"), top.join(".git/source")).unwrap();
+        let mut pack = manifest::builtin()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == "rust")
+            .unwrap()
+            .clone();
+        pack.syntax_check = Some("git diff --no-index --quiet -- .git/green .git/green".into());
+        let fixture = Self { scenario, pack };
+        assert_eq!(fixture.check(crate::steps::STEP_BUDGET), Verdict::Pass);
+        let mut result = fixture.scenario.report();
+        result["baselineMs"] = json!(461109);
+        for mutant in result["mutants"].as_array_mut().unwrap() {
+            mutant["outcome"] = json!("pending");
+            mutant["timeoutMs"] = json!(987654321);
+        }
+        fs::write(
+            fixture.scenario.state.join("mutation/result.json"),
+            result.to_string(),
+        )
+        .unwrap();
+        fs::write(
+            fixture.scenario.scratch.path.join(".git/mutant-wait"),
+            "yes",
+        )
+        .unwrap();
+        fs::remove_file(fixture.scenario.scratch.path.join(".git/baselines")).unwrap();
+        fixture
+    }
+    fn check(&self, budget: Duration) -> Verdict {
+        let mut ctx = self.scenario.ctx();
+        ctx.deadline = Instant::now() + budget;
+        check_with_packs(&ctx, std::slice::from_ref(&self.pack), |pack, name| {
+            Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+        })
+    }
+    fn cut(&self) -> (String, String, Value) {
+        let start = Instant::now();
+        let Verdict::NotReady { message, next } = self.check(Duration::from_secs(2)) else {
+            panic!("the first mutant must be cut");
+        };
+        assert!(start.elapsed() < Duration::from_secs(4));
+        let top = &self.scenario.scratch.path;
+        assert!(
+            top.join(".git/mutant-started").exists(),
+            "exercise the first mutant, not just setup"
+        );
+        let result = self.scenario.report();
+        assert_eq!(result["baselineMs"], 461109);
+        assert!(
+            result["mutants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["outcome"] == "pending")
+        );
+        assert_eq!(
+            fs::read(top.join("src/lib.rs")).unwrap(),
+            fs::read(top.join(".git/source")).unwrap()
+        );
+        assert!(!self.scenario.state.join("mutation/restore.json").exists());
+        assert!(
+            !top.join(".git/baselines").exists(),
+            "reuse the saved baseline"
+        );
+        (message, next, result)
+    }
+}
+
+#[test]
+fn call_that_finishes_no_mutant_names_it_and_the_next_action() {
+    let fixture = DeadlineScenario::new();
+    let (message, next, cut) = fixture.cut();
+    let first = &cut["mutants"][0];
+    assert!(message.contains(first["id"].as_str().unwrap()), "{message}");
+    assert!(
+        message.contains("2305545 ms"),
+        "name the full limit: {message}"
+    );
+    let allowed = first["timeoutMs"].as_u64().unwrap();
+    assert!(allowed > 0 && allowed <= 2000, "{first}");
+    assert!(
+        message.contains(&format!("{allowed} ms")),
+        "name this call's time, not the stale cached limit: {message}"
+    );
+    assert!(!message.contains("987654321"), "{message}");
+    for text in [
+        "call done to continue",
+        "cut again",
+        "hang",
+        "reduce the load",
+        "owner",
+        "stop",
+    ] {
+        assert!(next.to_lowercase().contains(text), "{next}");
+    }
+}
+
+#[test]
+fn slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget() {
+    let fixture = DeadlineScenario::new();
+    let (_, _, cut) = fixture.cut();
+    let Verdict::NotReady { message, .. } = fixture.check(Duration::ZERO) else {
+        panic!("an expired call must be refused");
+    };
+    assert!(message.contains("syntaxCheck"), "{message}");
+    assert_eq!(fixture.scenario.report(), cut);
+    fs::remove_file(fixture.scenario.scratch.path.join(".git/mutant-wait")).unwrap();
+    assert_eq!(fixture.check(crate::steps::STEP_BUDGET), Verdict::Pass);
+    assert!(
+        !fixture
+            .scenario
+            .scratch
+            .path
+            .join(".git/baselines")
+            .exists()
     );
 }

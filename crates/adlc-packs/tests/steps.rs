@@ -515,12 +515,6 @@ use std::{fs,process,thread,time::Duration};
 fn main() {
     match fs::read_to_string(".git/baseline-mode").unwrap_or_default().as_str() {
         "pass" => {},
-        "mutant-wait" => {
-            if fs::read("src/lib.rs").unwrap() != fs::read(".git/baseline-source").unwrap() {
-                fs::write(".git/mutant-started", "yes").unwrap();
-                thread::sleep(Duration::from_secs(3));
-            }
-        },
         "wait" => {
             fs::write(".git/baseline-started", "yes").unwrap();
             thread::sleep(Duration::from_secs(30));
@@ -573,61 +567,6 @@ fn baseline_failure_names_allowed_test_repairs_and_restoring_the_build() {
         next.contains("no new tests") && next.contains("restore the implementation from build"),
         "{next}"
     );
-}
-
-#[test]
-fn call_that_finishes_no_mutant_names_it_and_the_next_action() {
-    if !support::isolate_cargo("call_that_finishes_no_mutant_names_it_and_the_next_action") {
-        return;
-    }
-    let s = mutation_ready("mutation-no-progress");
-    mutation_refusal(steps::mutation(&s.ctx()));
-    let path = s.state.join("mutation/result.json");
-    let mut cached: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    cached["baselineMs"] = json!(461109);
-    for mutant in cached["mutants"].as_array_mut().unwrap() {
-        mutant["outcome"] = json!("pending");
-    }
-    std::fs::write(&path, cached.to_string()).unwrap();
-    std::fs::copy(s.top.join("src/lib.rs"), s.top.join(".git/baseline-source")).unwrap();
-    std::fs::write(s.top.join(".git/baseline-mode"), "mutant-wait").unwrap();
-    let (message, next) = mutation_refusal(steps::mutation(&s.budget(Duration::from_secs(2))));
-    let cut: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let first = &cut["mutants"][0];
-    assert!(s.top.join(".git/mutant-started").exists());
-    assert!(
-        cut["mutants"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|m| m["outcome"] == "pending")
-    );
-    assert!(message.contains(first["id"].as_str().unwrap()), "{message}");
-    assert!(
-        message.contains("2305545 ms"),
-        "name the full limit: {message}"
-    );
-    let allowed = first["timeoutMs"].as_u64().unwrap();
-    assert!(allowed > 0 && allowed <= 2000, "{first}");
-    assert!(
-        message.contains(&format!("{allowed} ms")),
-        "name the time allowed: {message}"
-    );
-    for text in [
-        "call done to continue",
-        "cut again",
-        "hang",
-        "reduce the load",
-        "owner",
-        "stop",
-    ] {
-        assert!(next.to_lowercase().contains(text), "{next}");
-    }
-    assert_eq!(
-        std::fs::read(s.top.join("src/lib.rs")).unwrap(),
-        std::fs::read(s.top.join(".git/baseline-source")).unwrap()
-    );
-    assert!(!s.state.join("mutation/restore.json").exists());
 }
 
 fn assert_baseline_budget(verdict: Verdict) {
