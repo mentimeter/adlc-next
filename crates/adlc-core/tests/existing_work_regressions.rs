@@ -32,7 +32,8 @@ fn extra_work_tests_that_pass_at_head_are_refused() {
         reply["refusal"]["next"],
         "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call done. If it does not, stop this run, commit these tests, and start again."
     );
-    assert!(run.dir().join("output/base-proof/run-c.log").exists());
+    assert!(run.dir().join("output/base-proof/run-c1.log").exists());
+    assert!(run.dir().join("output/base-proof/run-c2.log").exists());
     assert!(!run.dir().join("frozen.json").exists());
 }
 
@@ -77,5 +78,23 @@ fn default_branch_with_nothing_ahead_is_no_existing_work() {
             .unwrap_err()
             .code,
         "no-existing-work"
+    );
+}
+
+#[test]
+fn base_proof_evidence_write_failure_stays_not_ready() {
+    if fixture::isolated("base_proof_evidence_write_failure_stays_not_ready") {
+        return;
+    }
+    let run = existing_steps::Run::open(true, false, false, false);
+    std::fs::create_dir(run.dir().join("base-proof.json")).unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cannot save base-proof evidence"),
+        "{reply}"
     );
 }
