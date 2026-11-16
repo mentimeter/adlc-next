@@ -18,6 +18,7 @@ impl LogFacts {
         let mut last_step = None;
         let mut saw_event = false;
         let mut saw_step = false;
+        let mut waiting_fallback = 0;
         for entry in entries {
             let Some(ts) = entry["ts"].as_u64() else {
                 continue;
@@ -34,6 +35,7 @@ impl LogFacts {
             if !saw_event {
                 facts.started = ts;
                 facts.step_since = ts;
+                waiting_fallback = ts;
                 saw_event = true;
             }
             facts.last_event = facts.last_event.max(ts);
@@ -44,6 +46,7 @@ impl LogFacts {
             let accepted_answer = op == "answer" && reply["ok"] == true;
             if accepted_answer {
                 facts.waiting_since = None;
+                waiting_fallback = ts;
             }
             if facts.waiting_since.is_none()
                 && !accepted_answer
@@ -67,7 +70,7 @@ impl LogFacts {
             }
         }
         if matches!(st.waiting_for, WaitingFor::Owner | WaitingFor::Engineer) {
-            facts.waiting_since = Some(facts.waiting_since.unwrap_or(facts.last_event));
+            facts.waiting_since = Some(facts.waiting_since.unwrap_or(waiting_fallback));
         } else {
             facts.waiting_since = None;
         }
