@@ -1396,6 +1396,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 } else if matches!(kind, CodeRunner::Shell | CodeRunner::Cmd) {
                     reserved(&word.text, depth + 1, state, Some(facts), piped)
                 } else {
+                    state.stop |= stop_markers(&word.text);
                     signing_markers(&word.text)
                 }
             }) {
@@ -1433,7 +1434,13 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 {
                     verb = &verb[2..];
                 }
-                if verb.first().is_some_and(|word| word.text == "stop") {
+                if verb.first().is_some_and(|word| {
+                    word.text == "stop"
+                        || simple_variable(word)
+                            .and_then(|name| facts.values.get(name))
+                            .and_then(Option::as_ref)
+                            .is_some_and(|values| values.iter().any(|value| value == "stop"))
+                }) {
                     state.stop = true;
                     return true;
                 }
@@ -1549,6 +1556,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::TooDeep
         } else if state.parse_error {
             SigningDenial::ParseError
+        } else if state.stop {
+            SigningDenial::Stop
         } else if state.hidden_code {
             SigningDenial::HiddenCode
         } else if tokenise(command)
@@ -1559,11 +1568,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             // redirection. Nested config still gets the signing refusal.
             SigningDenial::GitEnvironment
         } else {
-            if state.stop {
-                SigningDenial::Stop
-            } else {
-                SigningDenial::Command
-            }
+            SigningDenial::Command
         }
     })
 }
