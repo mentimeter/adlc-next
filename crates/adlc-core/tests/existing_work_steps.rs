@@ -1,0 +1,236 @@
+#[path = "support/existing_steps.rs"]
+mod existing_steps;
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod fixture;
+mod support;
+use existing_steps::Run;
+use fixture::git;
+use serde_json::{Value, json};
+
+#[test]
+fn existing_work_steps_are_a_superset_of_normal_checks() {
+    if fixture::isolated("existing_work_steps_are_a_superset_of_normal_checks") {
+        return;
+    }
+    let run = Run::open(true, false, false, false);
+    let signals = run.ticket()["signals"].as_array().unwrap().clone();
+    let normal: Vec<_> = signals
+        .into_iter()
+        .filter(|s| s["id"] != "existing-work")
+        .collect();
+    let normal: adlc_signals::SignalSet = serde_json::from_value(json!(normal)).unwrap();
+    let available = adlc_core::steps::builtin().ids();
+    let normal = adlc_signals::steps::derive(&normal, &available);
+    let ticket = run.ticket();
+    let steps = ticket["steps"].as_array().unwrap();
+    for step in normal.steps.iter().filter(|s| s.as_str() != "test-first") {
+        assert!(steps.contains(&json!(step)), "{step}: {ticket}");
+    }
+    for step in ["base-proof", "plan-approval", "review"] {
+        assert!(steps.contains(&json!(step)));
+    }
+    assert!(!steps.contains(&json!("test-first")));
+    let signals: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("signals.json")).unwrap()).unwrap();
+    assert!(
+        signals["reviewers"].to_string().contains("spec-diff"),
+        "{signals}"
+    );
+}
+
+#[test]
+fn base_proof_replaces_test_first_and_freezes_tests_before_build() {
+    if fixture::isolated("base_proof_replaces_test_first_and_freezes_tests_before_build") {
+        return;
+    }
+    let run = Run::open(true, false, false, false);
+    let packet = run.call(&["next"]);
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    assert!(!packet["mayWrite"].as_array().unwrap().is_empty());
+    assert!(!run.dir().join("frozen.json").exists());
+    let packet = run.prove();
+    assert_eq!(
+        packet["instruction"],
+        "Call done. Only change code to make a failing check pass; never change the frozen tests."
+    );
+    assert!(run.dir().join("frozen.json").exists());
+    assert!(run.dir().join("ticket-lock.json").exists());
+    assert!(run.chain().iter().any(|s| s.predicate.step == "base-proof"));
+    assert!(run.chain().iter().all(|s| s.predicate.step != "test-first"));
+}
+
+#[test]
+fn tests_that_pass_on_base_are_refused_with_next_action() {
+    if fixture::isolated("tests_that_pass_on_base_are_refused_with_next_action") {
+        return;
+    }
+    let run = Run::open(true, false, true, false);
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("The tests pass on the base, so they prove nothing."),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("fails without the change"),
+        "{reply}"
+    );
+    assert_eq!(run.state()["tries"]["base-proof"], 1);
+    assert!(!run.dir().join("frozen.json").exists());
+}
+
+#[test]
+fn red_base_is_refused_not_counted_as_proof() {
+    if fixture::isolated("red_base_is_refused_not_counted_as_proof") {
+        return;
+    }
+    let run = Run::open(true, true, false, false);
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("base"),
+        "{reply}"
+    );
+    assert!(!run.dir().join("frozen.json").exists());
+    assert!(run.chain().iter().all(|s| s.predicate.step != "base-proof"));
+}
+
+#[test]
+fn no_tests_required_base_proof_only_freezes() {
+    if fixture::isolated("no_tests_required_base_proof_only_freezes") {
+        return;
+    }
+    let run = Run::open(false, false, false, false);
+    assert!(!run.dir().join("frozen.json").exists());
+    run.prove();
+    let proof = run.evidence("base-proof", "base-proof");
+    assert_eq!(proof["kind"], "no-tests-required");
+    assert!(proof["runA"].is_null());
+    assert!(proof["runB"].is_null());
+    assert!(!run.dir().join("output/base-proof/run-a.log").exists());
+    let frozen = std::fs::read_to_string(run.dir().join("frozen.json")).unwrap();
+    assert!(frozen.contains(".adlc/config.json"));
+    assert!(frozen.contains("ticket.json"));
+    assert!(
+        !run.ticket()["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mutation"))
+    );
+}
+
+#[test]
+fn build_after_base_proof_keeps_frozen_tests_frozen() {
+    if fixture::isolated("build_after_base_proof_keeps_frozen_tests_frozen") {
+        return;
+    }
+    let run = Run::open(true, false, false, false);
+    run.prove();
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert!(true); }\n",
+    );
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(reply["refusal"].to_string().contains("frozen"), "{reply}");
+    run.repo.commit("tests/expected.rs", existing_steps::TEST);
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
+    assert!(
+        reply["dispatch"]["brief"].to_string().contains("frozen"),
+        "{reply}"
+    );
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+}
+
+#[test]
+fn base_proof_statement_has_base_proof_evidence_and_existing_work_evidence() {
+    if fixture::isolated("base_proof_statement_has_base_proof_evidence_and_existing_work_evidence")
+    {
+        return;
+    }
+    let run = Run::open(true, false, false, true);
+    let reply = run.prove();
+    assert!(
+        reply["notice"]
+            .to_string()
+            .contains("Step `base-proof` ran the scoped test command"),
+        "{reply}"
+    );
+    let proof = run.evidence("base-proof", "base-proof");
+    assert_eq!(proof["schema"], "adlc.base-proof/1");
+    assert_eq!(proof["base"], run.base);
+    assert_eq!(proof["runA"], 0);
+    assert_ne!(proof["runB"], 0);
+    assert_eq!(proof["testPaths"], json!(["tests/expected.rs"]));
+    assert_eq!(
+        run.evidence("base-proof", "test-scope"),
+        json!({"command":"cargo test --offline","paths":["src/**","tests/**"]})
+    );
+    let mut expected = run.ticket()["existingWork"].clone();
+    expected["schema"] = json!("adlc.existing-work/1");
+    assert_eq!(run.evidence("base-proof", "existing-work"), expected);
+    assert!(!expected.to_string().contains("description"));
+}
+
+#[test]
+fn certificate_carries_existing_work_evidence_and_signal() {
+    if fixture::isolated("certificate_carries_existing_work_evidence_and_signal") {
+        return;
+    }
+    let run = Run::open(false, false, false, false);
+    run.finish(false);
+    assert_eq!(
+        run.evidence("certificate", "existing-work"),
+        run.evidence("base-proof", "existing-work")
+    );
+    assert!(
+        run.chain()
+            .iter()
+            .all(|s| s.predicate.signals.contains(&"existing-work".into()))
+    );
+}
+
+#[test]
+fn certificate_records_owner_kind_and_no_test_first() {
+    if fixture::isolated("certificate_records_owner_kind_and_no_test_first") {
+        return;
+    }
+    let run = Run::open(false, false, false, false);
+    run.finish(false);
+    assert_eq!(
+        run.evidence("certificate", "existing-work")["owner"]["kind"],
+        "runner"
+    );
+    assert!(run.chain().iter().all(|s| s.predicate.step != "test-first"));
+}
+
+#[test]
+fn existing_work_signal_cannot_be_dropped_from_state_to_get_test_first() {
+    if fixture::isolated("existing_work_signal_cannot_be_dropped_from_state_to_get_test_first") {
+        return;
+    }
+    let run = Run::open(true, false, false, false);
+    run.prove();
+    let mut state = run.state();
+    state.as_object_mut().unwrap().remove("existingWork");
+    std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "signals-state", "{reply}");
+    assert!(run.chain().iter().all(|s| s.predicate.step != "test-first"));
+    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+}
