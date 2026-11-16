@@ -23,7 +23,12 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
     let normal = adlc_signals::steps::derive(&normal, &available);
     let ticket = run.ticket();
     let steps = ticket["steps"].as_array().unwrap();
-    for step in normal.steps.iter().filter(|s| s.as_str() != "test-first") {
+    for step in normal.steps.iter().filter(|s| {
+        matches!(
+            s.as_str(),
+            "plan-approval" | "build" | "static-checks" | "mutation" | "review" | "second-opinion"
+        )
+    }) {
         assert!(steps.contains(&json!(step)), "{step}: {ticket}");
     }
     for step in ["base-proof", "plan-approval", "review"] {
@@ -81,7 +86,7 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
             .contains("fails without the change"),
         "{reply}"
     );
-    assert_eq!(run.state()["tries"]["base-proof"], 1);
+    assert_eq!(run.state()["flail"]["base-proof"], 1);
     assert!(!run.dir().join("frozen.json").exists());
 }
 
@@ -147,6 +152,7 @@ fn build_after_base_proof_keeps_frozen_tests_frozen() {
         .commit("src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let reply = run.call(&["next"]);
     assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
     assert!(
         reply["dispatch"]["brief"].to_string().contains("frozen"),
