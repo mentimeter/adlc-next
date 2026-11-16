@@ -23,6 +23,37 @@ fn is_read(tool: &str, args: Value) -> bool {
 }
 
 #[test]
+fn plain_text_stop_denials_name_stopping_not_approval() {
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: "/repo".into(),
+        step: "build".into(),
+        may_write: vec!["**".into()],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    let mut failures = Vec::new();
+    for command in [
+        "adlc-next stop",
+        "sh -c 'env -i adlc-next stop'",
+        "x=stop; adlc-next $x",
+        "pwsh -c 'adlc-next stop'",
+        "perl -e 'system(\"adlc-next stop\")'",
+        "node -e 'require(\"child_process\").execSync(\"adlc-next stop\")'",
+        "python -c 'import os; os.system(\"adlc-next stop\")'",
+    ] {
+        let decision = decide(&ctx, "bash", &json!({"command":command}));
+        match decision {
+            Decision::Deny { reason, next }
+                if reason == "Stopping a run is reserved for the person."
+                    && next == "Ask the owner to run `adlc-next stop` in their terminal." => {}
+            other => failures.push(format!("{command}: {other:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn planning_shell_requires_read_only_programs_in_every_command() {
     for step in ["questions", "plan-approval"] {
         let ctx = StepContext {

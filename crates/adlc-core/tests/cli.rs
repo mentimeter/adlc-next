@@ -262,6 +262,24 @@ fn stop_extra_arguments_are_usage_errors_and_help_lists_stop() {
 }
 
 #[test]
+fn stop_refuses_an_explicit_session_with_a_next_action() {
+    let repo = scratch_repo("cli-stop-session");
+    for session in ["cli", "another-session"] {
+        let out = support::command()
+            .args(["--session", session, "stop"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("Run adlc-next stop without --session"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn version_flag_prints_the_crate_version() {
     for flag in ["-V", "--version"] {
         let out = support::command()

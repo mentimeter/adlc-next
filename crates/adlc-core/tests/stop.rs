@@ -181,20 +181,75 @@ fn cancellation_changes_neither_state_nor_log() {
 }
 
 #[test]
-fn busy_run_refuses_with_stop_next_action() {
+fn busy_run_waits_until_the_holder_releases_the_lock() {
     let (path, _, run) = setup("stop-busy");
     let repo = git::discover(&path).unwrap();
-    let _lock = state::lock(&state::run_dir(&repo.common_dir, &run)).unwrap();
-    let error = stop::stop(&repo, None, &mut Choice(true)).unwrap_err();
-    assert_eq!(error.code, "run-busy");
-    assert_eq!(
-        error.next,
-        "Wait for the running operation to finish, then run adlc-next stop again."
+    let lock = state::lock(&state::run_dir(&repo.common_dir, &run)).unwrap();
+    struct Notify(std::sync::mpsc::Sender<()>);
+    impl Confirm for Notify {
+        fn confirm(&mut self, _: &str) -> bool {
+            self.0.send(()).unwrap();
+            true
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (finished_while_locked, reply) = std::thread::scope(|scope| {
+        let stop = scope.spawn(|| stop::stop(&repo, None, &mut Notify(tx)));
+        rx.recv().unwrap();
+        // Outlast the former three-second refusal, then release the holder.
+        std::thread::sleep(std::time::Duration::from_millis(3250));
+        let finished = stop.is_finished();
+        drop(lock);
+        (finished, stop.join().unwrap())
+    });
+    assert!(
+        !finished_while_locked,
+        "stop must wait for the holder: {reply:?}"
     );
+    assert_eq!(reply.unwrap()["status"], "stopped");
     assert_eq!(
         state::load(&repo.common_dir, &run).unwrap().status,
-        RunStatus::Open
+        RunStatus::Stopped
     );
+}
+
+#[test]
+fn unreadable_schedules_do_not_prevent_stopping_or_guard_release() {
+    struct UnknownStep;
+    impl Confirm for UnknownStep {
+        fn confirm(&mut self, text: &str) -> bool {
+            assert!(text.contains("Step: (unknown)"), "{text}");
+            true
+        }
+    }
+    let mut failures = Vec::new();
+    for mode in ["missing", "malformed", "unreadable"] {
+        let (path, engine, run) = setup("stop-unknown-step");
+        let repo = git::discover(&path).unwrap();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        assert!(guarded(&engine, "holder", None));
+        std::fs::remove_file(dir.join("step-table.json")).unwrap();
+        match mode {
+            "missing" => {}
+            "malformed" => {
+                std::fs::write(dir.join("signals.json"), "not JSON").unwrap();
+                std::fs::write(dir.join("step-table.json"), "not JSON").unwrap();
+            }
+            _ => {
+                std::fs::create_dir(dir.join("signals.json")).unwrap();
+                std::fs::create_dir(dir.join("step-table.json")).unwrap();
+            }
+        }
+        match stop::stop(&repo, Some(&run), &mut UnknownStep) {
+            Ok(reply) => {
+                assert_eq!(reply["status"], "stopped");
+                assert_eq!(reply.get("step"), Some(&Value::Null));
+                assert!(!guarded(&engine, "holder", None));
+            }
+            Err(error) => failures.push(format!("{mode}: {error:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
