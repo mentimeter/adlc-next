@@ -10,6 +10,7 @@ waits for a person. The display must not keep a stalled run looking active just 
 Build the data first in [`dashboard`](../../crates/adlc-core/src/dashboard/mod.rs). Keep the existing run state as the
 source. Register canonical shared git folders after a successful start, best effort, in a locked personal index.
 The dashboard never writes that index or run state. Read schedules through the same display-only reader as stop.
+Stop reads only its selected entry, so a malformed different entry cannot hide the open step.
 
 Expose `dashboard` and `dash`, `--once`, `--json` and `--all`. Plain output is one line per row for this slice;
 the live view comes later. Keep zero-based step indexes and P labels, progress, clocks, questions, session ancestry,
@@ -26,6 +27,12 @@ than inventing a new run status. Keep person-waiting ahead of inactivity, so ela
 Use state-qualified keys for refresh ordering: an unchanged row keeps its position, while a changed state re-enters
 by key even when its group is unchanged.
 
+Keep finish and waiting clocks anchored to logged transitions, not later queries or refusals. A broken repository
+index warns but still shows the current repository; registration archives invalid JSON and writes a fresh index.
+Try the full-path `.lock` file for at most half a second. Personal-state contention must not hold up a persisted run.
+Resolve relative index overrides once, strip Windows drive/UNC verbatim prefixes, and encode JSON paths lossily.
+The display must not panic merely because a native filename is not UTF-8.
+
 ## Limits
 
 This slice has no aligned bars, raw mode, keys, session launching, stopping or server requests. Server-only session
@@ -33,6 +40,8 @@ fields stay null. In slice 3, Windows live view falls back to `--once`; raw mode
 Reads are per-file snapshots, not a transaction across all runs. A partial trailing log line is ignored until complete.
 An unreadable state remains visible as failed; a start that has not written state yet is skipped. Unknown clocks use
 zero. This view grants no authority and never weakens run checks.
+Stopped runs skip log reads. Hidden finished runs can use old state-file modification times to skip logs too;
+`--all` still loads their history. Plain lines are for people; scripts use the versioned JSON, including warnings.
 
 The existing JSONL vectors describe single requests or pure rules, not personal files, concurrent writers, linked
 worktrees and a controlled wall clock. The Rust [dashboard conformance tests](../../crates/adlc-core/tests/dashboard.rs)
