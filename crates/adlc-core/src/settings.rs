@@ -101,6 +101,9 @@ fn invalid(path: &Path, key: &str) -> Refusal {
     )
 }
 fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
+    read_sections(path, optional, &["pullRequest", "worktree"])
+}
+fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value, Refusal> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => {
@@ -111,7 +114,7 @@ fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
     let object: Ordered = serde_json::from_str(&text)
         .map_err(|error| invalid(path, &format!("pullRequest.hold, worktree.mode: {error}")))?;
     for (key, raw) in &object.0 {
-        if matches!(key.as_str(), "pullRequest" | "worktree" | "lock") {
+        if sections.contains(&key.as_str()) {
             let _: Ordered = serde_json::from_str(raw.get())
                 .map_err(|error| invalid(path, &format!("{key}: {error}")))?;
         }
@@ -255,7 +258,7 @@ impl Context {
                     return Err(Refusal::new("settings-invalid", format!("Cannot read policy at {}.", path.display()),
                         "Replace the policy path with a regular, non-symlink file inside the repository, then retry."));
                 }
-                read_object(path, false)
+                read_sections(path, false, &["lock"])
             })
             .transpose()?
             .unwrap_or(json!({}));
