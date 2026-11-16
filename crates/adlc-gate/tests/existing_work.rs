@@ -435,6 +435,61 @@ fn test_edited_after_base_proof_is_refused() {
 }
 
 #[test]
+fn transient_test_edit_after_base_proof_is_refused() {
+    let mut f = Fixture::new();
+    f.repo
+        .commit("tests/behavior.rs", "#[test] fn answer() {}\n");
+    f.head = f.repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn answer() { assert_eq!(42, 42); }\n",
+    );
+    f.chain(STEPS, |_| {});
+    f.fails("Changed frozen file `tests/behavior.rs`");
+}
+
+#[test]
+fn existing_work_summary_is_in_the_json_report_only_after_success() {
+    let mut f = Fixture::new();
+    f.chain(STEPS, |_| {});
+    let report = serde_json::to_value(f.report()).unwrap();
+    assert_eq!(report["existingWork"]["base"], f.base);
+    assert_eq!(report["existingWork"]["head"], f.recorded);
+    assert_eq!(report["existingWork"]["commitCount"], 2);
+    assert_eq!(
+        report["existingWork"]["commits"].as_array().unwrap().len(),
+        2
+    );
+    assert!(
+        report["existingWork"]["owner"]
+            .as_str()
+            .unwrap()
+            .contains("the person who ran it")
+    );
+    assert_eq!(report["existingWork"]["intent"], "the commit messages");
+    f.head = f
+        .repo
+        .commit("tests/behavior.rs", "#[test] fn answer() {}\n");
+    let report = serde_json::to_value(f.report()).unwrap();
+    assert_eq!(report["verdict"], "Fail");
+    assert!(report["existingWork"].is_null());
+}
+
+#[test]
+fn existing_work_approval_covers_the_recorded_binding() {
+    let mut f = Fixture::new();
+    let spec = adlc_ticket::spec::parse(SPEC).unwrap();
+    let original = adlc_ticket::approval::covered_ticket(&spec, &f.ticket).hash();
+    f.ticket["existingWork"]["intent"]["source"] = json!("pull-request");
+    f.save();
+    f.chain(STEPS, |st| {
+        if st.predicate.step == "plan-approval" {
+            st.predicate.evidence[0].digest = original.clone();
+        }
+    });
+    f.fails("Plan approval does not cover");
+}
+
+#[test]
 fn behavior_change_needs_a_frozen_test_at_base_proof() {
     let mut f = Fixture::new();
     git(&f.repo.0, &["rm", "--quiet", "tests/behavior.rs"]);
