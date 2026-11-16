@@ -386,11 +386,19 @@ Run A uses the base alone. Run B uses a fresh base export and overlays committed
 including deletions. Only the cargo target folder may carry over from Run A. Test symlinks
 and symlinked parents refuse. On non-Unix hosts a base containing any symlink refuses. Both runs share the step budget.
 
-With intent source `request`, if a pack test path changed in `H..HEAD`, Run C runs the same selected command at HEAD,
-in the checkout, after A and B. Only tests may change during this step, so the checkout is `H` plus those tests and
-plan files. C must exit nonzero, including a reported test failure or a build failure. A timeout or signal is not
-proof. C uses the same remaining step budget, with no new timeout, and logs to `output/base-proof/run-c.log`.
-A zero exit refuses `base-proof-passes-at-head`:
+With intent source `request`, if a pack test path changed in `H..HEAD`, Run C compares two isolated exports after
+A and B. C1 runs the same selected command on recorded head `H` alone and must pass. C2 uses a fresh export of `H`
+with only the `H..HEAD` test-file changes overlaid, including deletions, under the same regular-file and symlink
+rules as B. The new tests must fail on H's tree where H's own tests pass. C2 must exit nonzero, including a reported
+test failure or a build failure. A timeout or signal in either run is not proof. Both use the same remaining step
+budget, with no new timeout, and log to `output/base-proof/run-c1.log` and `output/base-proof/run-c2.log`.
+A nonzero C1 exit refuses `base-proof-red-at-head`:
+
+> The commits' own tests fail at their head, so a new test's failure cannot be told apart from theirs.
+
+Next: "Make the commits' tests pass, commit, then stop this run and start again, or drop the request's extra work."
+
+A zero C2 exit refuses `base-proof-passes-at-head`:
 
 > These new tests already pass, so they prove nothing about the extra work.
 
@@ -414,7 +422,7 @@ The same failed-test reports described below in §6 count for `base-proof`, vite
 the last 4 KiB of output, so a longer vitest report loses its banner and gives `no-test-report`.
 
 Before freezing, the core checks that tracked base content and overlaid tests did not change during the commands,
-and that checkout tests and config still match. A and B never write the checkout; C runs there like `test-first`.
+and that checkout tests and config still match. A, B, C1 and C2 never write the checkout.
 The core attempts to remove the
 temporary tree on every return. Raw command logs stay under `<run dir>/output/base-proof/`; structured evidence is described in §9.2.
 The outcomes and boundaries are pinned by [base-proof vectors](../conformance/vectors/existing-work/base-proof.jsonl)
@@ -1876,8 +1884,9 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   using the same selection rule as the static-check step. The run-folder diagnostic record is not evidence input.
   Replacements do not change the result or produce a gate warning.
 - **Proposed (#324).** `base-proof` has `base-proof` evidence (`adlc.base-proof/1`): `base`, `head`, `command`,
-  `scope` (the command and selected paths, or null), `testPaths` (at most 200), `testPathCount`, `runA`, `runB`, optional `runC`
-  (command exit codes, or null when not run), and `kind`: `test-report`, `no-test-report` or `no-tests-required`.
+  `scope` (the command and selected paths, or null), `testPaths` (at most 200), `testPathCount`, `runA`, `runB`
+  (command exit codes, or null when not run), optional `runC` (`{"base":<C1 exit>,"withTests":<C2 exit>}`, or null
+  when not run), and `kind`: `test-report`, `no-test-report` or `no-tests-required`.
   It records a selected `test-scope` entry and notice by the same rule as test-first. Raw command output is not in
   this JSON. `base-proof` and `certificate` also carry matching `existing-work` evidence: the ticket's `existingWork`
   object plus `schema: "adlc.existing-work/1"`, scrubbed through the evidence writer. Every checked statement in

@@ -138,11 +138,18 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
         })();
         match result {
             Ok(()) => Verdict::Pass,
-            Err(error) if error.code != "not-ready" => Verdict::Refused {
-                code: error.code,
-                message: error.message,
-                next: error.next,
-            },
+            Err(error)
+                if matches!(
+                    error.code,
+                    "base-proof-passes-at-head" | "base-proof-red-at-head"
+                ) =>
+            {
+                Verdict::Refused {
+                    code: error.code,
+                    message: error.message,
+                    next: error.next,
+                }
+            }
             Err(error) => Verdict::NotReady {
                 message: error.message,
                 next: error.next,

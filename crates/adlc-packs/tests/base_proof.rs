@@ -264,25 +264,26 @@ fn base_proof_vectors_run_in_process() {
     for line in include_str!("../../../conformance/vectors/existing-work/base-proof.jsonl").lines()
     {
         let v: Value = serde_json::from_str(line).unwrap();
-        let run = |key: &str| RunResult {
-            exit: if v[key]["timeout"] == true {
+        let run = |v: &Value| RunResult {
+            exit: if v["timeout"] == true {
                 adlc_packs::command::Exit::TimedOut
             } else {
-                v[key]["exit"]
+                v["exit"]
                     .as_i64()
                     .map_or(adlc_packs::command::Exit::Signal, |n| {
                         adlc_packs::command::Exit::Code(n as i32)
                     })
             },
-            reported_test_failure: v[key]["reportedTestFailure"] == true,
+            reported_test_failure: v["reportedTestFailure"] == true,
         };
         assert_eq!(
             base_proof::decide_with_head(
                 v["testsRequired"].as_bool().unwrap(),
                 v["testFileCount"].as_u64().unwrap() as usize,
-                run("runA"),
-                run("runB"),
-                v.get("runC").map(|_| run("runC"))
+                run(&v["runA"]),
+                run(&v["runB"]),
+                v.get("runC")
+                    .map(|c| (run(&c["base"]), run(&c["withTests"])))
             )
             .to_json(),
             v["expect"],
@@ -628,7 +629,8 @@ fn no_new_tests_after_head_skips_the_head_run() {
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
     assert!(proof.evidence()["runC"].is_null());
-    assert!(!s.state.join("output/base-proof/run-c.log").exists());
+    assert!(!s.state.join("output/base-proof/run-c1.log").exists());
+    assert!(!s.state.join("output/base-proof/run-c2.log").exists());
 }
 
 #[cfg(unix)]
@@ -719,6 +721,7 @@ fn head_run_is_not_used_for_other_intent_sources() {
         write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
         support::commit(&s.top);
         base_proof::check(&head_context(&s, &head, source), &s.base).unwrap();
-        assert!(!s.state.join("output/base-proof/run-c.log").exists());
+        assert!(!s.state.join("output/base-proof/run-c1.log").exists());
+        assert!(!s.state.join("output/base-proof/run-c2.log").exists());
     }
 }

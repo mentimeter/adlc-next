@@ -53,6 +53,14 @@ impl Decision {
                 error.kind = crate::ErrorKind::Refusal("base-proof-passes-at-head");
                 Err(error)
             }
+            Self::Refuse("base-proof-red-at-head") => {
+                let mut error = PackError::new(
+                    "The commits' own tests fail at their head, so a new test's failure cannot be told apart from theirs.",
+                    "Make the commits' tests pass, commit, then stop this run and start again, or drop the request's extra work.",
+                );
+                error.kind = crate::ErrorKind::Refusal("base-proof-red-at-head");
+                Err(error)
+            }
             Self::Refuse(_) => Err(PackError::new(
                 "The base proof timed out or was stopped by a signal; this is not proof.",
                 "Fix the test command or reduce its runtime, then call done.",
@@ -61,24 +69,34 @@ impl Decision {
     }
 }
 
-/// Run C is present only for request intent with tests changed after the saved head.
+/// Run C compares the saved head alone with the requested tests overlaid.
 pub fn decide_with_head(
     tests_required: bool,
     test_count: usize,
     a: RunResult,
     b: RunResult,
-    c: Option<RunResult>,
+    c: Option<(RunResult, RunResult)>,
 ) -> Decision {
     let decision = decide(tests_required, test_count, a, b);
     if !matches!(decision, Decision::Proof(_)) {
         return decision;
     }
-    match c.map(|run| run.exit) {
-        Some(Exit::Code(0)) => Decision::Refuse("base-proof-passes-at-head"),
-        Some(Exit::TimedOut) => Decision::Refuse("base-proof-timeout"),
-        Some(Exit::Signal) => Decision::Refuse("base-proof-signal"),
-        _ => decision,
+    if let Some((base, with_tests)) = c {
+        for (index, run) in [base, with_tests].into_iter().enumerate() {
+            match run.exit {
+                Exit::TimedOut => return Decision::Refuse("base-proof-timeout"),
+                Exit::Signal => return Decision::Refuse("base-proof-signal"),
+                Exit::Code(_) => {}
+            }
+            if index == 0 && base.exit != Exit::Code(0) {
+                return Decision::Refuse("base-proof-red-at-head");
+            }
+        }
+        if with_tests.exit == Exit::Code(0) {
+            return Decision::Refuse("base-proof-passes-at-head");
+        }
     }
+    decision
 }
 
 /// Pure outcome table, shared with the in-process conformance vectors.
@@ -121,7 +139,7 @@ pub struct Proof {
     tests: Vec<String>,
     run_a: Option<i32>,
     run_b: Option<i32>,
-    run_c: Option<i32>,
+    run_c: Option<(i32, i32)>,
     kind: &'static str,
 }
 impl Proof {
@@ -131,7 +149,8 @@ impl Proof {
             "command":self.command.as_deref().map(scrub),
             "scope":self.scope.as_ref().map(|paths| json!({"command":self.command.as_deref().map(scrub), "paths":paths.iter().map(|p| scrub(p)).collect::<Vec<_>>()})),
             "testPaths":self.tests.iter().take(200).map(|p| scrub(p)).collect::<Vec<_>>(),
-            "testPathCount":self.tests.len(), "runA":self.run_a, "runB":self.run_b, "runC":self.run_c, "kind":self.kind})
+            "testPathCount":self.tests.len(), "runA":self.run_a, "runB":self.run_b,
+            "runC":self.run_c.map(|(base, with_tests)| json!({"base":base,"withTests":with_tests})), "kind":self.kind})
     }
 }
 
@@ -163,18 +182,25 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         if work.intent_source == "request" {
             let diff = adlc_signals::diff_between(ctx.top, &work.head, &proof.head)
                 .map_err(|e| error(format!("Cannot read new request test paths: {e}.")))?;
-            diff.files.iter().any(|file| {
-                packs.iter().any(|pack| pack.is_test(&file.path))
-                    || matches!(&file.status, adlc_signals::Status::Renamed { from }
-                        if packs.iter().any(|pack| pack.is_test(from)))
-            })
+            let mut paths = BTreeSet::new();
+            for file in diff.files {
+                if let adlc_signals::Status::Renamed { from } = file.status {
+                    paths.insert(from);
+                }
+                paths.insert(file.path);
+            }
+            let tests: Vec<_> = paths
+                .into_iter()
+                .filter(|path| packs.iter().any(|pack| pack.is_test(path)))
+                .collect();
+            (!tests.is_empty()).then_some((&work.head, tests))
         } else {
-            false
+            None
         }
     } else {
-        false
+        None
     };
-    if !head_run && !ctx.tests_required && ticket["tests"]["required"] == false {
+    if head_run.is_none() && !ctx.tests_required && ticket["tests"]["required"] == false {
         steps::freeze_without_tests(ctx, &ticket)?;
         return Ok(proof);
     }
@@ -249,19 +275,30 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         reported_test_failure: crate::mutation::test_report::reports_failed_test(&b.tail),
     };
     proof.kind = decide(true, proof.tests.len(), a, b).accepted()?;
-    if head_run {
-        let c = command::run(
-            ctx.top,
-            &selected.command,
-            &steps::limits(ctx, "base-proof", "run-c")?,
-        )?;
-        let c = RunResult {
-            exit: c.exit,
-            reported_test_failure: crate::mutation::test_report::reports_failed_test(&c.tail),
+    if let Some((head, tests)) = head_run {
+        let mut tree = tree::Tree::new(ctx.top, head, &proof.head, &tests)?;
+        tree.validate_tests(&tests)?;
+        let c1 = run(&tree, "run-c1")?;
+        let c1 = RunResult {
+            exit: c1.exit,
+            reported_test_failure: false,
         };
-        decide_with_head(true, proof.tests.len(), a, b, Some(c)).accepted()?;
-        if let Exit::Code(code) = c.exit {
-            proof.run_c = Some(code);
+        if c1.exit != Exit::Code(0) {
+            decide_with_head(true, proof.tests.len(), a, b, Some((c1, dummy))).accepted()?;
+        }
+        tree.verify_tree(&tests, false)?;
+        tree.fresh()?;
+        tree.overlay(&tests)?;
+        let c2 = run(&tree, "run-c2")?;
+        tree.verify_tree(&tests, true)?;
+        let c2 = RunResult {
+            exit: c2.exit,
+            reported_test_failure: crate::mutation::test_report::reports_failed_test(&c2.tail),
+        };
+        decide_with_head(true, proof.tests.len(), a, b, Some((c1, c2))).accepted()?;
+        tree.validate_tests(&tests)?;
+        if let (Exit::Code(base), Exit::Code(with_tests)) = (c1.exit, c2.exit) {
+            proof.run_c = Some((base, with_tests));
         }
     }
     tree.validate_tests(&proof.tests)?;

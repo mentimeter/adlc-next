@@ -19,7 +19,7 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/existing-work/entry.jsonl`](vectors/existing-work/entry.jsonl) | Default-branch refusal follows base and no-work checks; zero commits or no patch means `no-existing-work`. An unborn HEAD means no existing work, even without origin HEAD (contract 7.2, issue #324) |
 | [`vectors/existing-work/owner.jsonl`](vectors/existing-work/owner.jsonl) | Synthetic host replies, latest reviews of the head and runner reasons (contract 7.2, issue #324) |
 | [`vectors/existing-work/intent.jsonl`](vectors/existing-work/intent.jsonl) | Cleaned distinct words and the five-word intent threshold (contract 7.2, issue #324) |
-| [`vectors/existing-work/base-proof.jsonl`](vectors/existing-work/base-proof.jsonl) | Base, base-plus-tests and optional request-intent head-run outcomes, including `base-proof-passes-at-head`, timeout and signal (contract 6, issue #324) |
+| [`vectors/existing-work/base-proof.jsonl`](vectors/existing-work/base-proof.jsonl) | Base, base-plus-tests and optional request-intent head comparisons, including `base-proof-red-at-head`, `base-proof-passes-at-head`, timeout and signal (contract 6, issue #324) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
 | [`vectors/mutator/rust-test-repo.jsonl`](vectors/mutator/rust-test-repo.jsonl) | A type-error mutant is `unviable`, not killed; `unviableMin` is a lower bound on that separate outcome (contract 6 and 11.1, issue #78) |
@@ -101,10 +101,13 @@ holds commit words if nonempty, otherwise pull request words. Its fixed filler l
 `changes`, `tweak`, `cleanup`, `temp`, `misc`, `more`, `again`. Words are lowercased; `add` and `for` are not filler.
 In proof vectors, a null exit without a timeout means a signal, except when tests are not required:
 then neither run is needed and `no-tests-required` records a freeze without a test claim.
-Optional `runC` models the selected command at HEAD when intent source is `request` and a test path changed after
-recorded head `H`. A/B must prove the base comparison first; C must fail, never time out or receive a signal.
-Its zero exit is `base-proof-passes-at-head`. All three use the same step budget. Structured `adlc.base-proof/1`
-evidence adds optional `runC`, a command exit or null. Other intent sources and no tests changed after H skip C.
+Optional `runC` models two isolated exports when intent source is `request` and a test path changed after recorded
+head `H`: `base` runs H alone (C1), and `withTests` runs a fresh H tree with the `H..HEAD` test changes (C2).
+A/B must prove the base comparison first. The new tests must fail on H's tree where H's own tests pass.
+A nonzero C1 exit is `base-proof-red-at-head`; a zero C2 exit is `base-proof-passes-at-head`. Neither may time out
+or receive a signal. All four runs use the same step budget. Structured `adlc.base-proof/1` evidence adds optional
+`runC`, `{"base":<C1 exit>,"withTests":<C2 exit>}` or null. Logs are `run-c1.log` and `run-c2.log` under
+`output/base-proof/`. Other intent sources and no tests changed after H skip C.
 Known limit: with no test changed after H, extra requested work is guarded only by the approved `Check N`.
 
 Known gaps presence is enforced at planning for all existing-work runs; blank is missing and `None.` is valid.

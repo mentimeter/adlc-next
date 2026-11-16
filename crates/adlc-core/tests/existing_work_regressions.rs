@@ -51,7 +51,8 @@ fn no_new_tests_after_head_skips_the_head_run() {
     );
     run.prove();
     assert!(run.evidence("base-proof", "base-proof")["runC"].is_null());
-    assert!(!run.dir().join("output/base-proof/run-c.log").exists());
+    assert!(!run.dir().join("output/base-proof/run-c1.log").exists());
+    assert!(!run.dir().join("output/base-proof/run-c2.log").exists());
 }
 
 #[test]
@@ -63,7 +64,8 @@ fn head_run_is_not_used_for_other_intent_sources() {
     run.repo
         .commit("tests/extra.rs", "#[test]\nfn extra() {}\n");
     run.prove();
-    assert!(!run.dir().join("output/base-proof/run-c.log").exists());
+    assert!(!run.dir().join("output/base-proof/run-c1.log").exists());
+    assert!(!run.dir().join("output/base-proof/run-c2.log").exists());
 }
 
 #[test]

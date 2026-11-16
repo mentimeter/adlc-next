@@ -45,10 +45,16 @@ ask the intent question or apply the five-word rule. Still read the owner and pu
 The person's words are the intent, not a hint to prefer a commit message. They may ask for more than the commits
 do. The planner may add Done-when lines and checks for that work, marked as not built yet. After plan approval,
 add tests during `base-proof`. The base-plus-tests command must fail. If any test path changed after starting head
-`H`, Run C also runs the selected command at HEAD, in the checkout, and must fail before `build` makes it pass.
-No new timeout is allowed: C shares A and B's remaining step budget. Its raw log is `output/base-proof/run-c.log`;
-`adlc.base-proof/1` adds optional `runC`, the command exit or null when not run. A timeout or signal refuses.
-A zero exit refuses `base-proof-passes-at-head`: "These new tests already pass, so they prove nothing about the
+`H`, Run C compares isolated exports with the same selected command: C1 on H's tree alone must pass; C2 on a fresh
+H tree with the `H..HEAD` test-file changes overlaid must fail before `build` makes it pass. The new tests must
+fail on H's tree where H's own tests pass. The overlay uses B's regular-file, symlink and deletion rules.
+No new timeout is allowed: C1 and C2 share A and B's remaining step budget. Their raw logs are
+`output/base-proof/run-c1.log` and `output/base-proof/run-c2.log`; `adlc.base-proof/1` adds optional `runC`,
+`{"base":<C1 exit>,"withTests":<C2 exit>}` or null when not run. A timeout or signal refuses.
+A nonzero C1 exit refuses `base-proof-red-at-head`: "The commits' own tests fail at their head, so a new test's
+failure cannot be told apart from theirs." Next: "Make the commits' tests pass, commit, then stop this run and
+start again, or drop the request's extra work."
+A zero C2 exit refuses `base-proof-passes-at-head`: "These new tests already pass, so they prove nothing about the
 extra work." The next action says to make the requested work's test fail until build writes code, or stop, commit
 the tests and start again when no extra work is requested. Other intent sources never run C.
 "Never add work" means never add work nobody asked for.
@@ -124,7 +130,7 @@ it cannot publish. A start with a request keeps the normal-run fall-back describ
 - Add a mode argument, a ticket-only flag, a new statement field, or reuse `test-first`. Use an add-only signal,
   a core-owned ticket record and a distinct checked step instead.
 - Run the base comparison in the checkout, use `git worktree add`, or link dependency folders into the proof tree.
-  Export raw objects to a disposable tree. Only the extra request's test-first-style head run uses the checkout.
+  Export raw objects to disposable trees for A, B, C1 and C2. The checkout is never written.
 - Find tests by filename guesses or accept tests that pass on the base. Use pack globs and the two-run comparison.
 - Include uncommitted work at entry. Statements bind to commits. Requested extra work is committed after plan
   approval, then proved and checked in the same run.
