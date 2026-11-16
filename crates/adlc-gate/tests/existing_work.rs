@@ -1,0 +1,384 @@
+mod support;
+use adlc_evidence::*;
+use adlc_gate::*;
+use serde_json::{Value, json};
+use support::{
+    Host, ID,
+    repo::{Repo, git, git_bytes},
+    subject,
+};
+
+const STEPS: &[&str] = &[
+    "plan-approval",
+    "base-proof",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "certificate",
+];
+const SPEC: &str = "# Synthetic change\n\n## Intent\nMake the answer available.\n\n## Done when\n1. The answer is available.\n\n## Behavior choices\nReturn a number.\n\n## Out of scope\nOther answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test`\n";
+
+struct NoComments;
+impl Comments for NoComments {
+    fn author(&self) -> Result<Option<String>, Error> {
+        Ok(Some("synthetic-bot".into()))
+    }
+    fn list(&self, _: u64) -> Result<Vec<Comment>, Error> {
+        Ok(vec![])
+    }
+    fn create(&self, _: u64, _: &str) -> Result<(), Error> {
+        Ok(())
+    }
+    fn edit(&self, _: u64, _: &str) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+struct Fixture {
+    repo: Repo,
+    base: String,
+    recorded: String,
+    proof: String,
+    head: String,
+    ticket: Value,
+}
+impl Fixture {
+    fn new() -> Self {
+        let repo = Repo::new();
+        std::fs::create_dir_all(repo.0.join(format!(".adlc/changes/{ID}"))).unwrap();
+        std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+        let base = repo.commit(
+            ".adlc/config.json",
+            r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+        );
+        repo.commit(
+            "tests/behavior.rs",
+            "#[test] fn answer() { assert_eq!(42, 42); }\n",
+        );
+        let recorded = repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
+        let patch = subject(&repo.0, &recorded, Some(&base))
+            .unwrap()
+            .patch_id
+            .unwrap();
+        let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Check existing behavior","source":{"kind":"existing-work","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"},{"id":"existing-work","from":"diff","reason":"Existing commits"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}},"existingWork":{"base":base,"baseRef":"refs/remotes/origin/HEAD","head":recorded,"patchId":patch,"commitCount":999,"commits":[{"sha":recorded,"subject":"Forged subject must not appear"}],"owner":{"kind":"runner","reason":"no-open-pull-request"},"intent":{"source":"commits"}}});
+        let mut ticket = ticket;
+        ticket["existingWork"]["owner"]["head"] = json!(recorded);
+        ticket["existingWork"]["owner"]["readAt"] = json!("2026-11-12T00:00:00Z");
+        adlc_ticket::ticket::from_bytes(&serde_json::to_vec(&ticket).unwrap(), ID).unwrap();
+        repo.commit(&format!(".adlc/changes/{ID}/spec.md"), SPEC);
+        let proof = repo.commit(
+            &format!(".adlc/changes/{ID}/ticket.json"),
+            &ticket.to_string(),
+        );
+        Self {
+            repo,
+            base,
+            recorded,
+            head: proof.clone(),
+            proof,
+            ticket,
+        }
+    }
+    fn save(&mut self) {
+        self.head = self.repo.commit(
+            &format!(".adlc/changes/{ID}/ticket.json"),
+            &self.ticket.to_string(),
+        );
+        self.proof = self.head.clone();
+    }
+    fn chain(&self, steps: &[&str], edit: impl Fn(&mut Statement)) {
+        let spec = adlc_ticket::spec::parse(SPEC).unwrap();
+        let approval = adlc_ticket::approval::covered_ticket(&spec, &self.ticket).hash();
+        for step in steps {
+            let at = if *step == "base-proof" {
+                &self.proof
+            } else {
+                &self.head
+            };
+            let mut st = Statement {
+                _type: STATEMENT_TYPE.into(),
+                subject: vec![Subject {
+                    name: "change".into(),
+                    digest: subject(&self.repo.0, at, Some(&self.base)).unwrap(),
+                }],
+                predicate_type: PREDICATE_TYPE.into(),
+                predicate: Predicate {
+                    ticket: ID.into(),
+                    step: (*step).into(),
+                    result: StepResult::Pass,
+                    signals: vec!["behavior-change".into(), "existing-work".into()],
+                    reviewers: vec![],
+                    missing_capabilities: vec![],
+                    evidence: if *step == "plan-approval" {
+                        vec![EvidenceRef {
+                            name: "approved-plan".into(),
+                            digest: approval.clone(),
+                        }]
+                    } else {
+                        vec![]
+                    },
+                    tool: Tool {
+                        version: "0.0.0".into(),
+                        policy: None,
+                    },
+                    previous: None,
+                    time: "2026-11-12T00:00:00Z".into(),
+                },
+            };
+            edit(&mut st);
+            let commit = if *step == "plan-approval" {
+                append_person(&self.repo.0, ID, st, &Signer::Unsigned)
+            } else {
+                append(&self.repo.0, ID, st, &Signer::Unsigned)
+            }
+            .unwrap();
+            // Only the fake host checks this synthetic signature.
+            let raw = String::from_utf8(git_bytes(
+                &self.repo.0,
+                &["cat-file", "commit", &commit],
+                &[],
+            ))
+            .unwrap()
+            .replacen("\n\n", "\ngpgsig synthetic-signature\n\n", 1);
+            let signed = String::from_utf8(git_bytes(
+                &self.repo.0,
+                &["hash-object", "-t", "commit", "-w", "--stdin"],
+                raw.as_bytes(),
+            ))
+            .unwrap();
+            git(
+                &self.repo.0,
+                &["update-ref", &format!("refs/adlc/cert/{ID}"), signed.trim()],
+            );
+        }
+    }
+    fn report(&self) -> Report {
+        verify(
+            Input {
+                base: &self.base,
+                head: &self.head,
+                pr: 7,
+                mode: Some(Mode::Enforce),
+                secret: &Secret::new(String::new()),
+            },
+            &SafeGit(self.repo.0.clone()),
+            &Host("author@example.org"),
+            &NoComments,
+        )
+    }
+    fn fails(&self, finding: &str) {
+        let report = self.report();
+        assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+        assert!(report.text.contains(finding), "{}", report.text);
+        assert!(
+            !report.text.contains("Tests were not written first"),
+            "{}",
+            report.text
+        );
+    }
+}
+
+#[test]
+fn existing_work_chain_passes() {
+    let f = Fixture::new();
+    f.chain(STEPS, |_| {});
+    let r = f.report();
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn existing_work_needs_base_proof_not_test_first() {
+    for replacement in [false, true] {
+        let mut f = Fixture::new();
+        let mut steps: Vec<_> = STEPS
+            .iter()
+            .copied()
+            .filter(|s| *s != "base-proof")
+            .collect();
+        if replacement {
+            steps.insert(1, "test-first");
+        }
+        f.ticket["steps"] = json!(steps);
+        f.save();
+        f.chain(&steps, |_| {});
+        f.fails("base-proof");
+        if replacement {
+            f.fails("test-first");
+        }
+    }
+    let f = Fixture::new();
+    let mut steps = STEPS.to_vec();
+    steps.insert(1, "test-first");
+    f.chain(&steps, |_| {});
+    f.fails("test-first");
+}
+
+#[test]
+fn existing_work_signal_dropped_from_ticket_still_requires_base_proof() {
+    let mut f = Fixture::new();
+    f.ticket.as_object_mut().unwrap().remove("existingWork");
+    f.ticket["signals"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|s| s["id"] != "existing-work");
+    let steps: Vec<_> = STEPS
+        .iter()
+        .copied()
+        .filter(|s| *s != "base-proof")
+        .collect();
+    f.ticket["steps"] = json!(steps);
+    f.save();
+    f.chain(&steps, |_| {});
+    f.fails("base-proof");
+}
+
+#[test]
+fn edited_ticket_base_is_refused() {
+    let mut f = Fixture::new();
+    f.ticket["existingWork"]["base"] = json!(f.recorded);
+    f.save();
+    f.chain(STEPS, |_| {});
+    f.fails("Existing-work base");
+}
+
+#[test]
+fn forged_local_base_fails_patch_id() {
+    let f = Fixture::new();
+    f.chain(STEPS, |st| {
+        if st.predicate.step == "base-proof" {
+            st.subject[0].digest = subject(&f.repo.0, &f.proof, Some(&f.recorded)).unwrap();
+        }
+    });
+    f.fails("patch id for `base-proof`");
+}
+
+#[test]
+fn recorded_head_outside_pull_request_is_refused() {
+    let mut f = Fixture::new();
+    let tree = git(&f.repo.0, &["rev-parse", &format!("{}^{{tree}}", f.base)]);
+    let outside = git(
+        &f.repo.0,
+        &["commit-tree", &tree, "-m", "Unrelated synthetic history"],
+    );
+    f.ticket["existingWork"]["head"] = json!(outside);
+    f.save();
+    f.chain(STEPS, |_| {});
+    f.fails("recorded head");
+}
+
+#[test]
+fn rebased_existing_work_passes_by_patch_id() {
+    let mut f = Fixture::new();
+    f.chain(STEPS, |_| {});
+    let old = f.base.clone();
+    git(&f.repo.0, &["checkout", "--quiet", "-b", "upstream", &old]);
+    f.base = f
+        .repo
+        .commit("upstream.md", "Independent upstream change\n");
+    git(&f.repo.0, &["checkout", "--quiet", "main"]);
+    git(&f.repo.0, &["rebase", "--quiet", "--onto", &f.base, &old]);
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    let r = f.report();
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn test_edited_after_base_proof_is_refused() {
+    let mut f = Fixture::new();
+    f.head = f
+        .repo
+        .commit("tests/behavior.rs", "#[test] fn answer() {}\n");
+    f.chain(STEPS, |_| {});
+    f.fails("Changed frozen file `tests/behavior.rs`");
+}
+
+#[test]
+fn behavior_change_needs_a_frozen_test_at_base_proof() {
+    let mut f = Fixture::new();
+    git(&f.repo.0, &["rm", "--quiet", "tests/behavior.rs"]);
+    git(
+        &f.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Remove synthetic tests",
+        ],
+    );
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    f.proof = f.head.clone();
+    f.chain(STEPS, |_| {});
+    f.fails("No changed frozen test at base-proof");
+}
+
+#[test]
+fn owner_kind_changes_no_required_step() {
+    for approvers in [false, true] {
+        let mut f = Fixture::new();
+        if approvers {
+            f.ticket["existingWork"]["owner"] = approver_owner(&f.recorded);
+        } else {
+            f.ticket["existingWork"]["owner"]["reason"] = json!("no-token");
+        }
+        f.save();
+        let steps: Vec<_> = STEPS
+            .iter()
+            .copied()
+            .filter(|s| *s != "plan-approval")
+            .collect();
+        f.chain(&steps, |_| {});
+        f.fails("plan-approval");
+    }
+}
+
+#[test]
+fn status_comment_names_base_commits_owner_and_no_test_first() {
+    let mut f = Fixture::new();
+    f.ticket["existingWork"]["owner"] = approver_owner(&f.recorded);
+    f.ticket["existingWork"]["intent"]["source"] = json!("pull-request");
+    f.save();
+    f.chain(STEPS, |_| {});
+    let r = f.report();
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text.contains(&format!(
+            "Existing work: 2 commits on base {}, up to {}.",
+            &f.base[..12],
+            &f.recorded[..12]
+        )),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .contains(&format!("- {} `test change`", &f.recorded[..7])),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains(&format!("Owner: approved on GitHub by `synthetic-user` at {}, pull request #7 (recorded by the run, not checked).",&f.recorded[..12])),"{}",r.text);
+    assert!(
+        r.text
+            .contains("Intent: from the pull request description.")
+    );
+    assert!(r.text.contains(
+        "Tests were not written first. The core proved them against the base (base-proof)."
+    ));
+    assert!(!r.text.contains("INJECT"));
+    assert!(!r.text.contains("Forged subject"));
+}
+
+fn approver_owner(head: &str) -> Value {
+    json!({"kind":"pr-approvers","head":head,"readAt":"2026-11-12T00:00:00Z","pullRequest":{"number":7,"url":"https://github.com/example/synthetic/pull/7","headSha":head,"draft":false},"approvers":[{"login":"synthetic-user","reviewId":1,"commit":head}],"approverCount":1,"staleApprovers":[],"staleApproverCount":0,"changesRequested":[],"changesRequestedCount":0})
+}
+
+#[test]
+fn invalid_owner_login_is_refused() {
+    let mut f = Fixture::new();
+    f.ticket["existingWork"]["owner"] = approver_owner(&f.recorded);
+    f.ticket["existingWork"]["owner"]["approvers"][0]["login"] = json!("@everyone`\nINJECT");
+    f.save();
+    f.chain(STEPS, |_| {});
+    f.fails("Invalid ticket.json");
+}
