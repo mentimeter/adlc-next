@@ -57,3 +57,23 @@ fn threshold_boundaries_are_inclusive() {
         assert_eq!(derive::classify(&st, &facts, age + 10), Some(expected));
     }
 }
+
+#[test]
+fn accepted_answer_starts_a_new_wait_window() {
+    let mut st = sample();
+    st.waiting_for = WaitingFor::Owner;
+    st.questions.push(crate::state::Question {
+        id: "q".into(),
+        text: "Which?".into(),
+        options: vec![],
+    });
+    let facts = derive::LogFacts::from_entries(
+        &st,
+        &[
+            json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"questions":[{"id":"q"}]}}),
+            json!({"ts":20,"request":{"op":"answer"},"reply":{"ok":true,"questions":[{"id":"q"}]}}),
+            json!({"ts":30,"request":{"op":"next"},"reply":{"ok":true,"questions":[{"id":"q"}]}}),
+        ],
+    );
+    assert_eq!(facts.waiting_since, Some(30));
+}

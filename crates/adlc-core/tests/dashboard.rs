@@ -268,6 +268,9 @@ fn order_is_stable_until_state_changes() {
     let mut rows = view.runs;
     rows[1].times.last_event = NOW;
     assert_eq!(dashboard::order(&prev, rows.clone())[0].run, st.run);
+    let mut same_group = rows.clone();
+    same_group[1].state = State::Idle;
+    assert_eq!(dashboard::order(&prev, same_group)[0].state, State::Idle);
     rows[1].state = State::Waiting;
     rows[1].times.waiting_since = Some(NOW);
     assert_eq!(dashboard::order(&prev, rows)[0].state, State::Waiting);
