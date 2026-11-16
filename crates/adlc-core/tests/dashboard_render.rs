@@ -308,6 +308,28 @@ fn colour_only_on_terminal_and_no_color() {
         assert!(!Style::detect(true, false, ascii, Some(term), Some(locale)).emoji);
     }
     let path = support::scratch_repo("render-pipe");
+    let run = "T-00000000000000000000000001";
+    let dir = path.join(".git/adlc-next/runs").join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("state.json"),
+        serde_json::json!({"run":run,"request":"Synthetic pipe check","branch":"topic","session":"synthetic","open":0,"status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]}).to_string(),
+    ).unwrap();
+    std::fs::write(
+        dir.join("step-table.json"),
+        r#"{"steps":["build","review"]}"#,
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    // This row would have a red elapsed time on a terminal. Test real row output,
+    // not just a header, with and without NO_COLOR in the subprocess environment.
+    std::fs::write(
+        dir.join("log.jsonl"),
+        format!("{}\n", serde_json::json!({"ts":now - 65 * 60_000,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}})),
+    ).unwrap();
     for no_color in [false, true] {
         let mut cmd = support::command();
         cmd.current_dir(&path)
@@ -326,7 +348,11 @@ fn colour_only_on_terminal_and_no_color() {
         let out = cmd.output().unwrap();
         assert!(out.status.success(), "{out:?}");
         assert!(!out.stdout.contains(&27));
-        assert!(String::from_utf8_lossy(&out.stdout).contains("Progress"));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("Progress"));
+        assert!(text.contains("P0  build"));
+        assert!(text.contains("1h 5m"));
+        assert!(text.lines().all(|line| width::display_width(line) <= 60));
     }
 }
 
