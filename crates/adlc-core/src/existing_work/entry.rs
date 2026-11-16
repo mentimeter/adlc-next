@@ -1,0 +1,72 @@
+use crate::refusal::Refusal;
+use serde::Deserialize;
+
+pub const DIRTY_NEXT: &str = "These changes are not committed, so a run cannot check them. Ask the owner. To include them: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. To leave them out: `git stash push -u`. Then call start again.";
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Facts {
+    pub detached: bool,
+    pub open_run: bool,
+    pub dirty: bool,
+    pub origin_head: bool,
+    pub merge_base_count: usize,
+    pub commits_ahead: usize,
+    pub patch_id: bool,
+    pub other_ticket: bool,
+}
+
+pub fn decide(facts: &Facts) -> Result<(), Refusal> {
+    let (code, message, next) = if facts.detached {
+        (
+            "detached-head",
+            "HEAD is detached, so a run has no branch to belong to.",
+            "Check out a branch, then call start again.",
+        )
+    } else if facts.open_run {
+        (
+            "run-open",
+            "This branch already has an open run.",
+            "Call next to resume the open run.",
+        )
+    } else if facts.dirty {
+        (
+            "uncommitted-changes",
+            "The working tree has uncommitted changes.",
+            DIRTY_NEXT,
+        )
+    } else if !facts.origin_head {
+        (
+            "existing-work-no-base",
+            "Origin's default branch is not recorded locally.",
+            "Run `git remote set-head origin --auto`, then call start again.",
+        )
+    } else if facts.merge_base_count == 0 {
+        (
+            "existing-work-no-base",
+            "The branch has no merge-base with origin's default branch.",
+            "Run `git fetch --unshallow origin`, then call start again.",
+        )
+    } else if facts.merge_base_count > 1 {
+        (
+            "existing-work-many-bases",
+            "The branch has more than one merge-base with origin's default branch.",
+            "Merge or rebase onto the default branch, then call start again.",
+        )
+    } else if facts.commits_ahead == 0 || !facts.patch_id {
+        (
+            "no-existing-work",
+            "There is nothing to check: no commits ahead with a change outside run data.",
+            "Make and commit a change, or call start with a request for new work.",
+        )
+    } else if facts.other_ticket {
+        (
+            "existing-work-has-ticket",
+            "The diff already holds a ticket.json; a pull request can hold only one run.",
+            "Resume that run or remove its folder in a commit, then call start again.",
+        )
+    } else {
+        return Ok(());
+    };
+    Err(Refusal::new(code, message, next))
+}
