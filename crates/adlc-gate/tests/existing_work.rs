@@ -108,7 +108,17 @@ impl Fixture {
                     step: (*step).into(),
                     result: StepResult::Pass,
                     signals: vec!["behavior-change".into(), "existing-work".into()],
-                    reviewers: vec![],
+                    reviewers: if *step == "review" {
+                        vec![Reviewer {
+                            id: "spec-diff".into(),
+                            model: "synthetic".into(),
+                            confirmed: 0,
+                            dismissed: 0,
+                            needs_person: 0,
+                        }]
+                    } else {
+                        vec![]
+                    },
                     missing_capabilities: vec![],
                     evidence: if *step == "plan-approval" {
                         vec![EvidenceRef {
@@ -185,6 +195,11 @@ fn existing_work_chain_passes() {
     f.chain(STEPS, |_| {});
     let r = f.report();
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text
+            .contains("Owner: the person who ran it (no open pull request when the run started).")
+    );
+    assert!(r.text.contains("Intent: from the commit messages."));
 }
 
 #[test]
@@ -256,15 +271,141 @@ fn forged_local_base_fails_patch_id() {
 #[test]
 fn recorded_head_outside_pull_request_is_refused() {
     let mut f = Fixture::new();
-    let tree = git(&f.repo.0, &["rev-parse", &format!("{}^{{tree}}", f.base)]);
-    let outside = git(
+    git(
         &f.repo.0,
-        &["commit-tree", &tree, "-m", "Unrelated synthetic history"],
+        &["checkout", "--quiet", "-b", "outside", &f.base],
     );
+    let outside = f.repo.commit("outside.rs", "fn unrelated() {}\n");
+    let patch = subject(&f.repo.0, &outside, Some(&f.base))
+        .unwrap()
+        .patch_id
+        .unwrap();
+    git(&f.repo.0, &["checkout", "--quiet", "main"]);
     f.ticket["existingWork"]["head"] = json!(outside);
+    f.ticket["existingWork"]["patchId"] = json!(patch);
     f.save();
     f.chain(STEPS, |_| {});
     f.fails("recorded head");
+}
+
+#[test]
+fn existing_work_requires_spec_diff_review() {
+    let f = Fixture::new();
+    f.chain(STEPS, |st| st.predicate.reviewers.clear());
+    f.fails("spec-diff");
+}
+
+#[test]
+fn rebased_existing_work_with_pruned_original_objects_passes() {
+    let mut f = Fixture::new();
+    f.chain(STEPS, |_| {});
+    let old = f.base.clone();
+    git(&f.repo.0, &["checkout", "--quiet", "-b", "upstream", &old]);
+    f.base = f
+        .repo
+        .commit("upstream.md", "Independent upstream change\n");
+    git(&f.repo.0, &["checkout", "--quiet", "main"]);
+    git(&f.repo.0, &["rebase", "--quiet", "--onto", &f.base, &old]);
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    git(&f.repo.0, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&f.repo.0, &["prune", "--expire=now"]);
+    assert!(
+        !support::repo::output(&f.repo.0, &["cat-file", "-e", &f.recorded], &[])
+            .status
+            .success()
+    );
+    let r = f.report();
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn metadata_existing_work_does_not_need_a_frozen_test() {
+    let mut f = Fixture::new();
+    // The trusted base already has the tests and implementation. Only metadata
+    // and this run's plan follow it.
+    f.base = f.recorded.clone();
+    f.recorded = f.repo.commit("guide.md", "Synthetic usage guide\n");
+    f.ticket["existingWork"]["base"] = json!(f.base);
+    f.ticket["existingWork"]["head"] = json!(f.recorded);
+    f.ticket["existingWork"]["patchId"] = json!(
+        subject(&f.repo.0, &f.recorded, Some(&f.base))
+            .unwrap()
+            .patch_id
+            .unwrap()
+    );
+    f.ticket["signals"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|s| s["id"] != "behavior-change");
+    f.ticket["tests"]["required"] = json!(false);
+    let steps: Vec<_> = STEPS.iter().copied().filter(|s| *s != "mutation").collect();
+    f.ticket["steps"] = json!(steps);
+    f.save();
+    f.chain(&steps, |st| {
+        st.predicate.signals.retain(|s| s != "behavior-change")
+    });
+    let r = f.report();
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn existing_work_comment_caps_and_escapes_derived_commits() {
+    let mut f = Fixture::new();
+    for n in 0..23 {
+        f.repo
+            .commit("guide.md", &format!("Synthetic guide revision {n}\n"));
+        git(
+            &f.repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "--amend",
+                "-m",
+                "Synthetic `subject` @everyone",
+            ],
+        );
+    }
+    f.recorded = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    f.ticket["existingWork"]["head"] = json!(f.recorded);
+    f.ticket["existingWork"]["patchId"] = json!(
+        subject(&f.repo.0, &f.recorded, Some(&f.base))
+            .unwrap()
+            .patch_id
+            .unwrap()
+    );
+    f.ticket["existingWork"]["intent"]["source"] = json!("answer");
+    f.ticket["existingWork"]["intent"]["decision"] = json!("D1");
+    f.save();
+    f.chain(STEPS, |_| {});
+    let r = f.report();
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    let count: usize = git(
+        &f.repo.0,
+        &[
+            "rev-list",
+            "--count",
+            &format!("{}..{}", f.base, f.recorded),
+        ],
+    )
+    .parse()
+    .unwrap();
+    assert!(
+        r.text.contains(&format!("+{} more", count - 20)),
+        "{}",
+        r.text
+    );
+    assert_eq!(
+        r.text.lines().filter(|line| line.starts_with("- ")).count(),
+        20
+    );
+    assert!(
+        r.text.contains("`Synthetic 'subject' ＠everyone`"),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("@everyone"));
+    assert!(r.text.contains("Intent: from the owner's answer."));
 }
 
 #[test]
