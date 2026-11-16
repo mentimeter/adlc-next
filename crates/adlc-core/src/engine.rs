@@ -306,48 +306,47 @@ impl Engine {
             )?;
         }
         let (run, dir) = new_run_dir(&repo.common_dir)?;
-        adlc_packs::changes::record_base(&repo.top, &dir)
-            .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
-        self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
-        let mut st = RunState {
-            run,
-            request,
-            branch: Some(branch.clone()),
-            session: session.to_string(),
-            sessions: Default::default(),
-            open: 0,
-            status: RunStatus::Open,
-            flail: BTreeMap::new(),
-            waiting_for: WaitingFor::Agent,
-            questions: Vec::new(),
-            answers: Vec::new(),
-            capabilities,
-            harness,
-            nudges: BTreeMap::new(),
-            signal_base: None,
-            signals_sha256: None,
-            previous_signals_sha256: None,
-            published_refs: vec![],
-        };
-        st.include_session(&repo.common_dir, session);
-        if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
-            let path = dir.join("request.txt");
-            std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
-        }
-        crate::signals::start(repo, &mut st, &self.table)?;
-        self.probe(&mut st, repo);
-        let reply = match self.packet(&st, repo) {
-            Ok(reply) => reply,
-            Err(refusal) => {
-                // Keep the refusal if cleanup fails: a leftover directory has no
-                // state.json, so run lookups skip it.
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(refusal);
+        let result = (|| {
+            adlc_packs::changes::record_base(&repo.top, &dir)
+                .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+            self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
+            let mut st = RunState {
+                run,
+                request,
+                branch: Some(branch.clone()),
+                session: session.to_string(),
+                sessions: Default::default(),
+                open: 0,
+                status: RunStatus::Open,
+                flail: BTreeMap::new(),
+                waiting_for: WaitingFor::Agent,
+                questions: Vec::new(),
+                answers: Vec::new(),
+                capabilities,
+                harness,
+                nudges: BTreeMap::new(),
+                signal_base: None,
+                signals_sha256: None,
+                previous_signals_sha256: None,
+                published_refs: vec![],
+            };
+            st.include_session(&repo.common_dir, session);
+            if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
+                let path = dir.join("request.txt");
+                std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
             }
-        };
-        let request = Value::Object(obj.clone());
-        persist(&dir, &st, &request, &reply, None)?;
-        Ok(reply)
+            crate::signals::start(repo, &mut st, &self.table)?;
+            self.probe(&mut st, repo);
+            let reply = self.packet(&st, repo)?;
+            let request = Value::Object(obj.clone());
+            persist(&dir, &st, &request, &reply, None)?;
+            Ok(reply)
+        })();
+        if result.is_err() {
+            // Preserve the startup refusal even if cleanup also fails.
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        result
     }
 
     fn done(
