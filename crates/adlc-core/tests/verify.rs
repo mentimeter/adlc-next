@@ -35,7 +35,7 @@ fn verify_chain_accepts_existing_work_statement_kind() {
         append(&repo.0, ticket, st, &Signer::Unsigned).unwrap();
     }
     for (mode, code) in [("warn", 0), ("enforce", 1)] {
-        let output = Command::new(support::BIN)
+        let output = support::command()
             .current_dir(&repo.0)
             .env_remove("ADLC_NEXT_BIN")
             .env_remove("GITHUB_TOKEN")
