@@ -16,6 +16,8 @@ The command and reply are in [contract §7.1](../contract.md#71-for-people).
 Stopping is not finishing. Keep progress and history, clear pending questions and release this run's guard by
 marking it stopped. The existing guard still checks other open runs. Reload under the engine's lock after the
 person confirms so stopping cannot overwrite a concurrent operation's state. Do not hold a lock while they read.
+If another operation holds the lock after confirmation, report the wait on stderr and block until it releases the
+lock. A running step can take minutes. Refuse if that operation finished or stopped the run before stop acquired it.
 
 Keep stop out of agent verbs and serve operations. Reuse the shell guard's wrapper checks, but reserve only the
 verb position so an agent can still relay a person's handover answer.

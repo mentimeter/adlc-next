@@ -6,10 +6,7 @@ use crate::{
     state::{self, RunState, RunStatus},
 };
 use serde_json::{Value, json};
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::path::Path;
 
 pub trait Confirm {
     /// Show the run summary; return true only when the person types `stop`.
@@ -63,25 +60,13 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
     }
     // Never hold the lock while the person reads. Reload under the engine's
     // lock so a concurrent operation cannot be overwritten by stale state.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let _lock = loop {
-        match state::try_lock(&dir) {
-            Ok(lock) => break lock,
-            Err(error) if error.code == "run-busy" && Instant::now() < deadline => {
-                std::thread::sleep(
-                    Duration::from_millis(25)
-                        .min(deadline.saturating_duration_since(Instant::now())),
-                );
-            }
-            Err(mut error) => {
-                if error.code == "run-busy" {
-                    error.next =
-                        "Wait for the running operation to finish, then run adlc-next stop again."
-                            .into();
-                }
-                return Err(error);
-            }
+    let _lock = match state::try_lock(&dir) {
+        Ok(lock) => lock,
+        Err(error) if error.code == "run-busy" => {
+            eprintln!("Waiting for the running operation to finish…");
+            state::lock(&dir)?
         }
+        Err(error) => return Err(error),
     };
     let mut st = state::load(&repo.common_dir, &st.run)?;
     require_open(&st)?;

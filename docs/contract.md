@@ -444,13 +444,14 @@ Local git-mode approval checks only signature shape; only the host check counts 
 
 **Proposed (#240). A person stops a run.** `adlc-next stop` selects this branch's run; `--run ID` selects a run
 from any branch or worktree in the clone. It shows the id, branch, request, open step and `waitingFor`, then asks
-the person to type `stop`. Both stdin and stdout must be terminals. It takes the run lock and reloads before saving
+the person to type `stop`. Both stdin and stdout must be terminals. After confirmation, a busy run prints
+"Waiting for the running operation to finish…" on stderr and waits for the run lock. It reloads before saving
 `status: stopped` and clearing open questions; it keeps progress, answers and `waitingFor`. It prints
 `{"ok":true,"run":"T-…","status":"stopped","step":"…","sessions":[…]}`; `sessions` lists the recorded holders
 and ancestors this run no longer guards. Another open run can still guard them. An unreadable schedule shows
 `Step: (unknown)` and replies with `"step":null`; it does not prevent stopping. A refusal prints JSON and exits one.
-Finished or stopped runs refuse `run-finished` or `run-stopped`; absent branch runs, busy runs, cancelled confirmation
-and non-terminal calls refuse `no-run`, `run-busy`, `stop-cancelled` and `person-stop-required`. Stopping writes no
+Finished or stopped runs, including ones closed while stop waits, refuse `run-finished` or `run-stopped`;
+absent branch runs, cancelled confirmation and non-terminal calls refuse `no-run`, `stop-cancelled` and `person-stop-required`. Stopping writes no
 certificate. A late answer is `unknown-question`; `start` begins a new run from its first step.
 
 ### 7.2 For the agent
