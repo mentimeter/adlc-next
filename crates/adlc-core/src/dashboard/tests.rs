@@ -123,3 +123,20 @@ fn question_saved_by_refused_call_has_a_fixed_wait_fallback() {
         before
     );
 }
+
+#[test]
+fn completed_step_packets_anchor_finish_without_a_status_field() {
+    let mut st = sample();
+    st.status = RunStatus::Finished;
+    // Engine packets carry step:null and a completed position, not a status field.
+    let facts = derive::LogFacts::from_entries(
+        &st,
+        &[
+            json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"build","position":[1,2]}}),
+            json!({"ts":20,"request":{"op":"done"},"reply":{"ok":true,"step":null,"position":[2,2]}}),
+            json!({"ts":30,"request":{"op":"next"},"reply":{"ok":true,"step":null,"position":[2,2]}}),
+        ],
+    );
+    assert_eq!(facts.finished, Some(20));
+    assert_eq!(facts.last_event, 30);
+}
