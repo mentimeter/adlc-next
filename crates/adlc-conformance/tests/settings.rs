@@ -126,7 +126,13 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
         return;
     };
     let repo = fixture::Repo::new();
-    let mut serve = core::Serve::start(&bin, &repo.0).unwrap();
+    let file = repo.0.join(".git/settings.json");
+    let mut serve = core::Serve::start_with_env(
+        &bin,
+        &repo.0,
+        &[("ADLC_NEXT_SETTINGS", file.to_str().unwrap())],
+    )
+    .unwrap();
     let mut id = 0;
     let mut ask = |mut request: Value| {
         id += 1;
@@ -135,31 +141,74 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
             .ask(&request.to_string(), Duration::from_secs(10))
             .unwrap()
     };
+    let reply = ask(json!({"session":"owner","op":"command","arguments":"settings"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let (_, settings) = reply["text"].as_str().unwrap().split_once("\n\n").unwrap();
+    let settings: Value = serde_json::from_str(settings).unwrap();
+    let options = settings["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setting| setting["key"] == "worktree.mode")
+        .unwrap()["options"]
+        .as_array()
+        .unwrap();
+    let exe = options[0]["apply"]["command"]
+        .as_str()
+        .unwrap()
+        .split_once(" settings set ")
+        .unwrap()
+        .0;
+    // The core leaves safe paths bare; otherwise it single-quotes them and escapes apostrophes.
+    let unquoted = if let Some(quoted) = exe.strip_prefix('\'') {
+        quoted.strip_suffix('\'').unwrap().replace("'\\''", "'")
+    } else {
+        exe.to_owned()
+    };
+    assert!(
+        std::path::Path::new(&unquoted).is_absolute(),
+        "printed core path must be absolute: {exe}"
+    );
+    assert_eq!(
+        std::fs::canonicalize(&unquoted).unwrap(),
+        std::fs::canonicalize(&bin).unwrap(),
+        "printed core path must name the running binary: {exe}"
+    );
+    let quoted = format!("'{}'", unquoted.replace('\'', "'\\''"));
+    let wrong = format!("'{}-other'", unquoted.replace('\'', "'\\''"));
     let reply = ask(json!({"session":"owner","op":"start","request":"Synthetic change"}));
     assert_eq!(reply["ok"], true, "{reply}");
-    let exe = std::fs::canonicalize(bin).unwrap();
-    let exe = format!("'{}'", exe.to_str().unwrap().replace('\'', "'\\''"));
+    for option in options {
+        let command = option["apply"]["command"].as_str().unwrap();
+        let reply = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
+            "args":{"command":command}}));
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+    }
+    #[cfg(windows)]
+    {
+        // The verbatim spelling names the same file, but is not the printed core path.
+        let verbatim = format!("'\\\\?\\{}'", unquoted.replace('\'', "'\\''"));
+        let reply = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
+            "args":{"command":format!("{verbatim} settings set worktree.mode new")}}));
+        assert_eq!(reply["decision"], "deny", "{verbatim}: {reply}");
+    }
     for (session, parent, prefix, suffix, decision) in [
-        ("owner", None, exe.as_str(), "worktree.mode NEW", "allow"),
-        ("owner", None, exe.as_str(), "pullRequest.hold true", "deny"),
+        ("owner", None, exe, "worktree.mode NEW", "allow"),
+        ("owner", None, quoted.as_str(), "worktree.mode NEW", "allow"),
+        ("owner", None, wrong.as_str(), "worktree.mode NEW", "deny"),
+        ("owner", None, exe, "pullRequest.hold true", "deny"),
         (
             "free",
             None,
-            exe.as_str(),
+            exe,
             "pullRequest.hold 'HOLD PULL REQUEST'",
             "allow",
         ),
-        (
-            "child",
-            Some("free"),
-            exe.as_str(),
-            "worktree.mode new",
-            "deny",
-        ),
+        ("child", Some("free"), exe, "worktree.mode new", "deny"),
         (
             "descendant",
             Some("owner"),
-            exe.as_str(),
+            exe,
             "pullRequest.hold true",
             "deny",
         ),
@@ -167,7 +216,7 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
         (
             "owner",
             None,
-            exe.as_str(),
+            exe,
             "worktree.mode new; touch src/lib.rs",
             "deny",
         ),
