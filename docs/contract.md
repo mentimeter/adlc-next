@@ -513,15 +513,42 @@ signed `plan-approval` statement. Both work only while `plan-approval` is open.
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
-**Dashboard (#332, slice 1).** `adlc-next dashboard` (short `dash`) lists local runs across registered repositories
-and the current repository. `--once` prints one plain line per visible row and exits. These lines are for people;
+**Dashboard (#332, slices 1–2).** `adlc-next dashboard` (short `dash`) lists local runs across registered repositories
+and the current repository. `--once` prints a table and exits. This table is for people;
 scripts should use `--json`. With no flags it does the same:
 the live view comes later. `--json` prints the versioned snapshot below. `--all` also includes old done and abandoned
-runs. These flags can be combined; JSON takes precedence over plain output. Other arguments, including `--session`,
+runs. `--ascii` uses one ASCII state symbol and ASCII bars. These flags can be combined; JSON takes precedence over
+table output and its styling flags. Other arguments, including `--session`,
 `--run` and `--open`, are usage errors that name the accepted command. `status` keeps its existing meaning.
-The dashboard writes nothing, needs no terminal, and emits no colour or terminal escape bytes. Repository-list read
-failures do not hide the current repository: `warnings` contains `{code:"repos-unreadable",message,next}`, and plain
-output prints one warning line before its rows. A successful snapshot without warnings has `warnings:[]`.
+The dashboard writes nothing and needs no terminal. A pipe has no colour or terminal escape bytes. Repository-list
+read failures do not hide the current repository: `warnings` contains `{code:"repos-unreadable",message,next}`, and
+table output prints the warning before its header, wrapping to the available width. A successful snapshot without
+warnings has `warnings:[]`.
+
+The columns are a state symbol, `#`, Repo, Branch, Request, Progress and In step. Headers are capitalised and bold
+only on a capable terminal. All rows use fixed column widths from `COLUMNS` (a positive integer), else `tput cols`
+on a terminal, else 80 cells. Repo and Request cut at the end with `…`; Branch cuts in the middle. Cuts keep
+zero-width marks with their base. Saved control characters become spaces. Widths count East Asian wide/fullwidth
+characters and emoji as two cells, combining marks, ZWJ and variation selectors as zero, and other characters as one.
+A base followed by VS16 takes two cells. Joined emoji bases count separately. On a capable terminal, each column
+after the state cell starts with an absolute horizontal cursor move, so a terminal's emoji widths cannot shift bars.
+Piped output uses computed cell widths. Narrow terminals shorten text columns; output never exceeds the width.
+
+Progress has a fixed-width bar, a three-cell `P<n>` column and a step-name column. The step number is zero-based
+within this run's schedule, not a count or a shared phase number. Running rows show the bar, label and name.
+Done rows show a full bar, the last step's label and `done`. Failed rows keep the stopped position, label and name,
+then `failed`. Every bar, label and step name starts at the same column. Bar fill rounds `done * width / total` to
+the nearest cell; an unknown schedule has an empty bar and no label. No `n/m` count is shown.
+
+State symbols are 🙋 waiting, 🧊 stalled, ❌ failed, ⚙️ working, ⏸️ idle, ✅ done and 💤 abandoned.
+With `--ascii`, `TERM=dumb`, or a non-UTF-8 locale, they become `? ~ ! * - + z`, respectively, and bars use `#`/`-`
+instead of `█`/`░`. Locale precedence is nonempty `LC_ALL`, `LC_CTYPE`, then `LANG`. Colour appears only on a capable
+terminal without `NO_COLOR`; colour is never the only signal. In step shows elapsed time since `stepSince`, or `--`
+when unknown; finished rows use their finish time. Time turns yellow at 20 minutes and red at 60 minutes, inclusive.
+When `session.gone` is true, this cell instead shows `session gone` in red. Nonempty groups have dimmed titles with
+their counts; empty groups are omitted. The abandoned group and its rows are dimmed and appear only with `--all`.
+A footer shows hidden done and abandoned counts and the visible run count, shortening only when space runs out.
+Terminal styling is also available through explicit `render::Style` inputs for tests without a pty.
 
 ```json
 {"ok":true,"version":1,"now":2000000000000,"warnings":[],
@@ -552,7 +579,7 @@ On Windows, canonical drive and UNC paths lose the verbatim `\\?\` prefix before
 step and completed-step count. Questions contain only `id` and `text`; `handover` is the open handover question's text
 or null. `session.open` follows the holder's recorded parents, stopping at 32 links or a repeated session.
 `folder` is the worktree whose branch matches the run; `open` is null without that folder or a holder session.
-Server-only `gone`, `busy` and `cost` remain null in slice 1. Opening, stopping, aligned bars and live refresh come later.
+Server-only `gone`, `busy` and `cost` remain null until slice 3. Opening, stopping and live refresh come later.
 
 **Proposed (#240). A person stops a run.** `adlc-next stop` selects this branch's run; `--run ID` selects a run
 from any branch or worktree in the clone. It takes no `--session`; use `--run ID` to select a run.
