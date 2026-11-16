@@ -443,7 +443,8 @@ Neither is an agent verb; tool calls have the best-effort restrictions in [secti
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
 **Proposed (#240). A person stops a run.** `adlc-next stop` selects this branch's run; `--run ID` selects a run
-from any branch or worktree in the clone. It shows the id, branch, request, open step and `waitingFor`, then asks
+from any branch or worktree in the clone. It takes no `--session`; use `--run ID` to select a run.
+It shows the id, branch, request, open step and `waitingFor`, then asks
 the person to type `stop`. Both stdin and stdout must be terminals. After confirmation, a busy run prints
 "Waiting for the running operation to finish…" on stderr and waits for the run lock. It reloads before saving
 `status: stopped` and clearing open questions; it keeps progress, answers and `waitingFor`. It prints
@@ -702,10 +703,6 @@ For governed tool calls in every step, the core makes a best-effort check that d
 pull and send-pack refspecs that write `refs/adlc/` (including glob destinations), `fast-import`, `receive-pack`, and
 `hash-object -w` for commit or tag objects or with `--literally`. Plain blob writes stay allowed. It also checks:
 
-- **Proposed (#240).** Agent tool calls cannot run `adlc-next stop`, including through shell and environment wrappers.
-  The denial says "Stopping a run is reserved for the person." Its next action asks the owner to run
-  `adlc-next stop` in their terminal. Only the verb position is reserved: `answer handover-<step> stop` stays allowed.
-
 - **Names:** program names in any case, with Windows extensions and trailing dots or spaces, and dashed `git-<sub>`
   names. Ref names are compared without case.
 - **Prefixes and wrappers:** shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p` and zsh's `-`;
@@ -750,6 +747,10 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
   and `run`; program keys also include `bin`, `binary` and `exe`. File-tool content is not command text. The adapter does
   not enumerate LSP tool names, so `lsp*` retains its read classification but still gets command-argument checks in
   every step, including planning.
+
+**Proposed (#240).** Agent tool calls cannot run `adlc-next stop`, including through the shell and environment
+wrappers listed above. The denial says "Stopping a run is reserved for the person." Its next action asks the owner
+to run `adlc-next stop` in their terminal. Only the verb position is reserved: `answer handover-<step> stop` stays allowed.
 
 Unreadable eval or inline-code arguments are denied when the same line names a reserved command or sets a variable
 that the code uses. Variable program words follow the separate literal-value and hidden-code rules above.

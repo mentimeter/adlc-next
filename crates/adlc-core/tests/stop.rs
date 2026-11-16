@@ -294,6 +294,8 @@ fn stopped_run_cannot_finish_or_answer_and_start_begins_again() {
         )["refusal"]["code"],
         "unknown-question"
     );
+    // The run-stopped refusal from done above is the proof: these stub steps
+    // never issue a certificate, so an empty ref list alone cannot prove it.
     let refs = std::process::Command::new("git")
         .args(["for-each-ref", "refs/adlc/cert/"])
         .current_dir(&path)

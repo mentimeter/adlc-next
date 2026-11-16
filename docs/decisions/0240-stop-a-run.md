@@ -27,4 +27,6 @@ verb position so an agent can still relay a person's handover answer.
 This changes only local run state in the clone's shared git folder. It deletes no run folders or certificates and
 touches no remote refs. A stopped run cannot earn a certificate; a new run begins at the first step.
 The guard is best effort, not a sandbox: a process that fakes a terminal can end a run early, but cannot certify it.
+The guard does not yet read wrappers such as `setsid`, `doas`, `unbuffer`, `watch`, `find -exec`, `parallel` or
+`expect`, or shell function and alias bodies. A follow-up will cover them.
 Chat commands and a dashboard are separate work.
