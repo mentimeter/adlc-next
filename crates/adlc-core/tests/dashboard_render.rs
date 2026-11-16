@@ -1,4 +1,4 @@
-//! Rendering conformance uses synthetic snapshots and explicit styling, not a pty.
+//! Synthetic rendering conformance; terminal policy also runs under a Unix pty.
 mod support;
 
 use adlc_core::{
@@ -151,7 +151,32 @@ fn visible(line: &str) -> (String, Vec<usize>) {
 
 #[test]
 fn bars_start_at_same_column() {
-    let view = snapshot();
+    let mut view = snapshot();
+    let mut long = view.runs[3].clone();
+    long.n = 7;
+    long.step = Some(Step {
+        index: 100,
+        label: "P100".into(),
+        id: "build".into(),
+    });
+    long.steps = vec!["build".into(); 101];
+    long.progress = Progress {
+        done: 100,
+        total: 101,
+    };
+    view.runs.push(long);
+    let mut single = view.runs[3].clone();
+    single.n = 8;
+    single.steps = vec!["build".into()];
+    single.progress = Progress { done: 0, total: 1 };
+    view.runs.push(single);
+    let mut unknown = view.runs[3].clone();
+    unknown.n = 9;
+    unknown.steps.clear();
+    unknown.step = None;
+    unknown.progress = Progress { done: 0, total: 0 };
+    view.runs.push(unknown);
+    view.groups[2].count = 5;
     for cols in [60, 80, 120, 200] {
         for style in [
             PLAIN,
@@ -160,6 +185,14 @@ fn bars_start_at_same_column() {
                 ..STYLED
             },
             STYLED,
+            Style {
+                emoji: false,
+                ..PLAIN
+            },
+            Style {
+                emoji: false,
+                ..STYLED
+            },
         ] {
             let text = render::table(&view, cols, style);
             let mut positions = vec![];
@@ -167,41 +200,80 @@ fn bars_start_at_same_column() {
             for line in text.lines() {
                 let (line, moves) = visible(line);
                 assert!(width::display_width(&line) <= cols, "{cols}: {line}");
-                if let Some(bar) = line.find(['█', '░']) {
-                    let p = line[bar..].find(" P").unwrap() + bar + 1;
-                    let step = p + 4; // ASCII P label is padded to three cells, then a space.
-                    assert!(line[step..].starts_with("build") || line[step..].starts_with("done"));
-                    positions.push((
-                        width::display_width(&line[..bar]),
-                        width::display_width(&line[..p]),
-                        width::display_width(&line[..step]),
-                    ));
+                // A row always ends in its clock. ASCII bars may be entirely '-'.
+                if line.ends_with("1m") || line.ends_with("--") {
+                    let bar = if style.emoji {
+                        line.find(['█', '░']).unwrap()
+                    } else {
+                        line.find("##").or_else(|| line.find("--")).unwrap()
+                    };
+                    let start = width::display_width(&line[..bar]);
+                    let bar_len = line[bar..]
+                        .chars()
+                        .take_while(|c| {
+                            if style.emoji {
+                                matches!(c, '█' | '░')
+                            } else {
+                                matches!(c, '#' | '-')
+                            }
+                        })
+                        .count();
+                    let label = start + bar_len + 1;
+                    let step = label + 5; // P100 is the widest label, then one separator.
+                    let clock =
+                        width::display_width(line.trim_end_matches("1m").trim_end_matches("--"));
+                    let cells: Vec<_> = line
+                        .char_indices()
+                        .map(|(byte, _)| (width::display_width(&line[..byte]), byte))
+                        .collect();
+                    let at = |col| {
+                        cells
+                            .iter()
+                            .find(|(c, _)| *c == col)
+                            .map(|(_, b)| *b)
+                            .unwrap()
+                    };
+                    let label_text = &line[at(label)..at(step)];
+                    assert!(label_text.trim().is_empty() || label_text.trim().starts_with('P'));
+                    assert!(!label_text.contains(['…', '~']));
+                    let name = &line[at(step)..];
+                    assert!(
+                        name.starts_with("build")
+                            || name.starts_with("done")
+                            || name.starts_with(' ')
+                    );
+                    positions.push((start, label, step, clock));
                     if style.cursor_moves {
                         assert_eq!(moves.len(), 8);
                         assert_eq!(moves[4] - 1, positions.last().unwrap().0);
                         assert_eq!(moves[5] - 1, positions.last().unwrap().1);
                         assert_eq!(moves[6] - 1, positions.last().unwrap().2);
+                        assert_eq!(moves[7] - 1, positions.last().unwrap().3);
                         row_moves.push(moves);
                     }
                 }
             }
-            assert_eq!(positions.len(), 6);
+            assert_eq!(positions.len(), 9);
             assert!(positions.windows(2).all(|p| p[0] == p[1]));
             assert!(row_moves.windows(2).all(|p| p[0] == p[1]));
             assert!(text.contains("P10"));
             assert!(text.contains("P11"));
+            assert!(text.contains("P100"));
         }
     }
 }
 
 #[test]
 fn width_emoji_two_zero_width_marks_zero() {
-    for text in ["🙋", "⚙️", "✅", "❌", "🧊", "⏸️", "界", "Ａ", "a\u{fe0f}"] {
+    for text in ["🙋", "⚙️", "✅", "❌", "🧊", "⏸️", "界", "Ａ"] {
         assert_eq!(width::display_width(text), 2, "{text}");
     }
     assert_eq!(width::display_width("\u{301}\u{200d}\u{fe0e}\u{fe0f}"), 0);
     assert_eq!(width::display_width("e\u{301}"), 1);
-    assert_eq!(width::display_width("👩\u{200d}💻"), 4);
+    assert_eq!(width::display_width("👩\u{200d}💻"), 2);
+    // VS16 requests emoji presentation only for an emoji-capable base.
+    assert_eq!(width::display_width("a\u{fe0f}"), 1);
+    assert_eq!(width::display_width("©\u{fe0f}"), 2);
 }
 
 #[test]
@@ -295,9 +367,9 @@ fn colour_only_on_terminal_and_no_color() {
                 Some("xterm-256color"),
                 Some("en_US.UTF-8"),
             );
-            assert_eq!(style.color, terminal && !no_color);
-            assert_eq!(style.bold, terminal);
-            assert_eq!(style.cursor_moves, terminal);
+            assert_eq!(style.color, terminal && !no_color && !cfg!(windows));
+            assert_eq!(style.bold, terminal && !cfg!(windows));
+            assert_eq!(style.cursor_moves, terminal && !cfg!(windows));
         }
     }
     for (ascii, term, locale) in [
@@ -353,6 +425,50 @@ fn colour_only_on_terminal_and_no_color() {
         assert!(text.contains("P0  build"));
         assert!(text.contains("1h 5m"));
         assert!(text.lines().all(|line| width::display_width(line) <= 60));
+    }
+    #[cfg(unix)]
+    {
+        use std::process::Command;
+        let probe = Command::new("script").arg("--version").output();
+        if let Err(error) = &probe {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                eprintln!("skipped: dashboard pty colour check needs script installed");
+                return;
+            }
+        }
+        probe.unwrap();
+        for value in [None, Some("1"), Some("")] {
+            let mut command = Command::new("script");
+            if cfg!(target_os = "macos") {
+                command.args(["-q", "/dev/null", support::BIN, "dashboard", "--once"]);
+            } else {
+                let binary = format!("'{}' dashboard --once", support::BIN.replace('\'', "'\\''"));
+                command.args(["-q", "-e", "-c", &binary, "/dev/null"]);
+            }
+            command
+                .current_dir(&path)
+                .env("TERM", "xterm-256color")
+                .env("LC_ALL", "C.UTF-8")
+                .env("COLUMNS", "80")
+                .env("HOME", &path)
+                .env("XDG_STATE_HOME", path.join("state"))
+                .env("ADLC_NEXT_REPOS", "")
+                .env("ADLC_NEXT_SETTINGS", "");
+            if let Some(value) = value {
+                command.env("NO_COLOR", value);
+            } else {
+                command.env_remove("NO_COLOR");
+            }
+            let out = command.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.contains("P0") && text.contains("build"), "{text:?}");
+            assert_eq!(
+                text.contains("\x1b[31m"),
+                value != Some("1"),
+                "NO_COLOR={value:?}: {text:?}"
+            );
+        }
     }
 }
 
@@ -456,4 +572,210 @@ fn plain_sample_at_100_columns() {
         dashboard::plain(&snapshot()),
         render::table(&snapshot(), 80, PLAIN)
     );
+}
+
+#[test]
+fn huge_width_is_bounded_before_allocating() {
+    // Check the small layout first: a red test must not allocate an enormous table.
+    for cols in [10_000_000, usize::MAX] {
+        let layout = render::layout(cols);
+        assert!(layout.cells.iter().sum::<usize>() <= 1000);
+        let text = render::table(&snapshot(), cols, PLAIN);
+        assert!(text.len() < 30_000);
+        assert!(text.lines().all(|line| width::display_width(line) <= 1000));
+    }
+}
+
+#[test]
+fn width_and_no_color_environment_policy() {
+    const CHILD: &str = "ADLC_TEST_RENDER_ENV";
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(render::terminal_columns(false), 1000);
+        let style = Style::from_env(true, false);
+        let disabled = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        assert_eq!(style.color, !disabled && !cfg!(windows));
+        assert_eq!(style.cursor_moves, !cfg!(windows));
+        assert_eq!(style.bold, !cfg!(windows));
+        return;
+    }
+    for value in [None, Some(""), Some("1")] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "width_and_no_color_environment_policy",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("COLUMNS", "99999999999")
+            .env("TERM", "xterm")
+            .env("LC_ALL", "C.UTF-8");
+        if let Some(value) = value {
+            command.env("NO_COLOR", value);
+        } else {
+            command.env_remove("NO_COLOR");
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{value:?}: {out:?}");
+    }
+}
+
+#[test]
+fn ascii_truncation_adds_only_ascii() {
+    let mut view = snapshot();
+    for row in &mut view.runs {
+        row.repo = "long-synthetic-repository".into();
+        row.branch = Some("feat/long-synthetic-branch-name".into());
+        row.request = "A long synthetic request for truncation".into();
+        row.step.as_mut().unwrap().id = "long-synthetic-step-name".into();
+    }
+    for cols in [1, 8, 20, 40, 60, 80] {
+        let text = render::table(
+            &view,
+            cols,
+            Style {
+                emoji: false,
+                ..PLAIN
+            },
+        );
+        assert!(text.is_ascii(), "{cols}: {text}");
+        assert!(text.lines().all(|line| width::display_width(line) <= cols));
+    }
+}
+
+#[test]
+fn unknown_schedule_has_empty_bar_and_blank_label() {
+    let mut view = snapshot();
+    for row in &mut view.runs {
+        row.steps.clear();
+        row.step = None;
+        row.progress = Progress { done: 0, total: 0 };
+    }
+    let text = render::table(&view, 120, STYLED);
+    assert!(!text.contains("unknown step"));
+    for (i, row) in text.lines().filter(|l| l.contains('░')).enumerate() {
+        let (line, moves) = visible(row);
+        assert!(!line.contains('█'));
+        assert_eq!(moves.len(), 8);
+        let after_bar = line.rfind('░').unwrap() + '░'.len_utf8();
+        let tail = &line[after_bar..];
+        assert!(!tail.contains(" P"));
+        if i == 2 {
+            assert!(tail.contains("failed"));
+        }
+        if i == 5 {
+            assert!(tail.contains("done"));
+        }
+    }
+    assert_eq!(text.lines().filter(|l| l.contains('░')).count(), 6);
+}
+
+#[test]
+fn joined_emoji_and_modifiers_are_indivisible() {
+    for text in ["🇸🇪", "👍🏽", "👩‍💻", "👩🏽‍💻", "🏳️‍🌈"] {
+        assert_eq!(width::display_width(text), 2, "{text}");
+        assert_eq!(width::cut_end(&format!("{text}abc"), 3), format!("{text}…"));
+        assert_eq!(width::cut_end(&format!("{text}abc"), 2), "…");
+        assert_eq!(width::cut_middle(&format!("abc{text}"), 3), "a…");
+        assert_eq!(width::cut_middle(&format!("abc{text}"), 4), "ab…");
+        assert_eq!(
+            width::cut_middle(&format!("abc{text}"), 5),
+            format!("abc{text}")
+        );
+    }
+    assert_eq!(width::display_width("🇸🇪🇦"), 4);
+    assert_eq!(width::display_width("🏽"), 0);
+}
+
+#[test]
+fn east_asian_extensions_and_zero_width_jamo() {
+    for c in [
+        '\u{a960}',
+        '\u{a97f}',
+        '\u{16fe0}',
+        '\u{16fe4}',
+        '\u{17000}',
+        '\u{18cff}',
+        '\u{18d00}',
+        '\u{1aff0}',
+        '\u{1b2ff}',
+        '\u{1faff}',
+        '\u{30000}',
+    ] {
+        assert_eq!(width::display_width(&c.to_string()), 2, "{c:?}");
+    }
+    for c in ['\u{1160}', '\u{11ff}', '\u{feff}', '\u{1f3fb}', '\u{1f3ff}'] {
+        assert_eq!(width::display_width(&c.to_string()), 0, "{c:?}");
+    }
+}
+
+#[test]
+fn narrow_header_clock_and_status_stay_aligned() {
+    let view = snapshot();
+    for cols in 8..60 {
+        let text = render::table(&view, cols, STYLED);
+        assert!(
+            text.lines().all(|line| !visible(line).0.trim().is_empty()),
+            "{cols}: {text:?}"
+        );
+        let header_moves = visible(text.lines().next().unwrap()).1;
+        for line in text.lines().filter(|line| {
+            line.contains("build") || line.contains("done") || line.contains("failed")
+        }) {
+            let (plain, moves) = visible(line);
+            assert!(width::display_width(&plain) <= cols);
+            if plain.ends_with("1m") || plain.ends_with("--") {
+                assert_eq!(header_moves.last(), moves.last(), "{cols}: {text:?}");
+            }
+        }
+    }
+    for cols in [20, 30, 40] {
+        let text = render::table(&view, cols, PLAIN);
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with('✅') && line.contains("done")),
+            "{cols}: {text}"
+        );
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with('❌') && line.contains("failed")),
+            "{cols}: {text}"
+        );
+    }
+}
+
+#[test]
+fn row_numbers_and_long_labels_are_never_cut() {
+    let mut view = snapshot();
+    view.runs[0].n = 12345;
+    view.runs[0].step.as_mut().unwrap().label = "P100".into();
+    for cols in [20, 40, 60, 80, 120] {
+        let text = render::table(&view, cols, PLAIN);
+        assert!(text.contains("12345"), "{cols}: {text}");
+        assert!(text.contains("P100"), "{cols}: {text}");
+        assert!(text.lines().all(|line| width::display_width(line) <= cols));
+    }
+}
+
+#[test]
+fn finished_time_is_not_urgent_and_output_has_no_trailing_padding() {
+    let mut view = snapshot();
+    for row in &mut view.runs {
+        row.times.step_since = NOW - 65 * 60_000;
+    }
+    let text = render::table(&view, 100, STYLED);
+    assert!(!text.contains("\x1b[1m\x1b[0m"));
+    for line in text.lines() {
+        let plain = visible(line).0;
+        assert_eq!(plain.trim_end(), plain);
+    }
+    let done = text.lines().find(|line| line.contains('✅')).unwrap();
+    assert!(visible(done).0.ends_with("--"));
+    assert!(!done.contains("\x1b[31m"));
+    view.runs[5].times.finished = Some(NOW);
+    let text = render::table(&view, 100, STYLED);
+    let done = text.lines().find(|line| line.contains('✅')).unwrap();
+    assert!(visible(done).0.ends_with("1h 5m"));
+    assert!(!done.contains("\x1b[31m"));
+    assert!(!done.contains("\x1b[33m"));
 }
