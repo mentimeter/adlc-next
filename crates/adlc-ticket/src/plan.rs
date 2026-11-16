@@ -66,7 +66,8 @@ pub fn check_plan(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Pla
     let text = std::fs::read_to_string(change_dir.join("spec.md"))
         .map_err(|e| io_problem("spec.md", e))?;
     let spec = spec::parse(&text)?;
-    let problems = spec.check(lookup);
+    let mut problems = spec.check(lookup);
+    problems.extend(spec.check_existing_work(ticket.get("existingWork").is_some()));
     if problems.is_empty() {
         Ok(Plan {
             ticket,
@@ -314,6 +315,7 @@ fn sync_answers(
             if saved.get(&question.id).is_none() {
                 let sections: serde_json::Map<_, _> = Section::ALL
                     .into_iter()
+                    .filter(|s| *s != Section::KnownGaps || plan.spec.section(*s).is_some())
                     .map(|s| (s.name().to_string(), json!(section_hash(&plan.spec, s))))
                     .collect();
                 saved[&question.id] = Value::Object(sections);

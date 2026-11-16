@@ -37,6 +37,10 @@ End of spec.md."#;
 
 const CHANGE_BRIEF: &str = "Revise the plan for run {run}. Read the full owner's change verbatim in `{requestFile}` and the original request in request.txt beside that file. The owner's change: {request}\nUpdate .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. Keep one Check N under ### Checks for each Done-when line. A check may quote an argument, as in `--name=\"two words\"`; put pipes, redirects, `;`, `&&` and `$` in a repository script. Keep commands, paths and code below the --- line. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done to request approval of the revised covered plan. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.";
 
+const EXISTING_CHANGE_BRIEF: &str = r#"Revise the existing-work plan for run {run}. Read the owner's change verbatim in `{requestFile}` and the original request in request.txt beside it. The owner's change: {request}
+Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. Require ## Known gaps after ## Out of scope and before ---: what intent asks for but commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps. Keep one runnable Check N under ### Checks per Done-when line, and commands, paths and code below ---.
+Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for a new approval request. If core fields change, commit again and call done."#;
+
 pub(crate) fn commit_next(run: &str) -> String {
     format!(
         "From the repository root, run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step."
@@ -76,7 +80,11 @@ fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
         role: "planner".into(),
         model: None,
         effort: None,
-        brief: CHANGE_BRIEF,
+        brief: if crate::existing_work::planner::dispatch(ctx).is_some() {
+            EXISTING_CHANGE_BRIEF
+        } else {
+            CHANGE_BRIEF
+        },
         input: Some(DispatchInput {
             label: "change",
             text: change.text,

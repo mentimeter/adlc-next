@@ -1298,6 +1298,12 @@ impl Engine {
             instruction =
                 "Call done: the core reads the pull request and the commit messages first.".into();
         }
+        if !pending_existing_read
+            && matches!(step.as_str(), Some("plan" | "questions"))
+            && st.existing_work.is_some()
+        {
+            instruction.push_str(" Require ## Known gaps after ## Out of scope and before ---: what intent asks for but the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines. Explicitly requested work belongs in ## Done when, not gaps; add no work to close gaps.");
+        }
         if step == "build" && st.existing_work.is_some() {
             instruction = crate::build_steps::EXISTING_BUILD_BRIEF.into();
         }

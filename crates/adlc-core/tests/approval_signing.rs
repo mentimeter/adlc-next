@@ -1176,6 +1176,7 @@ fn chat_prompt_lists_each_covered_line_and_leaves_out_empty_sections() {
 fn chat_prompt_keeps_list_items_and_shows_decisions() {
     let covered = adlc_ticket::approval::Covered {
         existing_work: None,
+        known_gaps: None,
         intent: "".into(),
         done_when: "1. Rows are exported.\n   Even long ones.\n2. Empty input works.".into(),
         behavior_choices: "Rows keep their order.".into(),

@@ -9,15 +9,17 @@ pub enum Section {
     DoneWhen,
     BehaviorChoices,
     OutOfScope,
+    KnownGaps,
     Appendix,
 }
 
 impl Section {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Intent,
         Self::DoneWhen,
         Self::BehaviorChoices,
         Self::OutOfScope,
+        Self::KnownGaps,
         Self::Appendix,
     ];
     pub fn name(self) -> &'static str {
@@ -26,6 +28,7 @@ impl Section {
             Self::DoneWhen => "Done when",
             Self::BehaviorChoices => "Behavior choices",
             Self::OutOfScope => "Out of scope",
+            Self::KnownGaps => "Known gaps",
             Self::Appendix => "Appendix",
         }
     }
@@ -280,6 +283,24 @@ pub fn items(text: &str) -> Vec<(usize, String)> {
 impl Spec {
     pub fn section(&self, s: Section) -> Option<&str> {
         self.sections.get(&s).map(String::as_str)
+    }
+    /// The caller supplies the core-owned run kind, never a claim in the spec.
+    pub fn check_existing_work(&self, existing_work: bool) -> Vec<Problem> {
+        let present = self.section(Section::KnownGaps).is_some();
+        let message = match (existing_work, present) {
+            (true, false) => {
+                "The spec of a run for existing work needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"
+            }
+            (false, true) => {
+                "`## Known gaps` is only for a run for existing work. Remove it, or move its lines to `## Out of scope`."
+            }
+            _ => return Vec::new(),
+        };
+        vec![problem(
+            self.starts.get(&Section::KnownGaps).map(|line| line - 1),
+            message.into(),
+            "Update spec.md, commit the plan files, then call done.".into(),
+        )]
     }
     pub fn done_when(&self) -> Vec<DoneLine> {
         items(self.section(Section::DoneWhen).unwrap_or_default())
