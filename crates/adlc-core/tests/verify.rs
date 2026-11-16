@@ -3,7 +3,6 @@ mod evidence_support;
 mod support;
 use adlc_evidence::*;
 use evidence_support::*;
-use std::process::Command;
 
 #[test]
 fn verify_chain_accepts_existing_work_statement_kind() {
@@ -60,7 +59,7 @@ fn verify_chain_accepts_existing_work_statement_kind() {
 fn verify_notes_write_access_check_is_unix_only() {
     let repo = Repo::new();
     for mode in ["warn", "enforce"] {
-        let output = Command::new(support::BIN)
+        let output = support::command()
             .current_dir(&repo.0)
             .env_remove("ADLC_NEXT_BIN")
             .args([
@@ -143,7 +142,7 @@ fn verify_chain_never_prints_token() {
             ),
             0o700,
         );
-        let output = Command::new(support::BIN)
+        let output = support::command()
             .current_dir(&repo.0)
             .env_remove("ADLC_NEXT_BIN")
             .env_remove("GH_TOKEN")
@@ -188,7 +187,7 @@ fn unparsable_config_verify_refuses_in_both_modes() {
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     std::fs::write(repo.0.join(".adlc/config.json"), "{").unwrap();
     for mode in ["warn", "enforce"] {
-        let output = Command::new(support::BIN)
+        let output = support::command()
             .current_dir(&repo.0)
             .env_remove("ADLC_NEXT_BIN")
             .env_remove("GITHUB_TOKEN")
@@ -220,7 +219,7 @@ fn warn_verify_invalid_config_fails_with_next_action() {
     let repo = Repo::new();
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     std::fs::write(repo.0.join(".adlc/config.json"), "not JSON").unwrap();
-    let output = Command::new(support::BIN)
+    let output = support::command()
         .current_dir(&repo.0)
         .env_remove("ADLC_NEXT_BIN")
         .env_remove("GITHUB_TOKEN")
@@ -273,7 +272,7 @@ fn unsigned_verify_warn_succeeds_enforce_fails_without_token() {
     };
     append(&repo.0, ticket, st, &Signer::Unsigned).unwrap();
     for (mode, code) in [("warn", 0), ("enforce", 1)] {
-        let output = Command::new(support::BIN)
+        let output = support::command()
             .current_dir(&repo.0)
             .env_remove("ADLC_NEXT_BIN")
             .env_remove("GITHUB_TOKEN")

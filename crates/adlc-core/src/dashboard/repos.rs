@@ -47,13 +47,6 @@ pub fn read(path: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(list.repos)
 }
 
-/// Registration must never turn a successfully persisted start into a refusal.
-pub fn add(common_dir: &Path) {
-    if let Some(path) = configured_path() {
-        let _ = add_at(&path, common_dir);
-    }
-}
-
 pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
     let common_dir = common_dir.canonicalize()?;
     let parent = path

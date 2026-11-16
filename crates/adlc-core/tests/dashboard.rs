@@ -512,6 +512,17 @@ fn default_test_starts_do_not_register_repositories() {
                 home.join(dir).display()
             );
         }
+        let path = support::scratch_repo("dashboard-explicit-engine-list");
+        let common = git::discover(&path).unwrap().common_dir;
+        let list = home.join("opt-in/repos.json");
+        let engine = adlc_core::engine::Engine::new(path, adlc_core::steps::stubs())
+            .with_repo_list(Some(list.clone()));
+        let reply = support::handle(
+            &engine,
+            &json!({"session":"fixture","op":"start","request":"Synthetic explicit registration"}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(repos::read(&list).unwrap(), vec![common]);
         return;
     }
 

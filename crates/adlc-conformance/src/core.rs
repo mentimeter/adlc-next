@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 /// The environment variable that names the binary under test.
 pub const BIN_ENV: &str = "ADLC_NEXT_BIN";
 
-/// Starts test children without inherited provider settings or run overrides.
+/// Starts test children without inherited provider settings or run overrides,
+/// with personal settings and repository registration disabled by default.
 /// Set loopback provider fixtures explicitly on the returned command.
 pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);

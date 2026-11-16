@@ -44,7 +44,8 @@ pub fn write_executable(path: &std::path::Path, contents: &str, mode: u32) {
 /// The binary under test.
 pub const BIN: &str = env!("CARGO_BIN_EXE_adlc-next");
 
-/// A binary call with provider settings removed before explicit test overrides.
+/// A binary call with provider settings removed and repository registration
+/// disabled before explicit test overrides.
 pub fn command() -> Command {
     let mut command = adlc_conformance::core::isolated_command(BIN);
     // Existing scenarios stop at certification. Full lifecycle tests opt in to

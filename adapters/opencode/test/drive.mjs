@@ -13,6 +13,7 @@ const count = chunk => chunk.toString().split("\n").length - 1;
 const waiting = delta => { pending = Math.max(0, pending + delta); budget?.(); };
 const spawn = childProcess.spawn;
 childProcess.spawn = (bin, args, opts) => {
+  opts = { ...opts, env: { ...process.env, ...opts?.env, ADLC_NEXT_REPOS: "" } };
   if (options.core) {
     const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
     // `approve --chat` is a one-shot process; it does not take over the serve child's readiness.

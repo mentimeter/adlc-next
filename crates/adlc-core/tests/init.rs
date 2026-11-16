@@ -35,7 +35,7 @@ impl Repo {
         repo
     }
     fn command(&self, program: &str) -> Command {
-        let mut c = Command::new(program);
+        let mut c = adlc_conformance::core::isolated_command(program);
         c.current_dir(&self.0)
             .env("HOME", &self.0)
             .env("GIT_CONFIG_GLOBAL", self.0.join("absent-global"))
@@ -195,7 +195,10 @@ fn a_failed_new_config_write_removes_the_created_file() {
 
 #[test]
 fn doctor_help_names_the_plugin_and_prerequisite_checks() {
-    let output = Command::new(BIN).arg("--help").output().unwrap();
+    let output = adlc_conformance::core::isolated_command(BIN)
+        .arg("--help")
+        .output()
+        .unwrap();
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     let line = text
@@ -533,7 +536,10 @@ fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
 fn guide_verbs_and_flags_are_in_help() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/getting-started.md");
     let guide = fs::read_to_string(path).expect("the getting-started guide must exist");
-    let help = Command::new(BIN).arg("--help").output().unwrap();
+    let help = adlc_conformance::core::isolated_command(BIN)
+        .arg("--help")
+        .output()
+        .unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
     let mismatches = guide_mismatches(&guide, &help);
     assert!(mismatches.is_empty(), "{mismatches:?}");

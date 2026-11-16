@@ -38,4 +38,6 @@ The existing JSONL vectors describe single requests or pure rules, not personal 
 worktrees and a controlled wall clock. The Rust [dashboard conformance tests](../../crates/adlc-core/tests/dashboard.rs)
 and [pure clock tests](../../crates/adlc-core/src/dashboard/tests.rs) cover this contract instead of adding a new vector
 protocol. They use synthetic data and explicit temporary paths. Test subprocesses disable the personal index by
-default; full in-process test runs also set `ADLC_NEXT_REPOS` to an empty value or a temporary index.
+default, including the Node driver when run without the Rust harness. `Engine::new` disables registration;
+the CLI resolves the personal index once and opts in with `with_repo_list`. Embedded callers can pass an explicit
+temporary path. Engine starts never read the environment to choose where to register.

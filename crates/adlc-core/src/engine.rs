@@ -38,6 +38,7 @@ const HANDOVER_PREFIX: &str = "handover-";
 pub struct Engine {
     cwd: PathBuf,
     table: StepTable,
+    repo_list: Option<PathBuf>,
 }
 
 fn closes_before_tail(steps: &[String], open: usize) -> bool {
@@ -46,8 +47,21 @@ fn closes_before_tail(steps: &[String], open: usize) -> bool {
 }
 
 impl Engine {
+    /// Construct an engine without personal-state writes. Person-facing callers
+    /// opt in with a resolved repository-list path.
     pub fn new(cwd: PathBuf, table: StepTable) -> Self {
-        Self { cwd, table }
+        Self {
+            cwd,
+            table,
+            repo_list: None,
+        }
+    }
+
+    /// Configure registration once, rather than reading the process environment
+    /// during a run. `None` disables registration for embedded callers and tests.
+    pub fn with_repo_list(mut self, path: Option<PathBuf>) -> Self {
+        self.repo_list = path;
+        self
     }
 
     /// Answers one request. The reply has no `id`; the caller adds it.
@@ -394,7 +408,10 @@ impl Engine {
         };
         let request = Value::Object(obj.clone());
         persist(&dir, &st, &request, &reply, None)?;
-        crate::dashboard::repos::add(&repo.common_dir);
+        if let Some(path) = &self.repo_list {
+            // A personal-state failure must not refuse a persisted start.
+            let _ = crate::dashboard::repos::add_at(path, &repo.common_dir);
+        }
         Ok(reply)
     }
 

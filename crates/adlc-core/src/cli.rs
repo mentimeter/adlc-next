@@ -478,7 +478,7 @@ fn engine() -> Result<Engine, Usage> {
     })?;
     let name = std::env::var_os("ADLC_NEXT_STEP_TABLE");
     let table = select_table(name.as_deref(), cfg!(feature = "fixture-tables"))?;
-    Ok(Engine::new(cwd, table))
+    Ok(Engine::new(cwd, table).with_repo_list(crate::dashboard::repos::configured_path()))
 }
 
 fn select_table(name: Option<&std::ffi::OsStr>, fixtures: bool) -> Result<steps::StepTable, Usage> {
