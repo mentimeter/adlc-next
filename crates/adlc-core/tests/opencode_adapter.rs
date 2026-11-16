@@ -448,6 +448,27 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
     assert!(timers.contains(&json!(600000)), "{r:?}");
     assert!(timers.contains(&json!(10000)), "{r:?}");
 }
+
+#[test]
+fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/index.ts"),
+    )
+    .unwrap();
+    let done_ms: u64 = source
+        .split_once("timeout: op === \"done\" ? ")
+        .expect("adapter done timeout")
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        adlc_packs::steps::STEP_BUDGET + std::time::Duration::from_secs(60)
+            <= std::time::Duration::from_millis(done_ms)
+    );
+}
 #[test]
 fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
     let Some(r) = fake_scaled(

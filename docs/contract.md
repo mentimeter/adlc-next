@@ -301,14 +301,29 @@ ticket and config too. Mutation requires tests when either the sealed ticket's `
 `tests_required` context requires them. A late test requirement still runs mutation when the frozen planning ticket
 records a skip. Editing the ticket to waive tests is refused before a cache or skip can be used.
 
-The mutation step's batch budget is a soft deadline. A call with pending mutants runs its first pending mutant with
-the **full per-mutant timeout**, even if the batch deadline has already expired, and then stops when the budget is
-spent. It may overrun the batch budget by at most one mutant timeout. Later mutants use only the remaining budget;
-a budget-cut later mutant stays pending for the next call. This guarantees progress without falsely timing out the
-first mutant because of time spent in the baseline or setup.
+The mutation step's budget is a hard deadline: the start of the check plus the 540 s step budget. The baseline and
+every `syntaxCheck`, including on resumed calls, share that deadline. Every mutant, the first included, receives
+`min(full per-mutant limit, time left)`. No mutant starts when no time is left. A budget-cut mutant stays `pending`
+for the next call, never counted as caught. The pinning tests are
+`no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit` and
+`a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it` in
+[`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs), and
+`slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
+
+A call with pending mutants returns `not-ready` and counts as a try. When a mutant started but none finished, the refusal names
+the pending mutant, its full limit and the time it received. Its next action says to call done to continue; if it is
+cut again, it may hang longer than one call allows, so reduce the load or ask the owner to stop the run. This is pinned
+by `call_that_finishes_no_mutant_names_it_and_the_next_action` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs). When no mutant received time,
+the refusal says no time was left after the baseline and `syntaxCheck`. Its next action says to call done: the next
+call reuses the saved baseline and gives mutants nearly the whole budget. It does not suggest a mutant hung.
+This is pinned by `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
+[`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs).
 
 The per-mutant limit is `max(60000, 5 * baselineMs)` milliseconds. `result.json` saves `baselineMs` under the same cache
-key as the outcomes, so later `done` calls reuse the passing baseline. The key includes the binary version, source
+key as the outcomes before mutants run, so later `done` calls reuse the unchanged passing baseline and give mutants
+nearly the whole budget. The key includes the binary version, source
 snapshot, selected test command (§11.1) and pack assets. Each attempted mutant records `timeoutMs`, the limit it received. A `timeout`
 counts as caught only after the **full** per-mutant limit; a timeout caused by a shorter remaining batch budget stays
 pending. The test command and any classification check share that limit.
@@ -331,6 +346,9 @@ and leaves the source untouched. Recovery
 restores only when the source still matches that mutant. If it already matches the original, recovery only clears
 the journal. Any other content is refused with a next action so later edits are not overwritten. A restored file's
 last-modified time is the real current time, not the future time used to invalidate build caches for a mutant.
+
+**Known limit (#328):** a hanging mutant whose full limit exceeds one step budget cannot be classified. It stays
+pending across calls until the run reaches the owner through the normal try limit.
 
 **Known limits (#78):** the TypeScript pack's `syntaxCheck` uses `--noCheck`, so a type-only failure still counts as
 `killed`, not `unviable`. A mutant whose rebuild alone exceeds the full limit is recorded as `timeout`; that is not
@@ -423,6 +441,11 @@ Four verbs (**decided**), on the command line or over the adapter:
 | `answer <question id> <text>` | Submit an owner's answer, word for word. |
 
 Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
+
+The adapter waits up to 600 s for a `done` reply. Each step check's commands share the hard 540 s step budget,
+leaving 60 s for output draining, state checks and the reply. This margin is pinned by
+`step_budget_leaves_a_margin_under_the_adapter_done_limit` in
+[`opencode_adapter.rs`](../crates/adlc-core/tests/opencode_adapter.rs).
 
 No verb or serve op writes a `plan-approval` statement. `answer` with `approve` is refused; its next action names the
 chat prompt and `adlc-next approve`.

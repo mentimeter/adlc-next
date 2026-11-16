@@ -164,7 +164,7 @@ fn recorded_timeout_uses_the_full_limit() {
         &top,
         &top.join(".git/mutation"),
         &mut mutants,
-        Instant::now(),
+        Instant::now() + Duration::from_secs(3600),
         Duration::from_secs(60),
         &mut Hanging,
     )
@@ -200,7 +200,9 @@ use std::{fs,io::Write,process};
 fn main() {
     if !std::path::Path::new(".git/green").exists() { process::exit(1); }
     let source = fs::read("src/lib.rs").unwrap();
-    if source != fs::read(".git/source").unwrap() { process::exit(1); }
+    if source != fs::read(".git/source").unwrap() {
+        process::exit(1);
+    }
     let mut log = fs::OpenOptions::new().create(true).append(true).open(".git/baselines").unwrap();
     writeln!(log, "baseline").unwrap();
 }
@@ -266,7 +268,7 @@ fn pending_run_reuses_baseline_and_version_change_misses_cache() {
         mutant["outcome"] = serde_json::json!("pending");
     }
     std::fs::write(&path, result.to_string()).unwrap();
-    ctx.deadline = Instant::now();
+    ctx.deadline = Instant::now() + Duration::from_secs(3600);
     let _ = adlc_packs::steps::mutation(&ctx);
     let resumed: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

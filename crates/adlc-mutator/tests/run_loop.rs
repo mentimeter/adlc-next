@@ -13,6 +13,7 @@ struct Fake {
     result: RunResult,
     panic: bool,
     timeouts: Vec<Duration>,
+    exhaust_deadline: Option<Instant>,
 }
 impl Runner for Fake {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
@@ -40,6 +41,9 @@ impl Runner for Fake {
         self.last = modified;
         self.seen += 1;
         assert!(!self.panic, "synthetic runner panic");
+        if let Some(deadline) = self.exhaust_deadline {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        }
         Ok(self.result)
     }
 }
@@ -59,17 +63,21 @@ fn setup(label: &str) -> (Scratch, Vec<adlc_mutator::Mutant>, Vec<u8>, Fake) {
         result: RunResult::Failed,
         panic: false,
         timeouts: Vec::new(),
+        exhaust_deadline: None,
     };
     (scratch, mutants, source, runner)
 }
 #[test]
 fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     let (s, mut mutants, source, mut runner) = setup("run-loop");
+    assert!(mutants.len() > 1);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    runner.exhaust_deadline = Some(deadline);
     adlc_mutator::run(
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now(),
+        deadline,
         Duration::from_secs(1),
         &mut runner,
     )
@@ -78,12 +86,13 @@ fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     assert_eq!(
         runner.timeouts,
         [Duration::from_secs(1)],
-        "the first pending mutant gets its full timeout even after the deadline"
+        "a mutant with enough budget gets its full timeout"
     );
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
     assert_eq!(mutants[0].outcome, "killed");
     assert!(mutants[1..].iter().all(|m| m.outcome == "pending"));
     runner.result = RunResult::TimedOut;
+    runner.exhaust_deadline = None;
     runner.last = std::fs::metadata(&runner.file).unwrap().modified().unwrap();
     let resumed_at = SystemTime::now();
     adlc_mutator::run(
@@ -114,7 +123,7 @@ fn panic_restores_and_crash_journal_recovers() {
             &s.path,
             &s.path.join("state"),
             &mut mutants,
-            Instant::now(),
+            Instant::now() + Duration::from_secs(3600),
             Duration::from_secs(1),
             &mut runner
         )))
@@ -201,14 +210,14 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
 }
 
 #[test]
-fn first_hanging_mutant_times_out_and_each_fresh_call_makes_progress() {
+fn no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit() {
     struct Hanging {
         calls: usize,
     }
     impl Runner for Hanging {
         fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
             self.calls += 1;
-            assert_eq!(timeout, Duration::from_secs(5));
+            assert!(timeout > Duration::ZERO && timeout <= Duration::from_secs(1));
             Ok(RunResult::TimedOut)
         }
     }
@@ -217,45 +226,48 @@ fn first_hanging_mutant_times_out_and_each_fresh_call_makes_progress() {
     let state = s.path.join("state");
     adlc_mutator::save(&state, &serde_json::json!({"mutants":mutants})).unwrap();
     let mut hanging = Hanging { calls: 0 };
-    for completed in 1..=2 {
+    for budget in [Duration::ZERO, Duration::from_secs(1)] {
         adlc_mutator::run(
             &s.path,
             &state,
             &mut mutants,
-            Instant::now(),
+            Instant::now() + budget,
             Duration::from_secs(5),
             &mut hanging,
         )
         .unwrap();
-        assert_eq!(hanging.calls, completed);
+        assert_eq!(hanging.calls, usize::from(!budget.is_zero()));
         assert!(
-            mutants[..completed].iter().all(|m| m.outcome == "timeout"),
-            "the first attempted mutant must finish even when this call's budget is shorter than its timeout"
+            mutants.iter().all(|m| m.outcome == "pending"),
+            "a cut first mutant must not count as a full-limit timeout"
         );
-        assert!(mutants[completed..].iter().all(|m| m.outcome == "pending"));
         let result: serde_json::Value =
             serde_json::from_slice(&std::fs::read(state.join("result.json")).unwrap()).unwrap();
-        assert_eq!(result["mutants"][completed - 1]["outcome"], "timeout");
-        assert_eq!(result["mutants"][completed - 1]["timeoutMs"], 5000);
+        assert!(
+            result["mutants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["outcome"] == "pending")
+        );
         assert_eq!(std::fs::read(&passing.file).unwrap(), source);
         assert!(!state.join("restore.json").exists());
     }
     passing.result = RunResult::Passed;
-    passing.seen = 2;
     adlc_mutator::run(
         &s.path,
         &state,
         &mut mutants,
-        Instant::now(),
+        Instant::now() + Duration::from_secs(3600),
         Duration::from_secs(5),
         &mut passing,
     )
     .unwrap();
     assert_eq!(
         passing.seen, 3,
-        "resume without rerunning completed timeouts"
+        "resume all mutants without accepting a cut timeout as caught"
     );
-    assert_eq!(mutants[2].outcome, "survived");
+    assert!(mutants.iter().all(|m| m.outcome == "survived"));
     assert_eq!(std::fs::read(&passing.file).unwrap(), source);
 }
 
@@ -268,7 +280,7 @@ fn unviable_is_not_killed() {
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now(),
+        Instant::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut runner,
     )
@@ -301,7 +313,7 @@ fn recover_preserves_edits_and_clears_an_already_restored_journal() {
 }
 
 #[test]
-fn expired_budget_does_not_falsely_time_out_a_first_mutant_that_can_survive() {
+fn expired_budget_leaves_a_possible_survivor_pending_without_running_it() {
     let (s, mut mutants, source, mut runner) = setup("expired-budget-survivor");
     mutants.truncate(2);
     runner.result = RunResult::Passed;
@@ -314,11 +326,63 @@ fn expired_budget_does_not_falsely_time_out_a_first_mutant_that_can_survive() {
         &mut runner,
     )
     .unwrap();
-    assert_eq!(runner.seen, 1);
-    assert_eq!(runner.timeouts, [Duration::from_secs(5)]);
-    assert_eq!(mutants[0].outcome, "survived");
-    assert_eq!(mutants[1].outcome, "pending");
+    assert_eq!(runner.seen, 0);
+    assert!(runner.timeouts.is_empty());
+    assert!(mutants.iter().all(|m| m.outcome == "pending"));
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+}
+
+#[test]
+fn a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it() {
+    let (s, mut mutants, source, mut runner) = setup("cut-first-resume");
+    mutants.truncate(1);
+    let state = s.path.join("state");
+    adlc_mutator::save(
+        &state,
+        &serde_json::json!({"baselineMs":461109,"mutants":mutants}),
+    )
+    .unwrap();
+    runner.result = RunResult::TimedOut;
+    adlc_mutator::run(
+        &s.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_secs(1),
+        Duration::from_secs(7200),
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(runner.seen, 1);
+    assert!(runner.timeouts[0] <= Duration::from_secs(1));
+    assert_eq!(mutants[0].outcome, "pending");
+    assert!(mutants[0].timeout_ms > 0 && mutants[0].timeout_ms <= 1000);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state.join("result.json")).unwrap()).unwrap();
+    assert_eq!(saved["baselineMs"], 461109);
+    assert_eq!(saved["mutants"][0]["outcome"], "pending");
+    assert_eq!(
+        saved["mutants"][0]["timeoutMs"],
+        serde_json::json!(mutants[0].timeout_ms)
+    );
+    assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+    assert!(!state.join("restore.json").exists());
+    runner.result = RunResult::Passed;
+    runner.expected = vec![runner.expected[0].clone(); 2];
+    runner.last = std::fs::metadata(&runner.file).unwrap().modified().unwrap();
+    adlc_mutator::run(
+        &s.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_secs(3600),
+        Duration::from_secs(5),
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(runner.seen, 2);
+    assert_eq!(runner.timeouts[1], Duration::from_secs(5));
+    assert_eq!(mutants[0].outcome, "survived");
+    assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+    assert!(!state.join("restore.json").exists());
 }
 
 #[test]
@@ -377,7 +441,7 @@ fn mutation_and_restore_replace_whole_files_instead_of_overwriting_them() {
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now(),
+        Instant::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut observer,
     )
@@ -559,7 +623,7 @@ fn run_records_the_source_temporary_before_calling_the_runner() {
         &s.path,
         &inspector.state.clone(),
         &mut mutants,
-        Instant::now(),
+        Instant::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut inspector,
     )
