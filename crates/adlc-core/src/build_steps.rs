@@ -168,9 +168,13 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
             next: "Commit the change, then call done.".into(),
         };
     }
-    let _machine_lock = match machine_lock() {
-        Ok(lock) => lock,
-        Err(error) => return error,
+    let _machine_lock = if matches!(step, "test-first" | "base-proof") {
+        match machine_lock() {
+            Ok(lock) => Some(lock),
+            Err(error) => return error,
+        }
+    } else {
+        None
     };
     let mut pack = pack_context(ctx);
     pack.tests_required = match crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir) {
@@ -238,7 +242,7 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
     }
 }
 
-/// All pack checks share one lock. Waiting does not spend the command budget.
+/// Both proof steps share one lock. Waiting does not spend the command budget.
 fn machine_lock() -> Result<std::fs::File, Outcome> {
     let error = |error| Outcome::NotReady {
         message: format!("Cannot lock the machine's build checks: {error}."),
