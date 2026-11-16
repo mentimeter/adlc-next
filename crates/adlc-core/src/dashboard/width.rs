@@ -16,7 +16,7 @@ fn zero(c: char) -> bool {
         0x1160..=0x11ff | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0x200b..=0x200f |
         0x202a..=0x202e | 0x2060..=0x206f | 0x20d0..=0x20ff |
         0x302a..=0x302f | 0x3099..=0x309a | 0xfe00..=0xfe0f |
-        0xfe20..=0xfe2f | 0xfeff | 0x1f3fb..=0x1f3ff | 0xe0100..=0xe01ef)
+        0xfe20..=0xfe2f | 0xfeff | 0xe0100..=0xe01ef)
 }
 
 fn cells(c: char) -> usize {
@@ -48,12 +48,32 @@ fn cells(c: char) -> usize {
 // blocks above wider rather than risking overflow. No dependency is needed.
 // https://www.unicode.org/Public/17.0.0/ucd/EastAsianWidth.txt
 fn emoji_base(c: char) -> bool {
-    matches!(c as u32, 0x23 | 0x2a | 0x30..=0x39 | 0xa9 | 0xae |
+    !modifier(c)
+        && matches!(c as u32, 0x23 | 0x2a | 0x30..=0x39 | 0xa9 | 0xae |
         0x203c | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x2199 | 0x21a9..=0x21aa |
         0x231a..=0x231b | 0x2328 | 0x23cf | 0x23e9..=0x23fa | 0x24c2 |
         0x25aa..=0x25ab | 0x25b6 | 0x25c0 | 0x25fb..=0x25fe | 0x2600..=0x27bf |
         0x2934..=0x2935 | 0x2b05..=0x2b07 | 0x2b1b..=0x2b1c | 0x2b50 | 0x2b55 |
         0x3030 | 0x303d | 0x3297 | 0x3299 | 0x1f000..=0x1faff)
+}
+
+fn modifier(c: char) -> bool {
+    matches!(c as u32, 0x1f3fb..=0x1f3ff)
+}
+
+// Emoji_Modifier_Base from Unicode 17 emoji-data.txt. Other emoji (including
+// flags and objects) do not absorb a following modifier: it draws as a swatch.
+fn modifier_base(c: char) -> bool {
+    matches!(c as u32,
+        0x261d | 0x26f9 | 0x270a..=0x270d | 0x1f385 | 0x1f3c2..=0x1f3c4 |
+        0x1f3c7 | 0x1f3ca..=0x1f3cc | 0x1f442..=0x1f443 | 0x1f446..=0x1f450 |
+        0x1f466..=0x1f478 | 0x1f47c | 0x1f481..=0x1f483 | 0x1f485..=0x1f487 |
+        0x1f48f | 0x1f491 | 0x1f4aa | 0x1f574..=0x1f575 | 0x1f57a | 0x1f590 |
+        0x1f595..=0x1f596 | 0x1f645..=0x1f647 | 0x1f64b..=0x1f64f | 0x1f6a3 |
+        0x1f6b4..=0x1f6b6 | 0x1f6c0 | 0x1f6cc | 0x1f90c | 0x1f90f |
+        0x1f918..=0x1f91f | 0x1f926 | 0x1f930..=0x1f939 | 0x1f93c..=0x1f93e |
+        0x1f977 | 0x1f9b5..=0x1f9b6 | 0x1f9b8..=0x1f9b9 | 0x1f9bb |
+        0x1f9cd..=0x1f9cf | 0x1f9d1..=0x1f9dd | 0x1fac3..=0x1fac5 | 0x1faf0..=0x1faf8)
 }
 
 fn regional(c: char) -> bool {
@@ -68,11 +88,26 @@ fn units(text: &str) -> Vec<(&str, usize)> {
     while let Some((start, c)) = chars.next() {
         let mut width = cells(c);
         let mut base = c;
-        let mut emoji = emoji_base(c);
+        // Width of the last joined segment, separate from any non-emoji prefix.
+        // A later VS16 or modifier may promote this segment without losing the
+        // prefix's cells (for example a + ZWJ + gear + VS16 is three cells).
+        let mut segment = width;
+        let mut can_modify = modifier_base(c);
         if regional(c) && chars.peek().is_some_and(|(_, next)| regional(*next)) {
             chars.next();
         }
         while let Some(&(_, mark)) = chars.peek() {
+            if modifier(mark) {
+                if !can_modify {
+                    break;
+                }
+                let extra = 2usize.saturating_sub(segment);
+                width += extra;
+                segment += extra;
+                chars.next();
+                can_modify = false;
+                continue;
+            }
             if mark == '\u{200d}' {
                 chars.next();
                 while chars
@@ -82,13 +117,16 @@ fn units(text: &str) -> Vec<(&str, usize)> {
                     chars.next();
                 }
                 if let Some((_, joined)) = chars.next() {
-                    emoji |= emoji_base(joined);
-                    width = if emoji {
-                        width.max(cells(joined))
+                    let next = cells(joined);
+                    if emoji_base(base) && emoji_base(joined) {
+                        width += next.saturating_sub(segment);
+                        segment = segment.max(next);
                     } else {
-                        width + cells(joined)
-                    };
+                        width += next;
+                        segment = next;
+                    }
                     base = joined;
+                    can_modify = modifier_base(joined);
                 }
                 continue;
             }
@@ -96,7 +134,9 @@ fn units(text: &str) -> Vec<(&str, usize)> {
                 break;
             }
             if mark == '\u{fe0f}' && emoji_base(base) && width != 0 {
-                width = width.max(2);
+                let extra = 2usize.saturating_sub(segment);
+                width += extra;
+                segment += extra;
             }
             chars.next();
         }
