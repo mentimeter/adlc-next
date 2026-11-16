@@ -261,8 +261,9 @@ fn writes_keep_permissions_and_follow_regular_file_symlinks() {
 fn runs_ignore_working_tree_policy_and_repository_settings() {
     let repo = fixture::Repo::new();
     config(&repo, json!({"policy":".adlc/absent.json", "worktree":{"mode":"invalid"}}));
-    repo.git(&["add", ".adlc/config.json"]);
-    repo.git(&["commit", "-qm", "Synthetic settings"]);
+    for args in [&["add", ".adlc/config.json"][..], &["commit", "-qm", "Synthetic settings"]] {
+        assert!(std::process::Command::new("git").current_dir(&repo.0).args(args).status().unwrap().success());
+    }
     let (code, reply) = command(&repo, &["start", "Synthetic documentation"]);
     assert_eq!(code, 0, "{reply}");
 }
