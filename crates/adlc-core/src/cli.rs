@@ -85,6 +85,49 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let rest: Vec<String> = rest.collect();
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
+        "dashboard" | "dash" => {
+            if explicit_session
+                || run_id.is_some()
+                || rest
+                    .iter()
+                    .any(|arg| !matches!(arg.as_str(), "--once" | "--json" | "--all"))
+            {
+                return Err(usage(
+                    "Use adlc-next dashboard [--once] [--json] [--all], without --session or --run.",
+                ));
+            }
+            let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists. Use adlc-next dashboard [--once] [--json] [--all]."))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_millis() as u64);
+            let list = crate::dashboard::repos::configured_path();
+            match crate::dashboard::collect(
+                &cwd,
+                list.as_deref(),
+                rest.iter().any(|arg| arg == "--all"),
+                now,
+            ) {
+                Ok(view) => {
+                    if rest.iter().any(|arg| arg == "--json") {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&view).expect("serializable dashboard")
+                        );
+                    } else {
+                        print!("{}", crate::dashboard::plain(&view));
+                    }
+                    return Ok(0);
+                }
+                Err(error) => {
+                    if rest.iter().any(|arg| arg == "--json") {
+                        println!("{}", error.to_json());
+                    } else {
+                        eprintln!("{} {}", error.message, error.next);
+                    }
+                    return Ok(1);
+                }
+            }
+        }
         "settings" => {
             if !matches!(rest.as_slice(), [] | [_, _, _]) || (!rest.is_empty() && rest[0] != "set")
             {
