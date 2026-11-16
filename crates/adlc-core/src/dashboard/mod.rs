@@ -408,7 +408,7 @@ fn row(
             last_event: facts.last_event,
             step_since: facts.step_since,
             waiting_since: facts.waiting_since,
-            finished: (state == State::Done).then_some(facts.last_event),
+            finished: (state == State::Done).then_some(facts.finished.unwrap_or(facts.started)),
         },
         questions: st
             .questions

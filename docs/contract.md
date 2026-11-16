@@ -1968,7 +1968,9 @@ and never changes whether a run is guarded or may advance.
 
 Derive states in this order:
 
-1. Stopped runs have no row. Finished runs are `done`; `finished` is their last counted event.
+1. Stopped runs have no row. Finished runs are `done`; `finished` is the first counted entry whose reply says
+   `finished:true` or `status:finished`. Older logs without that marker use their first counted timestamp (zero when
+   unknown). Later requests never move the finish time.
 2. An open run with a `handover-*` question is `failed`; there is no failed run status. Unreadable `state.json` also
    yields a failed row with request `(state unreadable)`, no branch, no session and unknown timestamps.
 3. Open runs waiting for `owner` or `engineer` are `waiting`. `waitingSince` is the first counted entry after the last
@@ -1977,7 +1979,7 @@ Derive states in this order:
 4. Runs waiting for `agent` or `ci` become `stalled` after 30 minutes without an event and `abandoned` after 7 days.
 5. Otherwise, runs are `working` before 5 minutes and `idle` from 5 minutes without an event. Server data comes later.
 
-Hide done rows 24 hours after their last counted event and hide abandoned rows unless `--all`. Count these in
+Hide done rows 24 hours after their fixed finish time and hide abandoned rows unless `--all`. Count these in
 `hidden.done` and `hidden.abandoned`. Hide failed rows when stopped or when any newer run id exists on the same
 repository and branch, even if that newer run has since stopped. A new event clears stalled; answering clears waiting.
 

@@ -9,6 +9,7 @@ pub struct LogFacts {
     pub last_event: u64,
     pub step_since: u64,
     pub waiting_since: Option<u64>,
+    pub finished: Option<u64>,
 }
 
 impl LogFacts {
@@ -37,6 +38,9 @@ impl LogFacts {
             }
             facts.last_event = facts.last_event.max(ts);
             let reply = &entry["reply"];
+            if reply["finished"] == true || reply["status"] == "finished" {
+                facts.finished.get_or_insert(ts);
+            }
             let accepted_answer = op == "answer" && reply["ok"] == true;
             if accepted_answer {
                 facts.waiting_since = None;
@@ -66,6 +70,11 @@ impl LogFacts {
             facts.waiting_since = Some(facts.waiting_since.unwrap_or(facts.last_event));
         } else {
             facts.waiting_since = None;
+        }
+        if st.status == RunStatus::Finished && facts.finished.is_none() {
+            // Older logs may not carry a finish marker. Use a fixed counted
+            // timestamp rather than letting later polling postpone expiry.
+            facts.finished = Some(facts.started);
         }
         facts
     }
