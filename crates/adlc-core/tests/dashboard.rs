@@ -1,0 +1,416 @@
+//! Dashboard conformance: synthetic runs, explicit paths and subprocess isolation.
+mod support;
+
+use adlc_core::{
+    dashboard::{
+        self, State,
+        derive::{self, LogFacts},
+        repos,
+    },
+    git,
+    state::{self, RunState, RunStatus, WaitingFor},
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    process::Output,
+};
+
+const NOW: u64 = 2_000_000_000_000;
+const RUN: &str = "T-00000000000000000000000001";
+
+fn sample() -> RunState {
+    serde_json::from_value(json!({"run":RUN,"request":"Add a synthetic note","branch":"topic","session":"child","open":1,"status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]})).unwrap()
+}
+fn fixture(label: &str) -> (PathBuf, PathBuf, RunState) {
+    let path = support::scratch_repo(label);
+    let common = git::discover(&path).unwrap().common_dir;
+    let st = sample();
+    save(&common, &st, NOW - 60_000);
+    (path, common, st)
+}
+fn save(common: &Path, st: &RunState, ts: u64) {
+    let dir = state::run_dir(common, &st.run);
+    std::fs::create_dir_all(&dir).unwrap();
+    state::save_atomic(&dir, st).unwrap();
+    std::fs::write(
+        dir.join("step-table.json"),
+        r#"{"steps":["plan","build","review"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("log.jsonl"),
+        format!(
+            "{}\n",
+            json!({"ts":ts,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}})
+        ),
+    )
+    .unwrap();
+}
+fn snapshot(path: &Path, all: bool) -> dashboard::Dashboard {
+    dashboard::collect(path, None, all, NOW).unwrap()
+}
+fn cli(path: &Path, args: &[&str]) -> Output {
+    support::command()
+        .current_dir(path)
+        .args(args)
+        .env("ADLC_NEXT_REPOS", "")
+        .env("HOME", path)
+        .env("XDG_STATE_HOME", path.join("state"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn repo_list_adds_once_dedupes_and_skips_missing() {
+    let (path, common, _) = fixture("dashboard-repos");
+    let list = path.join("personal/repos.json");
+    repos::add_at(&list, &common).unwrap();
+    let before = std::fs::read(&list).unwrap();
+    repos::add_at(&list, &common.join(".")).unwrap();
+    assert_eq!(std::fs::read(&list).unwrap(), before);
+    let missing = path.join("missing/.git");
+    std::fs::write(&list, json!({"repos":[common, missing]}).to_string()).unwrap();
+    let before = std::fs::read(&list).unwrap();
+    let view = dashboard::collect(&path, Some(&list), false, NOW).unwrap();
+    assert_eq!(view.repos.len(), 2);
+    assert_eq!(view.repos.iter().filter(|r| r.found).count(), 1);
+    assert_eq!(view.runs.len(), 1);
+    assert_eq!(std::fs::read(&list).unwrap(), before);
+}
+
+#[test]
+fn repo_list_concurrent_adds_keep_both() {
+    let (path, first, _) = fixture("dashboard-concurrent");
+    let (_, second, _) = fixture("dashboard-other");
+    let list = path.join("repos.json");
+    std::thread::scope(|scope| {
+        for common in [&first, &second] {
+            let list = &list;
+            scope.spawn(move || repos::add_at(list, common).unwrap());
+        }
+    });
+    let mut expected = vec![first, second];
+    expected.sort();
+    assert_eq!(repos::read(&list).unwrap(), expected);
+}
+
+#[test]
+fn start_registers_repo() {
+    let path = support::scratch_repo("dashboard-start");
+    let list = path.join("personal/repos.json");
+    // A missing base commit is allowed by the fixed fixture schedule.
+    let out = support::command()
+        .current_dir(&path)
+        .args(["start", "Synthetic request"])
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env("ADLC_NEXT_REPOS", &list)
+        .env("HOME", &path)
+        .env("XDG_STATE_HOME", path.join("state"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        repos::read(&list).unwrap(),
+        vec![git::discover(&path).unwrap().common_dir]
+    );
+    // Registry failure must not fail a successfully persisted start.
+    let other = support::scratch_repo("dashboard-start-no-list");
+    let out = support::command()
+        .current_dir(&other)
+        .args(["start", "Synthetic request"])
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env("ADLC_NEXT_REPOS", &other)
+        .env("HOME", &other)
+        .env("XDG_STATE_HOME", other.join("state"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn classify_each_state() {
+    for (age, waiting, status, handover, expected) in [
+        (
+            0,
+            WaitingFor::Agent,
+            RunStatus::Open,
+            false,
+            Some(State::Working),
+        ),
+        (
+            dashboard::IDLE_AFTER,
+            WaitingFor::Ci,
+            RunStatus::Open,
+            false,
+            Some(State::Idle),
+        ),
+        (
+            dashboard::STALL_AFTER,
+            WaitingFor::Agent,
+            RunStatus::Open,
+            false,
+            Some(State::Stalled),
+        ),
+        (
+            dashboard::ABANDON_AFTER,
+            WaitingFor::Ci,
+            RunStatus::Open,
+            false,
+            Some(State::Abandoned),
+        ),
+        (
+            dashboard::ABANDON_AFTER,
+            WaitingFor::Owner,
+            RunStatus::Open,
+            false,
+            Some(State::Waiting),
+        ),
+        (
+            0,
+            WaitingFor::Engineer,
+            RunStatus::Open,
+            true,
+            Some(State::Failed),
+        ),
+        (
+            0,
+            WaitingFor::Agent,
+            RunStatus::Finished,
+            false,
+            Some(State::Done),
+        ),
+        (0, WaitingFor::Owner, RunStatus::Stopped, true, None),
+    ] {
+        let mut st = sample();
+        st.waiting_for = waiting;
+        st.status = status;
+        if handover {
+            st.questions.push(
+                serde_json::from_value(json!({"id":"handover-build","text":"Retry?","options":[]}))
+                    .unwrap(),
+            );
+        }
+        let facts = LogFacts {
+            last_event: NOW - age,
+            ..Default::default()
+        };
+        assert_eq!(derive::classify(&st, &facts, NOW), expected);
+    }
+}
+
+#[test]
+fn status_and_why_are_not_events() {
+    let st = sample();
+    let entries = vec![
+        json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true}}),
+        json!({"ts":20,"request":{"op":"status"}}),
+        json!({"ts":30,"request":{"op":"why"}}),
+        json!({"ts":40,"request":{"op":"tool-before"}}),
+    ];
+    assert_eq!(LogFacts::from_entries(&st, &entries).last_event, 10);
+    for entry in [
+        json!({"ts":50,"event":"session-adopted"}),
+        json!({"ts":50,"type":"certificate"}),
+        json!({"ts":50,"request":{"op":"turn-ended"}}),
+    ] {
+        let mut counted = entries.clone();
+        counted.push(entry);
+        assert_eq!(LogFacts::from_entries(&st, &counted).last_event, 50);
+    }
+}
+
+#[test]
+fn waiting_since_counts_from_first_ask_after_last_answer() {
+    let mut st = sample();
+    st.waiting_for = WaitingFor::Owner;
+    st.questions =
+        vec![serde_json::from_value(json!({"id":"q","text":"Which?","options":[]})).unwrap()];
+    let entries = vec![
+        json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"questions":[{"id":"q"}]}}),
+        json!({"ts":20,"request":{"op":"answer"},"reply":{"ok":true}}),
+        json!({"ts":30,"request":{"op":"next"},"reply":{"ok":true,"questions":[{"id":"q"}]}}),
+        json!({"ts":40,"request":{"op":"next"},"reply":{"ok":true,"questions":[{"id":"q"}]}}),
+        json!({"ts":50,"request":{"op":"answer"},"reply":{"ok":false}}),
+    ];
+    let facts = LogFacts::from_entries(&st, &entries);
+    assert_eq!(facts.waiting_since, Some(30));
+    assert_eq!(facts.last_event, 50);
+}
+
+#[test]
+fn groups_sort_by_their_keys() {
+    let (path, common, mut st) = fixture("dashboard-order");
+    for (n, waiting, age) in [
+        (1, WaitingFor::Agent, 10),
+        (2, WaitingFor::Owner, 20),
+        (3, WaitingFor::Owner, 30),
+        (4, WaitingFor::Ci, dashboard::STALL_AFTER),
+    ] {
+        st.run = format!("T-{n:026}");
+        st.waiting_for = waiting;
+        save(&common, &st, NOW - age);
+    }
+    let view = snapshot(&path, false);
+    assert_eq!(
+        view.runs.iter().map(|r| r.run.clone()).collect::<Vec<_>>(),
+        [3, 2, 4, 1].map(|n| format!("T-{n:026}"))
+    );
+}
+
+#[test]
+fn order_is_stable_until_state_changes() {
+    let (path, common, mut st) = fixture("dashboard-stable");
+    st.run = "T-00000000000000000000000002".into();
+    save(&common, &st, NOW - 10);
+    let view = snapshot(&path, false);
+    let prev: Vec<_> = view.runs.iter().map(|r| r.key()).collect();
+    let mut rows = view.runs;
+    rows[1].times.last_event = NOW;
+    assert_eq!(dashboard::order(&prev, rows.clone())[0].run, st.run);
+    rows[1].state = State::Waiting;
+    rows[1].times.waiting_since = Some(NOW);
+    assert_eq!(dashboard::order(&prev, rows)[0].state, State::Waiting);
+}
+
+#[test]
+fn done_hides_after_24h_unless_all() {
+    let (path, common, mut st) = fixture("dashboard-done");
+    st.status = RunStatus::Finished;
+    st.open = 3;
+    save(&common, &st, NOW - dashboard::DONE_AFTER);
+    assert_eq!(snapshot(&path, false).hidden.done, 1);
+    let view = snapshot(&path, true);
+    assert_eq!(view.runs[0].step.as_ref().unwrap().label, "P2");
+    assert_eq!(view.runs[0].progress.done, 3);
+    assert_eq!(
+        view.runs[0].times.finished,
+        Some(NOW - dashboard::DONE_AFTER)
+    );
+}
+
+#[test]
+fn failed_clears_on_stop_and_newer_run_on_branch() {
+    let (path, common, mut st) = fixture("dashboard-failed");
+    st.questions = vec![
+        serde_json::from_value(json!({"id":"handover-build","text":"Retry?","options":[]}))
+            .unwrap(),
+    ];
+    save(&common, &st, NOW - 10);
+    assert_eq!(snapshot(&path, false).runs[0].state, State::Failed);
+    let mut newer = sample();
+    newer.run = "T-00000000000000000000000002".into();
+    save(&common, &newer, NOW);
+    assert_eq!(snapshot(&path, true).runs.len(), 1);
+    newer.status = RunStatus::Stopped;
+    save(&common, &newer, NOW);
+    assert!(snapshot(&path, true).runs.is_empty());
+    st.status = RunStatus::Stopped;
+    save(&common, &st, NOW);
+    assert!(snapshot(&path, true).runs.is_empty());
+}
+
+#[test]
+fn stalled_clears_when_it_moves() {
+    let (path, common, st) = fixture("dashboard-stall");
+    save(&common, &st, NOW - dashboard::STALL_AFTER);
+    assert_eq!(snapshot(&path, false).runs[0].state, State::Stalled);
+    state::append_log(
+        &state::run_dir(&common, RUN),
+        &json!({"ts":NOW,"event":"progress"}),
+    )
+    .unwrap();
+    assert_eq!(snapshot(&path, false).runs[0].state, State::Working);
+    save(&common, &st, NOW - dashboard::ABANDON_AFTER);
+    assert_eq!(snapshot(&path, false).hidden.abandoned, 1);
+    assert_eq!(snapshot(&path, true).runs[0].state, State::Abandoned);
+}
+
+#[test]
+fn json_shape_has_every_field() {
+    let (path, common, _) = fixture("dashboard-json");
+    state::record_parent(&common, "child", "root").unwrap();
+    let view = serde_json::to_value(snapshot(&path, false)).unwrap();
+    for key in ["ok", "version", "now", "repos", "groups", "hidden", "runs"] {
+        assert!(view.get(key).is_some(), "{key}");
+    }
+    let row = &view["runs"][0];
+    for key in [
+        "n",
+        "group",
+        "state",
+        "repo",
+        "commonDir",
+        "run",
+        "branch",
+        "request",
+        "status",
+        "waitingFor",
+        "steps",
+        "step",
+        "progress",
+        "times",
+        "questions",
+        "handover",
+        "session",
+        "folder",
+        "open",
+    ] {
+        assert!(row.get(key).is_some(), "{key}");
+    }
+    assert_eq!(
+        row["session"],
+        json!({"holder":"child","open":"root","gone":null,"busy":null,"cost":null})
+    );
+    assert_eq!(row["step"], json!({"index":1,"label":"P1","id":"build"}));
+    assert_eq!(
+        row["times"],
+        json!({"started":NOW-60_000,"lastEvent":NOW-60_000,"stepSince":NOW-60_000,"waitingSince":null,"finished":null})
+    );
+    let dir = state::run_dir(&common, RUN);
+    std::fs::write(dir.join("state.json"), "broken").unwrap();
+    let view = snapshot(&path, false);
+    assert_eq!(view.runs[0].state, State::Failed);
+    assert_eq!(view.runs[0].request, "(state unreadable)");
+}
+
+#[test]
+fn once_and_json_work_piped_without_escape_bytes() {
+    let (path, common, mut st) = fixture("dashboard-pipe");
+    st.request = "Synthetic\nrequest\u{1b}[31m".into();
+    save(&common, &st, NOW);
+    for args in [
+        vec!["dashboard", "--once"],
+        vec!["dashboard", "--json"],
+        vec!["dashboard"],
+    ] {
+        let out = cli(&path, &args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!out.stdout.contains(&27));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 1);
+        if args.contains(&"--json") {
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(v["version"], 1);
+        }
+    }
+    for args in [
+        vec!["dashboard", "--open", "1"],
+        vec!["dashboard", "oops"],
+        vec!["--run", RUN, "dashboard"],
+        vec!["--session", "s", "dashboard"],
+    ] {
+        let out = cli(&path, &args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Use adlc-next dashboard"));
+    }
+}
+
+#[test]
+fn dash_is_dashboard() {
+    let (path, _, _) = fixture("dashboard-alias");
+    assert_eq!(
+        cli(&path, &["dash", "--once"]).stdout,
+        cli(&path, &["dashboard", "--once"]).stdout
+    );
+    assert!(cli(&path, &["dash", "--once"]).status.success());
+}
