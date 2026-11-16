@@ -49,7 +49,12 @@ impl Server {
                     }
                 }
                 let path = first.split_whitespace().nth(1).unwrap_or("");
-                let (status, body) = scripted.lock().unwrap().get(path).cloned().unwrap_or_else(|| (200, response.lock().unwrap().clone()));
+                let (status, body) = scripted
+                    .lock()
+                    .unwrap()
+                    .get(path)
+                    .cloned()
+                    .unwrap_or_else(|| (200, response.lock().unwrap().clone()));
                 let body = body.to_string();
                 write!(stream, "HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -71,7 +76,10 @@ impl Server {
     }
     #[allow(dead_code)]
     pub fn respond_path(&self, path: &str, status: u16, value: Value) {
-        self.routes.lock().unwrap().insert(path.into(), (status, value));
+        self.routes
+            .lock()
+            .unwrap()
+            .insert(path.into(), (status, value));
     }
 }
 impl Drop for Server {

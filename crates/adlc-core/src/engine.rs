@@ -166,6 +166,15 @@ impl Engine {
             let saved = state::load(&repo.common_dir, &st.run)?;
             st.signals_sha256 = saved.signals_sha256;
             st.previous_signals_sha256 = saved.previous_signals_sha256;
+            st.existing_work = saved.existing_work;
+            if st
+                .existing_work
+                .as_ref()
+                .is_some_and(|w| w["intent"]["source"] == "none")
+            {
+                st.questions = saved.questions;
+                st.waiting_for = saved.waiting_for;
+            }
             adopted = None;
         }
         let reply = result.unwrap_or_else(|refusal| refusal.to_json());
@@ -472,6 +481,9 @@ impl Engine {
                 Some(_) => {}
             }
         }
+        if open.id == "plan" && crate::existing_work::planning_read::first_done(repo, st)? {
+            return self.packet(st, repo);
+        }
         let checked_head = if (self.table.signal_driven()
             && (crate::statements::checked(open.id) || open.id == "minimal"))
             || crate::second_opinion_step::review_like(open.id)
@@ -746,6 +758,7 @@ impl Engine {
             ));
         }
         st.questions.remove(index);
+        crate::existing_work::planning_read::answer(repo, st, id, text)?;
         st.answers.push(Answer {
             question: id.to_string(),
             text: text.to_string(),
@@ -957,6 +970,13 @@ impl Engine {
             .filter(|_| !pending_existing_read)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
+        let dispatch = if matches!(step.as_str(), Some("plan" | "questions"))
+            && let Some(work) = &st.existing_work
+        {
+            crate::existing_work::planner::for_work(&ctx, work, &st.request)
+        } else {
+            dispatch
+        };
         let dispatch = dispatch
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {

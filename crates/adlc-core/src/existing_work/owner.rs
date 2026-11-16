@@ -86,8 +86,15 @@ pub fn decide(host: &Value, head: &str, branch: &str, read_at: &str) -> Value {
         }
         let key = login.to_ascii_lowercase();
         if latest.get(&key).is_none_or(|old| {
-            (review["submittedOrder"].as_u64(), review["id"].as_u64())
-                > (old["submittedOrder"].as_u64(), old["id"].as_u64())
+            (
+                review["submittedAt"].as_str(),
+                review["submittedOrder"].as_u64(),
+                review["id"].as_u64(),
+            ) > (
+                old["submittedAt"].as_str(),
+                old["submittedOrder"].as_u64(),
+                old["id"].as_u64(),
+            )
         }) {
             latest.insert(key, review);
         }

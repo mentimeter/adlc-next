@@ -50,7 +50,10 @@ pub fn table() -> StepTable {
         Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPrompt, call its tool once with its args exactly, so the owner can approve in this chat. Never answer that prompt yourself. Otherwise, or if the owner prefers, ask the owner to run adlc-next approve in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, then call done for a new approval request. Commit .adlc/changes/{run}/ with `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. After the owner approves, call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
-fn planner(_: &CheckCtx) -> Option<Dispatch> {
+fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
+    if let Some(dispatch) = crate::existing_work::planner::dispatch(ctx) {
+        return dispatch;
+    }
     Some(Dispatch {
         role: "planner".into(),
         model: None,
@@ -339,9 +342,9 @@ pub fn covered_plan(
     run: &str,
 ) -> Result<adlc_ticket::approval::Covered, crate::refusal::Refusal> {
     let plan = plan::check_plan(top, run, &Lookup::from_env(top)).map_err(problems)?;
-    Ok(adlc_ticket::approval::covered(
+    Ok(adlc_ticket::approval::covered_ticket(
         &plan.spec,
-        &adlc_ticket::ticket::decisions(&plan.ticket),
+        &plan.ticket,
     ))
 }
 

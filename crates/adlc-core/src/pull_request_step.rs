@@ -8,6 +8,7 @@ use crate::{
 use adlc_evidence::{GitHub, Secret};
 use serde_json::{Value, json};
 use std::path::Path;
+mod planning_host;
 
 #[derive(Debug, Clone)]
 pub struct PullRequest {
@@ -25,6 +26,12 @@ pub struct PullRequest {
 mod host_fixture;
 pub trait PullRequests {
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal>;
+    fn planning_for_commit(&self, _sha: &str) -> Result<Vec<Value>, Refusal> {
+        Err(host_error("This host cannot read planning metadata."))
+    }
+    fn review_page(&self, _number: u64, _page: u8) -> Result<Vec<Value>, Refusal> {
+        Err(host_error("This host cannot read reviews."))
+    }
 }
 pub struct GitHubPullRequests(GitHub);
 fn host_error(message: impl Into<String>) -> Refusal {
@@ -58,6 +65,12 @@ impl GitHubPullRequests {
     }
 }
 impl PullRequests for GitHubPullRequests {
+    fn planning_for_commit(&self, sha: &str) -> Result<Vec<Value>, Refusal> {
+        self.planning_pulls(sha)
+    }
+    fn review_page(&self, number: u64, page: u8) -> Result<Vec<Value>, Refusal> {
+        self.planning_reviews(number, page)
+    }
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal> {
         if !valid_commit(sha) {
             return Err(certificate_error());
