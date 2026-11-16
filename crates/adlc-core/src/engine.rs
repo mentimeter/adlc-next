@@ -391,59 +391,57 @@ impl Engine {
             )
         });
         let (run, dir) = new_run_dir(&repo.common_dir)?;
-        let recorded = if let Some(work) = &existing_work {
-            adlc_packs::changes::record_base_at(&repo.top, &dir, work["base"].as_str().unwrap())
-        } else {
-            adlc_packs::changes::record_base(&repo.top, &dir)
-        };
-        recorded.map_err(|e| Refusal::new("state-io", e.message, e.next))?;
-        self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
-        let mut st = RunState {
-            existing_work,
-            run,
-            request,
-            branch: Some(branch.clone()),
-            session: session.to_string(),
-            sessions: Default::default(),
-            open: 0,
-            status: RunStatus::Open,
-            flail: BTreeMap::new(),
-            waiting_for: WaitingFor::Agent,
-            questions: Vec::new(),
-            answers: Vec::new(),
-            asked: BTreeMap::new(),
-            planning_questions: BTreeMap::new(),
-            capabilities,
-            harness,
-            nudges: BTreeMap::new(),
-            signal_base: None,
-            signals_sha256: None,
-            previous_signals_sha256: None,
-            published_refs: vec![],
-        };
-        st.include_session(&repo.common_dir, session);
-        if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
-            let path = dir.join("request.txt");
-            std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
-        }
-        crate::signals::start(repo, &mut st, &self.table)?;
-        self.probe(&mut st, repo);
-        let reply = match self.packet(&st, repo) {
-            Ok(reply) => reply,
-            Err(refusal) => {
-                // Keep the refusal if cleanup fails: a leftover directory has no
-                // state.json, so run lookups skip it.
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(refusal);
+        let result = (|| {
+            let recorded = if let Some(work) = &existing_work {
+                adlc_packs::changes::record_base_at(&repo.top, &dir, work["base"].as_str().unwrap())
+            } else {
+                adlc_packs::changes::record_base(&repo.top, &dir)
+            };
+            recorded.map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+            self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
+            let mut st = RunState {
+                existing_work,
+                run,
+                request,
+                branch: Some(branch.clone()),
+                session: session.to_string(),
+                sessions: Default::default(),
+                open: 0,
+                status: RunStatus::Open,
+                flail: BTreeMap::new(),
+                waiting_for: WaitingFor::Agent,
+                questions: Vec::new(),
+                answers: Vec::new(),
+                asked: BTreeMap::new(),
+                planning_questions: BTreeMap::new(),
+                capabilities,
+                harness,
+                nudges: BTreeMap::new(),
+                signal_base: None,
+                signals_sha256: None,
+                previous_signals_sha256: None,
+                published_refs: vec![],
+            };
+            st.include_session(&repo.common_dir, session);
+            if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
+                let path = dir.join("request.txt");
+                std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
             }
-        };
-        let request = Value::Object(obj.clone());
-        persist(&dir, &st, &request, &reply, None)?;
-        if let Some(path) = &self.repo_list {
+            crate::signals::start(repo, &mut st, &self.table)?;
+            self.probe(&mut st, repo);
+            let reply = self.packet(&st, repo)?;
+            let request = Value::Object(obj.clone());
+            persist(&dir, &st, &request, &reply, None)?;
+            Ok(reply)
+        })();
+        if result.is_err() {
+            // Preserve the startup refusal even if cleanup also fails.
+            let _ = std::fs::remove_dir_all(&dir);
+        } else if let Some(path) = &self.repo_list {
             // A personal-state failure must not refuse a persisted start.
             let _ = crate::dashboard::repos::add_at(path, &repo.common_dir);
         }
-        Ok(reply)
+        result
     }
 
     fn done(
