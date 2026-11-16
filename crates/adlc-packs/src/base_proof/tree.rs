@@ -74,6 +74,22 @@ impl Drop for Temp {
     }
 }
 
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{Temp, private_dir};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn private_dir_creates_folder_with_mode_0700() {
+        let temp = Temp::new().unwrap();
+        let path = temp.0.join("private");
+        private_dir(&path).unwrap();
+        let metadata = std::fs::metadata(path).unwrap();
+        assert!(metadata.is_dir());
+        assert_eq!(metadata.permissions().mode() & 0o7777, 0o700);
+    }
+}
+
 struct Entry {
     mode: String,
     oid: String,
