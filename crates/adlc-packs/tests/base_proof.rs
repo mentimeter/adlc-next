@@ -411,24 +411,100 @@ fn evidence_caps_paths_and_never_includes_raw_output() {
 #[cfg(unix)]
 #[test]
 fn replacing_a_frozen_test_with_an_equal_symlink_is_refused() {
-    let s = scripted("if test -f tests/new.rs; then exit 1; fi"); s.change(); s.proof();
+    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    s.proof();
     let proved = support::git(&s.top, &["rev-parse", "HEAD"]);
     std::fs::rename(s.top.join("tests/new.rs"), s.top.join("tests/copy.rs")).unwrap();
     std::os::unix::fs::symlink("copy.rs", s.top.join("tests/new.rs")).unwrap();
-    let mut ctx = s.ctx(); ctx.frozen_at = Some(proved);
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(proved);
     support::refusal(steps::build(&ctx), "changed after base-proof");
 }
 
 #[cfg(unix)]
 #[test]
 fn lfs_stays_a_pointer_and_submodules_stay_empty() {
-    let mut s = scripted("test -d modules/child || exit 9\ntest ! -e modules/child/.git || exit 9\ntest -z \"$(ls -A modules/child)\" || exit 9\ngrep -q '^version https://git-lfs.github.com/spec/v1$' asset.bin || exit 9\nif test -f tests/new.rs; then exit 1; fi");
-    write(&s.top, ".gitattributes", "asset.bin filter=lfs diff=lfs merge=lfs -text\n");
-    write(&s.top, "asset.bin", &format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n", "0".repeat(64)));
+    let mut s = scripted(
+        "test -d modules/child || exit 9\ntest ! -e modules/child/.git || exit 9\ntest -z \"$(ls -A modules/child)\" || exit 9\ngrep -q '^version https://git-lfs.github.com/spec/v1$' asset.bin || exit 9\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    write(
+        &s.top,
+        ".gitattributes",
+        "asset.bin filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    write(
+        &s.top,
+        "asset.bin",
+        &format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n",
+            "0".repeat(64)
+        ),
+    );
     support::commit(&s.top);
     std::fs::create_dir_all(s.top.join("modules/child")).unwrap();
-    support::git(&s.top, &["update-index", "--add", "--cacheinfo", &format!("160000,{},modules/child", s.base)]);
-    support::commit(&s.top); s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    support::git(
+        &s.top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},modules/child", s.base),
+        ],
+    );
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
     changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
-    s.change(); assert_eq!(s.proof().evidence()["kind"], "no-test-report");
+    s.change();
+    assert_eq!(s.proof().evidence()["kind"], "no-test-report");
+}
+
+#[cfg(unix)]
+#[test]
+fn proof_command_credentials_are_scrubbed() {
+    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    let secret = ["gh", "p_", &"x".repeat(36)].concat();
+    write(
+        &s.top,
+        ".adlc/config.json",
+        &json!({"test":{"command":format!("PROOF_TOKEN={secret} ./check")}}).to_string(),
+    );
+    support::commit(&s.top);
+    let evidence = s.proof().evidence().to_string();
+    assert!(!evidence.contains(&secret));
+    assert!(evidence.contains("[redacted]"));
+}
+
+#[test]
+fn explicit_base_records_the_merge_base_not_head() {
+    let s = Scenario::new(CARGO, true);
+    s.change();
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    assert_eq!(changes::base(&s.state).unwrap(), s.base);
+    assert_ne!(s.base, support::git(&s.top, &["rev-parse", "HEAD"]));
+    assert!(
+        changes::changed_lines(&s.top, &s.base, "src/lib.rs")
+            .unwrap()
+            .unwrap()
+            .contains(&1)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn forged_freeze_hashes_cannot_replace_the_proved_tests() {
+    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    s.proof();
+    let proved = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/new.rs", "// Not the proved content\n");
+    let paths = freeze::frozen_paths(&s.state).unwrap();
+    freeze::freeze(&s.top, &paths)
+        .unwrap()
+        .save(&s.top, &s.state)
+        .unwrap();
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(proved);
+    support::refusal(steps::build(&ctx), "differs from the base-proof statement");
 }
