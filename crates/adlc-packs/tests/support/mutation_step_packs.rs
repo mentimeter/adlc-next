@@ -402,6 +402,70 @@ fn main() {
     }
 }
 
+// Classify completed batches without racing the setup commands against a deadline.
+// The deadline fixtures below exercise real commands and zero-completion calls.
+fn progress_result() -> Value {
+    json!({
+        "key":"synthetic-source",
+        "binaryVersion":crate::BINARY_VERSION,
+        "baselineMs":10,
+        "mutants":[
+            {"id":"first","outcome":"killed"},
+            {"id":"second","outcome":"pending"},
+            {"id":"third","outcome":"pending"}
+        ]
+    })
+}
+
+#[test]
+fn resumed_call_that_finishes_a_mutant_reports_progress() {
+    let cached = progress_result();
+    let reuse = crate::mutation::resumes(Some(&cached), "synthetic-source");
+    assert!(reuse);
+    let mut result = cached.clone();
+    result["mutants"][1]["outcome"] = json!("killed");
+    assert_eq!(result["key"], cached["key"]);
+    let mutants = result["mutants"].as_array().unwrap();
+    assert_eq!(
+        mutants.iter().filter(|m| m["outcome"] != "pending").count(),
+        2
+    );
+    assert_eq!(
+        Verdict::from(crate::mutation::pending_result(&result, reuse, 1).unwrap_err()),
+        Verdict::Progressed {
+            message: format!("Ran 2 of {} mutants; call done to continue.", mutants.len()),
+            next: "Call done to continue the saved mutation run.".into(),
+        }
+    );
+}
+
+#[test]
+fn fresh_call_that_leaves_mutants_pending_counts() {
+    for stale in [None, Some("key"), Some("binaryVersion")] {
+        let cached = stale.map(|field| {
+            let mut cached = progress_result();
+            cached[field] = json!("stale");
+            cached
+        });
+        let reuse = crate::mutation::resumes(cached.as_ref(), "synthetic-source");
+        assert!(!reuse);
+        let result = progress_result();
+        let mutants = result["mutants"].as_array().unwrap();
+        assert!(mutants.len() >= 2);
+        assert_eq!(
+            mutants.iter().filter(|m| m["outcome"] != "pending").count(),
+            1
+        );
+        assert_eq!(
+            Verdict::from(crate::mutation::pending_result(&result, reuse, 0).unwrap_err()),
+            Verdict::NotReady {
+                message: format!("Ran 1 of {} mutants; call done to continue.", mutants.len()),
+                next: "Call done to continue the saved mutation run.".into(),
+            }
+        );
+    }
+}
+
 #[test]
 fn call_that_finishes_no_mutant_names_it_and_the_next_action() {
     let fixture = DeadlineScenario::new();
