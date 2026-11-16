@@ -56,6 +56,7 @@ fn repository_support_fixtures_have_no_rust_rule_errors() {
             let path = entry.unwrap().path();
             if path.extension().and_then(|s| s.to_str()) == Some("rs") {
                 inputs.push(Input {
+                    unchanged_rename: false,
                     path: path.strip_prefix(&root).unwrap().to_str().unwrap().into(),
                     bytes: std::fs::read(path).unwrap(),
                     changed: None,

@@ -9,6 +9,75 @@ fn limits() -> Limits {
     }
 }
 
+fn common_doc() -> Doc {
+    Doc {
+        source: "common".into(),
+        text: COMMON_RULES.into(),
+        files: vec!["**".into()],
+        grammars: vec![],
+    }
+}
+
+#[test]
+fn oversized_common_excluded_types_pass() {
+    let text = "x".repeat(5 * 1024 * 1024);
+    for path in [
+        "package-lock.json",
+        "nested/package-lock.json",
+        ".adlc/package-lock.json",
+        "pnpm-lock.yaml",
+        "Cargo.lock",
+        "yarn.lock",
+        "nested/Cargo.lock",
+        "logo.png",
+        "module.wasm",
+        "bundle.js.map",
+        "bundle.min.js",
+    ] {
+        let mut i = input(&text);
+        i.path = path.into();
+        i.changed = Some([1].into());
+        let report = lint(vec![common_doc()], i, &Limits::default());
+        assert!(report.passes(), "{path}: {report:?}");
+        assert!(report.skipped.is_empty(), "{path}: {report:?}");
+    }
+}
+
+#[test]
+fn oversized_common_text_types_fail_and_cannot_be_ignored() {
+    let text = format!(
+        "// adlc-lint-ignore-file lint-incomplete -- This fixture exercises trusted generated expressions\n{}",
+        "x".repeat(5 * 1024 * 1024)
+    );
+    for path in ["src/big.rs", "config/data.json"] {
+        let mut i = input(&text);
+        i.path = path.into();
+        let report = lint(vec![common_doc()], i, &Limits::default());
+        assert!(!report.passes(), "{path}: {report:?}");
+        let findings: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == "lint-incomplete")
+            .collect();
+        assert_eq!(findings.len(), 1, "{report:?}");
+        assert_eq!(findings[0].severity, Severity::Error);
+        assert_eq!(report.skipped.len(), 1);
+    }
+}
+
+#[test]
+fn oversized_unchanged_rename_skips_text_without_a_finding() {
+    let text = "x".repeat(5 * 1024 * 1024);
+    for unchanged_rename in [true, false] {
+        let mut i = input(&text);
+        i.unchanged_rename = unchanged_rename;
+        let report = lint(vec![common_doc()], i, &Limits::default());
+        assert_eq!(report.passes(), unchanged_rename, "{report:?}");
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.findings.is_empty(), unchanged_rename, "{report:?}");
+    }
+}
+
 #[test]
 fn oversized_error_text_rules_fail_once_and_cannot_be_ignored() {
     let rules = vec![

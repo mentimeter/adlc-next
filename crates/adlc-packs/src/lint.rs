@@ -72,6 +72,7 @@ fn load(mut docs: Vec<Doc>, inputs: &[Input]) -> Result<(Linter, BTreeSet<String
 fn input(path: String, bytes: Vec<u8>, changed: Option<BTreeSet<usize>>, packs: &[Pack]) -> Input {
     let test = packs.iter().any(|p| p.is_test(&path));
     Input {
+        unchanged_rename: false,
         path,
         bytes,
         changed,

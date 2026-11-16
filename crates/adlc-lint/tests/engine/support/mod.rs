@@ -40,6 +40,7 @@ pub fn grammar(name: &str) -> Grammar {
 
 pub fn input(text: &str) -> Input {
     Input {
+        unchanged_rename: false,
         path: "src/sample.rs".into(),
         bytes: text.as_bytes().to_vec(),
         changed: None,

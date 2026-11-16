@@ -30,6 +30,8 @@ pub struct Doc {
 
 #[derive(Clone)]
 pub struct Input {
+    /// Content and mode match a renamed source on the run's base.
+    pub unchanged_rename: bool,
     pub path: String,
     pub bytes: Vec<u8>,
     /// One-based changed lines. `None` means every line.
@@ -422,6 +424,7 @@ fn incomplete_hit(input: &Input, severity: Severity, message: &str) -> report::H
 /// Own ignores and `listed` common findings, without loading a grammar.
 pub fn listing(path: &str, text: &str, changed: &BTreeSet<usize>) -> Vec<Listed> {
     let input = Input {
+        unchanged_rename: false,
         path: path.into(),
         bytes: text.as_bytes().to_vec(),
         changed: Some(changed.clone()),
