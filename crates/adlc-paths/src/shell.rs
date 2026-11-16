@@ -247,6 +247,36 @@ fn signing_markers(text: &str) -> bool {
         )
 }
 
+#[cfg(test)]
+mod stop_marker_tests {
+    use super::stop_markers;
+
+    #[test]
+    fn markers_keep_word_boundaries_without_requiring_adjacent_arguments() {
+        for text in [
+            "subprocess.run([\"adlc-next\",\"stop\"])",
+            "os.system(\"adlc-next\" + \" stop\")",
+            "os.system(\"adlc-next --run T stop\")",
+            "os.system(\"adlc-next.exe stop\")",
+            "$(which adlc-next) stop",
+            "`which adlc-next` stop",
+        ] {
+            assert!(stop_markers(text), "{text}");
+        }
+        for text in [
+            "cd /x/adlc-next && cargo test --test stop -- --nocapture $(echo)",
+            "cd /x/adlc-next && git commit -m \"$(echo stopped)\"",
+            "adlc-next nonstop",
+            "adlc-next stopped",
+            "not-adlc-next stop",
+            "\"$DOCKER\" compose stop web",
+            "$PG_CTL stop -D data",
+        ] {
+            assert!(!stop_markers(text), "{text}");
+        }
+    }
+}
+
 enum Names {
     Some(std::collections::BTreeSet<String>),
     All,

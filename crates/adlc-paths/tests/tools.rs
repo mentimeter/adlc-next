@@ -41,6 +41,17 @@ fn plain_text_stop_denials_name_stopping_not_approval() {
         "perl -e 'system(\"adlc-next stop\")'",
         "node -e 'require(\"child_process\").execSync(\"adlc-next stop\")'",
         "python -c 'import os; os.system(\"adlc-next stop\")'",
+        "python -c 'import subprocess; subprocess.run([\"adlc-next\",\"stop\"])'",
+        "node -e 'require(\"child_process\").execFileSync(\"adlc-next\",[\"stop\"])'",
+        "perl -e 'system(\"adlc-next\",\"stop\")'",
+        "python -c 'import os; os.system(\"adlc-next\" + \" stop\")'",
+        "python -c 'import os; os.system(\"adlc-next --run T stop\")'",
+        "python -c 'import os; os.system(\"adlc-next.exe stop\")'",
+        "$(which adlc-next) stop",
+        "$(echo adlc-next) stop",
+        "`which adlc-next` stop",
+        "X=$(which adlc-next); $X stop",
+        "adlc-next $(echo stop)",
     ] {
         let decision = decide(&ctx, "bash", &json!({"command":command}));
         match decision {

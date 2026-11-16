@@ -214,6 +214,50 @@ fn busy_run_waits_until_the_holder_releases_the_lock() {
 }
 
 #[test]
+fn refuses_state_closed_by_the_lock_holder_while_stop_waits() {
+    for (status, code) in [
+        (RunStatus::Finished, "run-finished"),
+        (RunStatus::Stopped, "run-stopped"),
+    ] {
+        let (path, _, run) = setup("stop-closed-while-waiting");
+        let repo = git::discover(&path).unwrap();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let lock = state::lock(&dir).unwrap();
+        struct Notify(std::sync::mpsc::Sender<()>);
+        impl Confirm for Notify {
+            fn confirm(&mut self, _: &str) -> bool {
+                self.0.send(()).unwrap();
+                true
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (reply, expected_state, expected_log) = std::thread::scope(|scope| {
+            let stop = scope.spawn(|| stop::stop(&repo, Some(&run), &mut Notify(tx)));
+            rx.recv().unwrap();
+            let mut st = state::load(&repo.common_dir, &run).unwrap();
+            st.status = status;
+            st.waiting_for = WaitingFor::Owner;
+            st.questions.push(Question {
+                id: "concurrent-question".into(),
+                text: "Keep this?".into(),
+                options: vec![],
+            });
+            state::save_atomic(&dir, &st).unwrap();
+            let saved = std::fs::read(dir.join("state.json")).unwrap();
+            let log = std::fs::read(dir.join("log.jsonl")).unwrap();
+            drop(lock);
+            (stop.join().unwrap(), saved, log)
+        });
+        assert_eq!(reply.unwrap_err().code, code);
+        assert_eq!(
+            std::fs::read(dir.join("state.json")).unwrap(),
+            expected_state
+        );
+        assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), expected_log);
+    }
+}
+
+#[test]
 fn unreadable_schedules_do_not_prevent_stopping_or_guard_release() {
     struct UnknownStep;
     impl Confirm for UnknownStep {
