@@ -315,8 +315,9 @@ A call with pending mutants returns `not-ready`. It does not count as a try when
 same cache key and finished more mutants in this call. Progress keeps any earlier try count and starts a new nudge
 count for the step (§7.2). A fresh run (including a new commit or binary) counts as a try even when it finishes mutants.
 A call that finishes none also counts. Each cache key allows at most N−1 progress calls for N mutants; the first call
-with a new key counts. The pinning tests are `resumed_call_that_finishes_a_mutant_reports_progress` and
-`fresh_call_that_leaves_mutants_pending_counts` in
+with a new key counts. The real-check pinning tests are
+`same_key_check_that_finishes_the_next_mutant_reports_progress` and
+`different_key_check_that_finishes_a_mutant_counts` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 When a mutant started but none finished, the refusal names
 the pending mutant, its full limit and the time it received. Its next action says to call done to continue; if it is

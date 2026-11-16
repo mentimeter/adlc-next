@@ -492,11 +492,14 @@ impl Engine {
                 }
                 Ok(packet)
             }
-            Outcome::Progressed { message, next } => {
+            // Review-like steps still publish terminal facts and include their notice.
+            Outcome::Progressed { message, next }
+                if !crate::second_opinion_step::review_like(open.id) =>
+            {
                 st.nudges.remove(open.id);
                 Err(Refusal::new("not-ready", message, next))
             }
-            Outcome::NotReady { message, next } => {
+            Outcome::NotReady { message, next } | Outcome::Progressed { message, next } => {
                 if crate::second_opinion_step::review_like(open.id) {
                     crate::publication::publish(repo, st)?;
                 }
