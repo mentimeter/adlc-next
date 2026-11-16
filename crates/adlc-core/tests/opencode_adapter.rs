@@ -718,8 +718,10 @@ fn answered(answer: &str) -> Value {
 #[test]
 fn opencode_forwards_an_answered_approval_prompt_and_shows_the_core_text() {
     let other = json!({"questions":[{"question":"Which name?","header":"Owner question","options":[{"label":"A"}]}]});
-    let Some(r) = fake(
+    let Some(r) = fake_scaled_with(
         "ok",
+        1.0,
+        json!({"chatLatency":2500}),
         &[
             json!({"tool":"question","args":approval_prompt(),"result":answered("Approve")}),
             json!({"tool":"question","args":other,"result":answered("A")}),
@@ -744,8 +746,10 @@ fn opencode_forwards_an_answered_approval_prompt_and_shows_the_core_text() {
 }
 #[test]
 fn opencode_keeps_the_harness_result_when_approve_chat_fails() {
-    let Some(r) = fake(
+    let Some(r) = fake_scaled_with(
         "chat-junk",
+        1.0,
+        json!({"chatLatency":2500}),
         &[json!({"tool":"question","args":approval_prompt(),"result":answered("Approve")})],
     ) else {
         return;

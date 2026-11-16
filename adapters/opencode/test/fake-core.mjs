@@ -1,10 +1,11 @@
 // A real child process with deliberately broken protocol replies. No model or shell wrapper.
 import { createInterface } from "node:readline";
 const mode = process.argv[2];
-if (process.argv.slice(3).join(" ") === "approve --chat") {
+if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
   // One answered question on stdin; echo what the core would need, or no text for other questions.
   let input = ""; for await (const chunk of process.stdin) input += chunk;
   const r = JSON.parse(input), header = r.input?.questions?.[0]?.header;
+  await new Promise(resolve => setTimeout(resolve, Number(process.argv[5] ?? 0)));
   if (mode === "chat-junk") { console.log("not JSON"); process.exit(0); }
   console.log(JSON.stringify({ ok: true, text: header === "Plan approval" ? `chat ${r.session} ${JSON.stringify(r.answers)}` : null }));
   process.exit(0);
