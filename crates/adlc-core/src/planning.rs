@@ -105,6 +105,12 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         Stage::Approval => "plan-approval",
     };
     let editable = ticket_is_editable(ctx, step);
+    if editable && let Err(error) = crate::existing_work::ticket::prepare(ctx) {
+        return Outcome::NotReady {
+            message: error.message,
+            next: error.next,
+        };
+    }
     check_with_ticket_write(ctx, stage, editable, &mut |write| {
         match write {
             plan::TicketWrite::Before => {

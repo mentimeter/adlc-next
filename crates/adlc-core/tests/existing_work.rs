@@ -114,7 +114,8 @@ impl Fixture {
         support::planning::write_plan(&self.repo, run);
         let path = self.repo.join(format!(".adlc/changes/{run}/ticket.json"));
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        ticket["request"] = json!({"text":self.state(run)["request"],"source":{"kind":"existing-work","ref":null}});
+        ticket["request"] =
+            json!({"text":self.state(run)["request"],"source":{"kind":"existing-work","ref":null}});
         std::fs::write(path, ticket.to_string()).unwrap();
         support::planning::commit(&self.repo, &format!(".adlc/changes/{run}"));
     }
@@ -123,8 +124,10 @@ impl Fixture {
         let run = reply["run"].as_str().unwrap().to_owned();
         assert_eq!(self.ask("done", json!({}))["dispatch"]["role"], "planner");
         self.write_plan(&run);
-        let reply = self.done_plan(); assert_eq!(reply["step"], "questions", "{reply}");
-        let reply = self.done_plan(); assert_eq!(reply["step"], "plan-approval", "{reply}");
+        let reply = self.done_plan();
+        assert_eq!(reply["step"], "questions", "{reply}");
+        let reply = self.done_plan();
+        assert_eq!(reply["step"], "plan-approval", "{reply}");
         (run, reply)
     }
 }
@@ -361,11 +364,22 @@ fn intent_file_is_quoted_capped_and_scrubbed() {
 fn approval_prompt_shows_owner_and_intent_source() {
     let mut f = Fixture::new("existing-approval-prompt", "Add CSV export for invoices");
     let (run, reply) = f.approval();
-    let prompt = reply["approvalPrompt"]["args"]["questions"][0]["question"].as_str().unwrap();
-    for expected in ["Base:", "Head:", "Commits: 1", "Owner: the person who ran it", "Intent: from the commit messages."] {
+    let prompt = reply["approvalPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    for expected in [
+        "Base:",
+        "Head:",
+        "Commits: 1",
+        "Owner: the person who ran it",
+        "Intent: from the commit messages.",
+    ] {
         assert!(prompt.contains(expected), "{prompt}");
     }
-    let ticket: Value = serde_json::from_slice(&std::fs::read(f.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap()).unwrap();
+    let ticket: Value = serde_json::from_slice(
+        &std::fs::read(f.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+    )
+    .unwrap();
     assert_eq!(ticket["existingWork"]["head"], f.head);
     assert!(ticket["existingWork"].get("tree").is_none());
 }
@@ -377,19 +391,28 @@ fn existing_work_always_needs_plan_approval() {
     assert_eq!(reply["waitingFor"], "owner");
     let reply = f.ask("done", json!({}));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
-    refused(&f.ask("answer", json!({"question":reply["questions"][0]["id"],"text":"approve"})), "person-approval-required");
+    refused(
+        &f.ask(
+            "answer",
+            json!({"question":reply["questions"][0]["id"],"text":"approve"}),
+        ),
+        "person-approval-required",
+    );
 }
 
 #[test]
 fn planner_cannot_edit_existing_work_field() {
     let mut f = Fixture::new("existing-planner-field", "Add CSV export for invoices");
-    let run = f.start(); f.ask("done", json!({})); f.write_plan(&run);
+    let run = f.start();
+    f.ask("done", json!({}));
+    f.write_plan(&run);
     let path = f.repo.join(format!(".adlc/changes/{run}/ticket.json"));
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ticket["existingWork"] = json!({"base":"forged"});
     std::fs::write(&path, ticket.to_string()).unwrap();
     support::planning::commit(&f.repo, &format!(".adlc/changes/{run}"));
-    let reply = f.done_plan(); assert_eq!(reply["step"], "questions", "{reply}");
+    let reply = f.done_plan();
+    assert_eq!(reply["step"], "questions", "{reply}");
     let ticket: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(ticket["existingWork"]["base"], f.base);
 }
@@ -397,32 +420,67 @@ fn planner_cannot_edit_existing_work_field() {
 #[test]
 fn owner_kind_changes_no_required_step() {
     let mut runner = Fixture::new("existing-runner-steps", "Add CSV export for invoices");
-    let runner_run = runner.start(); runner.ask("done", json!({}));
+    let runner_run = runner.start();
+    runner.ask("done", json!({}));
     let mut approved = Fixture::new("existing-approved-steps", "Add CSV export for invoices");
-    let server = pull_server::Server::new(); approved.host(&server);
+    let server = pull_server::Server::new();
+    approved.host(&server);
     server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":approved.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"","title":"Export invoices","draft":false,"user":{"login":"writer"}}]));
     server.respond_path("/repos/example/project/pulls/12/reviews?per_page=100&page=1", 200, json!([{"id":101,"user":{"login":"reader","type":"User"},"state":"APPROVED","commit_id":approved.head,"submitted_at":"2026-01-01T10:00:00Z"}]));
-    let approved_run = approved.start(); approved.ask("done", json!({}));
-    assert_eq!(approved.state(&approved_run)["existingWork"]["owner"]["kind"], "pr-approvers");
-    let signals = |f: &Fixture, run: &str| -> Value { serde_json::from_slice(&std::fs::read(f.dir(run).join("signals.json")).unwrap()).unwrap() };
-    assert_eq!(signals(&runner, &runner_run)["steps"], signals(&approved, &approved_run)["steps"]);
-    assert!(signals(&approved, &approved_run)["steps"].as_array().unwrap().contains(&json!("plan-approval")));
+    let approved_run = approved.start();
+    approved.ask("done", json!({}));
+    assert_eq!(
+        approved.state(&approved_run)["existingWork"]["owner"]["kind"],
+        "pr-approvers"
+    );
+    let signals = |f: &Fixture, run: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(f.dir(run).join("signals.json")).unwrap()).unwrap()
+    };
+    assert_eq!(
+        signals(&runner, &runner_run)["steps"],
+        signals(&approved, &approved_run)["steps"]
+    );
+    assert!(
+        signals(&approved, &approved_run)["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("plan-approval"))
+    );
 }
 
 #[test]
 fn raw_intent_text_is_not_recorded() {
     let mut f = Fixture::new("existing-raw-intent", "wip");
-    let server = pull_server::Server::new(); f.host(&server);
+    let server = pull_server::Server::new();
+    f.host(&server);
     let raw = "Provide monthly invoice exports for accounting";
     server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":raw,"title":"","draft":false,"user":{"login":"writer"}}]));
-    server.respond_path("/repos/example/project/pulls/12/reviews?per_page=100&page=1", 200, json!([]));
-    let run = f.start(); f.ask("done", json!({}));
-    assert!(std::fs::read_to_string(f.dir(&run).join("intent.txt")).unwrap().contains(raw));
+    server.respond_path(
+        "/repos/example/project/pulls/12/reviews?per_page=100&page=1",
+        200,
+        json!([]),
+    );
+    let run = f.start();
+    f.ask("done", json!({}));
+    assert!(
+        std::fs::read_to_string(f.dir(&run).join("intent.txt"))
+            .unwrap()
+            .contains(raw)
+    );
     for entry in std::fs::read_dir(f.dir(&run)).unwrap().flatten() {
-        if entry.file_name() == "intent.txt" || !entry.path().is_file() { continue; }
-        assert!(!String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap()).contains(raw), "{}", entry.path().display());
+        if entry.file_name() == "intent.txt" || !entry.path().is_file() {
+            continue;
+        }
+        assert!(
+            !String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap()).contains(raw),
+            "{}",
+            entry.path().display()
+        );
     }
-    let reply = f.ask("tool-before", json!({"tool":"read","args":{"filePath":f.dir(&run).join("intent.txt")}}));
+    let reply = f.ask(
+        "tool-before",
+        json!({"tool":"read","args":{"filePath":f.dir(&run).join("intent.txt")}}),
+    );
     assert_eq!(reply["decision"], "allow", "{reply}");
 }
 
@@ -432,28 +490,40 @@ fn person_approval_opens_base_proof() {
     let (run, _) = f.approval();
     struct Person;
     impl adlc_core::approve::Confirm for Person {
-        fn confirm(&mut self, _: &str, _: &str) -> bool { true }
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            true
+        }
     }
     let repo = adlc_core::git::discover(&f.repo).unwrap();
     adlc_core::approve::approve(&repo, &run, &mut Person).unwrap();
-    let reply = f.done_plan(); assert_eq!(reply["step"], "base-proof", "{reply}");
+    let reply = f.done_plan();
+    assert_eq!(reply["step"], "base-proof", "{reply}");
     let reply = f.ask("done", json!({}));
     refused(&reply, "not-ready");
-    assert!(reply["refusal"]["message"].as_str().unwrap().contains("not built yet"), "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not built yet"),
+        "{reply}"
+    );
 }
 
 #[test]
 fn intent_answer_is_bound_to_intent_before_approval() {
     let mut f = Fixture::new("existing-d1-ticket", "wip");
-    let run = f.start(); f.ask("done", json!({}));
+    let run = f.start();
+    f.ask("done", json!({}));
     let answer = "People need monthly invoice exports";
     f.ask("answer", json!({"question":"D1","text":answer}));
     f.write_plan(&run);
-    let reply = f.done_plan(); assert_eq!(reply["step"], "questions", "{reply}");
+    let reply = f.done_plan();
+    assert_eq!(reply["step"], "questions", "{reply}");
     let path = f.repo.join(format!(".adlc/changes/{run}/ticket.json"));
     let ticket: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(ticket["decisions"][0]["id"], "D1");
     assert_eq!(ticket["decisions"][0]["answer"], answer);
     assert_eq!(ticket["decisions"][0]["specSection"], "Intent");
-    let reply = f.done_plan(); assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let reply = f.done_plan();
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
 }

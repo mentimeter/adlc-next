@@ -621,6 +621,9 @@ pub fn after(
     let sealed = adlc_packs::freeze::core_run_fields(&dir)
         .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
     let mut baseline = json!({"signals":run.signals,"steps":run.derived.steps,"tests":{"required":run.signals.contains(SignalId::BehaviorChange)}});
+    if let Some(work) = &st.existing_work {
+        baseline["existingWork"] = crate::existing_work::ticket::for_ticket(work);
+    }
     baseline["steps"]
         .as_array_mut()
         .unwrap()
