@@ -61,7 +61,7 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
         .read(true)
         .write(true)
         .open(path.with_extension("lock"))?;
-    lock.lock()?;
+    lock_bounded(&lock)?;
     let mut repos = match read(path) {
         Ok(repos) => repos,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -95,4 +95,20 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
         let _ = fs::remove_file(tmp);
     }
     result
+}
+
+fn lock_bounded(file: &File) -> io::Result<()> {
+    for _ in 0..10 {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "The repository list is busy. Start another run later to retry registration.",
+    ))
 }

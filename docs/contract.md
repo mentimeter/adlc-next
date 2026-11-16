@@ -1859,7 +1859,9 @@ Security and correctness reviewers audit every ignore for a false reason or a hi
 `%LOCALAPPDATA%\adlc\repos.json`. `ADLC_NEXT_REPOS` overrides it; an empty override disables the list.
 After persisting a successful `start`, the core adds its canonical shared git folder. It locks `repos.lock`, reads,
 adds only a new entry, sorts and deduplicates, writes a same-folder temporary file, syncs and renames it. A registration
-failure never fails `start`. The dashboard reads only: it adds the current repository in memory, deduplicates linked
+failure never fails `start`. Lock acquisition uses at most ten nonblocking attempts, with 50 ms between attempts;
+after that it skips registration, so a busy list cannot indefinitely block `start` or `serve`.
+The dashboard reads only: it adds the current repository in memory, deduplicates linked
 worktrees, keeps missing entries with `found:false` and skips their runs. Repo names come from the main worktree's
 folder name. An unreadable list produces a `repos-unreadable` warning (§7.1), not a refusal; current-repository runs
 still appear. Under the writer lock, `add_at` moves an unparsable list to `repos.json.bad` (the configured path with
