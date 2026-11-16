@@ -10,7 +10,10 @@ use std::{
 };
 
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
-// Two Windows CI runs peaked at 125 s. Keep 240 s (>1.5x headroom); #144 tracks the 180 s goal.
+// Approved #144 addendum fallback, after the two-full-attempt heavy-group trial:
+// https://github.com/mentimeter/adlc-next/issues/144#issuecomment-6895233352
+// Its ~133 s planning peak gave ~1.8x at 240 s. Our selected no-group pair
+// peaked at 157.491 s (~1.52x); the 180 s goal remains open.
 pub const ISOLATED_TIMEOUT: Duration = Duration::from_secs(240);
 
 struct Capture(PathBuf);
