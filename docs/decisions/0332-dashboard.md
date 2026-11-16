@@ -41,8 +41,11 @@ For other read errors, name the I/O problem to fix; starting a run cannot repair
 Use a std-only [cell-width function](../../crates/adlc-core/src/dashboard/width.rs), rather than a terminal or Unicode
 dependency. It treats combining marks, ZWJ and variation selectors as zero cells, East Asian wide/fullwidth ranges
 and emoji as two, and other characters as one. VS16 promotes only emoji-capable bases, not ordinary letters.
-Flag pairs and joined emoji stay in one two-cell unit. Skin-tone modifiers, Hangul medial/final jamo and the
-byte-order mark add no cells. Cuts never separate a modifier or a ZWJ from the following base. Wide ranges were
+Flag pairs and joined emoji stay in one two-cell unit. A modifier adds no cells only when attached to a base from
+Unicode's `Emoji_Modifier_Base` property; otherwise it draws as a two-cell swatch. Hangul medial/final jamo and the
+byte-order mark add no cells. ZWJ uses the larger width only when both sides are emoji bases; mixed joins add widths,
+including any later presentation change in the emoji segment. Cuts never separate an attached modifier or a ZWJ
+from the following base. Wide ranges were
 checked against [Unicode 17 EastAsianWidth](https://www.unicode.org/Public/17.0.0/ucd/EastAsianWidth.txt); uncertain
 gaps within wide blocks count wider. This is a conservative terminal-cell model, not a complete grapheme segmenter
 or a promise that every terminal agrees. Keep the ranges local so a width correction needs no dependency change.
@@ -58,12 +61,12 @@ Below 60 cells, shorten columns; below eight, show only a bounded run count. Siz
 Preserve at least four step-text cells before dropping label or number columns. Skip zero-width separators and
 empty rows; trim trailing padding and do not emit empty bold spans. Done keeps the last label and a full bar; failed keeps the stopped label,
 step name and bar position. An unknown schedule has an unfilled bar and blank label; keep only its state word for
-done or failed. Neither uses a redundant count. Round bar fill to the nearest cell.
+done or failed. Done and failed rows do not show a redundant count. Round bar fill to the nearest cell.
 
 ASCII states are `? ~ ! * - + z` for waiting, stalled, failed, working, idle, done and abandoned. ASCII bars use `#`/`-`
 and ASCII cuts use `~`, so the renderer adds no non-ASCII bytes to ASCII source text.
 Choose ASCII for `--ascii`, `TERM=dumb`, or a non-UTF-8 locale. No terminal means no colour, bold, dim or cursor moves;
-Only a nonempty `NO_COLOR` removes colour on a terminal. Windows output has no ANSI styling or cursor moves until
+only a nonempty `NO_COLOR` removes colour on a terminal. Windows output has no ANSI styling or cursor moves until
 VT processing is explicitly enabled; this command does not enable it. Open-run step time turns yellow at 20 minutes
 and red at 60 minutes, inclusive. Done time uses only its finish timestamp, shows `--` without one and is never urgent.
 Unknown time shows `--`. `session.gone:true` replaces elapsed time with `session gone`, red only on open runs; collection still leaves
