@@ -168,12 +168,20 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
             next: "Commit the change, then call done.".into(),
         };
     }
-    let _machine_lock = if matches!(step, "test-first" | "base-proof") {
-        machine_lock()
+    let mut pack = pack_context(ctx);
+    let _machine_lock = if step == "base-proof" {
+        let lock = machine_lock(pack.deadline);
+        if step_budget_remaining(pack.deadline, std::time::Instant::now()).is_none() {
+            return Outcome::NotReady {
+                message: "The base proof timed out or was stopped by a signal; this is not proof."
+                    .into(),
+                next: "Fix the test command or reduce its runtime, then call done.".into(),
+            };
+        }
+        lock
     } else {
         None
     };
-    let mut pack = pack_context(ctx);
     pack.tests_required = match crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir) {
         Ok(required) => required,
         Err(refusal) => {
@@ -239,8 +247,17 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
     }
 }
 
-/// This best-effort lock spreads build load; it never decides whether a step runs.
-fn machine_lock() -> Option<std::fs::File> {
+fn step_budget_remaining(
+    deadline: std::time::Instant,
+    now: std::time::Instant,
+) -> Option<std::time::Duration> {
+    deadline
+        .checked_duration_since(now)
+        .filter(|left| !left.is_zero())
+}
+
+/// This best-effort lock spreads build load within the proof's existing budget.
+fn machine_lock(deadline: std::time::Instant) -> Option<std::fs::File> {
     let warning = |error: &dyn std::fmt::Display| {
         eprintln!("Warning: continuing without the machine build lock: {error}.");
         None
@@ -256,15 +273,13 @@ fn machine_lock() -> Option<std::fs::File> {
         Ok(file) => file,
         Err(error) => return warning(&error),
     };
-    let deadline = std::time::Instant::now() + steps::STEP_BUDGET;
     loop {
         match file.try_lock() {
             Ok(()) => return Some(file),
             Err(std::fs::TryLockError::WouldBlock) => {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
+                let Some(left) = step_budget_remaining(deadline, std::time::Instant::now()) else {
                     return warning(&"the step budget elapsed while waiting");
-                }
+                };
                 std::thread::sleep(left.min(std::time::Duration::from_millis(100)));
             }
             Err(error) => return warning(&error),
