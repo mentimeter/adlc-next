@@ -4,7 +4,9 @@ if [ "$1" = child ]; then
     trap '' HUP
     echo "$$" > .git/replacement-writer.pid
     while :; do
-        printf '[]' > "$2/static-checks.json"
+        printf '[]' > .git/replacement-writer.tmp.$$ &&
+            mv -f .git/replacement-writer.tmp.$$ "$2/static-checks.json" &&
+            : > .git/replacement-writer.tick
         sleep 0.01
     done
 fi
