@@ -253,6 +253,7 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
     let mut repositories = Vec::new();
     let mut rows = Vec::new();
     let mut newest = BTreeMap::new();
+    let mut hidden = Hidden::default();
     for common in paths {
         let worktrees = worktrees(&common);
         let name = worktrees
@@ -289,6 +290,14 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
                                 })
                                 .or_insert(run);
                         }
+                        if st.status == RunStatus::Stopped {
+                            continue;
+                        }
+                        if !all && st.status == RunStatus::Finished && state_file_is_old(&dir, now)
+                        {
+                            hidden.done += 1;
+                            continue;
+                        }
                         if let Some(row) = row(&repo, &dir, &st, &worktrees, now) {
                             rows.push(row);
                         }
@@ -301,7 +310,6 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
         repositories.push(repo);
     }
     // A newer run clears failure even when that newer run has already stopped.
-    let mut hidden = Hidden::default();
     rows.retain(|row| {
         if row.state == State::Failed
             && row.branch.as_ref().is_some_and(|b| {
@@ -343,6 +351,16 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
         hidden,
         runs,
     })
+}
+
+fn state_file_is_old(dir: &Path, now: u64) -> bool {
+    std::fs::metadata(dir.join("state.json"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|time| {
+            u128::from(now).saturating_sub(time.as_millis()) >= u128::from(DONE_AFTER)
+        })
 }
 
 fn row(

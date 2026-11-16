@@ -1990,6 +1990,8 @@ Derive states in this order:
 Hide done rows 24 hours after their fixed finish time and hide abandoned rows unless `--all`. Count these in
 `hidden.done` and `hidden.abandoned`. Hide failed rows when stopped or when any newer run id exists on the same
 repository and branch, even if that newer run has since stopped. A new event clears stalled; answering clears waiting.
+Skip stopped runs before opening their logs. Without `--all`, also skip the log of a finished run whose `state.json`
+modification time is at least 24 hours old, counting it directly in `hidden.done`. `--all` reads those finished logs.
 
 Order groups as waiting, stalled+failed, working+idle, done, abandoned. Waiting sorts by `waitingSince` ascending;
 stalled+failed and abandoned by `lastEvent` ascending; active by `lastEvent` descending; done by finish descending.
