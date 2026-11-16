@@ -243,14 +243,19 @@ fn bars_start_at_same_column() {
                             .unwrap()
                     };
                     let label_text = &line[at(label)..at(step)];
-                    assert!(label_text.trim().is_empty() || label_text.trim().starts_with('P'));
+                    let unknown = line.split_whitespace().nth(1) == Some("9");
+                    assert_eq!(label_text.trim().is_empty(), unknown);
+                    assert!(unknown || label_text.trim().starts_with('P'));
                     assert!(!label_text.contains(['…', '~']));
-                    let name = &line[at(step)..];
-                    assert!(
-                        name.starts_with("build")
-                            || name.starts_with("done")
-                            || name.starts_with(' ')
-                    );
+                    let name = &line[at(step)..at(clock)];
+                    if unknown {
+                        assert!(name.trim().is_empty(), "{line}");
+                    } else {
+                        assert!(
+                            name.starts_with("build") || name.starts_with("done"),
+                            "{line}"
+                        );
+                    }
                     positions.push((start, label, step, clock));
                     if style.cursor_moves {
                         assert_eq!(moves.len(), 8);
@@ -696,7 +701,7 @@ fn joined_emoji_and_modifiers_are_indivisible() {
         );
     }
     assert_eq!(width::display_width("🇸🇪🇦"), 4);
-    assert_eq!(width::display_width("🏽"), 0);
+    assert_eq!(width::display_width("🏽"), 2);
 }
 
 #[test]
@@ -716,8 +721,89 @@ fn east_asian_extensions_and_zero_width_jamo() {
     ] {
         assert_eq!(width::display_width(&c.to_string()), 2, "{c:?}");
     }
-    for c in ['\u{1160}', '\u{11ff}', '\u{feff}', '\u{1f3fb}', '\u{1f3ff}'] {
+    for c in ['\u{1160}', '\u{11ff}', '\u{feff}'] {
         assert_eq!(width::display_width(&c.to_string()), 0, "{c:?}");
+    }
+}
+
+#[test]
+fn skin_tones_need_a_modifier_base() {
+    for c in '\u{1f3fb}'..='\u{1f3ff}' {
+        assert_eq!(width::display_width(&c.to_string()), 2);
+        assert_eq!(width::display_width(&format!("a{c}")), 3);
+        assert_eq!(width::display_width(&c.to_string().repeat(4)), 8);
+        assert_eq!(width::display_width(&format!("👍{c}")), 2);
+        assert_eq!(width::display_width(&format!("☝{c}")), 2);
+        assert_eq!(width::display_width(&format!("a‍☝{c}")), 3);
+        assert_eq!(width::display_width(&format!("a‍{c}")), 3);
+        assert_eq!(width::display_width(&format!("👩‍{c}")), 4);
+        assert_eq!(width::display_width(&format!("👩{c}‍💻")), 2);
+        assert_eq!(width::display_width(&format!("🧊{c}")), 4);
+        assert_eq!(width::display_width(&format!("🇦{c}")), 4);
+        assert_eq!(width::display_width(&format!("👍{c}{c}")), 4);
+        assert_eq!(width::cut_end(&format!("a{c}xyz"), 3), "a…");
+    }
+}
+
+#[test]
+fn mixed_zwj_sides_add_their_widths() {
+    for (text, cells) in [
+        ("a‍👩", 3),
+        ("👩‍a", 3),
+        ("a‍👩‍💻", 3),
+        ("👩‍a‍👩", 5),
+        ("a‍⚙️", 3),
+        ("a‍⚙️‍👩", 3),
+    ] {
+        assert_eq!(width::display_width(text), cells, "{text:?}");
+        assert_eq!(
+            width::cut_end(&format!("{text}abc"), cells + 1),
+            format!("{text}…")
+        );
+        assert_eq!(width::cut_end(&format!("{text}abc"), cells), "…");
+    }
+}
+
+// Deliberately independent of the production width and unit parser. The payloads
+// below contain no valid emoji joins, flag pairs or combining marks. Every wide
+// scalar is counted separately; only known zero-width controls and the table's
+// single-cell bar/ellipsis glyphs need exceptions.
+fn conservative_cells(text: &str) -> usize {
+    text.chars()
+        .map(|c| match c {
+            '\u{200d}' | '\u{fe0e}' | '\u{fe0f}' => 0,
+            '█' | '░' | '…' => 1,
+            c if c as u32 >= 0x1100 => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
+#[test]
+fn adversarial_requests_never_overflow_independent_counter() {
+    for payload in ["🏽", "a🏽", "a‍👩", "👩‍a", "🇦x"] {
+        let mut view = snapshot();
+        for row in &mut view.runs {
+            row.request = payload.repeat(40);
+        }
+        for cols in 20..=120 {
+            for style in [
+                PLAIN,
+                Style {
+                    emoji: false,
+                    ..PLAIN
+                },
+            ] {
+                let text = render::table(&view, cols, style);
+                for line in text.lines() {
+                    assert!(
+                        conservative_cells(line) <= cols,
+                        "{payload:?} at {cols}: {line:?} ({} cells)",
+                        conservative_cells(line)
+                    );
+                }
+            }
+        }
     }
 }
 
