@@ -552,15 +552,19 @@ fn autocrlf(top: &Path) -> Result<bool, PackError> {
 }
 
 impl ChangeSnapshot<'_> {
-    pub(crate) fn unchanged_rename(&mut self, path: &str, bytes: &[u8]) -> Result<bool, PackError> {
+    pub(crate) fn renamed_from(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<Option<String>, PackError> {
         let Some(from) = self.renames.get(path).cloned() else {
-            return Ok(false);
+            return Ok(None);
         };
         if self.blobs.contains_key(path.as_bytes())
             || self.filtered.contains(path.as_bytes())
             || self.filtered.contains(from.as_bytes())
         {
-            return Ok(false);
+            return Ok(None);
         }
         let entry = success(git(
             self.top,
@@ -575,18 +579,18 @@ impl ChangeSnapshot<'_> {
         )?)?;
         let mode = entry.split(|b| *b == b' ').next().unwrap_or_default();
         if !matches!(mode, b"100644" | b"100755") {
-            return Ok(false);
+            return Ok(None);
         }
         let metadata = std::fs::symlink_metadata(self.top.join(path))
             .map_err(|e| error(format!("Cannot inspect renamed file `{path}`: {e}.")))?;
         if !metadata.is_file() {
-            return Ok(false);
+            return Ok(None);
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             if (metadata.permissions().mode() & 0o111 != 0) != (mode == b"100755") {
-                return Ok(false);
+                return Ok(None);
             }
         }
         #[cfg(not(unix))]
@@ -604,7 +608,7 @@ impl ChangeSnapshot<'_> {
                 ],
             )?)?;
             if index.split(|b| *b == b' ').next() != Some(mode) {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let mut before = blob_contents(
@@ -613,11 +617,11 @@ impl ChangeSnapshot<'_> {
             &BTreeSet::from([from.as_bytes().to_vec()]),
         )?;
         let Some(mut before) = before.remove(from.as_bytes()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut after = bytes.to_vec();
         self.normalize_line_endings(path, &mut before, &mut after)?;
-        Ok(before == after)
+        Ok((before == after).then_some(from))
     }
 
     fn normalize_line_endings(

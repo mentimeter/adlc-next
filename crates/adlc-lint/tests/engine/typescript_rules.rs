@@ -90,7 +90,6 @@ fn typescript_cases_match_exactly_on_both_grammars() {
         for path in paths {
             let report = linter.lint(
                 &[Input {
-                    unchanged_rename: false,
                     renamed_from: None,
                     test: path.contains(".test.")
                         || path.contains(".spec.")
@@ -184,7 +183,6 @@ fn jsx_comment_ignores_target_the_next_element_and_strip_the_closer() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     for opener in ["{/*", "{ /*", "{  /*"] {
         let report = linter.lint(&[Input {
-            unchanged_rename: false,
             renamed_from: None,
             path: "src/view.tsx".into(),
             bytes: format!("const view = <section>\n{opener} adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */}}\n<div dangerouslySetInnerHTML={{{{__html: markup}}}} />\n</section>;").into_bytes(),
@@ -203,7 +201,6 @@ fn jsx_comment_ignores_target_the_next_element_and_strip_the_closer() {
 fn braces_without_comment_marks_do_not_create_ignores() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     let report = linter.lint(&[Input {
-        unchanged_rename: false,
         renamed_from: None,
         path: "src/sample.ts".into(),
         bytes: b"const note = '{ adlc-lint-ignore code-from-string -- This fixture checks trusted generated code }';\neval(source);".to_vec(),
@@ -219,7 +216,6 @@ fn backticks_before_braced_comments_do_not_create_ignores() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     for prefix in ["`", "// see `"] {
         let report = linter.lint(&[Input {
-            unchanged_rename: false,
             renamed_from: None,
             path: "src/view.tsx".into(),
             bytes: format!("{prefix}{{/* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */}}`\nconst view = <div dangerouslySetInnerHTML={{{{__html: markup}}}} />;").into_bytes(),
@@ -235,7 +231,6 @@ fn backticks_before_braced_comments_do_not_create_ignores() {
 fn element_delimiters_before_braced_comments_still_allow_ignores() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     let report = linter.lint(&[Input {
-        unchanged_rename: false,
         renamed_from: None,
         path: "src/view.tsx".into(),
         bytes: b"const view = <div>{/* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */}<span dangerouslySetInnerHTML={{__html: markup}} /></div>;".to_vec(),
@@ -254,7 +249,6 @@ fn element_delimiters_before_braced_comments_still_allow_ignores() {
 fn a_block_comment_between_attributes_targets_the_flagged_attribute_line() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     let report = linter.lint(&[Input {
-        unchanged_rename: false,
         renamed_from: None,
         path: "src/view.tsx".into(),
         bytes: b"const view = <div\n/* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */\ndangerouslySetInnerHTML={{__html: markup}}\n/>;".to_vec(),
@@ -270,7 +264,6 @@ fn a_block_comment_between_attributes_targets_the_flagged_attribute_line() {
 fn block_comment_reasons_stop_before_following_code() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     let report = linter.lint(&[Input {
-        unchanged_rename: false,
         renamed_from: None,
         path: "src/run.ts".into(),
         bytes: b"const fixture = true; /* adlc-lint-ignore code-from-string -- This fixture exercises trusted generated code */ eval(source);".to_vec(),
@@ -295,7 +288,6 @@ fn inline_braces_do_not_hide_block_comment_ignores() {
     ] {
         let report = linter.lint(
             &[Input {
-                unchanged_rename: false,
                 renamed_from: None,
                 path: "src/run.ts".into(),
                 bytes: text.as_bytes().to_vec(),
@@ -319,7 +311,6 @@ fn inline_braces_do_not_hide_block_comment_ignores() {
 fn line_comment_reasons_keep_glob_text() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     let report = linter.lint(&[Input {
-        unchanged_rename: false,
         renamed_from: None,
         path: "src/run.ts".into(),
         bytes: b"// adlc-lint-ignore code-from-string -- Files under src/**/generated contain trusted generated code\neval(source);".to_vec(),
@@ -339,7 +330,6 @@ fn repeated_captures_report_one_finding_but_distinct_columns_stay_distinct() {
     let mut linter = Linter::load(vec![document()]).unwrap();
     let report = linter.lint(
         &[Input {
-            unchanged_rename: false,
             renamed_from: None,
             path: "src/db.ts".into(),
             bytes:
@@ -355,7 +345,6 @@ fn repeated_captures_report_one_finding_but_distinct_columns_stay_distinct() {
     assert_eq!(report.findings[0].rule, "sql-built-from-values");
     let report = linter.lint(
         &[Input {
-            unchanged_rename: false,
             renamed_from: None,
             path: "src/run.ts".into(),
             bytes: b"eval(first); eval(second);".to_vec(),

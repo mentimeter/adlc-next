@@ -1175,8 +1175,10 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   This includes `package.json` scripts, `tsconfig.json`, `.min.js`, `.min.css` and `.map` files. The name alone
   excludes a file, whatever its content. The exact globs are in the [common rules](../crates/adlc-lint/rules/common.json).
   An oversized file is refused only when an error text rule selects its type; non-lockfile JSON still qualifies
-  through `secret-token-format`. A pure rename of an oversized file is not scanned by text rules. Its content
-  already on the base is a base problem. These limits do not change the patch-id checks.
+  through `secret-token-format`. Oversized files are not scanned by text rules. A pure rename gets no size finding
+  only when every text rule selecting the new path also selected the source path, with its own test-file flag.
+  Selection does not prove the base content was scanned. A rename to a newly selected type keeps the size finding.
+  These limits do not change the patch-id checks.
   It cannot see a path assembled at run time or escaped or encoded text.
   It cannot see a name split inside a component, such as `"c", "hanges"`.
   It cannot see link spellings that only some filesystems fold, such as short names, stream suffixes or ignorable
@@ -1555,9 +1557,12 @@ skip checks. One `adlc-lint` failure entry lists up to fifty errors with path, l
 then counts the rest. Parse and query limits produce `lint-incomplete` errors. A changed file above the text-size
 limit produces one `lint-incomplete` error if any error-severity text rule selects it. If only advice text rules
 select it, it produces advice instead. No selected text rule means no size finding. Split the file and retry.
-The common rules do not select lockfile, binary or generated types for text-size findings. A pure rename also gets
-no text-size finding: its mode and content must match its source on the base, after the same line-ending
-normalization as changed-line reads. Neither path may have a clean filter. The skipped-text entry stays.
+The common rules do not select lockfile, binary or generated types for text-size findings. For a pure rename,
+each text rule selecting the new path must also select the source path to skip its size finding. This includes
+the document's file globs and the rule's file globs, excludes and source test-file flag, across every document.
+Any uncovered error rule produces an error; only uncovered advice rules produce advice. Its mode and content
+must match its source on the base, after the same line-ending normalization as changed-line reads. Neither path
+may have a clean filter. The skipped-text entry stays even when every selecting rule covered the source.
 Rename status alone is not enough. An edit, a mode change or a copy does not qualify. Other rules still run.
 A file at exactly the limit is scanned.
 

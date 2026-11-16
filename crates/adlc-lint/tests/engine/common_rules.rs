@@ -81,7 +81,6 @@ fn disable_forms_have_the_required_severity_and_listing() {
     ] {
         let report = linter.lint(
             &[Input {
-                unchanged_rename: false,
                 renamed_from: None,
                 path: "src/sample.rs".into(),
                 bytes: text.as_bytes().to_vec(),

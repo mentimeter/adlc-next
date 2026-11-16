@@ -70,7 +70,7 @@ fn oversized_unchanged_rename_skips_text_without_a_finding() {
     let text = "x".repeat(5 * 1024 * 1024);
     for unchanged_rename in [true, false] {
         let mut i = input(&text);
-        i.unchanged_rename = unchanged_rename;
+        i.renamed_from = unchanged_rename.then(|| ("src/previous.rs".into(), false));
         let report = lint(vec![common_doc()], i, &Limits::default());
         assert_eq!(report.passes(), unchanged_rename, "{report:?}");
         assert_eq!(report.skipped.len(), 1);
@@ -115,7 +115,6 @@ fn oversized_rename_requires_old_path_coverage_in_every_document() {
         ("src/previous.rs", true, false),
     ] {
         let mut i = input(&text);
-        i.unchanged_rename = true;
         i.renamed_from = Some((from.into(), test));
         let report = lint(vec![common_doc()], i, &Limits::default());
         assert_eq!(report.passes(), passes, "{from}, test={test}: {report:?}");
@@ -170,7 +169,6 @@ fn oversized_rename_requires_old_path_coverage_in_every_document() {
         ),
     ] {
         let mut i = input(&text);
-        i.unchanged_rename = true;
         i.renamed_from = Some(("old/source.rs".into(), old_test));
         let mut scoped = doc(
             vec![rule(json!({

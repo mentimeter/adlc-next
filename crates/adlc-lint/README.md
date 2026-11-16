@@ -169,11 +169,17 @@ entry. No selected text rule means no size finding. A file at exactly the limit
 is scanned. The fix names splitting the file. These engine findings count
 when any line changed, not just line 1.
 The common rules exclude lockfile, binary and generated names from text-size
-findings. Other JSON files still select error text rules. `Input.unchanged_rename`
-skips only the text-size finding, not the `skipped` entry or other rules. The packs
-set it only after comparing content and mode with the renamed source on the base,
-using changed-line normalization and refusing clean-filter paths. A rename plus
-an edit or mode change, and a copy, do not qualify.
+findings. Other JSON files still select error text rules. `Input.renamed_from`
+holds a pure rename's source path and that source's own test-file flag. The packs
+set it only after comparing content and mode with the source on the base, using
+changed-line normalization and refusing clean-filter paths. A rename plus an edit
+or mode change, and a copy, do not qualify.
+Each text rule selecting the new path skips its size finding only if the same
+document and rule also select the source path, including its test-file flag.
+Every document counts. An uncovered error rule produces an error; only uncovered
+advice rules produce advice. Renaming a lockfile to source, or a test to non-test
+source, can add rules and keep the size finding. Selection does not prove the
+base content was scanned. The `skipped` entry stays; other rules still run.
 
 [`adlc.lint-report/1`](schema/adlc.lint-report-1.schema.json) holds `findings`,
 `ignores`, `listed` and `skipped`, sorted by path and location, then rule.
