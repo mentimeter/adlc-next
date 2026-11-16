@@ -213,7 +213,7 @@ impl Tree {
         if target.is_dir() && !fresh_target.exists() {
             std::fs::rename(target, fresh_target).map_err(|e| error(e.to_string()))?;
         }
-        std::fs::remove_dir_all(previous).map_err(|e| error(e.to_string()))?;
+        let _ = std::fs::remove_dir_all(previous);
         Ok(())
     }
     pub(super) fn validate_tests(&self, paths: &[String]) -> Result<(), PackError> {
