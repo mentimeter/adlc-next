@@ -170,7 +170,7 @@ fn start_without_request_asks_nothing() {
     );
     assert_eq!(
         state["request"],
-        "Check the `1` commits on `topic` that no run has checked."
+        "Check the 1 commits on this branch that no run has checked."
     );
 }
 #[test]
@@ -527,4 +527,89 @@ fn intent_answer_is_bound_to_intent_before_approval() {
     assert_eq!(ticket["decisions"][0]["specSection"], "Intent");
     let reply = f.done_plan();
     assert_eq!(reply["step"], "plan-approval", "{reply}");
+}
+
+#[test]
+fn merge_commit_with_code_before_approval_is_refused() {
+    let mut f = Fixture::new("existing-evil-merge", "Add CSV export for invoices");
+    let run = f.start();
+    let head = git(&f.repo, &["rev-parse", "HEAD"]);
+    git(&f.repo, &["checkout", "-q", "-b", "side"]);
+    let spec = format!(".adlc/changes/{run}/spec.md");
+    std::fs::create_dir_all(f.repo.join(format!(".adlc/changes/{run}"))).unwrap();
+    std::fs::write(f.repo.join(&spec), "draft\n").unwrap();
+    git(&f.repo, &["add", &spec]);
+    git(&f.repo, &["commit", "-q", "-m", "side"]);
+    git(&f.repo, &["checkout", "-q", "topic"]);
+    git(
+        &f.repo,
+        &[
+            "merge",
+            "-q",
+            "-s",
+            "ours",
+            "--no-ff",
+            "--no-commit",
+            "side",
+        ],
+    );
+    std::fs::write(f.repo.join("hidden.rs"), "fn hidden() {}\n").unwrap();
+    git(&f.repo, &["add", "hidden.rs"]);
+    git(&f.repo, &["commit", "-q", "-m", "Merge side"]);
+    assert!(git(&f.repo, &["diff", "--name-only", &head, "HEAD"]).contains("hidden.rs"));
+    refused(&f.ask("done", json!({})), "existing-work-moved");
+}
+
+struct Person;
+impl adlc_core::approve::Confirm for Person {
+    fn confirm(&mut self, _: &str, _: &str) -> bool {
+        true
+    }
+}
+fn open_base_proof(f: &mut Fixture) -> String {
+    let (run, _) = f.approval();
+    let repo = adlc_core::git::discover(&f.repo).unwrap();
+    adlc_core::approve::approve(&repo, &run, &mut Person).unwrap();
+    assert_eq!(f.done_plan()["step"], "base-proof");
+    run
+}
+
+#[test]
+fn changed_state_and_cached_base_are_refused_before_base_proof() {
+    let mut f = Fixture::new("existing-state-base", "Add CSV export for invoices");
+    let run = open_base_proof(&mut f);
+    let mut state = f.state(&run);
+    state["existingWork"]["base"] = json!(f.head);
+    std::fs::write(f.dir(&run).join("state.json"), state.to_string()).unwrap();
+    std::fs::write(f.dir(&run).join("base"), &f.head).unwrap();
+    git(
+        &f.repo,
+        &["update-ref", "refs/remotes/origin/main", &f.head],
+    );
+    refused(&f.ask("done", json!({})), "signals-state");
+    assert!(!f.dir(&run).join("base-proof.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_machine_lock_does_not_refuse_the_step() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = Fixture::new("existing-readonly-lock", "Add CSV export for invoices");
+    open_base_proof(&mut f);
+    let temp = f.repo.join(".git/lock-temp");
+    std::fs::create_dir(&temp).unwrap();
+    let lock = temp.join("adlc-next-heavy-step.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    f.serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &f.repo,
+        &[("TMPDIR", temp.to_str().unwrap())],
+    )
+    .unwrap();
+    let reply = f.ask("done", json!({}));
+    assert_eq!(
+        reply["refusal"]["message"], "No test file changed since the base commit.",
+        "{reply}"
+    );
 }

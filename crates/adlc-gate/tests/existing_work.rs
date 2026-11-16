@@ -136,6 +136,21 @@ impl Fixture {
                     time: "2026-11-12T00:00:00Z".into(),
                 },
             };
+            if matches!(*step, "base-proof" | "certificate")
+                && self.ticket.get("existingWork").is_some()
+            {
+                let mut work = self.ticket["existingWork"].clone();
+                work["schema"] = json!("adlc.existing-work/1");
+                let mut evidence = put_evidence(
+                    &self.repo.0,
+                    ID,
+                    EvidenceKind::TestOutput,
+                    &serde_json::to_vec(&work).unwrap(),
+                )
+                .unwrap();
+                evidence.name = "existing-work".into();
+                st.predicate.evidence.push(evidence);
+            }
             edit(&mut st);
             let commit = if *step == "plan-approval" {
                 append_person(&self.repo.0, ID, st, &Signer::Unsigned)
@@ -577,4 +592,72 @@ fn invalid_owner_login_is_refused() {
     f.save();
     f.chain(STEPS, |_| {});
     f.fails("Invalid ticket.json");
+}
+
+#[test]
+fn ticket_base_edited_after_certification_is_bound_to_existing_work_evidence() {
+    let mut f = Fixture::new();
+    let mut original = f.ticket["existingWork"].clone();
+    original["schema"] = json!("adlc.existing-work/1");
+    let digest = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        &serde_json::to_vec(&original).unwrap(),
+    )
+    .unwrap()
+    .digest;
+    f.ticket["existingWork"]["base"] = json!(f.recorded);
+    f.save();
+    f.chain(STEPS, |st| {
+        for evidence in &mut st.predicate.evidence {
+            if evidence.name == "existing-work" {
+                evidence.digest = digest.clone();
+            }
+        }
+    });
+    f.fails("existingWork");
+}
+
+#[test]
+fn certificate_existing_work_evidence_must_match_the_ticket() {
+    let f = Fixture::new();
+    f.chain(STEPS, |st| {
+        if st.predicate.step == "certificate" {
+            st.predicate
+                .evidence
+                .iter_mut()
+                .find(|e| e.name == "existing-work")
+                .unwrap()
+                .digest = format!("sha256:{}", "0".repeat(64));
+        }
+    });
+    f.fails("existingWork");
+}
+
+#[test]
+fn rebased_existing_work_with_pruned_head_requires_base_branch_ancestry() {
+    let mut f = Fixture::new();
+    let old = f.base.clone();
+    git(&f.repo.0, &["checkout", "--quiet", "-b", "unrelated", &old]);
+    let unrelated = f.repo.commit("unrelated.md", "Not on the base branch\n");
+    git(&f.repo.0, &["checkout", "--quiet", "main"]);
+    f.ticket["existingWork"]["base"] = json!(unrelated);
+    f.save();
+    f.chain(STEPS, |_| {});
+    git(&f.repo.0, &["checkout", "--quiet", "-b", "upstream", &old]);
+    f.base = f
+        .repo
+        .commit("upstream.md", "Independent upstream change\n");
+    git(&f.repo.0, &["checkout", "--quiet", "main"]);
+    git(&f.repo.0, &["rebase", "--quiet", "--onto", &f.base, &old]);
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    git(&f.repo.0, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&f.repo.0, &["prune", "--expire=now"]);
+    assert!(
+        !support::repo::output(&f.repo.0, &["cat-file", "-e", &f.recorded], &[])
+            .status
+            .success()
+    );
+    f.fails("Existing-work base");
 }

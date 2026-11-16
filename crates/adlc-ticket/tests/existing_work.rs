@@ -204,3 +204,27 @@ fn approval_covers_base_head_patch_id_owner_and_intent_source() {
         .reverse();
     assert_eq!(sorted, approval_request(&pair).0);
 }
+
+#[test]
+fn approval_binds_existing_work_displayed_fields() {
+    let value = ticket();
+    let before = approval_request(&value).0;
+    for (path, replacement) in [
+        ("/existingWork/commitCount", json!(2)),
+        ("/existingWork/owner/pullRequest/number", json!(13)),
+    ] {
+        let mut changed = value.clone();
+        *changed.pointer_mut(path).unwrap() = replacement;
+        assert_ne!(before, approval_request(&changed).0, "{path}");
+    }
+    let mut runner = value;
+    runner["existingWork"]["owner"]["kind"] = json!("runner");
+    runner["existingWork"]["owner"]["reason"] = json!("no-token");
+    runner["existingWork"]["owner"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approvers");
+    let before = approval_request(&runner).0;
+    runner["existingWork"]["owner"]["reason"] = json!("host-error");
+    assert_ne!(before, approval_request(&runner).0);
+}

@@ -508,3 +508,36 @@ fn forged_freeze_hashes_cannot_replace_the_proved_tests() {
     ctx.frozen_at = Some(proved);
     support::refusal(steps::build(&ctx), "differs from the base-proof statement");
 }
+
+#[cfg(unix)]
+#[test]
+fn run_b_does_not_see_files_run_a_left_behind() {
+    let s = scripted("test ! -e .state/marker || exit 1\nmkdir -p .state\ntouch .state/marker");
+    write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
+    support::commit(&s.top);
+    s.refused("The tests pass on the base, so they prove nothing.");
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_the_only_changed_test_is_refused_before_running() {
+    let s = scripted("test -f tests/old.rs");
+    support::git(&s.top, &["rm", "tests/old.rs"]);
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(
+        error.next,
+        "Add or keep a test that fails without the change, commit it, then call done."
+    );
+    assert!(!s.state.join("output/base-proof").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn base_tree_folder_is_private() {
+    let s = scripted(
+        "mode=$(stat -f %Lp . 2>/dev/null || stat -c %a .)\ntest \"$mode\" = 700 || exit 9\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    s.change();
+    s.proof();
+}
