@@ -1,6 +1,8 @@
 //! Read-only snapshots of local runs across registered repositories.
 pub mod derive;
+pub mod render;
 pub mod repos;
+pub mod width;
 
 #[cfg(test)]
 mod tests;
@@ -563,50 +565,16 @@ fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
     result
 }
 
-/// Slice 1 output: one plain line per row, never terminal control characters.
+/// A deterministic, unstyled 80-column table for embedded callers.
 pub fn plain(view: &Dashboard) -> String {
-    fn clean(s: &str) -> String {
-        s.chars()
-            .map(|c| {
-                if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .collect()
-    }
-    let mut output: String = view
-        .warnings
-        .iter()
-        .map(|w| {
-            format!(
-                "warning: {}: {} {}\n",
-                w.code,
-                clean(&w.message),
-                clean(&w.next)
-            )
-        })
-        .collect();
-    let rows: String = view
-        .runs
-        .iter()
-        .map(|r| {
-            format!(
-                "{} {} {} {} {} {} {}\n",
-                r.n,
-                r.state.name(),
-                clean(&r.repo),
-                clean(r.branch.as_deref().unwrap_or("(detached)")),
-                r.run,
-                r.step
-                    .as_ref()
-                    .map(|s| format!("{} {}", s.label, clean(&s.id)))
-                    .unwrap_or_else(|| "(unknown step)".into()),
-                clean(&r.request)
-            )
-        })
-        .collect();
-    output.push_str(&rows);
-    output
+    render::table(
+        view,
+        80,
+        render::Style {
+            color: false,
+            bold: false,
+            emoji: true,
+            cursor_moves: false,
+        },
+    )
 }
