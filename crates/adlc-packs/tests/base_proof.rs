@@ -573,3 +573,94 @@ fn base_tree_folder_is_private() {
     s.change();
     s.proof();
 }
+
+#[cfg(unix)]
+fn head_context<'a>(s: &'a Scenario, head: &str, source: &str) -> Ctx<'a> {
+    let mut ctx = s.ctx();
+    ctx.existing_work = Some(steps::ExistingWork {
+        head: head.into(), intent_source: source.into(),
+    });
+    ctx
+}
+
+#[cfg(unix)]
+#[test]
+fn extra_work_tests_that_pass_at_head_are_refused() {
+    let s = scripted("if test -d .git; then exit 0; fi\nif test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn hollow() {}\n");
+    support::commit(&s.top);
+    let err = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap_err();
+    assert_eq!(err.code(), "base-proof-passes-at-head");
+    assert!(err.message.contains("These new tests already pass"));
+    assert!(!s.state.join("frozen.json").exists());
+    assert!(s.state.join("output/base-proof/run-c.log").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn extra_work_tests_that_fail_at_head_are_accepted() {
+    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+    support::commit(&s.top);
+    let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
+    assert_eq!(proof.evidence()["runC"], 1);
+    assert!(s.state.join("frozen.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn no_new_tests_after_head_skips_the_head_run() {
+    let s = scripted("if test -d .git; then exit 0; fi\nif test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
+    assert!(proof.evidence()["runC"].is_null());
+    assert!(!s.state.join("output/base-proof/run-c.log").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn head_run_timeout_is_not_proof() {
+    let s = scripted("if test -d .git; then sleep 2; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+    support::commit(&s.top);
+    let mut ctx = head_context(&s, &head, "request");
+    ctx.deadline = Instant::now() + Duration::from_secs(1);
+    let err = base_proof::check(&ctx, &s.base).unwrap_err();
+    assert!(err.message.contains("timed out"), "{err}");
+    assert!(s.state.join("output/base-proof/run-c.log").exists());
+    assert!(!s.state.join("frozen.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn head_run_signal_is_not_proof() {
+    let s = scripted("if test -d .git; then kill -TERM $$; fi\nif test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+    support::commit(&s.top);
+    let err = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap_err();
+    assert!(err.message.contains("signal"), "{err}");
+    assert!(!s.state.join("frozen.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn head_run_is_not_used_for_other_intent_sources() {
+    for source in ["commits", "pull-request", "answer"] {
+        let s = scripted("if test -d .git; then exit 0; fi\nif test -f tests/new.rs; then exit 1; fi");
+        s.change();
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+        support::commit(&s.top);
+        base_proof::check(&head_context(&s, &head, source), &s.base).unwrap();
+        assert!(!s.state.join("output/base-proof/run-c.log").exists());
+    }
+}
