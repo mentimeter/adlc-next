@@ -153,6 +153,36 @@ fn nul_messages_and_output_encoding_match_reads_outside_the_scope() {
         outside,
         "unset logOutputEncoding must inherit commitEncoding"
     );
+
+    for (log, commit, expected) in [
+        (Some("uTf8"), Some("IBM037"), "person"),
+        (None, Some("uTf-8"), "person"),
+        (None, None, "person"),
+        (Some("IBM037"), Some("UTF-8"), "run"),
+        (Some(""), Some("IBM037"), "person"),
+    ] {
+        for (key, value) in [
+            ("i18n.logOutputEncoding", log),
+            ("i18n.commitEncoding", commit),
+        ] {
+            let removed = output(&repo.0, &["config", "--unset-all", key], &[]);
+            assert!(removed.status.success() || removed.status.code() == Some(5));
+            if let Some(value) = value {
+                git(&repo.0, &["config", key, value]);
+            }
+        }
+        let outside = result(actor(&repo.0, &oid));
+        assert_eq!(
+            outside,
+            Ok(expected.to_string()),
+            "log={log:?}, commit={commit:?}"
+        );
+        assert_eq!(
+            reuse_object_reads(|| result(actor(&repo.0, &oid))),
+            outside,
+            "log={log:?}, commit={commit:?}"
+        );
+    }
 }
 
 #[test]
@@ -170,6 +200,90 @@ fn nul_header_bytes_match_reads_outside_the_scope() {
     assert_eq!(
         reuse_object_reads(|| result(read_chain(&repo.0, TICKET))),
         outside
+    );
+}
+
+#[test]
+fn display_settings_and_non_encoding_headers_preserve_actor_parity() {
+    let repo = Repo::new();
+    let (root, raw) = root(&repo);
+    let (headers, _) = raw.split_once("\n\n").unwrap();
+    let oid = literal_commit(
+        &repo.0,
+        format!("{headers}\n\nAdlc-Actor: person\n").as_bytes(),
+    );
+    git(&repo.0, &["notes", "add", "-m", "Adlc-Actor: run", &oid]);
+    let map = repo.0.join("audit-mailmap");
+    std::fs::write(
+        &map,
+        "Mapped <mapped@example.org> Test Author <author@example.org>\n",
+    )
+    .unwrap();
+    for (key, value) in [
+        ("format.pretty", "oneline"),
+        ("pretty.audit", "format:%an"),
+        ("log.decorate", "full"),
+        ("log.showNotes", "true"),
+        ("log.showSignature", "true"),
+        ("log.mailmap", "true"),
+        ("mailmap.file", map.to_str().unwrap()),
+        ("color.ui", "always"),
+        ("log.date", "iso8601"),
+        ("log.abbrevCommit", "true"),
+        ("core.abbrev", "4"),
+        ("trailer.separators", "="),
+    ] {
+        git(&repo.0, &["config", key, value]);
+        let outside = result(actor(&repo.0, &oid));
+        assert_eq!(outside, Ok("person".to_string()), "{key}");
+        assert_eq!(
+            reuse_object_reads(|| result(actor(&repo.0, &oid))),
+            outside,
+            "{key}"
+        );
+    }
+    for extra in [
+        "x-synthetic ignored\n".to_string(),
+        "gpgsig synthetic\n continuation\n".to_string(),
+        format!(
+            "mergetag object {root}\n type commit\n tag synthetic\n tagger Synthetic <author@example.org> 0 +0000\n \n encoding IBM037\n Adlc-Actor: run\n"
+        ),
+    ] {
+        let oid = literal_commit(
+            &repo.0,
+            format!("{headers}\n{extra}\nAdlc-Actor: person\n").as_bytes(),
+        );
+        let outside = result(actor(&repo.0, &oid));
+        assert_eq!(outside, Ok("person".to_string()));
+        assert_eq!(reuse_object_reads(|| result(actor(&repo.0, &oid))), outside);
+    }
+}
+
+#[test]
+fn blob_display_settings_do_not_normalize_statement_bytes() {
+    let repo = Repo::new();
+    root(&repo);
+    let expected = result(read_chain(&repo.0, TICKET));
+    assert!(expected.is_ok());
+    std::fs::write(
+        repo.0.join(".git/info/attributes"),
+        "statement.json diff=audit filter=audit text eol=crlf\n",
+    )
+    .unwrap();
+    for (key, value) in [
+        ("i18n.logOutputEncoding", "IBM037"),
+        ("i18n.commitEncoding", "IBM037"),
+        ("core.quotePath", "false"),
+        ("core.autocrlf", "true"),
+        ("diff.audit.textconv", "git --version"),
+        ("filter.audit.smudge", "git --version"),
+    ] {
+        git(&repo.0, &["config", key, value]);
+    }
+    assert_eq!(result(read_chain(&repo.0, TICKET)), expected);
+    assert_eq!(
+        reuse_object_reads(|| result(read_chain(&repo.0, TICKET))),
+        expected
     );
 }
 

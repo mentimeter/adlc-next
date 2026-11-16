@@ -18,6 +18,28 @@ fn failure(reason: impl std::fmt::Display) -> Error {
     )
 }
 
+fn utf8_output(repo: &Path) -> Result<bool, Error> {
+    // Git's log output override falls back to commitEncoding, then UTF-8.
+    // A present empty value is not an unset key: let Git handle it too.
+    for key in ["i18n.logOutputEncoding", "i18n.commitEncoding"] {
+        let out = crate::git_read_command(repo)?
+            .args(["config", "--null", "--get", key])
+            .output()
+            .map_err(failure)?;
+        if out.status.success() {
+            let value = out
+                .stdout
+                .strip_suffix(&[0])
+                .ok_or_else(|| failure("invalid commit output encoding configuration response"))?;
+            return Ok(value.eq_ignore_ascii_case(b"utf-8") || value.eq_ignore_ascii_case(b"utf8"));
+        }
+        if out.status.code() != Some(1) {
+            return Err(failure("cannot read commit output encoding"));
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 thread_local! {
     static GRACEFUL_CLOSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -126,23 +148,7 @@ impl Batch {
         let utf8 = match self.utf8_messages {
             Some(utf8) => utf8,
             None => {
-                let out = crate::git_read_command(repo)?
-                    .args(["config", "--get", "i18n.logOutputEncoding"])
-                    .output()
-                    .map_err(failure)?;
-                let utf8 = if out.status.success() {
-                    matches!(
-                        String::from_utf8_lossy(&out.stdout)
-                            .trim()
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "utf-8" | "utf8"
-                    )
-                } else if out.status.code() == Some(1) {
-                    true
-                } else {
-                    return Err(failure("cannot read commit output encoding"));
-                };
+                let utf8 = utf8_output(repo)?;
                 self.utf8_messages = Some(utf8);
                 utf8
             }
