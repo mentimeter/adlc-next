@@ -16,7 +16,14 @@ childProcess.spawn = (bin, args, opts) => {
   if (options.core) {
     const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
     // `approve --chat` is a one-shot process; it does not take over the serve child's readiness.
-    if (args[0] === "approve") return spawn(process.execPath, [fixture, options.core, ...args, String(options.chatLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore"] });
+    if (args[0] === "approve") {
+      waiting(1);
+      const child = spawn(process.execPath, [fixture, options.core, ...args, String(options.chatLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore"] });
+      let settled = false;
+      const finished = () => { if (!settled) { settled = true; waiting(-1); } };
+      child.once("close", finished); child.once("error", finished);
+      return child;
+    }
     const child = spawn(process.execPath, [fixture, options.core, String(options.coreLatency ?? 0), String(options.firstReplyLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
     coreReady = new Promise(resolve => child.once("message", resolve));
     slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
@@ -63,7 +70,7 @@ try {
     try {
       const value = action.kind === "clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : action.kind === "core" ? core.splice(0) : await Promise.race([
         fake.drive(action), new Promise((_, reject) => {
-          // Pause the limit only for time waiting on the real core.
+          // Pause the limit only while the real core or the approval child works.
           budget = () => {
             clearTimeout(deadline); if (started !== undefined) remaining -= nativeNow() - started; started = undefined;
             if (!pending) { started = nativeNow(); deadline = nativeTimeout(() => reject(new Error("test deadline: shim did not finish the action")), remaining); }
