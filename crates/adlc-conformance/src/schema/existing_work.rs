@@ -1,0 +1,201 @@
+use super::{Ty, check_fields, opt, req};
+use serde_json::Value;
+
+pub(super) fn entry(v: &Value) -> Result<(), String> {
+    check_fields(
+        &v["facts"],
+        &[
+            req("detached", Ty::Bool),
+            req("openRun", Ty::Bool),
+            req("dirty", Ty::Bool),
+            req("originHead", Ty::Bool),
+            req("mergeBaseCount", Ty::Count),
+            req("commitsAhead", Ty::Count),
+            req("patchId", Ty::Bool),
+            req("otherTicket", Ty::Bool),
+        ],
+        "facts",
+    )?;
+    super::check_type(
+        &v["expect"],
+        Ty::OneOf(&[
+            "ok",
+            "detached-head",
+            "run-open",
+            "uncommitted-changes",
+            "existing-work-no-base",
+            "existing-work-many-bases",
+            "no-existing-work",
+            "existing-work-has-ticket",
+        ]),
+    )
+}
+
+pub(super) fn owner(v: &Value) -> Result<(), String> {
+    let host = &v["host"];
+    check_fields(
+        host,
+        &[
+            req("status", Ty::OneOf(&["ok", "not-found", "error"])),
+            req("token", Ty::Bool),
+            req("githubOrigin", Ty::Bool),
+            req("repository", Ty::NonEmptyStr),
+            req("pullRequests", Ty::List),
+            req("reviews", Ty::List),
+            req("reviewPages", Ty::List),
+        ],
+        "host",
+    )?;
+    for pr in host["pullRequests"].as_array().unwrap() {
+        check_fields(
+            pr,
+            &[
+                req("number", Ty::Count),
+                req("state", Ty::OneOf(&["open", "closed"])),
+                req("author", Ty::NonEmptyStr),
+                req("draft", Ty::Bool),
+                req("headRepo", Ty::NonEmptyStr),
+                req("headBranch", Ty::NonEmptyStr),
+            ],
+            "pullRequests[]",
+        )?;
+    }
+    for review in host["reviews"].as_array().unwrap() {
+        check_fields(
+            review,
+            &[
+                req("id", Ty::Count),
+                req("login", Ty::Str),
+                req(
+                    "state",
+                    Ty::OneOf(&[
+                        "APPROVED",
+                        "CHANGES_REQUESTED",
+                        "DISMISSED",
+                        "COMMENTED",
+                        "PENDING",
+                    ]),
+                ),
+                req("commit", Ty::NonEmptyStr),
+                req("userType", Ty::OneOf(&["User", "Bot"])),
+                req("submittedOrder", Ty::Count),
+            ],
+            "reviews[]",
+        )?;
+    }
+    let pages = host["reviewPages"].as_array().unwrap();
+    if pages.len() > 3 || pages.iter().any(|n| n.as_u64().is_none_or(|n| n > 100)) {
+        return Err("reviewPages holds at most three page lengths, each at most 100".into());
+    }
+    check_fields(
+        &v["expect"],
+        &[
+            req("kind", Ty::OneOf(&["pr-approvers", "runner"])),
+            req("approvers", Ty::StrList),
+            req("staleApprovers", Ty::StrList),
+            req("changesRequested", Ty::StrList),
+            opt(
+                "reason",
+                Ty::OneOf(&[
+                    "no-token",
+                    "no-github-origin",
+                    "host-error",
+                    "head-not-pushed",
+                    "no-open-pull-request",
+                    "several-pull-requests",
+                    "too-many-reviews",
+                    "no-approval-of-head",
+                ]),
+            ),
+        ],
+        "expect",
+    )?;
+    let runner = v["expect"]["kind"] == "runner";
+    if runner != v["expect"].get("reason").is_some()
+        || runner != v["expect"]["approvers"].as_array().unwrap().is_empty()
+    {
+        return Err("only runner has a reason and no approvers".into());
+    }
+    Ok(())
+}
+
+pub(super) fn intent(v: &Value) -> Result<(), String> {
+    for commit in v["commits"].as_array().unwrap() {
+        check_fields(
+            commit,
+            &[
+                req("message", Ty::Str),
+                req("authorType", Ty::OneOf(&["User", "Bot"])),
+                req("author", Ty::NonEmptyStr),
+                req("merge", Ty::Bool),
+            ],
+            "commits[]",
+        )?;
+    }
+    check_fields(
+        &v["expect"],
+        &[
+            req("source", Ty::OneOf(&["pull-request", "commits", "none"])),
+            req("words", Ty::StrList),
+        ],
+        "expect",
+    )?;
+    let words = v["expect"]["words"].as_array().unwrap();
+    let mut unique = std::collections::BTreeSet::new();
+    for word in words {
+        let word = word.as_str().unwrap();
+        if word.chars().count() < 3 || word != word.to_lowercase() || !unique.insert(word) {
+            return Err("words must be distinct lowercase words of at least three letters".into());
+        }
+    }
+    if (v["expect"]["source"] == "none") == (words.len() >= 5) {
+        return Err("intent sources need five distinct cleaned words; none has fewer".into());
+    }
+    Ok(())
+}
+
+pub(super) fn proof(v: &Value) -> Result<(), String> {
+    for run in ["runA", "runB"] {
+        check_fields(
+            &v[run],
+            &[
+                req(
+                    "exit",
+                    if v[run]["exit"].is_null() {
+                        Ty::Null
+                    } else {
+                        Ty::Count
+                    },
+                ),
+                req("timeout", Ty::Bool),
+                req("reportedTestFailure", Ty::Bool),
+            ],
+            run,
+        )?;
+    }
+    check_fields(
+        &v["expect"],
+        &[
+            req(
+                "result",
+                Ty::OneOf(&[
+                    "proof",
+                    "base-proof-passes-on-base",
+                    "base-proof-base-red",
+                    "base-proof-timeout",
+                    "base-proof-signal",
+                    "base-proof-no-tests",
+                ]),
+            ),
+            opt(
+                "kind",
+                Ty::OneOf(&["test-report", "no-test-report", "no-tests-required"]),
+            ),
+        ],
+        "expect",
+    )?;
+    if (v["expect"]["result"] == "proof") != v["expect"].get("kind").is_some() {
+        return Err("only proof has a kind".into());
+    }
+    Ok(())
+}

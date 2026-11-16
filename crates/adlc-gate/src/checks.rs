@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, path::Path};
 const CHECKED_STEPS: &[&str] = &[
     "plan-approval",
     "test-first",
+    "base-proof",
     "build",
     "static-checks",
     "mutation",
@@ -29,7 +30,7 @@ pub(crate) fn check(
     host: &dyn HostVerifier,
     diff: &adlc_signals::Diff,
     secret: &Secret,
-) -> Result<Vec<String>, Error> {
+) -> Result<(Vec<String>, Option<crate::report::ExistingWork>), Error> {
     // Scrub before truncating or escaping names, so a long token cannot become
     // an unrecognizable partial token in the public comment.
     let report_name = |value: &str| crate::report::name(&secret.scrub(value));
@@ -87,6 +88,22 @@ pub(crate) fn check(
             ));
         }
     }
+    // The object is also a claim, even if its signal was removed from the ticket.
+    if ticket.get("existingWork").is_some() {
+        signals.merge([Signal {
+            id: SignalId::ExistingWork,
+            from: Source::Request,
+            reason: "Recorded existing work".into(),
+        }]);
+    }
+    let existing = signals.contains(SignalId::ExistingWork);
+    if existing
+        && statements
+            .iter()
+            .any(|st| st.predicate.step == "test-first")
+    {
+        findings.push("Existing work must not claim test-first; regenerate the chain with base-proof instead.".into());
+    }
     let mut required: Vec<_> = adlc_signals::steps::derive(&signals, adlc_signals::steps::ORDER)
         .steps
         .into_iter()
@@ -107,7 +124,10 @@ pub(crate) fn check(
                 "Unknown ticket step; use only supported workflow steps and regenerate the ticket.",
             ));
         }
-        if CHECKED_STEPS.contains(&step) && !required.iter().any(|s| s == step) {
+        if CHECKED_STEPS.contains(&step)
+            && !(existing && step == "test-first")
+            && !required.iter().any(|s| s == step)
+        {
             required.push(step.into());
         }
     }
@@ -137,6 +157,37 @@ pub(crate) fn check(
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
+    if existing && let Some(work) = ticket.get("existingWork") {
+        let expected = adlc_evidence::existing_work_digest(work)
+            .map_err(|_| error("Cannot encode existingWork; restore the approved ticket."))?;
+        for step in ["base-proof", "certificate"] {
+            if let Some(statement) = latest.get(step) {
+                let evidence: Vec<_> = statement
+                    .predicate
+                    .evidence
+                    .iter()
+                    .filter(|e| e.name == "existing-work")
+                    .collect();
+                if evidence.len() != 1 || evidence[0].digest != expected {
+                    findings.push(format!("The existingWork field differs from the {step} existing-work evidence digest; restore the approved ticket and restart the run."));
+                }
+            }
+        }
+    }
+    if existing
+        && !latest.get("review").is_some_and(|statement| {
+            statement
+                .predicate
+                .reviewers
+                .iter()
+                .any(|reviewer| reviewer.id == "spec-diff")
+        })
+    {
+        findings.push(
+            "Missing spec-diff review for existing work; run review and publish its certificate."
+                .into(),
+        );
+    }
     for step in required {
         if !latest
             .get(step.as_str())
@@ -165,7 +216,8 @@ pub(crate) fn check(
         let digest = &change.digest;
         if matches!(
             statement.predicate.step.as_str(),
-            "build"
+            "base-proof"
+                | "build"
                 | "static-checks"
                 | "mutation"
                 | "review"
@@ -185,6 +237,9 @@ pub(crate) fn check(
             head,
             digest,
             statement.predicate.step == "plan-approval",
+            (statement.predicate.step == "base-proof")
+                .then(|| format!(".adlc/changes/{id}/ticket.json"))
+                .as_deref(),
         )?
         else {
             findings.push(format!(
@@ -193,10 +248,21 @@ pub(crate) fn check(
             ));
             continue;
         };
-        if statement.predicate.step == "test-first"
-            && statement.predicate.result == StepResult::Pass
+        if matches!(
+            statement.predicate.step.as_str(),
+            "test-first" | "base-proof"
+        ) && statement.predicate.result == StepResult::Pass
         {
-            frozen(top, base, &subject, head, &mut findings, secret)?;
+            frozen(
+                top,
+                change_context,
+                &subject,
+                head,
+                &statement.predicate.step,
+                signals.contains(SignalId::BehaviorChange),
+                &mut findings,
+                secret,
+            )?;
         }
         if statement.predicate.step == "plan-approval"
             && statement.predicate.result == StepResult::Pass
@@ -209,8 +275,7 @@ pub(crate) fn check(
             let spec = adlc_ticket::spec::parse(text).map_err(|_| {
                 error("Fix the required headings in spec.md before checking plan approval.")
             })?;
-            let covered =
-                adlc_ticket::approval::covered(&spec, &adlc_ticket::ticket::decisions(ticket));
+            let covered = adlc_ticket::approval::covered_ticket(&spec, ticket);
             if statement.predicate.evidence
                 != [adlc_evidence::EvidenceRef {
                     name: "approved-plan".into(),
@@ -223,15 +288,21 @@ pub(crate) fn check(
             }
         }
     }
-    Ok(findings)
+    let summary = if existing {
+        crate::existing_work::check(view, id, ticket, &mut findings, secret)?
+    } else {
+        None
+    };
+    Ok((findings, summary))
 }
 
-fn matching_subject(
+pub(crate) fn matching_subject(
     top: &Path,
     change: adlc_evidence::Change<'_>,
     head: &str,
     digest: &adlc_evidence::Digest,
     allow_base: bool,
+    frozen_ticket: Option<&str>,
 ) -> Result<Option<String>, Error> {
     let base = change.base;
     // Resolve before invoking merge-base so a subject can never become an option.
@@ -276,40 +347,61 @@ fn matching_subject(
             {
                 continue;
             }
+            // Run files do not affect patch ids. A rebased proof must still
+            // start after its sealed ticket exists, not at an earlier code-only
+            // commit with the same patch id.
+            if let Some(path) = frozen_ticket {
+                let boundary = recorded.as_deref().unwrap_or(head);
+                let ticket = git::file(top, boundary, path)?;
+                if ticket.is_none() || git::file(top, candidate, path)? != ticket {
+                    continue;
+                }
+            }
             return Ok(Some(candidate.into()));
         }
     }
     Ok(None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn frozen(
     top: &Path,
-    base: &str,
+    change: adlc_evidence::Change<'_>,
     first: &str,
     head: &str,
+    step: &str,
+    tests_required: bool,
     findings: &mut Vec<String>,
     secret: &Secret,
 ) -> Result<(), Error> {
-    let merge = git::text(top, &["merge-base", base, first])?;
-    let diff = adlc_signals::diff_between(top, &merge, first)
-        .map_err(|_| error("Cannot read frozen test objects; fetch the test-first commit."))?;
+    let merge = git::text(top, &["merge-base", change.base, first])?;
+    let diff = adlc_signals::diff_between(top, &merge, first).map_err(|_| {
+        error(format!(
+            "Cannot read frozen test objects; fetch the {step} commit."
+        ))
+    })?;
     let globs = adlc_packs::steps::may_write_test_first();
     let mut paths: Vec<_> = diff
         .files
         .iter()
-        .filter(|f| {
-            f.status != Status::Deleted
-                && globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path))
-        })
+        .filter(|f| step == "base-proof" || f.status != Status::Deleted)
+        .filter(|f| globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)))
         .map(|f| f.path.clone())
         .collect();
-    if paths.is_empty() {
-        findings.push(
-            "No changed frozen test at test-first; write the failing test and restart the run."
-                .into(),
-        );
+    if (step == "test-first" || tests_required)
+        && !diff
+            .files
+            .iter()
+            .any(|f| f.status != Status::Deleted && paths.contains(&f.path))
+    {
+        findings.push(format!(
+            "No changed frozen test at {step}; write the failing test and restart the run."
+        ));
     }
     paths.push(".adlc/config.json".into());
+    if step == "base-proof" {
+        paths.push(format!(".adlc/changes/{}/ticket.json", change.run));
+    }
     for path in git::changed_frozen_paths(top, first, head, &paths)? {
         findings.push(format!(
             "Changed frozen file {}; restart the run with the updated failing tests.",

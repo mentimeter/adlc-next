@@ -49,6 +49,13 @@ pub struct SignalBase {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
+    /// Core-owned snapshot. Absent on normal runs and older states.
+    #[serde(
+        default,
+        rename = "existingWork",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub existing_work: Option<Value>,
     pub run: String,
     pub request: String,
     pub branch: Option<String>,
@@ -371,6 +378,7 @@ mod tests {
 
     fn sample() -> RunState {
         RunState {
+            existing_work: None,
             run: "T-0000000000000000000000000A".into(),
             request: "do a thing".into(),
             branch: Some("main".into()),

@@ -26,7 +26,7 @@ pub struct Ctx<'a> {
     /// The run may require tests even when its saved planning ticket did not.
     /// False retains ticket-based requirements; it never waives them.
     pub tests_required: bool,
-    /// Subject commit of the last passing test-first statement, not a run cache.
+    /// Subject commit of the last passing test-first or base-proof statement.
     pub frozen_at: Option<String>,
     /// Run start checked against the core's saved signal baseline.
     pub frozen_base: Option<String>,
@@ -118,7 +118,7 @@ fn change_dir(ctx: &Ctx) -> PathBuf {
 fn changed(ctx: &Ctx) -> Result<Vec<String>, PackError> {
     changes::changed_files(ctx.top, &changes::base(ctx.run_dir)?)
 }
-fn problems(problems: Vec<adlc_ticket::Problem>) -> PackError {
+pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> PackError {
     PackError::new(
         problems
             .iter()
@@ -132,7 +132,7 @@ fn problems(problems: Vec<adlc_ticket::Problem>) -> PackError {
             .join("\n"),
     )
 }
-fn config_freeze(ctx: &Ctx) -> Vec<String> {
+pub(crate) fn config_freeze(ctx: &Ctx) -> Vec<String> {
     if ctx.top.join(".adlc/config.json").exists() {
         vec![".adlc/config.json".into()]
     } else {
@@ -142,14 +142,17 @@ fn config_freeze(ctx: &Ctx) -> Vec<String> {
 fn verify_config_freeze(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     let path = ".adlc/config.json";
     if top.join(path).exists() && !freeze::frozen_paths(run_dir)?.iter().any(|p| p == path) {
+        let step = freeze::boundary(run_dir);
         return Err(PackError::new(
-            "Repository config `.adlc/config.json` exists but was not frozen at test-first.",
-            "Ask the owner to restart the run with this config in place so test-first can validate and freeze it.",
+            format!("Repository config `.adlc/config.json` exists but was not frozen at {step}."),
+            format!(
+                "Ask the owner to restart the run with this config in place so {step} can validate and freeze it."
+            ),
         ));
     }
     Ok(())
 }
-fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
+pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
     let remaining = ctx.deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(PackError::new(
@@ -168,7 +171,10 @@ fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
         ..Limits::default()
     })
 }
-fn selected_test(top: &Path, files: &[String]) -> Result<config::SelectedTest, PackError> {
+pub(crate) fn selected_test(
+    top: &Path,
+    files: &[String],
+) -> Result<config::SelectedTest, PackError> {
     config::select_test_command(top, files)?.ok_or_else(|| PackError::new("The repository has no test.command.",
         "Set test.command in .adlc/config.json, for example cargo test --offline, then call done."))
 }
@@ -370,7 +376,7 @@ fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
     })
 }
 
-fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
+pub(crate) fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
     config::test_command(ctx.top)?;
     if freeze::Frozen::load(ctx.run_dir)?.is_some() {
         Record::load(ctx.run_dir)?.verify_at(ctx)?;
@@ -396,9 +402,10 @@ pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
         let ticket =
             ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
         if ctx.tests_required || ticket["tests"]["required"] != false {
+            let step = freeze::boundary(ctx.run_dir);
             return Err(PackError::new(
                 "This run requires a failing test before build.",
-                "Finish test-first, then call done for build.",
+                format!("Finish {step}, then call done for build."),
             ));
         }
         freeze_without_tests(ctx, &ticket)

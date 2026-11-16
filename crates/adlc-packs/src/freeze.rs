@@ -30,6 +30,23 @@ fn read(top: &Path, path: &str) -> Result<Vec<u8>, PackError> {
         )
     })
 }
+pub(crate) fn no_symlink(top: &Path, path: &str) -> Result<(), PackError> {
+    let mut full = top.to_path_buf();
+    for part in path.split('/') {
+        full.push(part);
+        match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.is_symlink() => {
+                return Err(error(format!(
+                    "Test path `{path}` has a symlink or symlinked parent."
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(error(format!("Cannot inspect test path `{path}`: {e}."))),
+        }
+    }
+    Ok(())
+}
 pub fn freeze(top: &Path, paths: &[String]) -> Result<Frozen, PackError> {
     Ok(Frozen {
         files: paths
@@ -42,6 +59,38 @@ pub fn freeze(top: &Path, paths: &[String]) -> Result<Frozen, PackError> {
             })
             .collect::<Result<_, PackError>>()?,
     })
+}
+/// A deleted test is frozen as absent, so it cannot be restored after proof.
+pub(crate) fn freeze_with_deletions(top: &Path, paths: &[String]) -> Result<Frozen, PackError> {
+    let mut files = Vec::new();
+    for path in paths {
+        let sha256 = match std::fs::symlink_metadata(top.join(path)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "deleted".into(),
+            _ => hash(top, path)?,
+        };
+        files.push(FrozenFile {
+            path: path.clone(),
+            sha256,
+        });
+    }
+    Ok(Frozen { files })
+}
+
+fn sealed_ticket(run_dir: &Path) -> Option<Value> {
+    let bytes = std::fs::read(run_dir.join("ticket-sealed.json")).ok()?;
+    let seal = load_ticket_seal(run_dir).ok()??;
+    if seal["sha256"] != format!("{:x}", Sha256::digest(&bytes)) {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+pub(crate) fn boundary(run_dir: &Path) -> &'static str {
+    let existing = sealed_ticket(run_dir).is_some_and(|ticket| {
+        ticket["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().any(|step| step == "base-proof"))
+    });
+    if existing { "base-proof" } else { "test-first" }
 }
 impl Frozen {
     pub fn save(&self, top: &Path, run_dir: &Path) -> Result<(), PackError> {
@@ -101,7 +150,9 @@ impl Frozen {
                 .ok_or_else(|| error("frozen.json has an invalid relative path."))?;
             let sha256 = entry["sha256"]
                 .as_str()
-                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .filter(|s| {
+                    *s == "deleted" || s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                })
                 .ok_or_else(|| error("frozen.json has an invalid sha256."))?;
             files.push(FrozenFile {
                 path: path.into(),
@@ -136,16 +187,28 @@ impl Record {
         {
             verify_ticket_file(top, run_dir, file)?;
         }
-        let changed = drift(top, &self.frozen);
+        let mut changed = drift(top, &self.frozen);
+        if boundary(run_dir) == "base-proof" {
+            changed.extend(
+                self.frozen
+                    .files
+                    .iter()
+                    .filter(|file| no_symlink(top, &file.path).is_err())
+                    .map(|file| file.path.clone()),
+            );
+            changed.sort();
+            changed.dedup();
+        }
         if !changed.is_empty() {
             return Err(PackError::new(
                 format!(
-                    "Frozen test or config {} changed after test-first.",
+                    "Frozen test or config {} changed after {}.",
                     changed
                         .iter()
                         .map(|p| format!("`{p}`"))
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
+                    boundary(run_dir)
                 ),
                 "Restore the frozen files (see git diff) and change the code instead, then call done.",
             ));
@@ -156,10 +219,13 @@ impl Record {
         Ok(())
     }
 
-    /// Build checks anchor the cache to immutable test-first objects. Mutation
+    /// Build checks anchor the cache to immutable test-first/base-proof objects. Mutation
     /// retains its existing in-call record checks without Git reads before baseline.
     pub(crate) fn verify_at(&self, ctx: &crate::steps::Ctx) -> Result<(), PackError> {
         let (top, run_dir) = (ctx.top, ctx.run_dir);
+        self.verify(top, run_dir)?;
+        let step = boundary(run_dir);
+        let base_proof = step == "base-proof";
         if let Some(commit) = ctx.frozen_at.as_deref() {
             let base = ctx.frozen_base.as_deref().ok_or_else(|| {
                 error("The frozen test base is missing from the checked run state.")
@@ -168,12 +234,15 @@ impl Record {
                 return Err(error("The run base differs from the checked run start."));
             }
             if base == commit {
-                return Err(error("The frozen test base must precede test-first."));
+                return Err(error(format!("The frozen test base must precede {step}.")));
             }
             // Runs started before the first commit use a tree, not an ancestor commit.
             if base != crate::changes::empty_tree(top)? {
-                frozen_git(top, &["merge-base", "--is-ancestor", base, commit])
-                    .map_err(|_| error("The frozen test base is not an ancestor of test-first."))?;
+                frozen_git(top, &["merge-base", "--is-ancestor", base, commit]).map_err(|_| {
+                    error(format!(
+                        "The frozen test base is not an ancestor of {step}."
+                    ))
+                })?;
             }
             let diff = adlc_signals::diff_between(top, base, commit)
                 .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
@@ -182,17 +251,40 @@ impl Record {
                 .files
                 .iter()
                 .filter(|file| {
-                    file.status != adlc_signals::Status::Deleted
+                    (base_proof || file.status != adlc_signals::Status::Deleted)
                         && globs
                             .iter()
                             .any(|glob| adlc_paths::glob::matches(glob, &file.path))
                 })
                 .map(|file| file.path.clone())
                 .collect();
-            if paths.is_empty() {
-                return Err(error(
-                    "No changed frozen test at test-first; write the failing test and restart the run.",
-                ));
+            if base_proof {
+                paths.extend(diff.files.iter().filter_map(|file| {
+                    if let adlc_signals::Status::Renamed { from } = &file.status
+                        && globs
+                            .iter()
+                            .any(|glob| adlc_paths::glob::matches(glob, from))
+                    {
+                        return Some(from.clone());
+                    }
+                    None
+                }));
+                paths.sort();
+                paths.dedup();
+            }
+            let ticket = sealed_ticket(run_dir);
+            let required = !base_proof
+                || ctx.tests_required
+                || ticket
+                    .as_ref()
+                    .is_none_or(|ticket| ticket["tests"]["required"] != false);
+            if !required {
+                paths.clear();
+            }
+            if paths.is_empty() && required {
+                return Err(error(format!(
+                    "No changed frozen test at {step}; write the failing test and restart the run."
+                )));
             }
             let config = frozen_git(
                 top,
@@ -201,13 +293,31 @@ impl Record {
             if !config.is_empty() {
                 paths.push(".adlc/config.json".into());
             } else if top.join(".adlc/config.json").exists() {
-                return Err(error(
-                    "Frozen test or config `.adlc/config.json` was added after test-first.",
-                ));
+                return Err(error(format!(
+                    "Frozen test or config `.adlc/config.json` was added after {step}."
+                )));
             }
             for path in paths {
-                let cached = self.frozen.files.iter().find(|file| file.path == path)
-                    .ok_or_else(|| error(format!("Frozen file `{path}` is missing from frozen.json; test-first recorded it.")))?;
+                let cached = self
+                    .frozen
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .ok_or_else(|| {
+                        error(format!(
+                            "Frozen file `{path}` is missing from frozen.json; {step} recorded it."
+                        ))
+                    })?;
+                if base_proof
+                    && frozen_git(top, &["ls-tree", "--name-only", commit, "--", &path])?.is_empty()
+                {
+                    if cached.sha256 != "deleted" {
+                        return Err(error(format!(
+                            "Deleted frozen test `{path}` differs from the {step} statement."
+                        )));
+                    }
+                    continue;
+                }
                 let bytes = frozen_git(top, &["cat-file", "blob", &format!("{commit}:{path}")])?;
                 if format!("{:x}", Sha256::digest(&bytes)) != cached.sha256 {
                     // Statement blobs use Git's canonical bytes. Keep the same
@@ -218,7 +328,7 @@ impl Record {
                         })?;
                     if !autocrlf || !adlc_evidence::crlf_checkout(&bytes, &read(top, &path)?) {
                         return Err(error(format!(
-                            "Frozen file `{path}` in frozen.json differs from the test-first statement."
+                            "Frozen file `{path}` in frozen.json differs from the {step} statement."
                         )));
                     }
                 }
@@ -252,10 +362,11 @@ fn is_ticket(path: &str) -> bool {
         && path.split('/').count() == 4
 }
 fn ticket_changed(top: &Path, run_dir: &Path, path: &str) -> PackError {
+    let step = boundary(run_dir);
     PackError::new(
-        format!("Frozen ticket `{path}` changed after test-first."),
+        format!("Frozen ticket `{path}` changed after {step}."),
         format!(
-            "{}; the whole ticket is frozen after test-first, including core and planner writes.",
+            "{}; the whole ticket is frozen after {step}, including core and planner writes.",
             ticket_restore_next(top, run_dir, path).trim_end_matches('.')
         ),
     )
@@ -501,7 +612,14 @@ pub fn drift(top: &Path, frozen: &Frozen) -> Vec<String> {
     frozen
         .files
         .iter()
-        .filter(|f| !hash(top, &f.path).is_ok_and(|sha| sha == f.sha256))
+        .filter(|f| {
+            if f.sha256 == "deleted" {
+                !std::fs::symlink_metadata(top.join(&f.path))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            } else {
+                !hash(top, &f.path).is_ok_and(|sha| sha == f.sha256)
+            }
+        })
         .map(|f| f.path.clone())
         .collect()
 }

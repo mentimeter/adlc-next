@@ -1,0 +1,192 @@
+//! Trusted, local-only reads. Never invoke a checkout's git wrapper or a network read.
+use super::entry::{self, Facts};
+use crate::{git::Repo, refusal::Refusal, state::RunState};
+use serde_json::{Value, json};
+use std::{path::Path, process::Output};
+
+pub const BASE_REF: &str = "refs/remotes/origin/HEAD";
+pub fn output(top: &Path, args: &[&str]) -> Result<Output, Refusal> {
+    adlc_evidence::git_read_command(top)
+        .map_err(|e| Refusal::new("trusted-git", e.message, e.next))?
+        .args(args)
+        .output()
+        .map_err(error)
+}
+fn error(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(
+        "existing-work-read",
+        format!("Cannot read the committed work: {error}."),
+        "Check the local git objects and fetch missing history, then retry.",
+    )
+}
+pub fn read(top: &Path, args: &[&str]) -> Result<String, Refusal> {
+    let out = output(top, args)?;
+    if !out.status.success() {
+        return Err(error(format!("git {} failed", args[0])));
+    }
+    String::from_utf8(out.stdout)
+        .map(|s| s.trim_end_matches('\n').into())
+        .map_err(error)
+}
+pub fn merge_bases(top: &Path, head: &str) -> Result<Vec<String>, Refusal> {
+    let out = output(top, &["merge-base", "--all", BASE_REF, head])?;
+    if !out.status.success() && out.status.code() != Some(1) {
+        return Err(error("git merge-base failed"));
+    }
+    Ok(String::from_utf8(out.stdout)
+        .map_err(error)?
+        .lines()
+        .map(str::to_string)
+        .collect())
+}
+pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
+    let origin_head = output(
+        &repo.top,
+        &["rev-parse", "--verify", &format!("{BASE_REF}^{{commit}}")],
+    )?
+    .status
+    .success();
+    let mut facts = Facts {
+        origin_head,
+        ..Facts::default()
+    };
+    if !origin_head {
+        entry::decide(&facts)?;
+    }
+    let head = read(&repo.top, &["rev-parse", "--verify", "HEAD"])?;
+    let bases = merge_bases(&repo.top, &head)?;
+    facts.merge_base_count = bases.len();
+    if bases.len() != 1 {
+        entry::decide(&facts)?;
+    }
+    let base = &bases[0];
+    let range = format!("{base}..{head}");
+    let commits = read(&repo.top, &["rev-list", "--reverse", &range])?;
+    let commits: Vec<_> = commits.lines().collect();
+    facts.commits_ahead = commits.len();
+    let digest = adlc_evidence::subject(
+        &repo.top,
+        &head,
+        Some(adlc_evidence::Change {
+            base,
+            run: "existing-work",
+        }),
+    )
+    .map_err(|e| error(e.message))?;
+    facts.patch_id = digest.patch_id.is_some();
+    let paths = read(
+        &repo.top,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-only",
+            "-z",
+            base,
+            &head,
+            "--",
+        ],
+    )?;
+    facts.other_ticket = paths
+        .split('\0')
+        .any(|p| p.starts_with(".adlc/changes/") && p.ends_with("/ticket.json"));
+    entry::decide(&facts)?;
+    let mut recorded = Vec::new();
+    for sha in commits.iter().take(50) {
+        let subject = read(&repo.top, &["show", "-s", "--format=%s", sha])?;
+        let subject = adlc_evidence::scrub(&subject, &[])
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect::<String>();
+        recorded.push(json!({"sha":sha,"subject":subject}));
+    }
+    Ok(
+        json!({"base":base,"baseRef":BASE_REF,"head":head,"tree":digest.git_tree,"patchId":digest.patch_id,"commitCount":commits.len(),"commits":recorded}),
+    )
+}
+
+pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
+    let Some(work) = &st.existing_work else {
+        return Ok(());
+    };
+    let refused = |why| {
+        Refusal::new(
+            "existing-work-moved",
+            format!("The branch moved since the run started: {why}."),
+            "Stop this run and start again on the new commits",
+        )
+    };
+    let head = work["head"]
+        .as_str()
+        .ok_or_else(|| refused("the saved head is missing"))?;
+    let base = work["base"]
+        .as_str()
+        .ok_or_else(|| refused("the saved base is missing"))?;
+    if !output(&repo.top, &["merge-base", "--is-ancestor", head, "HEAD"])?
+        .status
+        .success()
+    {
+        return Err(refused(
+            "the original head is no longer an ancestor of HEAD",
+        ));
+    }
+    if merge_bases(&repo.top, "HEAD").map_err(|_| refused("the merge-base cannot be read"))?
+        != [base]
+    {
+        return Err(refused("the merge-base changed"));
+    }
+    let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+    let steps = crate::signals::load(&dir)?;
+    let approved = steps.is_some_and(|signals| {
+        signals
+            .derived
+            .steps
+            .iter()
+            .take(st.open)
+            .any(|s| s == "plan-approval")
+    });
+    if !approved {
+        // Inspect every intermediate commit: a code change followed by a revert is not a plan-only history.
+        let paths = read(
+            &repo.top,
+            &[
+                "log",
+                "--format=",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                &format!("{head}..HEAD"),
+                "--",
+            ],
+        )?;
+        let merged_paths = read(
+            &repo.top,
+            &[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                head,
+                "HEAD",
+                "--",
+            ],
+        )?;
+        let prefix = format!(".adlc/changes/{}/", st.run);
+        if paths
+            .split(['\0', '\n'])
+            .chain(merged_paths.split('\0'))
+            .filter(|p| !p.is_empty())
+            .any(|p| {
+                !p.starts_with(&prefix)
+                    || !["ticket.json", "spec.md", "questions.json"]
+                        .contains(&p.strip_prefix(&prefix).unwrap_or(""))
+            })
+        {
+            return Err(refused(
+                "commits before plan approval changed files other than this run's plan",
+            ));
+        }
+    }
+    Ok(())
+}

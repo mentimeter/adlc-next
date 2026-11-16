@@ -7,6 +7,7 @@ pub mod conformance;
 pub mod debug;
 pub mod doctor;
 pub mod engine;
+pub mod existing_work;
 pub mod git;
 pub mod ids;
 pub mod init;

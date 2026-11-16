@@ -4,6 +4,8 @@ use adlc_packs::steps::{self, Ctx, Verdict};
 
 const TEST_BRIEF: &str = "Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs test.command, or the test.scopes command that covers the whole change, and requires a nonzero exit code. At test-first, it freezes the tests, .adlc/config.json and ticket.json. Do not change the implementation.";
 const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. Change the implementation so the test command and every Check N in the Appendix pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself.";
+pub(crate) const EXISTING_BUILD_BRIEF: &str =
+    "Call done. Only change code to make a failing check pass; never change the frozen tests.";
 const MUTATION_BRIEF: &str = "Strengthen tests for run {run}. Keep implementation and frozen tests unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. Survivors or request:\n{request}";
 
 pub fn table() -> StepTable {
@@ -31,6 +33,55 @@ fn dispatch(brief: &'static str) -> Option<Dispatch> {
 }
 fn test_first(ctx: &CheckCtx) -> Outcome {
     check(ctx, "test-first", steps::test_first)
+}
+pub(crate) fn base_proof_step() -> Step {
+    Step {
+        id: "base-proof",
+        instruction: "The core now runs your tests on the base commit, without your changes, and then with the branch's tests. Call done.",
+        may_write: steps::may_write_test_first(),
+        why: "Existing work needs proof against its merge-base, not a claim that tests were written first.",
+        check: base_proof,
+        dispatch: None,
+    }
+}
+fn base_proof(ctx: &CheckCtx) -> Outcome {
+    use crate::refusal::Refusal;
+    check(ctx, "base-proof", |pack| {
+        let result = (|| -> Result<(), Refusal> {
+            let base =
+                crate::signals::frozen_base(ctx.top, ctx.run, ctx.state_dir)?.ok_or_else(|| {
+                    Refusal::new(
+                        "not-ready",
+                        "This run has no checked base commit.",
+                        "Restore the run's base or ask the owner to restart the run.",
+                    )
+                })?;
+            let proof = adlc_packs::base_proof::check(pack, &base)
+                .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+            let bytes = serde_json::to_vec(&proof.evidence()).map_err(|e| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot encode base-proof evidence: {e}."),
+                    "Call done to rerun base-proof.",
+                )
+            })?;
+            std::fs::write(ctx.state_dir.join("base-proof.json"), bytes).map_err(|e| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot save base-proof evidence: {e}."),
+                    "Make the run folder writable, then call done.",
+                )
+            })?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => Verdict::Pass,
+            Err(error) => Verdict::NotReady {
+                message: error.message,
+                next: error.next,
+            },
+        }
+    })
 }
 fn build(ctx: &CheckCtx) -> Outcome {
     check(ctx, "build", steps::build)
@@ -110,7 +161,7 @@ fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
         });
     Some(dispatch)
 }
-fn check(ctx: &CheckCtx, step: &str, run: fn(&Ctx) -> Verdict) -> Outcome {
+fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outcome {
     if !ctx.on_done {
         return Outcome::NotReady {
             message: "The core runs this check on done.".into(),
@@ -118,6 +169,19 @@ fn check(ctx: &CheckCtx, step: &str, run: fn(&Ctx) -> Verdict) -> Outcome {
         };
     }
     let mut pack = pack_context(ctx);
+    let _machine_lock = if step == "base-proof" {
+        let lock = machine_lock(pack.deadline);
+        if step_budget_remaining(pack.deadline, std::time::Instant::now()).is_none() {
+            return Outcome::NotReady {
+                message: "The base proof timed out or was stopped by a signal; this is not proof."
+                    .into(),
+                next: "Fix the test command or reduce its runtime, then call done.".into(),
+            };
+        }
+        lock
+    } else {
+        None
+    };
     pack.tests_required = match crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir) {
         Ok(required) => required,
         Err(refusal) => {
@@ -127,17 +191,32 @@ fn check(ctx: &CheckCtx, step: &str, run: fn(&Ctx) -> Verdict) -> Outcome {
             };
         }
     };
-    if matches!(step, "test-first" | "build" | "static-checks") {
+    if matches!(
+        step,
+        "test-first" | "base-proof" | "build" | "static-checks"
+    ) {
         if let Err(outcome) = statement_state(ctx, &mut pack) {
             return outcome;
         }
         let scheduled = match crate::signals::load(ctx.state_dir) {
             Ok(signals) => signals.map(|signals| {
-                signals
+                if signals
+                    .derived
+                    .steps
+                    .iter()
+                    .any(|step| step == "base-proof")
+                {
+                    Some("base-proof")
+                } else if signals
                     .derived
                     .steps
                     .iter()
                     .any(|step| step == "test-first")
+                {
+                    Some("test-first")
+                } else {
+                    None
+                }
             }),
             Err(refusal) => {
                 return Outcome::NotReady {
@@ -147,14 +226,17 @@ fn check(ctx: &CheckCtx, step: &str, run: fn(&Ctx) -> Verdict) -> Outcome {
             }
         };
         // Fixed lifecycle fixtures do not emit statements. Real runs always
-        // have checked signals, including their scheduled test-first step.
-        if step != "test-first"
-            && scheduled.is_some_and(|scheduled| pack.tests_required || scheduled)
+        // have checked signals, including their scheduled proof step.
+        if !matches!(step, "test-first" | "base-proof")
+            && scheduled.is_some_and(|proof| pack.tests_required || proof.is_some())
             && pack.frozen_at.is_none()
         {
+            let proof = scheduled.flatten().unwrap_or("test-first");
             return Outcome::NotReady {
-                message: "This run has no passing test-first statement.".into(),
-                next: "Restore the passing test-first statement ref, or ask the owner to restart the run with /adlc-next and finish test-first before build.".into(),
+                message: format!("This run has no passing {proof} statement."),
+                next: format!(
+                    "Restore the passing {proof} statement ref, or ask the owner to restart the run with /adlc-next and finish {proof} before build."
+                ),
             };
         }
     }
@@ -162,6 +244,46 @@ fn check(ctx: &CheckCtx, step: &str, run: fn(&Ctx) -> Verdict) -> Outcome {
         Verdict::Pass => Outcome::Pass,
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
         Verdict::Progressed { message, next } => Outcome::Progressed { message, next },
+    }
+}
+
+fn step_budget_remaining(
+    deadline: std::time::Instant,
+    now: std::time::Instant,
+) -> Option<std::time::Duration> {
+    deadline
+        .checked_duration_since(now)
+        .filter(|left| !left.is_zero())
+}
+
+/// This best-effort lock spreads build load within the proof's existing budget.
+fn machine_lock(deadline: std::time::Instant) -> Option<std::fs::File> {
+    let warning = |error: &dyn std::fmt::Display| {
+        eprintln!("Warning: continuing without the machine build lock: {error}.");
+        None
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = match options.open(std::env::temp_dir().join("adlc-next-heavy-step.lock")) {
+        Ok(file) => file,
+        Err(error) => return warning(&error),
+    };
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let Some(left) = step_budget_remaining(deadline, std::time::Instant::now()) else {
+                    return warning(&"the step budget elapsed while waiting");
+                };
+                std::thread::sleep(left.min(std::time::Duration::from_millis(100)));
+            }
+            Err(error) => return warning(&error),
+        }
     }
 }
 fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
@@ -184,6 +306,24 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
     // tests_required validates this chain first. Minimal's refresh also uses
     // this adapter, so validate there rather than trusting parsed JSON alone.
     adlc_evidence::chain_signals(ctx.top, ctx.run).map_err(failure)?;
+    let proof = match crate::signals::load(ctx.state_dir) {
+        Ok(Some(signals))
+            if signals
+                .derived
+                .steps
+                .iter()
+                .any(|step| step == "base-proof") =>
+        {
+            "base-proof"
+        }
+        Ok(_) => "test-first",
+        Err(error) => {
+            return Err(Outcome::NotReady {
+                message: error.message,
+                next: error.next,
+            });
+        }
+    };
     for (_, bytes) in adlc_evidence::read_chain(ctx.top, ctx.run).map_err(failure)? {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(|error| Outcome::NotReady {
@@ -195,7 +335,7 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
         }
         let digest = &statement.subject[0].digest;
         match statement.predicate.step.as_str() {
-            "test-first" => pack.frozen_at = Some(digest.git_commit.clone()),
+            step if step == proof => pack.frozen_at = Some(digest.git_commit.clone()),
             "build" | "minimal" => pack.built_tree = Some(digest.git_tree.clone()),
             _ => {}
         }
@@ -215,6 +355,20 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn base_proof_wait_for_the_lock_counts_against_the_step_budget() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let deadline = start + steps::STEP_BUDGET;
+        let wait = Duration::from_secs(1);
+        assert_eq!(
+            step_budget_remaining(deadline, start + wait),
+            Some(steps::STEP_BUDGET - wait)
+        );
+        assert_eq!(step_budget_remaining(deadline, deadline), None);
+        assert_eq!(step_budget_remaining(deadline, deadline + wait), None);
+    }
 
     #[test]
     fn mutation_brief_and_instruction_name_the_notes_shape() {

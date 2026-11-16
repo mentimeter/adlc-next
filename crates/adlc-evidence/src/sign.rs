@@ -10,8 +10,8 @@ fn config_path(path: &Path) -> String {
     }
 }
 
-// MSYS tools need normal drive/UNC paths, not Rust's canonical verbatim prefix.
-fn windows_path(path: &Path) -> String {
+/// MSYS tools need normal drive/UNC paths, not Rust's canonical verbatim prefix.
+pub fn windows_path(path: &Path) -> String {
     let path = path.to_string_lossy().replace('\\', "/");
     if let Some(path) = path.strip_prefix("//?/UNC/") {
         format!("//{path}")

@@ -21,13 +21,15 @@ pub enum SignalId {
     SensitiveCode,
     TrustRootChange,
     UnclearRequest,
+    ExistingWork,
 }
 impl SignalId {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
         Self::UnclearRequest,
+        Self::ExistingWork,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -35,6 +37,7 @@ impl SignalId {
             Self::SensitiveCode => "sensitive-code",
             Self::TrustRootChange => "trust-root-change",
             Self::UnclearRequest => "unclear-request",
+            Self::ExistingWork => "existing-work",
         }
     }
     pub fn parse(id: &str) -> Option<Self> {
@@ -48,6 +51,7 @@ pub enum Source {
     Diff,
     RepoConfig,
     Chain,
+    Branch,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

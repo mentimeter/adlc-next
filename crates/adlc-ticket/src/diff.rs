@@ -58,6 +58,13 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
             b.get(id).map_or("", String::as_str),
         );
     }
+    if before.existing_work.is_some() || after.existing_work.is_some() {
+        field(
+            "## Existing work".into(),
+            &before.existing_work_text(),
+            &after.existing_work_text(),
+        );
+    }
     if !unchanged.is_empty() {
         out.push_str(&format!("Unchanged: {}.\n", unchanged.join(", ")));
     }

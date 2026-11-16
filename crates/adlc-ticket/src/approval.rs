@@ -18,6 +18,8 @@ pub struct Covered {
     pub behavior_choices: String,
     pub out_of_scope: String,
     pub decisions: Vec<(String, String)>,
+    /// Core-owned ticket record. Only its binding fields enter the digest.
+    pub existing_work: Option<Value>,
 }
 #[derive(Debug)]
 pub enum State {
@@ -113,8 +115,16 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
             .iter()
             .map(|d| (d.id.clone(), d.answer.clone()))
             .collect(),
+        existing_work: None,
     }
     .normalized()
+}
+
+/// Includes the core-owned existing-work binding when the ticket has one.
+pub fn covered_ticket(spec: &Spec, ticket: &Value) -> Covered {
+    let mut result = covered(spec, &ticket::decisions(ticket));
+    result.existing_work = ticket.get("existingWork").cloned();
+    result
 }
 
 impl Covered {
@@ -131,6 +141,7 @@ impl Covered {
             behavior_choices: canonical(&self.behavior_choices),
             out_of_scope: canonical(&self.out_of_scope),
             decisions,
+            existing_work: self.existing_work.clone(),
         }
     }
     /// The human sections in spec order, with their headings.
@@ -164,6 +175,11 @@ impl Covered {
 "
             ));
         }
+        let existing = now.existing_work_text();
+        if !existing.is_empty() {
+            text.push_str(&existing);
+            text.push_str("\n\n");
+        }
         text.push_str(APPENDIX_NOTE);
         text
     }
@@ -182,10 +198,36 @@ impl Covered {
             field(id);
             field(answer);
         }
+        if let Some(work) = &normalized.existing_work {
+            field("existing-work");
+            for key in ["base", "head", "patchId"] {
+                field(work[key].as_str().unwrap_or_default());
+            }
+            field(work["owner"]["kind"].as_str().unwrap_or_default());
+            field(&work["commitCount"].to_string());
+            field(&work["owner"]["pullRequest"]["number"].to_string());
+            field(work["owner"]["reason"].as_str().unwrap_or_default());
+            let mut logins: Vec<_> = work["owner"]["approvers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["login"].as_str())
+                .collect();
+            logins.sort_unstable();
+            field(&logins.len().to_string());
+            for login in logins {
+                field(login);
+            }
+            field(work["intent"]["source"].as_str().unwrap_or_default());
+        }
         format!("sha256:{:x}", hash.finalize())
     }
     fn json(&self) -> Value {
-        json!({"intent":self.intent,"doneWhen":self.done_when,"behaviorChoices":self.behavior_choices,"outOfScope":self.out_of_scope,"decisions":self.decisions})
+        let mut value = json!({"intent":self.intent,"doneWhen":self.done_when,"behaviorChoices":self.behavior_choices,"outOfScope":self.out_of_scope,"decisions":self.decisions});
+        if let Some(work) = &self.existing_work {
+            value["existingWork"] = work.clone();
+        }
+        value
     }
     fn from_json(value: &Value) -> io::Result<Self> {
         let invalid = || {
@@ -214,7 +256,61 @@ impl Covered {
                     ))
                 })
                 .collect::<io::Result<_>>()?,
+            existing_work: value.get("existingWork").cloned(),
         })
+    }
+
+    pub fn existing_work_text(&self) -> String {
+        let Some(work) = &self.existing_work else {
+            return String::new();
+        };
+        let short = |key| {
+            work[key]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(12)
+                .collect::<String>()
+        };
+        let owner = &work["owner"];
+        let owner_line = if owner["kind"] == "pr-approvers" {
+            let mut logins: Vec<_> = owner["approvers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["login"].as_str())
+                .collect();
+            logins.sort_unstable();
+            format!(
+                "Owner: approved on GitHub by {} at {}, pull request #{} (recorded by the run, not checked).",
+                logins.join(", "),
+                short("head"),
+                owner["pullRequest"]["number"]
+            )
+        } else {
+            let reason = match owner["reason"].as_str().unwrap_or_default() {
+                "no-token" => "no GitHub token was available",
+                "no-github-origin" => "origin was not a GitHub repository",
+                "head-not-pushed" => "the head was not pushed to GitHub",
+                "no-open-pull-request" => "no open pull request when the run started",
+                "several-pull-requests" => "several pull requests matched the branch",
+                "too-many-reviews" => "the pull request had too many reviews to read",
+                "no-approval-of-head" => "no person approved this head on GitHub",
+                _ => "GitHub could not be read",
+            };
+            format!("Owner: the person who ran it ({reason}).")
+        };
+        let intent = match work["intent"]["source"].as_str().unwrap_or_default() {
+            "pull-request" => "the pull request description",
+            "commits" => "the commit messages",
+            _ => "the owner's answer",
+        };
+        format!(
+            "Base: {}\nHead: {}\nCommits: {}\n{owner_line}\nIntent: from {intent}.",
+            short("base"),
+            short("head"),
+            work["commitCount"]
+        )
     }
 }
 

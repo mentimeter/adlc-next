@@ -1,3 +1,5 @@
+#[path = "support/existing_steps.rs"]
+mod existing_steps;
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod fixture;
 #[path = "support/gate_server.rs"]
@@ -16,6 +18,49 @@ struct Run {
     base: String,
     id: String,
     models: Stub,
+}
+
+#[test]
+fn existing_work_run_passes_gate() {
+    if fixture::isolated("existing_work_run_passes_gate") {
+        return;
+    }
+    let mut run = existing_steps::Run::open(true, false, false, false);
+    run.tail = true;
+    run.finish(true);
+    run.pull_request();
+    let server = gate_server::Server::new();
+    let output = support::command()
+        .current_dir(&run.repo.0)
+        .env("GITHUB_API_URL", &server.url)
+        .env("GITHUB_TOKEN", "synthetic-gate-value")
+        .env_remove("GH_TOKEN")
+        .env_remove("ADLC_NEXT_BIN")
+        .args([
+            "verify",
+            "--base",
+            &run.base,
+            "--head",
+            "HEAD",
+            "--pr",
+            "7",
+            "--repo",
+            "example/project",
+            "--remote",
+            "offline",
+            "--mode",
+            "enforce",
+        ])
+        .output()
+        .unwrap();
+    // #324 slice 1 phase C3 teaches the gate to accept this base-proof chain.
+    // Keep this enabled: C2 deliberately leaves this end-to-end assertion red.
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 impl Run {
     fn build_open() -> Self {

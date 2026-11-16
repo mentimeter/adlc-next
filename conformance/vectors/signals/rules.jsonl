@@ -185,3 +185,4 @@
 {"id":"signals.tr.nested-github-mode-not-parent","section":"5","issue":60,"phase":"diff","files":[{"path":"lib/.github","status":"A","mode":true}],"expect":{"signals":[{"id":"behavior-change","from":"diff"}],"judgeAsked":[]}}
 {"id":"signals.chain.behavior-retained","section":"5","issue":106,"phase":"diff","chainSignals":["behavior-change"],"files":[{"path":"README.md","status":"M","old":"old","new":"new"}],"expect":{"signals":[{"id":"behavior-change","from":"chain"}],"judgeAsked":[]}}
 {"id":"signals.config.base-unreadable","section":"12","issue":123,"phase":"request","request":"Update the notes","baseConfigUnreadable":true,"expect":{"signals":[],"judgeAsked":[],"error":"base-config-unreadable"}}
+{"id":"signals.planner-cannot-raise-existing-work","section":"5","issue":324,"phase":"plan","plannerSignals":["existing-work"],"expect":{"signals":[],"judgeAsked":[]}}

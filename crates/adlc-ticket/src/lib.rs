@@ -91,11 +91,19 @@ pub fn set_run_fields(
     ticket["signals"] = signals.clone();
     ticket["steps"] = serde_json::json!(steps);
     ticket["size"] = serde_json::json!(size);
+    if let Some(existing_work) = baseline.get("existingWork") {
+        ticket["existingWork"] = existing_work.clone();
+    } else {
+        ticket.as_object_mut().unwrap().remove("existingWork");
+    }
     ticket["tests"] = if behavior {
         serde_json::json!({"required":true,"skipReason":null})
     } else {
         serde_json::json!({"required":false,"skipReason":"No behavior-change signal"})
     };
-    let fields = serde_json::json!({"signals":ticket["signals"],"steps":ticket["steps"],"tests":{"required":behavior}});
+    let mut fields = serde_json::json!({"signals":ticket["signals"],"steps":ticket["steps"],"tests":{"required":behavior}});
+    if let Some(existing_work) = ticket.get("existingWork") {
+        fields["existingWork"] = existing_work.clone();
+    }
     ticket::write_ticket(path, &ticket, &bytes).map(|written| Some(written.with_run_fields(fields)))
 }

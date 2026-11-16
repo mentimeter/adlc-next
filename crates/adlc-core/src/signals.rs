@@ -76,6 +76,7 @@ fn save(dir: &Path, run: &RunSignals, st: &mut RunState) -> Result<(), Refusal> 
 
 #[derive(Default)]
 struct ChainChecks {
+    existing_work: bool,
     tests_required: bool,
     mutation_recorded: bool,
     review_recorded: bool,
@@ -84,6 +85,7 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
     let ids = adlc_evidence::chain_signals(top, run)
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
     let mut checks = ChainChecks {
+        existing_work: ids.iter().any(|id| id == "existing-work"),
         tests_required: ids.iter().any(|id| id == "behavior-change"),
         ..Default::default()
     };
@@ -104,6 +106,63 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
         checks.review_recorded |= predicate.step == "review" && recorded;
     }
     Ok(checks)
+}
+
+/// Read-only verbs preserve their normal behavior, while still refusing a
+/// dropped existing-work claim before constructing any packet.
+pub(crate) fn check_existing_work(top: &Path, dir: &Path, st: &RunState) -> Result<(), Refusal> {
+    let Some(run) = load(dir)? else {
+        return Ok(());
+    };
+    let chain = chain_checks(top, &st.run)?;
+    if run.signals.contains(SignalId::ExistingWork) != st.existing_work.is_some()
+        || (chain.existing_work && st.existing_work.is_none())
+    {
+        return Err(Refusal::new(
+            "signals-state",
+            "The existing-work claim disagrees between state, signals or the checked chain.",
+            restart_next(dir),
+        ));
+    }
+    if run
+        .derived
+        .steps
+        .get(st.open)
+        .is_some_and(|step| step == "base-proof")
+    {
+        check_existing_work_ticket(top, dir, st)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_existing_work_ticket(
+    top: &Path,
+    dir: &Path,
+    st: &RunState,
+) -> Result<(), Refusal> {
+    let expected = st
+        .existing_work
+        .as_ref()
+        .map(crate::existing_work::ticket::for_ticket);
+    let ticket = adlc_ticket::ticket::load(
+        &top.join(format!(".adlc/changes/{}/ticket.json", st.run)),
+        &st.run,
+    )
+    .map_err(|_| {
+        Refusal::new(
+            "signals-state",
+            "Cannot read the ticket's existingWork record.",
+            restart_next(dir),
+        )
+    })?;
+    if ticket.get("existingWork") != expected.as_ref() {
+        return Err(Refusal::new(
+            "signals-state",
+            "The existingWork record differs between state.json and ticket.json.",
+            restart_next(dir),
+        ));
+    }
+    Ok(())
 }
 
 fn verified(
@@ -133,6 +192,15 @@ fn verified(
         ));
     }
     let chain = chain_checks(top, &st.run)?;
+    if run.signals.contains(SignalId::ExistingWork) != st.existing_work.is_some()
+        || (chain.existing_work && st.existing_work.is_none())
+    {
+        return Err(Refusal::new(
+            "signals-state",
+            "The existing-work claim disagrees between state, signals or the checked chain.",
+            restart_next(dir),
+        ));
+    }
     let remaining = run.derived.steps.get(st.open..).unwrap_or_default();
     for (step, recorded) in [
         ("mutation", chain.mutation_recorded),
@@ -182,7 +250,15 @@ pub(crate) fn frozen_base(top: &Path, run: &str, dir: &Path) -> Result<Option<St
     let st = state::load_from_dir(dir, run)?;
     let signals = verified(top, dir, &st, &[])?;
     let base = checked_base(dir, &st, &signals)?;
-    let start = match base.start_head.as_ref().or(base.base.as_ref()) {
+    let start = match st
+        .existing_work
+        .as_ref()
+        .and_then(|w| w["base"].as_str())
+        .map(str::to_string)
+        .as_ref()
+        .or(base.start_head.as_ref())
+        .or(base.base.as_ref())
+    {
         Some(start) => start.clone(),
         None => adlc_packs::changes::empty_tree(top)
             .map_err(|error| Refusal::new("signals-state", error.message, error.next))?,
@@ -469,17 +545,45 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let text = config(&repo.top).map_err(config_error)?;
     let start_head = head(&repo.top)?;
-    let (base, base_ref) = match start_head.as_deref() {
-        Some(head) => {
-            let (base, reference) = run_base(&repo.top, head)?;
-            (Some(base), Some(reference))
+    let (base, base_ref) = if let Some(work) = &st.existing_work {
+        (
+            work["base"].as_str().map(str::to_string),
+            Some(crate::existing_work::local::BASE_REF.into()),
+        )
+    } else {
+        match start_head.as_deref() {
+            Some(head) => {
+                let (base, reference) = run_base(&repo.top, head)?;
+                (Some(base), Some(reference))
+            }
+            None => (None, None),
         }
-        None => (None, None),
     };
     let rules = base_rules(&repo.top, base.as_deref())?
         .union(RepoRules::from_config_json(text.as_deref()).map_err(config_error)?);
     ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
     let mut signals = SignalSet::default();
+    if let Some(work) = &st.existing_work {
+        signals.merge([Signal {
+            id: SignalId::ExistingWork,
+            from: Source::Branch,
+            reason: "This branch already has committed work that no run has checked.".into(),
+        }]);
+        let diff = adlc_signals::diff_between(
+            &repo.top,
+            work["base"].as_str().unwrap(),
+            work["head"].as_str().unwrap(),
+        )
+        .map_err(diff_failure)?;
+        signals.merge(judge(
+            &dir,
+            text.as_deref(),
+            &st.request,
+            &diff,
+            adlc_signals::diff_rules(&diff, &rules),
+            Source::Diff,
+        ));
+    }
     signals.merge(judge(
         &dir,
         text.as_deref(),
@@ -574,6 +678,9 @@ pub fn after(
     let sealed = adlc_packs::freeze::core_run_fields(&dir)
         .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
     let mut baseline = json!({"signals":run.signals,"steps":run.derived.steps,"tests":{"required":run.signals.contains(SignalId::BehaviorChange)}});
+    if let Some(work) = &st.existing_work {
+        baseline["existingWork"] = crate::existing_work::ticket::for_ticket(work);
+    }
     baseline["steps"]
         .as_array_mut()
         .unwrap()
@@ -725,7 +832,7 @@ pub fn after(
             .steps
             .iter()
             .take(st.open + 1)
-            .any(|step| step == "test-first")
+            .any(|step| matches!(step.as_str(), "test-first" | "base-proof"))
         && run
             .derived
             .steps
@@ -766,6 +873,15 @@ pub fn signal_ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal>
     Ok(load_for_table(dir, table)?.map_or_else(Vec::new, |r| r.signals.ids()))
 }
 pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Refusal> {
+    // A known requirement can be explained before its checker is in this table.
+    if id == "base-proof" && table.index_of(id).is_none() {
+        return Ok(Some(json!({
+            "ok": true,
+            "step": id,
+            "why": "Existing work proves its tests against the base instead of claiming they were written first.",
+            "signals": step_signals(dir, id)?
+        })));
+    }
     let Some(signal) = SignalId::parse(id) else {
         return Ok(None);
     };

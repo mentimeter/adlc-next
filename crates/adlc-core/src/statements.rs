@@ -14,12 +14,59 @@ use std::{io::Write, process::Stdio};
 pub(crate) fn checked(step: &str) -> bool {
     matches!(
         step,
-        "test-first" | "build" | "static-checks" | "mutation" | "review" | "second-opinion"
+        "test-first"
+            | "base-proof"
+            | "build"
+            | "static-checks"
+            | "mutation"
+            | "review"
+            | "second-opinion"
     )
 }
 
 fn failure(error: adlc_evidence::Error) -> Refusal {
     Refusal::new("evidence", error.message, error.next)
+}
+
+fn structured_evidence(
+    top: &Path,
+    run: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<adlc_evidence::EvidenceRef, Refusal> {
+    let mut entry =
+        adlc_evidence::put_evidence(top, run, adlc_evidence::EvidenceKind::TestOutput, bytes)
+            .map_err(failure)?;
+    entry.name = name.into();
+    Ok(entry)
+}
+
+pub(crate) fn existing_work_evidence(
+    repo: &Repo,
+    st: &RunState,
+) -> Result<Vec<adlc_evidence::EvidenceRef>, Refusal> {
+    let Some(work) = st.existing_work.as_ref() else {
+        return Ok(vec![]);
+    };
+    crate::signals::check_existing_work_ticket(
+        &repo.top,
+        &state::run_dir(&repo.common_dir, &st.run),
+        st,
+    )?;
+    let work = crate::existing_work::ticket::for_ticket(work);
+    let bytes = adlc_evidence::existing_work_bytes(&work).map_err(|error| {
+        Refusal::new(
+            "evidence",
+            format!("Cannot encode existing-work evidence: {error}."),
+            "Restore run state, then call done again.",
+        )
+    })?;
+    Ok(vec![structured_evidence(
+        &repo.top,
+        &st.run,
+        "existing-work",
+        &bytes,
+    )?])
 }
 
 fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
@@ -657,8 +704,29 @@ pub(crate) fn record(
     if step == "static-checks" {
         record_replaced_checks(repo, st, &mut evidence, &mut notices)?;
     }
-    if matches!(step, "test-first" | "build" | "static-checks") {
+    if matches!(
+        step,
+        "test-first" | "base-proof" | "build" | "static-checks"
+    ) {
         record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
+    }
+    if step == "base-proof" {
+        let bytes =
+            std::fs::read(state::run_dir(&repo.common_dir, &st.run).join("base-proof.json"))
+                .map_err(|error| {
+                    Refusal::new(
+                        "evidence",
+                        format!("Cannot read base-proof evidence: {error}."),
+                        "Call done to rerun base-proof.",
+                    )
+                })?;
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            "base-proof",
+            &bytes,
+        )?);
+        evidence.extend(existing_work_evidence(repo, st)?);
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;

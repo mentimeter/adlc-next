@@ -136,6 +136,20 @@ pub fn record_base(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     std::fs::write(run_dir.join("base"), bytes)
         .map_err(|e| state_error(format!("Cannot record the run base: {e}.")))
 }
+/// Existing-work runs measure all checks from their checked merge-base.
+pub fn record_base_at(top: &Path, run_dir: &Path, base: &str) -> Result<(), PackError> {
+    let bytes = success(git(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )?)?;
+    std::fs::write(run_dir.join("base"), bytes)
+        .map_err(|e| state_error(format!("Cannot record the run base: {e}.")))
+}
 /// The empty tree in this repository's object format, without writing an object.
 pub fn empty_tree(top: &Path) -> Result<String, PackError> {
     let bytes = success(git(top, &["hash-object", "-t", "tree", "--stdin"])?)?;
@@ -444,7 +458,7 @@ fn filtered_changes(
     Ok(())
 }
 
-fn blob_contents(
+pub(crate) fn blob_contents(
     top: &Path,
     blobs: &BTreeMap<Vec<u8>, Vec<u8>>,
     paths: &BTreeSet<Vec<u8>>,

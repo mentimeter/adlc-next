@@ -4,6 +4,22 @@ use adlc_ticket::{
     ticket::Decision,
 };
 const SPEC: &str = include_str!("fixtures/specs/good.md");
+#[test]
+fn older_approval_digests_are_unchanged() {
+    let spec = spec::parse(SPEC).unwrap();
+    for (ds, expected) in [
+        (
+            vec![],
+            "sha256:74500476a1efea33edc3d2d67378d2354b9fc382fe7723d0988220fc800b99da",
+        ),
+        (
+            decisions(),
+            "sha256:eb51b9cdfd6348bb88150eabb3c53e765ebe090e5c1c19363308211386a7f360",
+        ),
+    ] {
+        assert_eq!(approval::covered(&spec, &ds).hash(), expected);
+    }
+}
 fn decisions() -> Vec<Decision> {
     vec![Decision {
         id: "D1".into(),
@@ -68,6 +84,7 @@ fn hash_is_pinned() {
         behavior_choices: "- Rows keep their order.".into(),
         out_of_scope: "".into(),
         decisions: vec![("D1".into(), "CSV".into())],
+        existing_work: None,
     };
     assert_eq!(
         value.hash(),

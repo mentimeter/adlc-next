@@ -1,0 +1,152 @@
+//! Existing-work claims are checked against objects, never by running PR code.
+use crate::{
+    checks::matching_subject,
+    git,
+    report::{ExistingCommit, ExistingWork, name},
+};
+use adlc_evidence::{Change, Digest, Error, Secret};
+use serde_json::Value;
+
+pub(crate) fn check(
+    view: &git::View,
+    id: &str,
+    ticket: &Value,
+    findings: &mut Vec<String>,
+    secret: &Secret,
+) -> Result<Option<ExistingWork>, Error> {
+    let Some(work) = ticket.get("existingWork") else {
+        findings.push("Missing existingWork record for base-proof; restore the approved ticket and restart the run.".into());
+        return Ok(None);
+    };
+    // ticket::find has already validated object ids and the record's shape.
+    let base = work["base"].as_str().unwrap();
+    let recorded = work["head"].as_str().unwrap();
+    let patch = work["patchId"].as_str().unwrap();
+    let top = &view.path;
+    let merge = git::text(top, &["merge-base", &view.base, &view.head])?;
+    let original = git::resolve(top, recorded).ok();
+    if let Some(original) = &original {
+        let Ok(trusted) = git::text(top, &["merge-base", &view.base, original]) else {
+            findings.push("Existing-work recorded head is outside this pull request's history; restart the run for this pull request.".into());
+            return Ok(None);
+        };
+        if base != trusted {
+            findings.push("Existing-work base differs from the gate's merge-base; restart the run from the trusted base.".into());
+        }
+        let actual = adlc_evidence::subject(top, original, Some(Change { base, run: id }))?;
+        if actual.patch_id.as_deref() != Some(patch) {
+            findings.push("Existing-work recorded head has a different patch id; restart the run for this change.".into());
+        }
+        if git::is_ancestor(top, original, &view.head)? && base != merge {
+            findings.push("Existing-work base differs from the gate's merge-base; restart the run from the trusted base.".into());
+        }
+    } else if git::resolve(top, base).is_err() || !git::is_ancestor(top, base, &merge)? {
+        findings.push("Existing-work base is missing or outside the gate's base history; fetch the base history and restart the run from the trusted base.".into());
+    }
+    // A clean rebase may remove both original objects. The approved record pins
+    // the patch id, just as a signed statement does for matching_subject.
+    let tree = original
+        .as_deref()
+        .map(|sha| git::text(top, &["rev-parse", &format!("{sha}^{{tree}}")]))
+        .transpose()?
+        .unwrap_or_else(|| "0".repeat(40));
+    let digest = Digest {
+        git_commit: recorded.into(),
+        git_tree: tree,
+        patch_id: Some(patch.into()),
+    };
+    let Some(head) = matching_subject(
+        top,
+        Change {
+            base: &view.base,
+            run: id,
+        },
+        &view.head,
+        &digest,
+        false,
+        None,
+    )?
+    else {
+        findings.push("Existing-work recorded head is outside this pull request's history; restart the run for this pull request.".into());
+        return Ok(None);
+    };
+    let history = git::text(
+        top,
+        &[
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            &head,
+            &format!("^{merge}"),
+        ],
+    )?;
+    let commits = history
+        .lines()
+        .take(20)
+        .map(|sha| {
+            let subject = git::text(top, &["show", "-s", "--format=%s", sha])?;
+            Ok(ExistingCommit {
+                sha: sha.into(),
+                subject: name(&secret.scrub(&subject)),
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(Some(ExistingWork {
+        base: merge,
+        head,
+        commit_count: history.lines().count(),
+        commits,
+        owner: owner(work, secret),
+        intent: match work["intent"]["source"].as_str().unwrap_or_default() {
+            "pull-request" => "the pull request description",
+            "commits" => "the commit messages",
+            _ => "the owner's answer",
+        }
+        .into(),
+    }))
+}
+
+// Display only. No requirement or verdict depends on owner.kind.
+fn owner(work: &Value, secret: &Secret) -> String {
+    let owner = &work["owner"];
+    if owner["kind"] == "pr-approvers" {
+        let mut logins: Vec<_> = owner["approvers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v["login"].as_str())
+            .filter(|login| valid_login(login))
+            .map(|login| name(&secret.scrub(login)))
+            .collect();
+        logins.sort();
+        logins.dedup();
+        return format!(
+            "Owner: approved on GitHub by {} at {}, pull request #{} (recorded by the run, not checked).",
+            logins.join(", "),
+            &work["head"].as_str().unwrap()[..12],
+            owner["pullRequest"]["number"]
+        );
+    }
+    let reason = match owner["reason"].as_str().unwrap_or_default() {
+        "no-token" => "no GitHub token was available",
+        "no-github-origin" => "origin was not a GitHub repository",
+        "head-not-pushed" => "the head was not pushed to GitHub",
+        "no-open-pull-request" => "no open pull request when the run started",
+        "several-pull-requests" => "several pull requests matched the branch",
+        "too-many-reviews" => "the pull request had too many reviews to read",
+        "no-approval-of-head" => "no person approved this head on GitHub",
+        _ => "GitHub could not be read",
+    };
+    format!("Owner: the person who ran it ({reason}).")
+}
+
+fn valid_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 39
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && !login.contains("--")
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}

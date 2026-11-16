@@ -95,7 +95,7 @@ struct CommandRunner<'a> {
     packs: &'a [Pack],
     log: Option<PathBuf>,
 }
-mod test_report;
+pub(crate) mod test_report;
 
 impl CommandRunner<'_> {
     fn run_tests(&self, timeout: Duration) -> Result<command::Ran, MutatorError> {

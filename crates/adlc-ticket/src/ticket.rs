@@ -112,6 +112,29 @@ pub fn record_answer(
     write_ticket(path, &value, &previous).map(Some)
 }
 
+/// Records the core's reserved intent decision before the planner's first ticket is checked.
+pub fn record_intent_answer(
+    path: &Path,
+    question: &str,
+    answer: &str,
+    expected_sha256: Option<&str>,
+) -> io::Result<Write> {
+    let previous = std::fs::read(path)?;
+    check_digest(&previous, expected_sha256)?;
+    let mut value: Value = serde_json::from_slice(&previous).map_err(io::Error::other)?;
+    let decisions = value["decisions"]
+        .as_array_mut()
+        .ok_or_else(|| io::Error::other("Fix /decisions to be an array in ticket.json."))?;
+    let decision =
+        json!({"id":"D1","question":question,"answer":answer,"by":"owner","specSection":"Intent"});
+    if let Some(existing) = decisions.iter_mut().find(|d| d["id"] == "D1") {
+        *existing = decision;
+    } else {
+        decisions.insert(0, decision);
+    }
+    write_ticket(path, &value, &previous)
+}
+
 pub(crate) fn check_digest(bytes: &[u8], expected: Option<&str>) -> io::Result<()> {
     if let Some(expected) = expected {
         let actual = format!("{:x}", Sha256::digest(bytes));

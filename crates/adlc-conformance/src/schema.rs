@@ -5,6 +5,7 @@
 //! off without notice.
 
 use serde_json::{Map, Value};
+mod existing_work;
 
 /// The type a field must have.
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +80,46 @@ const TEST_REPO_FILE: &str = "mutator/<pack>-test-repo.jsonl";
 
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
+    Spec {
+        file: "existing-work/entry.jsonl",
+        id_prefix: "entry.",
+        fields: &[req("facts", Ty::Obj), req("expect", Ty::NonEmptyStr)],
+        check: existing_work::entry,
+    },
+    Spec {
+        file: "existing-work/owner.jsonl",
+        id_prefix: "owner.",
+        fields: &[
+            req("host", Ty::Obj),
+            req("head", Ty::NonEmptyStr),
+            req("branch", Ty::NonEmptyStr),
+            req("expect", Ty::Obj),
+        ],
+        check: existing_work::owner,
+    },
+    Spec {
+        file: "existing-work/intent.jsonl",
+        id_prefix: "intent.",
+        fields: &[
+            req("title", Ty::Str),
+            req("body", Ty::Str),
+            req("commits", Ty::List),
+            req("expect", Ty::Obj),
+        ],
+        check: existing_work::intent,
+    },
+    Spec {
+        file: "existing-work/base-proof.jsonl",
+        id_prefix: "proof.",
+        fields: &[
+            req("runA", Ty::Obj),
+            req("runB", Ty::Obj),
+            req("testsRequired", Ty::Bool),
+            req("testFileCount", Ty::Count),
+            req("expect", Ty::Obj),
+        ],
+        check: existing_work::proof,
+    },
     Spec {
         file: "evidence/patch-id.jsonl",
         id_prefix: "patch-id.",
@@ -547,7 +588,7 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
                 req("id", Ty::OneOf(SIGNAL_IDS)),
                 req(
                     "from",
-                    Ty::OneOf(&["request", "diff", "repo-config", "chain"]),
+                    Ty::OneOf(&["request", "diff", "repo-config", "chain", "branch"]),
                 ),
             ],
             "signal",
@@ -567,6 +608,7 @@ const SIGNAL_IDS: &[&str] = &[
     "sensitive-code",
     "trust-root-change",
     "unclear-request",
+    "existing-work",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {
@@ -575,7 +617,7 @@ fn check_signal_ids(value: &Value) -> Result<(), String> {
         .iter()
         .any(|id| !id.as_str().is_some_and(|id| SIGNAL_IDS.contains(&id)))
     {
-        return Err("use only the four known signal ids".into());
+        return Err("use only known signal ids".into());
     }
     Ok(())
 }

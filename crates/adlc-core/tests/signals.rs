@@ -13,6 +13,30 @@ struct Run {
     key: String,
     table: &'static str,
 }
+
+#[test]
+fn existing_work_signal_and_base_proof_have_explanations() {
+    if signing_fixture::isolated("existing_work_signal_and_base_proof_have_explanations") {
+        return;
+    }
+    let run = Run::new("existing-work-explanations");
+    let started = run.call(&["start", "Update docs"]);
+    assert_eq!(started["ok"], true, "{started}");
+    let signal = run.call(&["why", "existing-work"]);
+    assert_eq!(signal["ok"], true, "{signal}");
+    assert_eq!(signal["present"], false);
+    assert!(
+        signal["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["step"] == "base-proof")
+    );
+    let step = run.call(&["why", "base-proof"]);
+    assert_eq!(step["ok"], true, "{step}");
+    assert_eq!(step["step"], "base-proof");
+    assert!(step["why"].as_str().is_some_and(|s| !s.is_empty()));
+}
 impl Run {
     fn new(label: &str) -> Self {
         let answer = json!({"verdicts": [

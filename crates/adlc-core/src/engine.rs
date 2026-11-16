@@ -122,6 +122,10 @@ impl Engine {
         let mut st = state::load(&repo.common_dir, &st.run)?;
         self.table.check_binding(&dir)?;
         crate::signals::ids(&dir, &self.table)?;
+        crate::signals::check_existing_work(&repo.top, &dir, &st)?;
+        if matches!(op, "done" | "answer") {
+            crate::existing_work::local::check_moved(&repo, &st)?;
+        }
         let original = st.clone();
         if let Some(harness) = harness {
             st.harness = Some(harness);
@@ -162,6 +166,15 @@ impl Engine {
             let saved = state::load(&repo.common_dir, &st.run)?;
             st.signals_sha256 = saved.signals_sha256;
             st.previous_signals_sha256 = saved.previous_signals_sha256;
+            st.existing_work = saved.existing_work;
+            if st
+                .existing_work
+                .as_ref()
+                .is_some_and(|w| w["intent"]["source"] == "none")
+            {
+                st.questions = saved.questions;
+                st.waiting_for = saved.waiting_for;
+            }
             adopted = None;
         }
         let reply = result.unwrap_or_else(|refusal| refusal.to_json());
@@ -252,6 +265,19 @@ impl Engine {
             ));
         };
         state::find_run(&repo.common_dir, branch).ok_or_else(|| {
+            if crate::statements::require_clean(repo, "start", crate::statements::DONE_CLEAN_NEXT)
+                .is_ok()
+                && let Ok(work) = crate::existing_work::local::gather(repo)
+            {
+                return Refusal::new(
+                    "no-run",
+                    format!(
+                        "This branch already has {} commits that no run has checked.",
+                        work["commitCount"]
+                    ),
+                    "Call start with no request.",
+                );
+            }
             Refusal::new(
                 "no-run",
                 format!("There is no run on branch `{branch}`."),
@@ -268,12 +294,13 @@ impl Engine {
     ) -> Result<Value, Refusal> {
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
         let harness = adapter::parse_harness(obj.get("harness"))?.map(|harness| harness.to_value());
-        let request = match obj.get("request").and_then(Value::as_str) {
-            Some(r) if !r.trim().is_empty() => r.to_string(),
-            _ => {
+        let request = match obj.get("request") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(r)) => (!r.trim().is_empty()).then(|| r.to_string()),
+            Some(_) => {
                 return Err(bad_request(
-                    "start needs a `request`.",
-                    "Repeat start with the owner's request as the `request` text.",
+                    "The request must be text.",
+                    "Use text or omit request to check existing commits.",
                 ));
             }
         };
@@ -295,21 +322,41 @@ impl Engine {
                 format!("Call next to resume {}.", open.run),
             ));
         }
-        if self.table.signal_driven() {
-            crate::statements::require_clean(
-                repo,
-                "start",
+        if self.table.signal_driven() || request.is_none() {
+            let clean_next = if request.is_none() {
+                (
+                    crate::existing_work::entry::DIRTY_NEXT,
+                    "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, then commit or stash the changes and call start again.",
+                )
+            } else {
                 (
                     "Commit these changes, then call start again.",
                     "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again.",
-                ),
-            )?;
+                )
+            };
+            crate::statements::require_clean(repo, "start", clean_next)?;
         }
+        let existing_work = if request.is_none() {
+            Some(crate::existing_work::local::gather(repo)?)
+        } else {
+            None
+        };
+        let request = request.unwrap_or_else(|| {
+            format!(
+                "Check the {} commits on this branch that no run has checked.",
+                existing_work.as_ref().unwrap()["commitCount"]
+            )
+        });
         let (run, dir) = new_run_dir(&repo.common_dir)?;
-        adlc_packs::changes::record_base(&repo.top, &dir)
-            .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+        let recorded = if let Some(work) = &existing_work {
+            adlc_packs::changes::record_base_at(&repo.top, &dir, work["base"].as_str().unwrap())
+        } else {
+            adlc_packs::changes::record_base(&repo.top, &dir)
+        };
+        recorded.map_err(|e| Refusal::new("state-io", e.message, e.next))?;
         self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
         let mut st = RunState {
+            existing_work,
             run,
             request,
             branch: Some(branch.clone()),
@@ -433,6 +480,9 @@ impl Engine {
                 }
                 Some(_) => {}
             }
+        }
+        if open.id == "plan" && crate::existing_work::planning_read::first_done(repo, st)? {
+            return self.packet(st, repo);
         }
         let checked_head = if (self.table.signal_driven()
             && (crate::statements::checked(open.id) || open.id == "minimal"))
@@ -595,13 +645,17 @@ impl Engine {
                     if self.table.signal_driven() {
                         crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
-                    let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
-                        repo: &repo.top,
-                        ticket: &st.run,
-                        branch: st.branch.as_deref(),
-                        signals: &crate::signals::signal_ids(&dir, &self.table)?,
-                        signer: &crate::signing::load_for_approval(&repo.top)?.signer,
-                    });
+                    let evidence = crate::statements::existing_work_evidence(repo, st)?;
+                    let report = adlc_evidence::close_run_with_evidence(
+                        &adlc_evidence::CloseRun {
+                            repo: &repo.top,
+                            ticket: &st.run,
+                            branch: st.branch.as_deref(),
+                            signals: &crate::signals::signal_ids(&dir, &self.table)?,
+                            signer: &crate::signing::load_for_approval(&repo.top)?.signer,
+                        },
+                        &evidence,
+                    );
                     let mut certificate = json!(report);
                     certificate["ts"] = json!(now_millis());
                     state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
@@ -708,6 +762,7 @@ impl Engine {
             ));
         }
         st.questions.remove(index);
+        crate::existing_work::planning_read::answer(repo, st, id, text)?;
         st.answers.push(Answer {
             question: id.to_string(),
             text: text.to_string(),
@@ -737,6 +792,13 @@ impl Engine {
 
     /// Checks on open and after an answer may ask, but never pass or flail.
     fn probe(&self, st: &mut RunState, repo: &Repo) {
+        if st
+            .existing_work
+            .as_ref()
+            .is_some_and(|work| work.get("owner").is_none())
+        {
+            return;
+        }
         if st.waiting_for != WaitingFor::Agent {
             return;
         }
@@ -799,7 +861,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, behavior-change, sensitive-code, trust-root-change, unclear-request.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work.",
                             self.table.ids().join(", ")
                         ),
                     ));
@@ -863,7 +925,7 @@ impl Engine {
 
     /// The step packet of contract 7.2, with `ok: true`.
     pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
-        let (step, instruction, mut may_write) = match self.open_step(st,repo) {
+        let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
                 step.instruction_for(&st.run),
@@ -898,10 +960,35 @@ impl Engine {
             may_write =
                 crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
         }
+        let pending_existing_read = step == "plan"
+            && st
+                .existing_work
+                .as_ref()
+                .is_some_and(|work| work.get("owner").is_none());
+        if pending_existing_read {
+            instruction =
+                "Call done: the core reads the pull request and the commit messages first.".into();
+        }
+        if step == "build" && st.existing_work.is_some() {
+            instruction = crate::build_steps::EXISTING_BUILD_BRIEF.into();
+        }
         let dispatch = self
             .open_step(st, repo)
+            .filter(|_| !pending_existing_read)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
+        let dispatch = if step == "build" && st.existing_work.is_some() {
+            dispatch.map(|mut dispatch| {
+                dispatch.brief = crate::build_steps::EXISTING_BUILD_BRIEF;
+                dispatch
+            })
+        } else if matches!(step.as_str(), Some("plan" | "questions"))
+            && let Some(work) = &st.existing_work
+        {
+            crate::existing_work::planner::for_work(&ctx, work, &st.request)
+        } else {
+            dispatch
+        };
         let dispatch = dispatch
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {

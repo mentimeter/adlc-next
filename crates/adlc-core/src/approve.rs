@@ -65,6 +65,10 @@ fn listed(text: &str, numbered: bool) -> String {
 /// says the Appendix is not covered. The core checks the prompt against this text.
 pub fn prompt_body(covered: &Covered) -> String {
     let mut blocks = Vec::new();
+    let existing = covered.existing_work_text();
+    if !existing.is_empty() {
+        blocks.push(existing);
+    }
     for (name, body) in covered.sections() {
         if body.trim().is_empty() {
             continue;

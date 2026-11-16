@@ -9,7 +9,8 @@ include!(concat!(env!("OUT_DIR"), "/reviewers.rs"));
 pub fn by_signal() -> Vec<String> {
     all()
         .iter()
-        .filter(|spec| !spec.signals.is_empty())
+        // Existing work is a core-owned claim, never a missing-signal fallback.
+        .filter(|spec| spec.signals.iter().any(|signal| signal != "existing-work"))
         .map(|spec| spec.id.clone())
         .collect()
 }

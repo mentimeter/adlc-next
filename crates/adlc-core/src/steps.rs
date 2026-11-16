@@ -243,6 +243,7 @@ fn fixture_table_next(name: &str, run_dir: &Path) -> String {
 /// The table the binary uses. Planning precedes later build steps.
 pub fn builtin() -> StepTable {
     let mut table = crate::planning::table();
+    table.steps.push(crate::build_steps::base_proof_step());
     table.steps.extend(crate::build_steps::table().steps);
     table.steps.push(crate::review_step::step());
     table.steps.push(crate::second_opinion_step::step());

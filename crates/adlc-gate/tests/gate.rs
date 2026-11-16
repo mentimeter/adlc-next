@@ -1,14 +1,10 @@
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod repo;
+mod support;
 use adlc_evidence::*;
 use adlc_gate::*;
 use repo::{Repo, git, git_bytes};
 use serde_json::json;
 use std::cell::RefCell;
-
-fn subject(repo: &std::path::Path, head: &str, base: Option<&str>) -> Result<Digest, Error> {
-    adlc_evidence::subject(repo, head, base.map(|base| Change { base, run: ID }))
-}
+use support::{Host, ID, repo, subject};
 
 #[path = "../../adlc-evidence/tests/support/run_data.rs"]
 mod run_data_vectors;
@@ -346,7 +342,6 @@ fn symlink_into_run_data_disables_exclusions_after_build() {
     );
 }
 
-const ID: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 #[test]
 fn head_gitlink_keeps_run_data_after_build_and_fails_verify() {
     let mut f = Fixture::standard();
@@ -463,17 +458,6 @@ impl FakeComments {
             }),
             None => Ok(()),
         }
-    }
-}
-struct Host(&'static str);
-impl HostVerifier for Host {
-    fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
-        Ok(HostVerification {
-            sha: sha.into(),
-            verified: true,
-            reason: "valid".into(),
-            committer_email: self.0.into(),
-        })
     }
 }
 struct Fixture {
