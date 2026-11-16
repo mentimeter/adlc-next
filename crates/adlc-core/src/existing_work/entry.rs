@@ -9,6 +9,8 @@ pub struct Facts {
     pub detached: bool,
     pub open_run: bool,
     pub dirty: bool,
+    #[serde(default)]
+    pub unborn_head: bool,
     pub origin_head: bool,
     /// Present only when the current branch is origin's default branch.
     #[serde(default)]
@@ -38,6 +40,12 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
             "The working tree has uncommitted changes.",
             DIRTY_NEXT,
         )
+    } else if facts.unborn_head {
+        (
+            "no-existing-work",
+            "There is nothing to check: no commits ahead with a change outside run data.",
+            "Make and commit a change, or call start with a request for new work.",
+        )
     } else if !facts.origin_head {
         (
             "existing-work-no-base",
@@ -50,14 +58,6 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
             "The branch has no merge-base with origin's default branch.",
             "Run `git fetch --unshallow origin`, then call start again.",
         )
-    } else if let Some(branch) = &facts.default_branch {
-        return Err(Refusal::new(
-            "existing-work-on-default-branch",
-            format!(
-                "These commits are on `{branch}`, origin's default branch, so a run cannot publish them."
-            ),
-            "Move them to a branch with `git switch -c <name>`, then call start again.",
-        ));
     } else if facts.merge_base_count > 1 {
         (
             "existing-work-many-bases",
@@ -70,6 +70,14 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
             "There is nothing to check: no commits ahead with a change outside run data.",
             "Make and commit a change, or call start with a request for new work.",
         )
+    } else if let Some(branch) = &facts.default_branch {
+        return Err(Refusal::new(
+            "existing-work-on-default-branch",
+            format!(
+                "These commits are on `{branch}`, origin's default branch, so a run cannot publish them."
+            ),
+            "Move them to a branch with `git switch -c <name>`, then call start again.",
+        ));
     } else if facts.other_ticket {
         (
             "existing-work-has-ticket",

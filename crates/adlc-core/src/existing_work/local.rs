@@ -40,6 +40,15 @@ pub fn merge_bases(top: &Path, head: &str) -> Result<Vec<String>, Refusal> {
         .collect())
 }
 pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
+    if let Some(branch) = &repo.branch {
+        let out = output(
+            &repo.top,
+            &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+        )?;
+        if out.status.code() == Some(1) {
+            entry::decide(&Facts { unborn_head: true, ..Facts::default() })?;
+        }
+    }
     let origin_head = output(
         &repo.top,
         &["rev-parse", "--verify", &format!("{BASE_REF}^{{commit}}")],
