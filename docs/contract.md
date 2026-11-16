@@ -513,6 +513,41 @@ signed `plan-approval` statement. Both work only while `plan-approval` is open.
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
+**Dashboard (#332, slice 1).** `adlc-next dashboard` (short `dash`) lists local runs across registered repositories
+and the current repository. `--once` prints one plain line per visible row and exits. With no flags it does the same:
+the live view comes later. `--json` prints the versioned snapshot below. `--all` also includes old done and abandoned
+runs. These flags can be combined; JSON takes precedence over plain output. Other arguments, including `--session`,
+`--run` and `--open`, are usage errors that name the accepted command. `status` keeps its existing meaning.
+The dashboard writes nothing, needs no terminal, and emits no colour or terminal escape bytes.
+
+```json
+{"ok":true,"version":1,"now":2000000000000,
+ "repos":[{"commonDir":"/sample/.git","name":"sample","found":true}],
+ "groups":[{"id":"waiting","count":0},{"id":"stalled-failed","count":0},
+           {"id":"active","count":1},{"id":"done","count":0},{"id":"abandoned","count":0}],
+ "hidden":{"done":0,"abandoned":0},
+ "runs":[{"n":1,"group":"active","state":"working","repo":"sample","commonDir":"/sample/.git",
+   "run":"T-00000000000000000000000001","branch":"topic","request":"Add a note",
+   "status":"open","waitingFor":"agent","steps":["plan","build","review"],
+   "step":{"index":1,"label":"P1","id":"build"},"progress":{"done":1,"total":3},
+   "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
+            "waitingSince":null,"finished":null},
+   "questions":[],"handover":null,
+   "session":{"holder":"child","open":"root","gone":null,"busy":null,"cost":null},
+   "folder":"/sample","open":{"command":["opencode","--session","root"],"cwd":"/sample"}}]}
+```
+
+All times and thresholds are milliseconds since the Unix epoch or elapsed milliseconds. `IDLE_AFTER` is 5 minutes,
+`STALL_AFTER` is 30 minutes, `ABANDON_AFTER` is 7 days and `DONE_AFTER` is 24 hours. Thresholds are inclusive.
+States are `waiting`, `stalled`, `failed`, `working`, `idle`, `done` and `abandoned`; see §13 for derivation and clearing.
+Groups always appear in the JSON, including empty groups. `n` is the visible row's one-based number.
+`step` is null when the saved schedule is unreadable or has no matching step. Its index is zero-based and its label is
+`P<index>` in this run's own step list. Done uses the last step and full progress; other states keep the saved open
+step and completed-step count. Questions contain only `id` and `text`; `handover` is the open handover question's text
+or null. `session.open` follows the holder's recorded parents, stopping at 32 links or a repeated session.
+`folder` is the worktree whose branch matches the run; `open` is null without that folder or a holder session.
+Server-only `gone`, `busy` and `cost` remain null in slice 1. Opening, stopping, aligned bars and live refresh come later.
+
 **Proposed (#240). A person stops a run.** `adlc-next stop` selects this branch's run; `--run ID` selects a run
 from any branch or worktree in the clone. It takes no `--session`; use `--run ID` to select a run.
 It shows the id, branch, request, open step and `waitingFor`, then asks
