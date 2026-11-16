@@ -451,9 +451,10 @@ fn opencode_command_and_turn_requests_time_out() {
 }
 #[test]
 fn opencode_done_has_a_longer_but_finite_request_deadline() {
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_with(
         "silent-done",
         0.01,
+        json!({"coreLatency":200,"realTimeouts":[10000]}),
         &[
             json!({"args":{"action":"done"},"deadline":12000}),
             json!({"kind":"timers"}),
@@ -462,9 +463,7 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
         return;
     };
     assert_recovery_message(&r[0]);
-    let timers = r[1].as_array().unwrap();
-    assert!(timers.contains(&json!(600000)), "{r:?}");
-    assert!(timers.contains(&json!(10000)), "{r:?}");
+    assert_eq!(r[1], json!([10000, 0, 600000]), "{r:?}");
 }
 
 #[test]
@@ -489,10 +488,14 @@ fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
 }
 #[test]
 fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_with(
         "slow-done",
         0.1,
-        &[json!({"kind":"queued-behind-done","turn":true,"deadline":12000})],
+        json!({"firstReplyLatency":1500,"realFirst":1}),
+        &[
+            json!({"kind":"queued-behind-done","turn":true,"deadline":12000}),
+            json!({"kind":"timers"}),
+        ],
     ) else {
         return;
     };
@@ -501,14 +504,20 @@ fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
     assert!(r[0]["elapsed"].as_u64().unwrap() >= 30000, "{r:?}");
     assert_eq!(r[0]["prompts"][0]["sessionID"], "turn-session", "{r:?}");
     assert_eq!(r[0]["prompts"][0]["text"], "Queued turn answered.", "{r:?}");
+    assert_eq!(r[1][0], 10000, "{r:?}");
+    assert_eq!(r[1][2], 600000, "{r:?}");
 }
 
 #[test]
 fn opencode_queued_write_still_times_out_after_slow_done() {
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_with(
         "slow-done-then-silent",
         0.1,
-        &[json!({"kind":"queued-behind-done","deadline":12000})],
+        json!({"firstReplyLatency":1500,"realFirst":1}),
+        &[
+            json!({"kind":"queued-behind-done","deadline":12000}),
+            json!({"kind":"timers"}),
+        ],
     ) else {
         return;
     };
@@ -516,6 +525,8 @@ fn opencode_queued_write_still_times_out_after_slow_done() {
     assert_eq!(r[0]["write"]["decision"], "deny", "{r:?}");
     assert_recovery_message(&r[0]["write"]);
     assert!(r[0]["afterDone"].as_u64().unwrap() >= 9900, "{r:?}");
+    assert_eq!(r[1][0], 10000, "{r:?}");
+    assert_eq!(r[1][2], 600000, "{r:?}");
 }
 
 #[test]
@@ -523,12 +534,11 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
     let Some(r) = fake_scaled_with(
         "valid",
         0.01,
-        json!({"realTimeouts":[10000,600000]}),
+        json!({"realTimeouts":[10000,600000],"coreLatency":200}),
         &[
-            json!({"kind":"clock"}),
             json!({"tool":"read","args":{"rejectAfterCheck":true}}),
             json!({"args":{"action":"done"},"deadline":10000}),
-            json!({"kind":"clock"}),
+            json!({"kind":"core"}),
             json!({"kind":"timers"}),
             json!({"args":{"action":"done"}}),
             json!({"kind":"timers"}),
@@ -536,27 +546,39 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
     ) else {
         return;
     };
-    assert!(r[1]["message"].as_str().unwrap().contains("later hook"));
-    for reply in [&r[2], &r[5]] {
+    assert!(r[0]["message"].as_str().unwrap().contains("later hook"));
+    for reply in [&r[1], &r[4]] {
         assert_eq!(reply["result"]["step"], "fixture-step", "{r:?}");
     }
+    let core = r[2].as_array().unwrap();
+    assert_eq!(core.len(), 3, "{r:?}");
+    assert_eq!(core[1]["op"], "tool-before", "{r:?}");
+    assert_eq!(core[2]["op"], "done", "{r:?}");
+    // Include the done's before-hook wait, but exclude its fake-core round trip.
+    let held = core[2]["sent"].as_u64().unwrap()
+        - core[0]["answered"].as_u64().unwrap()
+        - (core[1]["answered"].as_u64().unwrap() - core[1]["sent"].as_u64().unwrap());
     assert!(
-        r[3].as_u64().unwrap() - r[0].as_u64().unwrap() < 150000,
+        held < 150000,
         "orphaned admission outlived the 120 s done cap: {r:?}"
     );
     assert!(
-        !r[6].as_array().unwrap().contains(&json!(10)),
+        !r[5].as_array().unwrap().contains(&json!(10)),
         "a stale entry stalled a second done: {r:?}"
     );
 }
 
 #[test]
 fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
-    // The write takes 40 seconds on the scaled clock. Requests still get 1 real second.
-    let Some(r) = fake_scaled(
+    // The write takes 40 scaled seconds. Only the first request timer uses real time.
+    let Some(r) = fake_scaled_with(
         "valid",
         0.1,
-        &[json!({"kind":"slow-admitted-write","delay":4000,"deadline":7000})],
+        json!({"firstReplyLatency":1500,"realFirst":1}),
+        &[
+            json!({"kind":"slow-admitted-write","delay":4000,"deadline":7000}),
+            json!({"kind":"timers"}),
+        ],
     ) else {
         return;
     };
@@ -566,6 +588,8 @@ fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
         "done stopped waiting at the 10 s prune: {r:?}"
     );
     assert_eq!(r[0]["done"]["result"]["step"], "fixture-step", "{r:?}");
+    assert_eq!(r[1][0], 10000, "{r:?}");
+    assert!(r[1].as_array().unwrap().contains(&json!(600000)), "{r:?}");
 }
 
 #[test]
@@ -694,8 +718,10 @@ fn answered(answer: &str) -> Value {
 #[test]
 fn opencode_forwards_an_answered_approval_prompt_and_shows_the_core_text() {
     let other = json!({"questions":[{"question":"Which name?","header":"Owner question","options":[{"label":"A"}]}]});
-    let Some(r) = fake(
+    let Some(r) = fake_scaled_with(
         "ok",
+        1.0,
+        json!({"chatLatency":2500}),
         &[
             json!({"tool":"question","args":approval_prompt(),"result":answered("Approve")}),
             json!({"tool":"question","args":other,"result":answered("A")}),
@@ -720,8 +746,10 @@ fn opencode_forwards_an_answered_approval_prompt_and_shows_the_core_text() {
 }
 #[test]
 fn opencode_keeps_the_harness_result_when_approve_chat_fails() {
-    let Some(r) = fake(
+    let Some(r) = fake_scaled_with(
         "chat-junk",
+        1.0,
+        json!({"chatLatency":2500}),
         &[json!({"tool":"question","args":approval_prompt(),"result":answered("Approve")})],
     ) else {
         return;
