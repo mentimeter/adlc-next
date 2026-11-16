@@ -397,10 +397,15 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 
 `adlc-next settings` prints settings and ready-made question arguments as JSON. `adlc-next settings set <key> <value>`
 changes a personal choice without a run or engine. The core's `command` operation supplies the settings flow:
-one multiple-choice selection, one question call for the picked settings in order, shell calls for changed answers,
+one multiple-choice selection, one question call for the picked settings in order, shell calls for each chosen answer,
 then one summary line per setting asked. No selection changes nothing. Refusals are relayed word for word.
-During an open run, the shell guard allows only literal `adlc-next settings set` calls with a known key and value
-or quoted option label; assignments, wrappers and chained commands keep the usual guard.
+Each option supplies `apply.args` (`["settings","set","<key>","<value>"]`) and `apply.command`, using the shell-quoted
+absolute path of the running core. The flow tells the agent to run that command word for word, not a binary from PATH.
+The shell guard's allowance requires that exact core path (quoted or unquoted), a known key, and a case-insensitive
+value or label matching the CLI; multiword labels require quotes. `worktree.mode` is allowed with or without an open
+run. `pullRequest.hold` is allowed only when neither the session nor any ancestor holds an open run. A session with a
+parent cannot change either setting, including when no run is open. These denials tell the person to run the command
+in a terminal, or retry without an open run. Bare binary names, assignments, wrappers and chained commands keep the usual guard.
 
 A person approves the open plan in one of two places. Both show the same covered plan, and both write the same
 signed `plan-approval` statement. Both work only while `plan-approval` is open.
@@ -1605,15 +1610,25 @@ A missing personal settings file uses defaults. The settings JSON lists only the
 labelled and described options, default, current, source and `lockedBy`. Sources are `default`, `repository`, `personal`
 and `organisation`, in increasing precedence. The working tree's `.adlc/config.json` may set `{"worktree":{"mode":"new"}}`.
 Its `policy` names a repository-relative JSON object; `{"lock":{"worktree.mode":"off"}}` locks that choice.
-`lockedBy` is null or `{"level":"organisation","file":"<policy path>"}`. These working-tree locks advise;
-no gate enforces a worktree mode. Outside git, only personal choices and defaults apply.
+`lockedBy` is null or `{"level":"organisation","file":"<policy path>"}`. Locked settings stay in the list but are
+omitted from both `questions.select` and `questions.ask`. These working-tree defaults and locks are used only by
+`settings` output and `settings set` refusals. The lock advises and never changes a run. Engine, signals and pull-request
+steps load only the personal file, validate `worktree.mode`, and read `pullRequest.hold` only there.
+No gate enforces a worktree mode. Outside git, only personal choices and defaults apply.
 
-An unreadable file, invalid JSON, non-object, non-boolean `pullRequest.hold` or invalid `worktree.mode` refuses
+An unreadable file, invalid JSON, duplicate key at the top level or in a touched section, non-object,
+non-boolean `pullRequest.hold` or invalid `worktree.mode` refuses
 `settings-invalid`, naming the file and key to fix. Setting an unknown key refuses `setting-unknown` with the known keys;
 an invalid value refuses `setting-value` with allowed values; a locked key refuses `setting-locked`, naming the level,
-policy file and who to ask. `settings set` accepts a value or option label, ignoring case. It creates missing folders
+policy file and who to ask. A missing policy file names `.adlc/config.json` and tells the person to create the file or
+remove `policy`; a symlinked policy file or a real path outside the repository refuses. These errors do not block runs.
+`settings set` accepts a value or option label, ignoring case. It creates missing folders
 and atomically writes a same-folder temporary file, syncs it, then renames it, keeping existing permissions and unknown
-keys in their original order. A choice equal to the effective value reports `unchanged` and writes nothing.
+keys in their original order. Untouched member values keep their bytes; the touched section may be reformatted.
+A choice equal to the effective value still writes the personal choice; only an equal value already in the personal
+file reports `unchanged` and writes nothing. A personal-file symlink to a regular file writes the resolved target
+atomically in its own folder; a dangling or non-file target refuses with a recovery action.
+After rename, the settings folder is synced best effort on Unix; failed writes remove the temporary file.
 An empty `ADLC_NEXT_SETTINGS` refuses writes and tells the person to unset it.
 
 Finding the policy (**decided**): the repository's `.adlc/config.json` names the policy file with `policy`. The gate

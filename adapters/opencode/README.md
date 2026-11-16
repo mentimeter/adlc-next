@@ -22,7 +22,7 @@ OpenCode loads user-level plugin folders automatically. No repository config is 
 
 Use `/adlc-next <request>` to start and `/adlc-next` to resume. `bug-report` is not built yet.
 Use `/adlc-next-settings` or `/adlc-next settings` for personal choices. The core supplies the settings JSON and
-question arguments; the agent asks which settings to change, asks their values, then runs `adlc-next settings set`
+question arguments; the agent asks which settings to change, asks their values, then runs each printed `apply.command`
 for changed answers. The adapter only forwards the core text. Available keys are `pullRequest.hold` and `worktree.mode`;
 the core reads the worktree choice but does not yet act on it (#325).
 The `adlc_next` tool forwards `start`, `next`, `done`, `answer`, `status` and `why` to the core.
