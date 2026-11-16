@@ -29,9 +29,12 @@ by key even when its group is unchanged.
 
 Keep finish and waiting clocks anchored to logged transitions, not later queries or refusals. A broken repository
 index warns but still shows the current repository; registration archives invalid JSON and writes a fresh index.
-Try the full-path `.lock` file for at most half a second. Personal-state contention must not hold up a persisted run.
-Resolve relative index overrides once, strip Windows drive/UNC verbatim prefixes, and encode JSON paths lossily.
-The display must not panic merely because a native filename is not UTF-8.
+Use ten nonblocking attempts on the full-path `.lock` file, waiting 50 ms only between attempts (450 ms total wait).
+Personal-state contention must not hold up a persisted run. Resolve relative index overrides once and strip Windows
+drive/UNC verbatim prefixes. Encode display JSON paths lossily; keep the persistent index strict and skip registration
+for non-Unicode shared folders. The display must not panic merely because a native filename is not UTF-8.
+Reserve a unique `.bad-<unix-ms>-<n>` archive name before moving invalid JSON, preserving every earlier backup.
+For other read errors, name the I/O problem to fix; starting a run cannot repair it.
 
 ## Limits
 

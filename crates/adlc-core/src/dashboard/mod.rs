@@ -198,14 +198,6 @@ fn lossy_optional_path<S: serde::Serializer>(
         .serialize(serializer)
 }
 
-fn lossy_paths<S: serde::Serializer>(paths: &[PathBuf], serializer: S) -> Result<S::Ok, S::Error> {
-    paths
-        .iter()
-        .map(|p| p.to_string_lossy())
-        .collect::<Vec<_>>()
-        .serialize(serializer)
-}
-
 /// Preserve survivors in their previous order, inserting new or changed rows at
 /// their time key without reordering survivors. Groups always take precedence.
 pub fn order(prev: &[String], mut rows: Vec<Row>) -> Vec<Row> {
@@ -263,10 +255,15 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
     let mut paths = match list {
         None => vec![],
         Some(path) => repos::read(path).unwrap_or_else(|e| {
+            let next = if e.kind() == std::io::ErrorKind::InvalidData {
+                format!("Fix {} as a JSON object with a repos array of paths, or start a run to archive invalid JSON and create a fresh list.", path.display())
+            } else {
+                format!("Fix the file type, permissions or I/O problem at {} ({e}), then retry adlc-next dashboard.", path.display())
+            };
             warnings.push(Warning {
                 code: "repos-unreadable",
                 message: format!("Cannot read the repository list at {}: {e}.", path.display()),
-                next: format!("Fix {} as a JSON object with a repos array of paths, or start a run to archive invalid JSON and create a fresh list.", path.display()),
+                next,
             });
             vec![]
         }),

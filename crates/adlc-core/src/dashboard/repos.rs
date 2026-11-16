@@ -8,7 +8,6 @@ use std::{
 
 #[derive(Default, Deserialize, Serialize)]
 struct List {
-    #[serde(serialize_with = "super::lossy_paths")]
     repos: Vec<PathBuf>,
 }
 
@@ -59,7 +58,16 @@ pub fn read(path: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
+    // Display JSON may replace invalid bytes, but the persistent index must
+    // round-trip each path. Decline before creating any personal-state files.
+    if common_dir.to_str().is_none() {
+        return Ok(());
+    }
     let common_dir = crate::git::plain_path(common_dir.canonicalize()?);
+    // A Unicode symlink may resolve to a non-Unicode shared git folder.
+    if common_dir.to_str().is_none() {
+        return Ok(());
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -75,7 +83,7 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
     let mut repos = match read(path) {
         Ok(repos) => repos,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            fs::rename(path, suffixed(path, ".bad"))?;
+            archive_invalid(path)?;
             vec![]
         }
         Err(error) => return Err(error),
@@ -105,6 +113,37 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
     result
 }
 
+fn archive_invalid(path: &Path) -> io::Result<()> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let mut number = 0_u64;
+    loop {
+        let backup = suffixed(path, &format!(".bad-{millis}-{number}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+        {
+            Ok(reservation) => {
+                // Replace only this newly reserved name, never an older archive.
+                drop(reservation);
+                let result = fs::rename(path, &backup);
+                if result.is_err() {
+                    let _ = fs::remove_file(&backup);
+                }
+                return result;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                number = number.checked_add(1).ok_or_else(|| io::Error::other(
+                    "Cannot reserve an index archive name. Move old .bad-* files away, then retry registration."))?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
@@ -119,13 +158,14 @@ fn lock_bounded_with_wait(
     file: &File,
     mut wait: impl FnMut(std::time::Duration),
 ) -> io::Result<()> {
-    for _ in 0..10 {
+    for attempt in 0..10 {
         match file.try_lock() {
             Ok(()) => return Ok(()),
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
-            Err(std::fs::TryLockError::WouldBlock) => {
+            Err(std::fs::TryLockError::WouldBlock) if attempt < 9 => {
                 wait(std::time::Duration::from_millis(50));
             }
+            Err(std::fs::TryLockError::WouldBlock) => {}
         }
     }
     Err(io::Error::new(

@@ -544,7 +544,8 @@ All times and thresholds are milliseconds since the Unix epoch or elapsed millis
 `STALL_AFTER` is 30 minutes, `ABANDON_AFTER` is 7 days and `DONE_AFTER` is 24 hours. Thresholds are inclusive.
 States are `waiting`, `stalled`, `failed`, `working`, `idle`, `done` and `abandoned`; see §13 for derivation and clearing.
 Groups always appear in the JSON, including empty groups. `n` is the visible row's one-based number.
-JSON paths use lossy Unicode conversion rather than refusing or panicking on non-UTF-8 file names.
+Display JSON paths use lossy Unicode conversion rather than refusing or panicking on non-UTF-8 file names.
+The stored repository list remains strict: registration skips a shared git folder that is not representable as Unicode.
 On Windows, canonical drive and UNC paths lose the verbatim `\\?\` prefix before storage or git calls.
 `step` is null when the saved schedule is unreadable or has no matching step. Its index is zero-based and its label is
 `P<index>` in this run's own step list. Done uses the last step and full progress; other states keep the saved open
@@ -1865,13 +1866,17 @@ paths resolve against the current directory when the environment is read, before
 After persisting a successful `start`, the core adds its canonical shared git folder. It locks `<path>.lock`
 (append `.lock` to the full configured list path, without replacing an extension), reads,
 adds only a new entry, sorts and deduplicates, writes a same-folder temporary file, syncs and renames it. A registration
-failure never fails `start`. Lock acquisition uses at most ten nonblocking attempts, with 50 ms between attempts;
+failure never fails `start`. Lock acquisition uses at most ten nonblocking attempts, with nine 50 ms waits between
+attempts (450 ms of scheduled delay, no wait after the last attempt);
 after that it skips registration, so a busy list cannot indefinitely block `start` or `serve`.
 The dashboard reads only: it adds the current repository in memory, deduplicates linked
 worktrees, keeps missing entries with `found:false` and skips their runs. Repo names come from the main worktree's
 folder name. An unreadable list produces a `repos-unreadable` warning (§7.1), not a refusal; current-repository runs
-still appear. Under the writer lock, `add_at` moves an unparsable list to `repos.json.bad` (the configured path with
-`.bad` appended) and writes a fresh list. Other read errors skip registration without changing the list.
+still appear. Under the writer lock, `add_at` moves an unparsable list to `<path>.bad-<unix-ms>-<n>` and writes a fresh
+list. It reserves a unique name without replacing older backups, including legacy `.bad` files. Other read errors
+skip registration without changing the list; their warning names the file and the I/O problem to fix rather than
+suggesting JSON recovery. Stored paths must round-trip exactly, so `add_at` skips non-Unicode shared git folders
+without creating or modifying the index. Lossy path conversion is for dashboard display JSON only.
 
 **Proposed (#235).** `init` owns only top-level `test`, `signing` and `models`. A present key is kept and never changed.
 It never writes gate, policy, static checks, review or signals. It appends missing sections as text, preserving existing
