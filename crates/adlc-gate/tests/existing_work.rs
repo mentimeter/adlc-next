@@ -258,11 +258,12 @@ fn chain_without_existing_work_signal_refuses_known_gaps() {
         .unwrap()
         .retain(|s| s["id"] != "existing-work");
     f.ticket["request"]["source"]["kind"] = json!("chat");
-    f.save();
     let steps: Vec<_> = STEPS
         .iter()
         .map(|s| if *s == "base-proof" { "test-first" } else { *s })
         .collect();
+    f.ticket["steps"] = json!(steps);
+    f.save();
     f.chain(&steps, |st| {
         st.predicate.signals.retain(|s| s != "existing-work")
     });

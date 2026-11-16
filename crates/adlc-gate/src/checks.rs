@@ -277,6 +277,17 @@ pub(crate) fn check(
             let spec = adlc_ticket::spec::parse(text).map_err(|_| {
                 error("Fix the required headings in spec.md before checking plan approval.")
             })?;
+            // Old existing-work chains did not require this section. Request
+            // intent was introduced with it, so those chains must include it.
+            if !signals.contains(SignalId::ExistingWork)
+                || ticket["existingWork"]["intent"]["source"] == "request"
+            {
+                findings.extend(
+                    spec.check_existing_work(signals.contains(SignalId::ExistingWork))
+                        .into_iter()
+                        .map(|problem| problem.message),
+                );
+            }
             let covered = adlc_ticket::approval::covered_ticket(&spec, ticket);
             if statement.predicate.evidence
                 != [adlc_evidence::EvidenceRef {
