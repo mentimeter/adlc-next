@@ -69,10 +69,17 @@ pub struct Dashboard {
     pub ok: bool,
     pub version: u32,
     pub now: u64,
+    pub warnings: Vec<Warning>,
     pub repos: Vec<Repository>,
     pub groups: Vec<Group>,
     pub hidden: Hidden,
     pub runs: Vec<Row>,
+}
+#[derive(Debug, Serialize)]
+pub struct Warning {
+    pub code: &'static str,
+    pub message: String,
+    pub next: String,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,9 +227,17 @@ pub fn order(prev: &[String], mut rows: Vec<Row>) -> Vec<Row> {
 /// `list` is explicit so callers and tests can disable all personal-state reads.
 /// An absent current repository is fine: registered repositories still work.
 pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<Dashboard, Refusal> {
+    let mut warnings = Vec::new();
     let mut paths = match list {
         None => vec![],
-        Some(path) => repos::read(path).map_err(|e| Refusal::new("repos-unreadable", format!("Cannot read the repository list at {}: {e}.", path.display()), format!("Fix {} as a JSON object with a repos array of paths, or set ADLC_NEXT_REPOS to an empty value, then retry adlc-next dashboard.", path.display())))?,
+        Some(path) => repos::read(path).unwrap_or_else(|e| {
+            warnings.push(Warning {
+                code: "repos-unreadable",
+                message: format!("Cannot read the repository list at {}: {e}.", path.display()),
+                next: format!("Fix {} as a JSON object with a repos array of paths, or start a run to archive invalid JSON and create a fresh list.", path.display()),
+            });
+            vec![]
+        }),
     };
     if let Ok(repo) = crate::git::discover(cwd) {
         paths.push(repo.common_dir);
@@ -322,6 +337,7 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
         ok: true,
         version: 1,
         now,
+        warnings,
         repos: repositories,
         groups,
         hidden,
@@ -513,7 +529,20 @@ pub fn plain(view: &Dashboard) -> String {
             })
             .collect()
     }
-    view.runs
+    let mut output: String = view
+        .warnings
+        .iter()
+        .map(|w| {
+            format!(
+                "warning: {}: {} {}\n",
+                w.code,
+                clean(&w.message),
+                clean(&w.next)
+            )
+        })
+        .collect();
+    let rows: String = view
+        .runs
         .iter()
         .map(|r| {
             format!(
@@ -530,5 +559,7 @@ pub fn plain(view: &Dashboard) -> String {
                 clean(&r.request)
             )
         })
-        .collect()
+        .collect();
+    output.push_str(&rows);
+    output
 }

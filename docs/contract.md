@@ -518,10 +518,12 @@ and the current repository. `--once` prints one plain line per visible row and e
 the live view comes later. `--json` prints the versioned snapshot below. `--all` also includes old done and abandoned
 runs. These flags can be combined; JSON takes precedence over plain output. Other arguments, including `--session`,
 `--run` and `--open`, are usage errors that name the accepted command. `status` keeps its existing meaning.
-The dashboard writes nothing, needs no terminal, and emits no colour or terminal escape bytes.
+The dashboard writes nothing, needs no terminal, and emits no colour or terminal escape bytes. Repository-list read
+failures do not hide the current repository: `warnings` contains `{code:"repos-unreadable",message,next}`, and plain
+output prints one warning line before its rows. A successful snapshot without warnings has `warnings:[]`.
 
 ```json
-{"ok":true,"version":1,"now":2000000000000,
+{"ok":true,"version":1,"now":2000000000000,"warnings":[],
  "repos":[{"commonDir":"/sample/.git","name":"sample","found":true}],
  "groups":[{"id":"waiting","count":0},{"id":"stalled-failed","count":0},
            {"id":"active","count":1},{"id":"done","count":0},{"id":"abandoned","count":0}],
@@ -1859,7 +1861,9 @@ After persisting a successful `start`, the core adds its canonical shared git fo
 adds only a new entry, sorts and deduplicates, writes a same-folder temporary file, syncs and renames it. A registration
 failure never fails `start`. The dashboard reads only: it adds the current repository in memory, deduplicates linked
 worktrees, keeps missing entries with `found:false` and skips their runs. Repo names come from the main worktree's
-folder name. An unreadable list refuses `repos-unreadable`, naming the file to fix or the empty override to use.
+folder name. An unreadable list produces a `repos-unreadable` warning (§7.1), not a refusal; current-repository runs
+still appear. Under the writer lock, `add_at` moves an unparsable list to `repos.json.bad` (the configured path with
+`.bad` appended) and writes a fresh list. Other read errors skip registration without changing the list.
 
 **Proposed (#235).** `init` owns only top-level `test`, `signing` and `models`. A present key is kept and never changed.
 It never writes gate, policy, static checks, review or signals. It appends missing sections as text, preserving existing

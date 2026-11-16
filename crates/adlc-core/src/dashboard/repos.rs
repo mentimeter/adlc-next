@@ -41,7 +41,8 @@ pub fn read(path: &Path) -> io::Result<Vec<PathBuf>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e),
     };
-    let mut list: List = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    let mut list: List = serde_json::from_slice(&bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     list.repos.sort();
     list.repos.dedup();
     Ok(list.repos)
@@ -61,7 +62,16 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
         .write(true)
         .open(path.with_extension("lock"))?;
     lock.lock()?;
-    let mut repos = read(path)?;
+    let mut repos = match read(path) {
+        Ok(repos) => repos,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            let mut bad = path.as_os_str().to_os_string();
+            bad.push(".bad");
+            fs::rename(path, PathBuf::from(bad))?;
+            vec![]
+        }
+        Err(error) => return Err(error),
+    };
     if repos.contains(&common_dir) {
         return Ok(());
     }
