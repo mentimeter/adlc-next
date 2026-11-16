@@ -1,13 +1,483 @@
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod fixture;
 use adlc_core::settings::Settings;
+use serde_json::{Value, json};
+
+fn command(repo: &fixture::Repo, args: &[&str]) -> (i32, Value) {
+    let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
+        .current_dir(&repo.0)
+        .env(
+            "ADLC_NEXT_SETTINGS",
+            repo.0.join(".git/personal/settings.json"),
+        )
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap(),
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}")),
+    )
+}
+fn config(repo: &fixture::Repo, value: Value) {
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    std::fs::write(repo.0.join(".adlc/config.json"), value.to_string()).unwrap();
+}
+#[test]
+fn settings_lists_both_defaults_and_matching_questions() {
+    let repo = fixture::Repo::new();
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{reply}");
+    let settings = reply["settings"].as_array().unwrap();
+    assert_eq!(settings.len(), 2);
+    assert_eq!(settings[0]["key"], "pullRequest.hold");
+    assert_eq!(settings[0]["current"], false);
+    assert_eq!(settings[1]["key"], "worktree.mode");
+    assert_eq!(settings[1]["current"], "reuse");
+    assert_eq!(
+        reply["questions"]["select"]["questions"][0]["multiple"],
+        true
+    );
+    let mut labels = std::collections::BTreeSet::new();
+    for setting in settings {
+        assert_eq!(setting["source"], "default");
+        let key = setting["key"].as_str().unwrap();
+        let question = &reply["questions"]["ask"][key]["questions"][0];
+        assert!(question["question"].is_string());
+        assert!(labels.insert(setting["title"].as_str().unwrap()));
+        assert_eq!(
+            question["options"].as_array().unwrap().len(),
+            setting["options"].as_array().unwrap().len()
+        );
+    }
+}
+#[test]
+fn sources_and_organisation_lock() {
+    let repo = fixture::Repo::new();
+    config(&repo, json!({"worktree":{"mode":"new"}}));
+    let (_, reply) = command(&repo, &["settings"]);
+    assert_eq!(reply["settings"][1]["source"], "repository");
+    assert_eq!(reply["settings"][1]["current"], "new");
+    assert_eq!(
+        command(&repo, &["settings", "set", "worktree.mode", "ask"]).0,
+        0
+    );
+    let (_, reply) = command(&repo, &["settings"]);
+    assert_eq!(reply["settings"][1]["source"], "personal");
+    assert_eq!(reply["settings"][1]["current"], "ask");
+    config(
+        &repo,
+        json!({"policy":".adlc/policy.json","worktree":{"mode":"new"}}),
+    );
+    std::fs::write(
+        repo.0.join(".adlc/policy.json"),
+        r#"{"lock":{"worktree.mode":"off"}}"#,
+    )
+    .unwrap();
+    let (_, reply) = command(&repo, &["settings"]);
+    assert_eq!(reply["settings"][1]["source"], "organisation");
+    assert_eq!(reply["settings"][1]["current"], "off");
+    assert!(reply["questions"]["ask"].get("worktree.mode").is_none());
+    assert_eq!(
+        reply["questions"]["select"]["questions"][0]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (code, reply) = command(&repo, &["settings", "set", "worktree.mode", "reuse"]);
+    assert_eq!(code, 1);
+    assert_eq!(reply["refusal"]["code"], "setting-locked");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("organisation") && next.contains(".adlc/policy.json"));
+}
+#[test]
+fn set_keeps_unknown_keys_and_order_and_accepts_labels() {
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"z":{"b":2,"a":1},"worktree":{"z":3,"mode":"new","a":4},"a":0}"#,
+    )
+    .unwrap();
+    let (_, listed) = command(&repo, &["settings"]);
+    let label = listed["settings"][1]["options"][0]["label"]
+        .as_str()
+        .unwrap()
+        .to_uppercase();
+    let (code, reply) = command(&repo, &["settings", "set", "worktree.mode", &label]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["from"], "new");
+    assert_eq!(reply["to"], "reuse");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.find("\"z\"").unwrap() < text.find("\"worktree\"").unwrap());
+    assert!(text.find("\"b\"").unwrap() < text.find("\"a\"").unwrap());
+    let section = text.split("\"worktree\"").nth(1).unwrap();
+    assert!(section.find("\"z\"").unwrap() < section.find("\"mode\"").unwrap());
+    assert!(section.find("\"mode\"").unwrap() < section.find("\"a\"").unwrap());
+    let before = std::fs::read(&path).unwrap();
+    let (_, reply) = command(&repo, &["settings", "set", "worktree.mode", "reuse"]);
+    assert_eq!(reply["unchanged"], true);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+#[test]
+fn settings_refusals_name_the_fix() {
+    let repo = fixture::Repo::new();
+    for (key, value, code, expected) in [
+        (
+            "missing",
+            "x",
+            "setting-unknown",
+            vec!["pullRequest.hold", "worktree.mode"],
+        ),
+        (
+            "worktree.mode",
+            "x",
+            "setting-value",
+            vec!["reuse", "new", "ask", "off"],
+        ),
+    ] {
+        let (status, reply) = command(&repo, &["settings", "set", key, value]);
+        assert_eq!(status, 1);
+        assert_eq!(reply["refusal"]["code"], code);
+        for word in expected {
+            assert!(reply["refusal"]["next"].as_str().unwrap().contains(word));
+        }
+    }
+    config(&repo, json!({"worktree":{"mode":"invalid"}}));
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 1);
+    assert_eq!(reply["refusal"]["code"], "settings-invalid");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("worktree.mode") && next.contains(".adlc/config.json"));
+}
+#[test]
+fn personal_invalid_worktree_mode_names_path_and_key() {
+    invalid(r#"{"worktree":{"mode":"invalid"}}"#);
+}
+#[test]
+fn empty_override_refuses_writing() {
+    let repo = fixture::Repo::new();
+    let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
+        .current_dir(&repo.0)
+        .env("ADLC_NEXT_SETTINGS", "")
+        .args(["settings", "set", "worktree.mode", "new"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["refusal"]["code"], "settings-invalid");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("Unset ADLC_NEXT_SETTINGS")
+    );
+}
 #[test]
 fn missing_file_uses_defaults() {
+    assert_eq!(
+        Settings::read(std::path::Path::new("/nonexistent/adlc-settings.json"))
+            .unwrap()
+            .worktree_mode,
+        adlc_core::settings::WorktreeMode::Reuse
+    );
     assert!(
         !Settings::read(std::path::Path::new("/nonexistent/adlc-settings.json"))
             .unwrap()
             .pull_request_hold
     );
+}
+
+#[test]
+fn personal_settings_are_validated_before_writing() {
+    for text in [
+        "[]",
+        "{",
+        r#"{"worktree":false}"#,
+        r#"{"worktree":{"mode":true}}"#,
+    ] {
+        let repo = fixture::Repo::new();
+        let path = repo.0.join(".git/personal/settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        for args in [
+            &["settings"][..],
+            &["settings", "set", "pullRequest.hold", "true"],
+        ] {
+            let (code, reply) = command(&repo, args);
+            assert_eq!(code, 1, "{reply}");
+            assert_eq!(reply["refusal"]["code"], "settings-invalid");
+            assert!(
+                reply["refusal"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains(path.to_str().unwrap())
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+}
+
+#[test]
+fn unreadable_settings_refuse_with_the_path() {
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(&path).unwrap();
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 1);
+    assert_eq!(reply["refusal"]["code"], "settings-invalid");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(path.to_str().unwrap())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn writes_keep_permissions_and_follow_regular_file_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(
+        command(&repo, &["settings", "set", "pullRequest.hold", "true"]).0,
+        0
+    );
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let target = path.with_file_name("target.json");
+    std::fs::rename(&path, &target).unwrap();
+    symlink(&target, &path).unwrap();
+    assert_eq!(
+        command(&repo, &["settings", "set", "pullRequest.hold", "false"]).0,
+        0
+    );
+    assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+    assert!(!Settings::read(&target).unwrap().pull_request_hold);
+}
+
+#[test]
+fn runs_ignore_working_tree_policy_and_repository_settings() {
+    let repo = fixture::Repo::new();
+    config(
+        &repo,
+        json!({"policy":".adlc/absent.json", "worktree":{"mode":"invalid"}}),
+    );
+    for args in [
+        &["add", ".adlc/config.json"][..],
+        &["commit", "-qm", "Synthetic settings"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&repo.0)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let (code, reply) = command(&repo, &["start", "Synthetic documentation"]);
+    assert_eq!(code, 0, "{reply}");
+}
+
+#[test]
+fn explicit_personal_choices_are_written_even_when_effective_values_match() {
+    let repo = fixture::Repo::new();
+    config(&repo, json!({"worktree":{"mode":"new"}}));
+    for (key, value) in [("worktree.mode", "new"), ("pullRequest.hold", "false")] {
+        let (code, reply) = command(&repo, &["settings", "set", key, value]);
+        assert_eq!(code, 0, "{reply}");
+        assert_ne!(reply["unchanged"], true, "{reply}");
+    }
+    let (_, reply) = command(&repo, &["settings"]);
+    assert!(
+        reply["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["source"] == "personal")
+    );
+}
+
+#[test]
+fn duplicate_keys_refuse_reads_and_writes_without_changing_bytes() {
+    for (text, key) in [
+        (
+            r#"{"worktree":{"mode":"new"},"worktree":{"mode":"off"}}"#,
+            "worktree",
+        ),
+        (r#"{"worktree":{"mode":"new","mode":"off"}}"#, "mode"),
+    ] {
+        let repo = fixture::Repo::new();
+        let path = repo.0.join(".git/personal/settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        assert!(Settings::read(&path).is_err());
+        for args in [
+            &["settings"][..],
+            &["settings", "set", "worktree.mode", "ask"],
+        ] {
+            let (code, reply) = command(&repo, args);
+            assert_eq!(code, 1, "{reply}");
+            assert_eq!(reply["refusal"]["code"], "settings-invalid");
+            assert!(reply["refusal"]["next"].as_str().unwrap().contains(key));
+            assert!(
+                reply["refusal"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains(path.to_str().unwrap())
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+}
+
+#[test]
+fn missing_policy_names_the_recovery() {
+    let repo = fixture::Repo::new();
+    config(&repo, json!({"policy":".adlc/absent.json"}));
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 1);
+    let refusal = reply["refusal"].to_string();
+    for word in [
+        "does not exist",
+        ".adlc/config.json",
+        "Create",
+        "remove",
+        "policy",
+    ] {
+        assert!(refusal.contains(word), "{refusal}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_symlinks_and_parent_directory_escapes_refuse() {
+    use std::os::unix::fs::symlink;
+    let repo = fixture::Repo::new();
+    config(&repo, json!({"policy":".adlc/policy.json"}));
+    let target = repo.0.join(".git/policy.json");
+    std::fs::write(&target, "{}").unwrap();
+    symlink(&target, repo.0.join(".adlc/policy.json")).unwrap();
+    assert_eq!(command(&repo, &["settings"]).0, 1);
+    let outside = fixture::Repo::new();
+    std::fs::write(outside.0.join("policy.json"), "{}").unwrap();
+    symlink(&outside.0, repo.0.join(".adlc/external")).unwrap();
+    config(&repo, json!({"policy":".adlc/external/policy.json"}));
+    assert_eq!(command(&repo, &["settings"]).0, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_and_non_file_personal_symlinks_refuse_without_replacing_link() {
+    use std::os::unix::fs::symlink;
+    for target in ["absent.json", "."] {
+        let repo = fixture::Repo::new();
+        let path = repo.0.join(".git/personal/settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(target, &path).unwrap();
+        let (code, reply) = command(&repo, &["settings", "set", "worktree.mode", "new"]);
+        assert_eq!(code, 1, "{reply}");
+        assert_eq!(reply["refusal"]["code"], "settings-invalid");
+        assert!(std::fs::symlink_metadata(path).unwrap().is_symlink());
+    }
+}
+
+#[test]
+fn options_supply_exact_value_based_apply_commands() {
+    let repo = fixture::Repo::new();
+    let (_, reply) = command(&repo, &["settings"]);
+    for setting in reply["settings"].as_array().unwrap() {
+        for option in setting["options"].as_array().unwrap() {
+            let value = option["value"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| option["value"].to_string());
+            let apply = &option["apply"];
+            assert_eq!(
+                apply["args"],
+                json!(["settings", "set", setting["key"], value])
+            );
+            assert!(
+                apply["command"]
+                    .as_str()
+                    .unwrap()
+                    .contains(env!("CARGO_BIN_EXE_adlc-next"))
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn default_personal_path_symlink_writes_the_target() {
+    use std::os::unix::fs::symlink;
+    let repo = fixture::Repo::new();
+    let home = repo.0.join(".git/home");
+    let path = home.join(".config/adlc/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let target = repo.0.join(".git/target.json");
+    std::fs::write(&target, "{}").unwrap();
+    symlink(&target, &path).unwrap();
+    let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
+        .current_dir(&repo.0)
+        .env_remove("ADLC_NEXT_SETTINGS")
+        .env("HOME", &home)
+        .args(["settings", "set", "worktree.mode", "new"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(std::fs::symlink_metadata(path).unwrap().is_symlink());
+    assert_eq!(
+        Settings::read(&target).unwrap().worktree_mode,
+        adlc_core::settings::WorktreeMode::New
+    );
+}
+
+#[test]
+fn untouched_values_keep_raw_bytes_including_unknown_lock_member() {
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let raw = r#"{ "z" : [1,  2], "a" : 1e2 }"#;
+    std::fs::write(&path, format!(r#"{{"unknown":{raw},"lock":false}}"#)).unwrap();
+    let (code, reply) = command(&repo, &["settings", "set", "worktree.mode", "new"]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(std::fs::read_to_string(path).unwrap().contains(raw));
+}
+
+#[test]
+fn policy_paths_and_locks_are_validated() {
+    let repo = fixture::Repo::new();
+    for policy in ["", "../policy.json", "/policy.json", "a:b", "a\\b"] {
+        config(&repo, json!({"policy":policy}));
+        let (code, reply) = command(&repo, &["settings"]);
+        assert_eq!(code, 1, "{reply}");
+        assert_eq!(reply["refusal"]["code"], "settings-invalid");
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("policy")
+        );
+    }
+    config(&repo, json!({"policy":".adlc/policy.json"}));
+    for policy in [
+        json!({"lock":[]}),
+        json!({"lock":{"worktree.mode":"invalid"}}),
+    ] {
+        std::fs::write(repo.0.join(".adlc/policy.json"), policy.to_string()).unwrap();
+        let (code, reply) = command(&repo, &["settings"]);
+        assert_eq!(code, 1, "{reply}");
+        assert_eq!(reply["refusal"]["code"], "settings-invalid");
+    }
 }
 #[test]
 fn empty_override_uses_defaults() {

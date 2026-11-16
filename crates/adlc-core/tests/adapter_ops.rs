@@ -26,6 +26,152 @@ fn started(e: &Engine) -> Value {
 }
 
 #[test]
+fn settings_command_embeds_core_questions() {
+    let (_, e) = engine();
+    for arguments in ["settings", "/adlc-next settings"] {
+        let reply = ask(&e, "s-1", "command", json!({"arguments":arguments}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let text = reply["text"].as_str().unwrap();
+        for fragment in [
+            "\"select\"",
+            "\"ask\"",
+            "worktree.mode",
+            "settings set",
+            "apply",
+            "word for word",
+        ] {
+            assert!(text.contains(fragment), "{text}");
+        }
+    }
+}
+
+#[test]
+fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes() {
+    let (_, e) = engine();
+    started(&e);
+    // Only the running core's exact path may bypass the shell guard, never PATH lookup.
+    let exe = std::env::current_exe().unwrap();
+    let exe = exe.to_str().unwrap();
+    for (suffix, expected) in [
+        ("worktree.mode new", "allow"),
+        ("worktree.mode NEW", "allow"),
+        ("worktree.mode 'NeW'", "allow"),
+        ("pullRequest.hold true", "deny"),
+        ("pullRequest.hold 'Hold pull request'", "deny"),
+        ("worktree.mode new; touch src/lib.rs", "deny"),
+        ("worktree.mode $(touch src/lib.rs)", "deny"),
+        ("worktree.mode new && touch src/lib.rs", "deny"),
+    ] {
+        let command = format!("'{exe}' settings set {suffix}");
+        let reply = ask(
+            &e,
+            "s-1",
+            "tool-before",
+            json!({"tool":"bash", "args":{"command":command}}),
+        );
+        assert_eq!(reply["decision"], expected, "{command}: {reply}");
+    }
+    for command in [
+        "adlc-next settings set worktree.mode new".to_string(),
+        format!("ADLC_NEXT_SETTINGS=src/lib.rs '{exe}' settings set worktree.mode new"),
+    ] {
+        let reply = ask(
+            &e,
+            "s-1",
+            "tool-before",
+            json!({"tool":"bash", "args":{"command":command}}),
+        );
+        assert_eq!(reply["decision"], "deny", "{reply}");
+    }
+    for key in ["worktree.mode new", "pullRequest.hold true"] {
+        let command = format!("'{exe}' settings set {key}");
+        let reply = ask(
+            &e,
+            "unbound",
+            "tool-before",
+            json!({"tool":"bash", "args":{"command":command}}),
+        );
+        assert_eq!(reply["decision"], "allow", "{reply}");
+        let reply = ask(
+            &e,
+            "child",
+            "tool-before",
+            json!({"parentSession":"unbound", "tool":"bash", "args":{"command":command}}),
+        );
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        let reply = ask(
+            &e,
+            "child",
+            "tool-before",
+            json!({"tool":"bash", "args":{"command":command}}),
+        );
+        assert_eq!(reply["decision"], "deny", "recorded parent: {reply}");
+    }
+}
+
+#[test]
+fn working_tree_settings_policy_never_blocks_or_changes_a_run() {
+    let (repo, e) = engine();
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"policy":".adlc/absent.json","worktree":{"mode":"invalid"}}"#,
+    )
+    .unwrap();
+    for args in [
+        &["add", ".adlc/config.json"][..],
+        &["commit", "-qm", "Synthetic settings"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    started(&e);
+}
+
+#[test]
+fn settings_guard_and_cli_share_every_value_and_label() {
+    let (_, e) = engine();
+    started(&e);
+    let exe = std::env::current_exe().unwrap();
+    let listed = adlc_core::settings::list(std::path::Path::new("/")).unwrap();
+    for setting in listed["settings"].as_array().unwrap() {
+        for option in setting["options"].as_array().unwrap() {
+            let value = option["value"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| option["value"].to_string());
+            let label = option["label"].as_str().unwrap();
+            for answer in [value.to_uppercase(), label.to_uppercase()] {
+                for quote in ["'", "\""] {
+                    let command = format!(
+                        "'{}' settings set {} {quote}{answer}{quote}",
+                        exe.display(),
+                        setting["key"].as_str().unwrap()
+                    );
+                    let reply = ask(
+                        &e,
+                        "child-matcher",
+                        "tool-before",
+                        json!({"parentSession":"no-run", "tool":"shell", "args":{"command":command}}),
+                    );
+                    assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+                    assert!(
+                        reply["reason"].as_str().unwrap().contains("Child sessions"),
+                        "{reply}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn dispatch_vectors_include_explicit_model_settings() {
     for line in include_str!("../../../conformance/vectors/adapter/dispatch.jsonl").lines() {
         let v: Value = serde_json::from_str(line).unwrap();
@@ -109,11 +255,17 @@ fn command_text_with_arguments_starts_a_run() {
         "{r}"
     );
     for command in ["settings", "bug-report"] {
+        let reply = ask(&e, "s-1", "command", json!({"arguments":command}));
+        let text = reply["text"].as_str().unwrap();
         assert!(
-            ask(&e, "s-1", "command", json!({"arguments":command}))["text"]
-                .as_str()
-                .unwrap()
-                .contains("not built yet")
+            if command == "settings" {
+                text.contains("\"select\"")
+                    && text.contains("\"ask\"")
+                    && text.contains("worktree.mode")
+            } else {
+                text.contains("not built yet")
+            },
+            "{reply}"
         );
     }
 }

@@ -209,6 +209,17 @@ fn usage_errors_exit_2() {
 }
 
 #[test]
+fn settings_usage_and_missing_value() {
+    let out = support::command().arg("--help").output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("settings"));
+    let out = support::command()
+        .args(["settings", "set", "worktree.mode"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
 fn version_flag_prints_the_crate_version() {
     for flag in ["-V", "--version"] {
         let out = support::command()

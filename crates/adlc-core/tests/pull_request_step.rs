@@ -122,7 +122,8 @@ fn held_passes_without_host() {
             &ctx,
             &Never,
             &Settings {
-                pull_request_hold: true
+                pull_request_hold: true,
+                ..Settings::default()
             }
         ),
         Outcome::Pass
@@ -294,7 +295,8 @@ fn hold_set_while_the_step_is_open_passes_without_host() {
             &ctx,
             &Never,
             &Settings {
-                pull_request_hold: true
+                pull_request_hold: true,
+                ..Settings::default()
             }
         ),
         Outcome::Pass

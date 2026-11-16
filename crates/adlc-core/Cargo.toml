@@ -33,7 +33,7 @@ adlc-evidence = { path = "../adlc-evidence" }
 adlc-packs = { path = "../adlc-packs" }
 # Run state and replies are JSON. `derive` is for the state file only.
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # Authenticate exact signal-state bytes with the same SHA-256 used for evidence.
 sha2 = "0.10"
 

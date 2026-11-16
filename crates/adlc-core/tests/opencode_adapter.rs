@@ -46,8 +46,26 @@ fn opencode_shim_registers_tool_and_command() {
     };
     assert_eq!(
         r[0],
-        json!({"tools":["adlc_next"],"commands":["adlc-next"]})
+        json!({"tools":["adlc_next"],"commands":["adlc-next","adlc-next-settings"]})
     );
+}
+#[test]
+fn settings_command_prompts_core_questions() {
+    let repo = scratch_repo("shim-settings");
+    let Some(replies) = drive(
+        "settings",
+        Path::new(BIN),
+        &repo,
+        &[json!({"kind":"command","name":"adlc-next-settings"})],
+    ) else {
+        return;
+    };
+    let text = replies[0][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("\"questions\"") && text.contains("worktree.mode"),
+        "{text}"
+    );
+    assert!(!text.contains("not built yet"));
 }
 #[test]
 fn opencode_invalid_provider_option_names_the_config_repair() {
