@@ -72,7 +72,13 @@ pub fn terminal_columns(terminal: bool) -> usize {
         && let Ok(out) = Command::new("tput")
             .arg("cols")
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
+            // ncurses falls back to fd 2 for the size when stdout is captured.
+            // A read-only tty supports that query without printing tput errors.
+            .stderr(
+                std::fs::File::open("/dev/tty")
+                    .map(Stdio::from)
+                    .unwrap_or_else(|_| Stdio::null()),
+            )
             .output()
         && out.status.success()
         && let Some(cols) = parse(&String::from_utf8_lossy(&out.stdout))
