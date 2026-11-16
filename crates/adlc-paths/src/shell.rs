@@ -204,22 +204,31 @@ fn reply_markers(text: &str) -> bool {
         || text.contains("permission.reply")
 }
 
-// Unlike signing text, `stop` is an ordinary argument of many other commands.
-// Only plain command text with the stop verb is a reserved stop marker.
+// Keep token boundaries across argv punctuation and simple string joins. Do not
+// split path words: a checkout folder named adlc-next is not a program marker.
 fn stop_markers(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
-    lower.match_indices("adlc-next").any(|(at, name)| {
-        if lower[..at].chars().next_back().is_some_and(part) {
-            return false;
-        }
-        let tail = &lower[at + name.len()..];
-        tail.starts_with(char::is_whitespace)
-            && tail
-                .trim_start()
-                .strip_prefix("stop")
-                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !part(c)))
-    })
+    let joined: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut program = false;
+    let mut stop = false;
+    for word in
+        joined.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '\\'))
+    {
+        program |= matches!(
+            word.trim_end_matches('.'),
+            "adlc-next"
+                | "adlc-next.exe"
+                | "adlc-next.cmd"
+                | "adlc-next.bat"
+                | "adlc-next.com"
+                | "adlc-next.ps1"
+        );
+        stop |= word == "stop";
+    }
+    program && stop
 }
 
 fn signing_markers(text: &str) -> bool {
@@ -1215,6 +1224,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         inherited: Option<&SigningFacts>,
         inherited_pipe: bool,
     ) -> bool {
+        state.stop |= stop_markers(command);
         if depth > 8 {
             state.too_deep = true;
             return true;
@@ -1426,8 +1436,11 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 } else if matches!(kind, CodeRunner::Shell | CodeRunner::Cmd) {
                     reserved(&word.text, depth + 1, state, Some(facts), piped)
                 } else {
-                    state.stop |= stop_markers(&word.text);
-                    signing_markers(&word.text)
+                    // Inline code may name an executable by absolute path. Its
+                    // text markers are conservative; shell argv is parsed above.
+                    let stop = stop_markers(&word.text.replace(['/', '\\'], " "));
+                    state.stop |= stop;
+                    stop || signing_markers(&word.text)
                 }
             }) {
                 return true;
@@ -1584,10 +1597,10 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     reserved(command, 0, &mut state, None, false).then(|| {
         if state.too_deep {
             SigningDenial::TooDeep
-        } else if state.parse_error {
-            SigningDenial::ParseError
         } else if state.stop {
             SigningDenial::Stop
+        } else if state.parse_error {
+            SigningDenial::ParseError
         } else if state.hidden_code {
             SigningDenial::HiddenCode
         } else if tokenise(command)
