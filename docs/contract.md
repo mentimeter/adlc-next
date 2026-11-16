@@ -1852,6 +1852,15 @@ Security and correctness reviewers audit every ignore for a false reason or a hi
 
 ## 12. Settings and policy
 
+**Dashboard repository list (#332).** `$XDG_STATE_HOME/adlc/repos.json`, or `~/.local/state/adlc/repos.json` when
+`XDG_STATE_HOME` is absent or empty, stores `{"repos":["<canonical git common dir>"]}`. On Windows the path is
+`%LOCALAPPDATA%\adlc\repos.json`. `ADLC_NEXT_REPOS` overrides it; an empty override disables the list.
+After persisting a successful `start`, the core adds its canonical shared git folder. It locks `repos.lock`, reads,
+adds only a new entry, sorts and deduplicates, writes a same-folder temporary file, syncs and renames it. A registration
+failure never fails `start`. The dashboard reads only: it adds the current repository in memory, deduplicates linked
+worktrees, keeps missing entries with `found:false` and skips their runs. Repo names come from the main worktree's
+folder name. An unreadable list refuses `repos-unreadable`, naming the file to fix or the empty override to use.
+
 **Proposed (#235).** `init` owns only top-level `test`, `signing` and `models`. A present key is kept and never changed.
 It never writes gate, policy, static checks, review or signals. It appends missing sections as text, preserving existing
 members' bytes, order, indentation and line endings; a second run with nothing to add performs no write. It validates
@@ -1948,6 +1957,35 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
   `base-proof.json` holds structured proof evidence, not output. Before returning a packet the core refuses
   `signals-state` if `state.json` and saved signals disagree on existing work, or if the checked chain claims it
   but state does not. A new run need not have statements yet. Full `done` checks also verify signal digests and base.
+
+**Dashboard derivation (#332).** The snapshot is a view of `state.json` and counted `log.jsonl` timestamps, not stored
+state. Count requests `start`, `next`, `done`, `answer`, `turn-ended` and `stop`, plus event and certificate lines.
+Do not count `status`, `why` or tool polling. Refused calls of the counted verbs still count as events.
+Ignore incomplete or malformed log lines. `started` is the first counted timestamp, `lastEvent` the latest, and
+`stepSince` the first accepted packet naming the current step after a change. Repeated packets do not reset it.
+Unknown timestamps use zero; future events have age zero. A missing or unreadable saved schedule displays no steps
+and never changes whether a run is guarded or may advance.
+
+Derive states in this order:
+
+1. Stopped runs have no row. Finished runs are `done`; `finished` is their last counted event.
+2. An open run with a `handover-*` question is `failed`; there is no failed run status. Unreadable `state.json` also
+   yields a failed row with request `(state unreadable)`, no branch, no session and unknown timestamps.
+3. Open runs waiting for `owner` or `engineer` are `waiting`. `waitingSince` is the first counted entry after the last
+   accepted answer whose reply lists a still-open question, falling back to the last event. An unanswered wait never
+   ages into stalled or abandoned. Other states have null `waitingSince`.
+4. Runs waiting for `agent` or `ci` become `stalled` after 30 minutes without an event and `abandoned` after 7 days.
+5. Otherwise, runs are `working` before 5 minutes and `idle` from 5 minutes without an event. Server data comes later.
+
+Hide done rows 24 hours after their last counted event and hide abandoned rows unless `--all`. Count these in
+`hidden.done` and `hidden.abandoned`. Hide failed rows when stopped or when any newer run id exists on the same
+repository and branch, even if that newer run has since stopped. A new event clears stalled; answering clears waiting.
+
+Order groups as waiting, stalled+failed, working+idle, done, abandoned. Waiting sorts by `waitingSince` ascending;
+stalled+failed and abandoned by `lastEvent` ascending; active by `lastEvent` descending; done by finish descending.
+Break ties by run id, then shared git folder. Snapshots have no previous order. For later refreshes the pure ordering
+function accepts state-qualified row keys: unchanged rows retain their relative order; new or changed rows enter by
+their sort key. A state change invalidates a saved position even within the same group.
 
 - **Proposed (#200).** `review.json` adds phase `answering`, with no new fields. The first reviewer without a passed
   result is current. Each `<state dir>/review-packet-<id>.txt` holds the full prepared instructions, response schema
