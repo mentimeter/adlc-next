@@ -98,6 +98,7 @@ pub(crate) fn check(
         commits,
         owner: owner(work, secret),
         intent: match work["intent"]["source"].as_str().unwrap_or_default() {
+            "request" => "the request",
             "pull-request" => "the pull request description",
             "commits" => "the commit messages",
             _ => "the owner's answer",

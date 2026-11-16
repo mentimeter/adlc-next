@@ -83,7 +83,12 @@ pub const SPECS: &[Spec] = &[
     Spec {
         file: "existing-work/entry.jsonl",
         id_prefix: "entry.",
-        fields: &[req("facts", Ty::Obj), req("expect", Ty::NonEmptyStr)],
+        fields: &[
+            req("facts", Ty::Obj),
+            req("expect", Ty::NonEmptyStr),
+            opt("message", Ty::NonEmptyStr),
+            opt("next", Ty::NonEmptyStr),
+        ],
         check: existing_work::entry,
     },
     Spec {

@@ -301,6 +301,7 @@ impl Covered {
             format!("Owner: the person who ran it ({reason}).")
         };
         let intent = match work["intent"]["source"].as_str().unwrap_or_default() {
+            "request" => "your request",
             "pull-request" => "the pull request description",
             "commits" => "the commit messages",
             _ => "the owner's answer",

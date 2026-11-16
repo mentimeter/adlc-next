@@ -477,11 +477,28 @@ impl Engine {
             };
             crate::statements::require_clean(repo, "start", clean_next)?;
         }
-        let existing_work = if request.is_none() {
-            Some(crate::existing_work::local::gather(repo)?)
-        } else {
-            None
+        let mut existing_work = match crate::existing_work::local::gather(repo) {
+            Ok(work) => Some(work),
+            Err(error)
+                if request.is_some()
+                    && matches!(
+                        error.code,
+                        "no-existing-work"
+                            | "existing-work-has-ticket"
+                            | "existing-work-no-base"
+                            | "existing-work-many-bases"
+                            | "existing-work-on-default-branch"
+                    ) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
         };
+        if request.is_some()
+            && let Some(work) = &mut existing_work
+        {
+            work["intent"] = json!({"source":"request"});
+        }
         let request = request.unwrap_or_else(|| {
             format!(
                 "Check the {} commits on this branch that no run has checked.",
@@ -1303,6 +1320,14 @@ impl Engine {
                 "{} Commit them with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, or remove them, then call done. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`.",
                 refusal.message
             );
+        }
+        if step == "base-proof"
+            && st
+                .existing_work
+                .as_ref()
+                .is_some_and(|work| work["intent"]["source"] == "request")
+        {
+            instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base.");
         }
         let dispatch = self
             .open_step(st, repo)

@@ -10,6 +10,9 @@ pub struct Facts {
     pub open_run: bool,
     pub dirty: bool,
     pub origin_head: bool,
+    /// Present only when the current branch is origin's default branch.
+    #[serde(default)]
+    pub default_branch: Option<String>,
     pub merge_base_count: usize,
     pub commits_ahead: usize,
     pub patch_id: bool,
@@ -47,6 +50,14 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
             "The branch has no merge-base with origin's default branch.",
             "Run `git fetch --unshallow origin`, then call start again.",
         )
+    } else if let Some(branch) = &facts.default_branch {
+        return Err(Refusal::new(
+            "existing-work-on-default-branch",
+            format!(
+                "These commits are on `{branch}`, origin's default branch, so a run cannot publish them."
+            ),
+            "Move them to a branch with `git switch -c <name>`, then call start again.",
+        ));
     } else if facts.merge_base_count > 1 {
         (
             "existing-work-many-bases",

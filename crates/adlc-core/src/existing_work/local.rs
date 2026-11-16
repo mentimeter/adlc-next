@@ -53,6 +53,15 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     if !origin_head {
         entry::decide(&facts)?;
     }
+    let target = output(&repo.top, &["symbolic-ref", "--quiet", BASE_REF])?;
+    if target.status.success() {
+        let target = String::from_utf8(target.stdout).map_err(error)?;
+        facts.default_branch = repo
+            .branch
+            .as_ref()
+            .filter(|branch| target.trim_end() == format!("refs/remotes/origin/{branch}"))
+            .cloned();
+    }
     let head = read(&repo.top, &["rev-parse", "--verify", "HEAD"])?;
     let bases = merge_bases(&repo.top, &head)?;
     facts.merge_base_count = bases.len();

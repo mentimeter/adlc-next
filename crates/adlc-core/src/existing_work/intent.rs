@@ -115,6 +115,15 @@ pub fn decide(title: &str, body: &str, commits: &[Commit]) -> Intent {
 }
 
 pub fn file(title: &str, body: &str, commits: &[Commit]) -> String {
+    file_with_request(None, title, body, commits)
+}
+
+pub(crate) fn file_with_request(
+    request: Option<&str>,
+    title: &str,
+    body: &str,
+    commits: &[Commit],
+) -> String {
     let known: Vec<String> = ["GH_TOKEN", "GITHUB_TOKEN", "AI_GATEWAY_API_KEY"]
         .iter()
         .filter_map(|key| std::env::var(key).ok())
@@ -122,7 +131,15 @@ pub fn file(title: &str, body: &str, commits: &[Commit]) -> String {
         .collect();
     let known: Vec<&str> = known.iter().map(String::as_str).collect();
     let mut result = String::new();
-    for text in std::iter::once(cap(title, 200))
+    let request = request.into_iter().flat_map(|text| {
+        [
+            "Request (the person's own words):".into(),
+            cap(text, 4_000),
+            "Pull request and commit context:".into(),
+        ]
+    });
+    for text in request
+        .chain(std::iter::once(cap(title, 200)))
         .chain(std::iter::once(cap(body, 4_000)))
         .chain(
             commits
