@@ -240,3 +240,45 @@ fn existing_work_signal_cannot_be_dropped_from_state_to_get_test_first() {
     assert!(run.chain().iter().all(|s| s.predicate.step != "test-first"));
     assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn missing_base_proof_statement_cannot_use_the_freeze_cache_for_build() {
+    if fixture::isolated("missing_base_proof_statement_cannot_use_the_freeze_cache_for_build") {
+        return;
+    }
+    let run = Run::open(false, false, false, false);
+    run.prove();
+    let reference = format!("refs/adlc/cert/{}", run.id);
+    let parent = git(&run.repo.0, &["rev-parse", &format!("{reference}^")]);
+    git(&run.repo.0, &["update-ref", &reference, &parent]);
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .to_string()
+            .contains("no passing base-proof statement"),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .to_string()
+            .contains("finish base-proof before build"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn deleting_the_freeze_and_ticket_seal_after_base_proof_is_refused() {
+    if fixture::isolated("deleting_the_freeze_and_ticket_seal_after_base_proof_is_refused") {
+        return;
+    }
+    let run = Run::open(false, false, false, false);
+    run.prove();
+    for name in ["frozen.json", "ticket-seal.json"] {
+        std::fs::remove_file(run.dir().join(name)).unwrap();
+    }
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(reply["refusal"].to_string().contains("ticket"), "{reply}");
+    assert!(run.chain().iter().all(|s| s.predicate.step != "build"));
+}
