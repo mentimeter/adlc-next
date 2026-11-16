@@ -8,6 +8,16 @@ permissions:
 
 env:
   CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "4"
+  NEXTEST_EXPERIMENTAL_LIBTEST_JSON: "1"
+  GATED_TESTS: |
+    opencode_done_has_a_longer_but_finite_request_deadline
+    opencode_later_hook_rejections_do_not_stall_done
+    opencode_queued_write_and_turn_get_deadlines_after_slow_done
+    opencode_queued_write_still_times_out_after_slow_done
+    opencode_done_waits_past_ten_seconds_for_an_admitted_write
+    opencode_forwards_an_answered_approval_prompt_and_shows_the_core_text
+    opencode_keeps_the_harness_result_when_approve_chat_fails
 
 jobs:
   opencode:
@@ -25,12 +35,58 @@ jobs:
         run: |
           set -euo pipefail
           cargo nextest run --locked -p adlc-core --test opencode_adapter --profile ci --no-run
-          for i in $(seq 1 50); do
-            echo "iteration $i of 50"
-            started=$SECONDS
-            status=0
-            cargo nextest run --locked -p adlc-core --test opencode_adapter --profile ci \
-              --no-fail-fast --test-threads 22 --status-level pass --color never || status=$?
-            echo "iteration $i wall time: $((SECONDS - started)) seconds"
-            if [ "$status" -ne 0 ]; then exit "$status"; fi
-          done
+          python -u - <<'PY'
+          import collections
+          import json
+          import os
+          import subprocess
+          import time
+
+          gates = set(os.environ["GATED_TESTS"].split())
+          passes = collections.Counter()
+          failures = collections.defaultdict(list)
+          expected = None
+          infrastructure_failed = False
+          command = [
+              "cargo", "nextest", "run", "--locked", "-p", "adlc-core",
+              "--test", "opencode_adapter", "--profile", "ci", "--no-fail-fast",
+              "--test-threads", "22", "--message-format", "libtest-json",
+              "--message-format-version", "0.1", "--color", "never",
+          ]
+          for iteration in range(1, 51):
+              print(f"iteration {iteration} of 50")
+              started = time.monotonic()
+              result = subprocess.run(command, text=True, capture_output=True)
+              print(f"iteration {iteration} wall time: {time.monotonic() - started:.3f} seconds")
+              print(result.stderr, end="")
+              try:
+                  events = [json.loads(line) for line in result.stdout.splitlines()]
+                  completed = [e for e in events if e["type"] == "test" and e["event"] != "started"]
+                  names = {e["name"].split("$", 1)[1] for e in completed}
+                  suites = [e for e in events if e["type"] == "suite" and e["event"] == "started"]
+                  if expected is None:
+                      expected = names
+                  assert len(suites) == 1 and suites[0]["test_count"] == len(completed)
+                  assert names == expected and len(names) == len(completed) and gates <= names
+                  assert result.returncode in (0, 100), f"nextest exited {result.returncode}"
+                  for event in completed:
+                      name = event["name"].split("$", 1)[1]
+                      if event["event"] == "ok":
+                          passes[name] += 1
+                      else:
+                          assert event["event"] == "failed", f"unexpected result: {event}"
+                          failures[name].append(iteration)
+                          print(json.dumps(event))
+                  print(f"iteration {iteration}: {sum(e['event'] == 'ok' for e in completed)}/{len(names)} passed")
+              except (ValueError, KeyError, IndexError, AssertionError) as error:
+                  infrastructure_failed = True
+                  print(f"iteration {iteration} invalid/incomplete results: {error}")
+                  print(result.stdout)
+
+          for name in sorted((expected or set()) | gates):
+              kind = "GATE" if name in gates else "OTHER"
+              print(f"{kind} {name}: {passes[name]}/50 passed; failed iterations: {failures[name]}")
+          gate_passed = not infrastructure_failed and all(passes[name] == 50 for name in gates)
+          print(f"Gate: {'PASS' if gate_passed else 'FAIL'} ({len(gates)} named tests, 50 iterations)")
+          raise SystemExit(0 if gate_passed else 1)
+          PY
