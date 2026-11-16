@@ -116,7 +116,9 @@ fn start_registers_repo() {
     );
     // Registry failure must not fail a successfully persisted start.
     let other = support::scratch_repo("dashboard-start-no-list");
-    let blocked_list = other.clone();
+    let blocked_parent = other.join("blocked");
+    std::fs::write(&blocked_parent, "Synthetic non-directory").unwrap();
+    let blocked_list = blocked_parent.join("repos.json");
     assert!(
         blocked_list.starts_with(&other) && blocked_list != other,
         "the failure fixture must keep the list and its lock inside the scratch folder"
