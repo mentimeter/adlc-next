@@ -32,6 +32,8 @@ pub struct Doc {
 pub struct Input {
     /// Content and mode match a renamed source on the run's base.
     pub unchanged_rename: bool,
+    /// A pure rename's source path and that source's test-file flag.
+    pub renamed_from: Option<(String, bool)>,
     pub path: String,
     pub bytes: Vec<u8>,
     /// One-based changed lines. `None` means every line.
@@ -427,6 +429,7 @@ fn incomplete_hit(input: &Input, severity: Severity, message: &str) -> report::H
 pub fn listing(path: &str, text: &str, changed: &BTreeSet<usize>) -> Vec<Listed> {
     let input = Input {
         unchanged_rename: false,
+        renamed_from: None,
         path: path.into(),
         bytes: text.as_bytes().to_vec(),
         changed: Some(changed.clone()),

@@ -107,6 +107,97 @@ fn oversized_error_text_rules_fail_once_and_cannot_be_ignored() {
 }
 
 #[test]
+fn oversized_rename_requires_old_path_coverage_in_every_document() {
+    let text = "x".repeat(5 * 1024 * 1024);
+    for (from, test, passes) in [
+        ("vendor/input.lock", false, false),
+        ("src/previous.rs", false, true),
+        ("src/previous.rs", true, false),
+    ] {
+        let mut i = input(&text);
+        i.unchanged_rename = true;
+        i.renamed_from = Some((from.into(), test));
+        let report = lint(vec![common_doc()], i, &Limits::default());
+        assert_eq!(report.passes(), passes, "{from}, test={test}: {report:?}");
+        assert_eq!(report.skipped.len(), 1);
+    }
+    for (files, rule_files, exclude, tests, old_test, severity, expected) in [
+        (
+            "src/**",
+            "**",
+            "never/**",
+            "include",
+            false,
+            "error",
+            Some(Severity::Error),
+        ),
+        (
+            "**",
+            "src/**",
+            "never/**",
+            "include",
+            false,
+            "error",
+            Some(Severity::Error),
+        ),
+        (
+            "**",
+            "**",
+            "old/**",
+            "include",
+            false,
+            "error",
+            Some(Severity::Error),
+        ),
+        (
+            "**",
+            "**",
+            "never/**",
+            "skip",
+            true,
+            "error",
+            Some(Severity::Error),
+        ),
+        ("**", "**", "never/**", "include", false, "error", None),
+        (
+            "src/**",
+            "**",
+            "never/**",
+            "include",
+            false,
+            "advice",
+            Some(Severity::Advice),
+        ),
+    ] {
+        let mut i = input(&text);
+        i.unchanged_rename = true;
+        i.renamed_from = Some(("old/source.rs".into(), old_test));
+        let mut scoped = doc(
+            vec![rule(json!({
+                "pattern":"hit", "files":[rule_files], "exclude":[exclude],
+                "tests":tests, "severity":severity
+            }))],
+            false,
+        );
+        scoped.files = vec![files.into()];
+        // A covered common error rule must not hide an uncovered rule in another document.
+        let report = lint(vec![common_doc(), scoped], i, &Limits::default());
+        let findings: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == "lint-incomplete")
+            .collect();
+        assert_eq!(
+            findings.first().map(|f| f.severity),
+            expected,
+            "{files}, {rule_files}, {exclude}, {tests}: {report:?}"
+        );
+        assert_eq!(findings.len(), usize::from(expected.is_some()));
+        assert_eq!(report.skipped.len(), 1);
+    }
+}
+
+#[test]
 fn oversized_advice_only_still_passes() {
     let report = lint(
         vec![doc(

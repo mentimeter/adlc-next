@@ -73,6 +73,7 @@ fn input(path: String, bytes: Vec<u8>, changed: Option<BTreeSet<usize>>, packs: 
     let test = packs.iter().any(|p| p.is_test(&path));
     Input {
         unchanged_rename: false,
+        renamed_from: None,
         path,
         bytes,
         changed,

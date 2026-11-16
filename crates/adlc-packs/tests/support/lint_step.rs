@@ -181,6 +181,63 @@ fn oversized_git_rename_with_an_edit_is_refused() {
     refusal(check(&s), "lint-incomplete");
 }
 
+fn assert_oversized_type_rename_is_refused(from: &str, to: &str, contents: &str, on_base: bool) {
+    let s = scenario(true);
+    write(&s, from, contents);
+    if on_base {
+        // Existing oversized source is allowed on the base, not as a new file.
+        support::commit(&s.top);
+        adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
+    }
+    assert_eq!(check(&s), Verdict::Pass, "the first run must allow {from}");
+    if !on_base {
+        support::commit(&s.top);
+    }
+    adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::create_dir_all(s.top.join(to).parent().unwrap()).unwrap();
+    support::git(&s.top, &["mv", from, to]);
+    refusal(check(&s), "lint-incomplete");
+}
+
+fn oversized_hidden_code() -> String {
+    format!(
+        "{}\nhttps://reader:{}@example.invalid\n.adlc/changes/T/spec.md\n#![allow(warnings)]\n{}",
+        secret(),
+        ["synthetic", "Value42"].concat(),
+        "x".repeat(5 * 1024 * 1024)
+    )
+}
+
+#[test]
+fn oversized_lockfile_renamed_to_python_is_refused() {
+    assert_oversized_type_rename_is_refused(
+        "vendor/input.lock",
+        "tools/input.py",
+        &oversized_hidden_code(),
+        false,
+    );
+}
+
+#[test]
+fn oversized_lockfile_renamed_to_shell_is_refused() {
+    assert_oversized_type_rename_is_refused(
+        "vendor/input.lock",
+        "tools/input.sh",
+        &oversized_hidden_code(),
+        false,
+    );
+}
+
+#[test]
+fn oversized_test_renamed_to_source_is_refused() {
+    let text = format!(
+        "// https://reader:{}@example.invalid\n{}",
+        ["synthetic", "Value42"].concat(),
+        " ".repeat(5 * 1024 * 1024)
+    );
+    assert_oversized_type_rename_is_refused("src/a.test.ts", "src/a.ts", &text, true);
+}
+
 #[test]
 #[cfg(unix)]
 fn oversized_git_rename_with_a_mode_change_is_refused() {
