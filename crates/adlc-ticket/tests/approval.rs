@@ -4,6 +4,69 @@ use adlc_ticket::{
     ticket::Decision,
 };
 const SPEC: &str = include_str!("fixtures/specs/good.md");
+
+fn gaps_covered(gaps: &str, appendix: &str) -> Covered {
+    let text = SPEC
+        .replace("\n---", &format!("\n## Known gaps\n{gaps}\n\n---"))
+        .replace("Add a text writer.", appendix);
+    approval::covered_ticket(
+        &spec::parse(&text).unwrap(),
+        &serde_json::json!({
+            "decisions":[], "existingWork":{"base":"a".repeat(40), "head":"b".repeat(40),
+            "patchId":"c".repeat(40), "owner":{"kind":"runner", "reason":"no-token"},
+            "intent":{"source":"commits"}}
+        }),
+    )
+}
+
+#[test]
+fn known_gaps_is_covered_by_the_approval_digest() {
+    let before = gaps_covered(
+        "Scheduled exports are not built in this run.",
+        "One writer.",
+    );
+    let state = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("known-gaps-approval-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    let approval::State::Ask { id, .. } = approval::decide(&state, &before, &[]).unwrap() else {
+        panic!("expected approval request");
+    };
+    let answers = [(id.as_str(), "approve")];
+    assert!(approval::holds(&state, &before, &answers));
+    let appendix = gaps_covered(
+        "Scheduled exports are not built in this run.",
+        "Two writers.",
+    );
+    assert_eq!(before.hash(), appendix.hash());
+    assert!(approval::holds(&state, &appendix, &answers));
+    let changed = gaps_covered("None.", "One writer.");
+    assert_ne!(before.hash(), changed.hash());
+    assert!(!approval::holds(&state, &changed, &answers));
+    let approval::State::Ask { text, .. } = approval::decide(&state, &changed, &answers).unwrap()
+    else {
+        panic!("expected a fresh approval request");
+    };
+    assert!(text.contains("## Known gaps"), "{text}");
+    assert!(
+        text.contains("- Scheduled exports") && text.contains("+ None."),
+        "{text}"
+    );
+}
+
+#[test]
+fn known_gaps_shows_in_the_approval_request() {
+    let covered = gaps_covered(
+        "Scheduled exports are not built in this run.",
+        "One writer.",
+    );
+    let text = covered.text();
+    assert!(
+        text.contains("## Known gaps\nScheduled exports are not built in this run."),
+        "{text}"
+    );
+    assert!(text.find("## Out of scope").unwrap() < text.find("## Known gaps").unwrap());
+    assert!(!text.contains("One writer."));
+}
 #[test]
 fn older_approval_digests_are_unchanged() {
     let spec = spec::parse(SPEC).unwrap();

@@ -37,6 +37,73 @@ fn good_spec_passes() {
             .is_empty()
     );
 }
+
+fn check_run_spec(text: &str, existing_work: bool) -> Vec<adlc_ticket::Problem> {
+    let top = scratch();
+    let mut ticket: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+    if existing_work {
+        ticket["existingWork"] = serde_json::json!({
+            "base":"a".repeat(40), "baseRef":"refs/remotes/origin/HEAD",
+            "head":"b".repeat(40), "patchId":"c".repeat(40), "commitCount":1,
+            "commits":[], "owner":{"kind":"runner", "reason":"no-token",
+                "head":"b".repeat(40), "readAt":"2026-11-16T10:00:00Z"},
+            "intent":{"source":"commits"}
+        });
+    }
+    let run = ticket["id"].as_str().unwrap();
+    let change = top.join(".adlc/changes").join(run);
+    std::fs::create_dir_all(&change).unwrap();
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(change.join("spec.md"), text).unwrap();
+    match adlc_ticket::plan::check_plan(&top, run, &lookup(&top)) {
+        Ok(_) => vec![],
+        Err(problems) => problems,
+    }
+}
+
+#[test]
+fn known_gaps_is_required_in_existing_work_specs_and_refused_elsewhere() {
+    let normal = format!("{HUMAN}\n---\n\n{APPENDIX}");
+    let existing = format!(
+        "{HUMAN}\n## Known gaps\nScheduled exports are not built in this run.\n\n---\n\n{APPENDIX}"
+    );
+    assert!(check_run_spec(&normal, false).is_empty());
+    let missing = check_run_spec(&normal, true);
+    assert!(
+        says(
+            &missing,
+            "The spec of a run for existing work needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"
+        ),
+        "{missing:?}"
+    );
+    assert!(check_run_spec(&existing, true).is_empty());
+    let unexpected = check_run_spec(&existing, false);
+    assert!(
+        says(
+            &unexpected,
+            "`## Known gaps` is only for a run for existing work. Remove it, or move its lines to `## Out of scope`."
+        ),
+        "{unexpected:?}"
+    );
+    for misplaced in [
+        format!("{HUMAN}\n---\n\n## Known gaps\nNone.\n\n{APPENDIX}"),
+        normal.replace("## Out of scope", "## Known gaps\nNone.\n\n## Out of scope"),
+        existing.replace("## Known gaps", "## Known gaps\nNone.\n\n## Known gaps"),
+    ] {
+        assert!(says(
+            &check_run_spec(&misplaced, true),
+            "unknown, repeated or out of order"
+        ));
+    }
+}
+
+#[test]
+fn known_gaps_none_is_valid() {
+    let text = format!("{HUMAN}\n## Known gaps\nNone.\n\n---\n\n{APPENDIX}");
+    let problems = check_run_spec(&text, true);
+    assert!(problems.is_empty(), "{problems:?}");
+}
 #[test]
 fn done_when_line_without_check_is_refused_with_its_line() {
     let problems = spec::parse(&fixture("missing-check"))

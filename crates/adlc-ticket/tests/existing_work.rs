@@ -135,7 +135,7 @@ fn approval_request(value: &Value) -> (String, String) {
     std::fs::write(change.join("ticket.json"), value.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("fixtures/specs/good.md"),
+        include_str!("fixtures/specs/good.md").replace("\n---", "\n## Known gaps\nNone.\n\n---"),
     )
     .unwrap();
     match plan::check_step(

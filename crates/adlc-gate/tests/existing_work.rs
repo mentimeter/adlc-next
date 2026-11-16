@@ -17,7 +17,7 @@ const STEPS: &[&str] = &[
     "review",
     "certificate",
 ];
-const SPEC: &str = "# Synthetic change\n\n## Intent\nMake the answer available.\n\n## Done when\n1. The answer is available.\n\n## Behavior choices\nReturn a number.\n\n## Out of scope\nOther answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test`\n";
+const SPEC: &str = "# Synthetic change\n\n## Intent\nMake the answer available.\n\n## Done when\n1. The answer is available.\n\n## Behavior choices\nReturn a number.\n\n## Out of scope\nOther answers.\n\n## Known gaps\nNone.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test`\n";
 
 struct NoComments;
 impl Comments for NoComments {
@@ -216,6 +216,28 @@ fn existing_work_chain_passes() {
             .contains("Owner: the person who ran it (no open pull request when the run started).")
     );
     assert!(r.text.contains("Intent: from the commit messages."));
+}
+
+#[test]
+fn existing_work_approval_digest_covers_known_gaps() {
+    let mut f = Fixture::new();
+    let spec = SPEC.replace("None.", "Scheduled answers are not built in this run.");
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), &spec);
+    let digest =
+        adlc_ticket::approval::covered_ticket(&adlc_ticket::spec::parse(&spec).unwrap(), &f.ticket)
+            .hash();
+    f.chain(STEPS, |st| {
+        if st.predicate.step == "plan-approval" {
+            st.predicate.evidence[0].digest = digest.clone();
+        }
+    });
+    let report = f.report();
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    f.head = f.repo.commit(
+        &format!(".adlc/changes/{ID}/spec.md"),
+        &spec.replace("Scheduled answers are not built in this run.", "None."),
+    );
+    f.fails("Plan approval does not cover");
 }
 
 #[test]

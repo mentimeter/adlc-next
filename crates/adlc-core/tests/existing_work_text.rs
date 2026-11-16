@@ -83,6 +83,9 @@ impl Fixture {
         let run = reply["run"].as_str().unwrap().to_owned();
         assert_eq!(self.ask("done", json!({}))["dispatch"]["role"], "planner");
         support::planning::write_plan(&self.repo, &run);
+        let spec = self.repo.join(format!(".adlc/changes/{run}/spec.md"));
+        let text = std::fs::read_to_string(&spec).unwrap();
+        std::fs::write(spec, text.replace("\n---", "\n## Known gaps\nNone.\n\n---")).unwrap();
         let path = self.repo.join(format!(".adlc/changes/{run}/ticket.json"));
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         ticket["request"] = json!({"text":self.state(&run)["request"],"source":{"kind":"existing-work","ref":null}});
