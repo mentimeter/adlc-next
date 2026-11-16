@@ -12,51 +12,51 @@
         "command": "node .github/scripts/run-tests.ts"
       },
       {
-        "paths": ["crates/adlc-conformance/**"],
+        "paths": ["crates/adlc-conformance/**", "docs/**"],
         "command": "cargo test --offline -p adlc-conformance"
       },
       {
-        "paths": ["crates/adlc-core/**"],
+        "paths": ["crates/adlc-core/**", "docs/**"],
         "command": "cargo test --offline -p adlc-core"
       },
       {
-        "paths": ["crates/adlc-evidence/**"],
+        "paths": ["crates/adlc-evidence/**", "docs/**"],
         "command": "cargo test --offline -p adlc-evidence"
       },
       {
-        "paths": ["crates/adlc-gate/**"],
+        "paths": ["crates/adlc-gate/**", "docs/**"],
         "command": "cargo test --offline -p adlc-gate"
       },
       {
-        "paths": ["crates/adlc-lint/**"],
+        "paths": ["crates/adlc-lint/**", "docs/**"],
         "command": "cargo test --offline -p adlc-lint"
       },
       {
-        "paths": ["crates/adlc-models/**"],
+        "paths": ["crates/adlc-models/**", "docs/**"],
         "command": "cargo test --offline -p adlc-models"
       },
       {
-        "paths": ["crates/adlc-mutator/**"],
+        "paths": ["crates/adlc-mutator/**", "docs/**"],
         "command": "cargo test --offline -p adlc-mutator"
       },
       {
-        "paths": ["crates/adlc-packs/**"],
+        "paths": ["crates/adlc-packs/**", "docs/**"],
         "command": "cargo test --offline -p adlc-packs"
       },
       {
-        "paths": ["crates/adlc-paths/**"],
+        "paths": ["crates/adlc-paths/**", "docs/**"],
         "command": "cargo test --offline -p adlc-paths"
       },
       {
-        "paths": ["crates/adlc-review/**"],
+        "paths": ["crates/adlc-review/**", "docs/**"],
         "command": "cargo test --offline -p adlc-review"
       },
       {
-        "paths": ["crates/adlc-signals/**"],
+        "paths": ["crates/adlc-signals/**", "docs/**"],
         "command": "cargo test --offline -p adlc-signals"
       },
       {
-        "paths": ["crates/adlc-ticket/**"],
+        "paths": ["crates/adlc-ticket/**", "docs/**"],
         "command": "cargo test --offline -p adlc-ticket"
       }
     ]
