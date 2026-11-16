@@ -57,10 +57,12 @@ fn usage(message: &str) -> Usage {
 fn run(args: Vec<String>) -> Result<i32, Usage> {
     let mut rest = args.into_iter();
     let mut session = "cli".to_string();
+    let mut explicit_session = false;
     let mut run_id: Option<String> = None;
     let verb = loop {
         match rest.next().as_deref() {
             Some("--session") => {
+                explicit_session = true;
                 session = rest
                     .next()
                     .ok_or_else(|| usage("--session needs a value."))?;
@@ -100,6 +102,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
         "stop" => {
+            if explicit_session {
+                return Err(usage(
+                    "stop takes no --session. Run adlc-next stop without --session; use --run ID to select a run.",
+                ));
+            }
             match rest.as_slice() {
                 [] => {}
                 [flag, id] if flag == "--run" => run_id = Some(id.clone()),
