@@ -258,6 +258,16 @@ fn writes_keep_permissions_and_follow_regular_file_symlinks() {
 }
 
 #[test]
+fn runs_ignore_working_tree_policy_and_repository_settings() {
+    let repo = fixture::Repo::new();
+    config(&repo, json!({"policy":".adlc/absent.json", "worktree":{"mode":"invalid"}}));
+    repo.git(&["add", ".adlc/config.json"]);
+    repo.git(&["commit", "-qm", "Synthetic settings"]);
+    let (code, reply) = command(&repo, &["start", "Synthetic documentation"]);
+    assert_eq!(code, 0, "{reply}");
+}
+
+#[test]
 fn explicit_personal_choices_are_written_even_when_effective_values_match() {
     let repo = fixture::Repo::new();
     config(&repo, json!({"worktree":{"mode":"new"}}));
