@@ -688,11 +688,80 @@ fn registration_preserves_a_broken_list_and_starts_fresh() {
     let list = path.join("repos.json");
     std::fs::write(&list, "broken JSON").unwrap();
     repos::add_at(&list, &common).unwrap();
+    let backups: Vec<_> = std::fs::read_dir(&path)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("repos.json.bad-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
     assert_eq!(
-        std::fs::read_to_string(path.join("repos.json.bad")).unwrap(),
+        std::fs::read_to_string(backups[0].path()).unwrap(),
         "broken JSON"
     );
     assert_eq!(repos::read(&list).unwrap(), vec![common]);
+}
+
+#[test]
+fn unreadable_index_warning_names_the_io_fix_not_json_repair() {
+    let (path, _, _) = fixture("dashboard-index-io-warning");
+    let list = path.join("repos.json");
+    std::fs::create_dir(&list).unwrap();
+    let view = dashboard::collect(&path, Some(&list), false, NOW).unwrap();
+    assert_eq!(view.runs.len(), 1);
+    assert_eq!(view.warnings.len(), 1);
+    let warning = &view.warnings[0];
+    assert_eq!(warning.code, "repos-unreadable");
+    assert!(
+        warning.next.contains(list.to_str().unwrap()),
+        "{}",
+        warning.next
+    );
+    assert!(warning.next.contains("I/O"), "{}", warning.next);
+    assert!(!warning.next.contains("JSON"), "{}", warning.next);
+    assert!(!warning.next.contains("start a run"), "{}", warning.next);
+    assert!(list.is_dir());
+}
+
+#[test]
+fn corrupt_index_backups_are_unique_and_preserve_older_files() {
+    let (path, common, _) = fixture("dashboard-index-backup-history");
+    let list = path.join("repos.json");
+    let legacy = path.join("repos.json.bad");
+    std::fs::write(&legacy, "Earlier preserved list").unwrap();
+    let corrupt = [
+        "First broken list",
+        "Second broken list",
+        "Third broken list",
+    ];
+    for bytes in corrupt {
+        std::fs::write(&list, bytes).unwrap();
+        repos::add_at(&list, &common).unwrap();
+        assert_eq!(repos::read(&list).unwrap(), vec![common.clone()]);
+        assert_eq!(
+            std::fs::read_to_string(&legacy).unwrap(),
+            "Earlier preserved list"
+        );
+    }
+    let mut archived: Vec<_> = std::fs::read_dir(&path)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("repos.json.bad-")
+        })
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+        .collect();
+    archived.sort();
+    let mut expected = corrupt.map(str::to_owned).to_vec();
+    expected.sort();
+    assert_eq!(archived, expected);
 }
 
 #[test]

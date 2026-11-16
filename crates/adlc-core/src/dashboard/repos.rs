@@ -112,12 +112,19 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
 }
 
 fn lock_bounded(file: &File) -> io::Result<()> {
+    lock_bounded_with_wait(file, std::thread::sleep)
+}
+
+fn lock_bounded_with_wait(
+    file: &File,
+    mut wait: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
     for _ in 0..10 {
         match file.try_lock() {
             Ok(()) => return Ok(()),
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
             Err(std::fs::TryLockError::WouldBlock) => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                wait(std::time::Duration::from_millis(50));
             }
         }
     }
@@ -127,22 +134,66 @@ fn lock_bounded(file: &File) -> io::Result<()> {
     ))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
+    #[cfg(unix)]
     #[test]
-    fn repo_list_serializes_non_utf8_paths_lossily() {
-        // Some Unix filesystems reject these bytes as a filename. The list's
-        // serializer still has to accept a native path containing them.
+    fn stored_repo_list_refuses_lossy_native_paths() {
+        // Display JSON may be lossy, but a stored path must round-trip exactly.
         let path = PathBuf::from(OsString::from_vec(b"/synthetic/repo-\xff".to_vec()));
-        let json = serde_json::to_string(&List {
-            repos: vec![path.clone()],
-        })
-        .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["repos"][0], path.to_string_lossy().as_ref());
-        assert!(json.contains('\u{fffd}'));
+        assert!(serde_json::to_string(&List { repos: vec![path] }).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_registration_skips_all_index_writes() {
+        let dir = crate::testutil::temp_dir("repos-native-path-skip");
+        let list = dir.join("personal/repos.json");
+        let invalid = [0xfe, 0xff].map(|byte| {
+            let mut bytes = b"/synthetic/repo-".to_vec();
+            bytes.push(byte);
+            PathBuf::from(OsString::from_vec(bytes))
+        });
+        // No filesystem support for invalid filenames is needed: registration
+        // must decline these inputs before canonicalization or index creation.
+        for path in &invalid {
+            add_at(&list, path).unwrap();
+        }
+        assert!(!list.parent().unwrap().exists());
+        fs::create_dir(list.parent().unwrap()).unwrap();
+        let original = b"{\"repos\":[\"/synthetic/kept\"]}\n";
+        fs::write(&list, original).unwrap();
+        for path in &invalid {
+            add_at(&list, path).unwrap();
+        }
+        assert_eq!(fs::read(&list).unwrap(), original);
+        assert!(!suffixed(&list, ".lock").exists());
+    }
+
+    #[test]
+    fn busy_lock_waits_only_between_attempts() {
+        let dir = crate::testutil::temp_dir("repos-lock-retry-waits");
+        let path = dir.join("repos.json.lock");
+        let open = || {
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap()
+        };
+        let holder = open();
+        holder.lock().unwrap();
+        let contender = open();
+        let mut waits = Vec::new();
+        let error =
+            lock_bounded_with_wait(&contender, |duration| waits.push(duration)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(waits, vec![std::time::Duration::from_millis(50); 9]);
     }
 }
