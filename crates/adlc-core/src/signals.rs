@@ -76,6 +76,7 @@ fn save(dir: &Path, run: &RunSignals, st: &mut RunState) -> Result<(), Refusal> 
 
 #[derive(Default)]
 struct ChainChecks {
+    existing_work: bool,
     tests_required: bool,
     mutation_recorded: bool,
     review_recorded: bool,
@@ -84,6 +85,7 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
     let ids = adlc_evidence::chain_signals(top, run)
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
     let mut checks = ChainChecks {
+        existing_work: ids.iter().any(|id| id == "existing-work"),
         tests_required: ids.iter().any(|id| id == "behavior-change"),
         ..Default::default()
     };
@@ -133,6 +135,15 @@ fn verified(
         ));
     }
     let chain = chain_checks(top, &st.run)?;
+    if run.signals.contains(SignalId::ExistingWork) != st.existing_work.is_some()
+        || (chain.existing_work && st.existing_work.is_none())
+    {
+        return Err(Refusal::new(
+            "signals-state",
+            "The existing-work claim disagrees between state, signals or the checked chain.",
+            restart_next(dir),
+        ));
+    }
     let remaining = run.derived.steps.get(st.open..).unwrap_or_default();
     for (step, recorded) in [
         ("mutation", chain.mutation_recorded),
@@ -182,7 +193,15 @@ pub(crate) fn frozen_base(top: &Path, run: &str, dir: &Path) -> Result<Option<St
     let st = state::load_from_dir(dir, run)?;
     let signals = verified(top, dir, &st, &[])?;
     let base = checked_base(dir, &st, &signals)?;
-    let start = match base.start_head.as_ref().or(base.base.as_ref()) {
+    let start = match st
+        .existing_work
+        .as_ref()
+        .and_then(|w| w["base"].as_str())
+        .map(str::to_string)
+        .as_ref()
+        .or(base.start_head.as_ref())
+        .or(base.base.as_ref())
+    {
         Some(start) => start.clone(),
         None => adlc_packs::changes::empty_tree(top)
             .map_err(|error| Refusal::new("signals-state", error.message, error.next))?,
@@ -469,17 +488,45 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let text = config(&repo.top).map_err(config_error)?;
     let start_head = head(&repo.top)?;
-    let (base, base_ref) = match start_head.as_deref() {
-        Some(head) => {
-            let (base, reference) = run_base(&repo.top, head)?;
-            (Some(base), Some(reference))
+    let (base, base_ref) = if let Some(work) = &st.existing_work {
+        (
+            work["base"].as_str().map(str::to_string),
+            Some(crate::existing_work::local::BASE_REF.into()),
+        )
+    } else {
+        match start_head.as_deref() {
+            Some(head) => {
+                let (base, reference) = run_base(&repo.top, head)?;
+                (Some(base), Some(reference))
+            }
+            None => (None, None),
         }
-        None => (None, None),
     };
     let rules = base_rules(&repo.top, base.as_deref())?
         .union(RepoRules::from_config_json(text.as_deref()).map_err(config_error)?);
     ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
     let mut signals = SignalSet::default();
+    if let Some(work) = &st.existing_work {
+        signals.merge([Signal {
+            id: SignalId::ExistingWork,
+            from: Source::Branch,
+            reason: "This branch already has committed work that no run has checked.".into(),
+        }]);
+        let diff = adlc_signals::diff_between(
+            &repo.top,
+            work["base"].as_str().unwrap(),
+            work["head"].as_str().unwrap(),
+        )
+        .map_err(diff_failure)?;
+        signals.merge(judge(
+            &dir,
+            text.as_deref(),
+            &st.request,
+            &diff,
+            adlc_signals::diff_rules(&diff, &rules),
+            Source::Diff,
+        ));
+    }
     signals.merge(judge(
         &dir,
         text.as_deref(),
