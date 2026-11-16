@@ -1,0 +1,59 @@
+use super::*;
+use serde_json::json;
+
+fn sample() -> RunState {
+    serde_json::from_value(json!({"run":"T-00000000000000000000000001","request":"Synthetic note","branch":"topic","session":"s","open":0,"status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]})).unwrap()
+}
+
+#[test]
+fn log_clocks_ignore_polling_and_keep_step_entry() {
+    let st = sample();
+    let facts = derive::LogFacts::from_entries(
+        &st,
+        &[
+            json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"plan"}}),
+            json!({"ts":20,"request":{"op":"done"},"reply":{"ok":true,"step":"build"}}),
+            json!({"ts":30,"request":{"op":"next"},"reply":{"ok":true,"step":"build"}}),
+            json!({"ts":40,"request":{"op":"done"},"reply":{"ok":false,"step":"review"}}),
+            json!({"ts":100,"request":{"op":"status"},"reply":{"ok":true,"step":"review"}}),
+        ],
+    );
+    assert_eq!(facts.started, 10);
+    assert_eq!(facts.last_event, 40);
+    assert_eq!(facts.step_since, 20);
+    assert_eq!(facts.waiting_since, None);
+}
+
+#[test]
+fn future_event_does_not_underflow() {
+    assert_eq!(
+        derive::classify(
+            &sample(),
+            &derive::LogFacts {
+                last_event: 100,
+                ..Default::default()
+            },
+            10
+        ),
+        Some(State::Working)
+    );
+}
+
+#[test]
+fn threshold_boundaries_are_inclusive() {
+    let st = sample();
+    let facts = derive::LogFacts {
+        last_event: 10,
+        ..Default::default()
+    };
+    for (age, expected) in [
+        (IDLE_AFTER - 1, State::Working),
+        (IDLE_AFTER, State::Idle),
+        (STALL_AFTER - 1, State::Idle),
+        (STALL_AFTER, State::Stalled),
+        (ABANDON_AFTER - 1, State::Stalled),
+        (ABANDON_AFTER, State::Abandoned),
+    ] {
+        assert_eq!(derive::classify(&st, &facts, age + 10), Some(expected));
+    }
+}

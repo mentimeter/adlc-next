@@ -414,3 +414,64 @@ fn dash_is_dashboard() {
     );
     assert!(cli(&path, &["dash", "--once"]).status.success());
 }
+
+#[test]
+fn worktrees_share_one_repo_and_open_the_recorded_root() {
+    let (path, common, mut st) = fixture("dashboard-worktree");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["commit", "--allow-empty", "-qm", "Synthetic base"]);
+    let worktree = path.join("linked");
+    git(&[
+        "worktree",
+        "add",
+        "-qb",
+        "topic",
+        worktree.to_str().unwrap(),
+    ]);
+    let worktree = worktree.canonicalize().unwrap();
+    st.branch = Some("topic".into());
+    save(&common, &st, NOW);
+    state::record_parent(&common, "child", "parent").unwrap();
+    state::record_parent(&common, "parent", "root").unwrap();
+    let list = path.join("repos.json");
+    repos::add_at(&list, &common).unwrap();
+    repos::add_at(&list, &git::discover(&worktree).unwrap().common_dir).unwrap();
+    let view = dashboard::collect(&worktree, Some(&list), false, NOW).unwrap();
+    assert_eq!(view.repos.len(), 1);
+    assert_eq!(
+        view.repos[0].name,
+        path.file_name().unwrap().to_string_lossy()
+    );
+    let row = &view.runs[0];
+    assert_eq!(row.folder, Some(worktree.clone()));
+    let open = row.open.as_ref().unwrap();
+    assert_eq!(open.command, ["opencode", "--session", "root"]);
+    assert_eq!(open.cwd, worktree);
+}
+
+#[test]
+fn unreadable_schedule_and_partial_log_are_display_only() {
+    let (path, common, _) = fixture("dashboard-partial");
+    let dir = state::run_dir(&common, RUN);
+    std::fs::write(dir.join("signals.json"), "broken").unwrap();
+    state::append_log(&dir, &json!({"ts":NOW,"event":"progress"})).unwrap();
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("log.jsonl"))
+        .unwrap()
+        .write_all(b"{unfinished")
+        .unwrap();
+    let view = snapshot(&path, false);
+    assert!(view.runs[0].steps.is_empty());
+    assert!(view.runs[0].step.is_none());
+    assert_eq!(view.runs[0].times.last_event, NOW);
+    assert_eq!(view.runs[0].state, State::Working);
+}
