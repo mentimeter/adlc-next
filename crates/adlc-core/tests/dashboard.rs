@@ -397,10 +397,15 @@ fn once_and_json_work_piped_without_escape_bytes() {
         let out = cli(&path, &args);
         assert!(out.status.success(), "{out:?}");
         assert!(!out.stdout.contains(&27));
-        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 1);
         if args.contains(&"--json") {
+            assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 1);
             let v: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(v["version"], 1);
+        } else {
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.lines().next().unwrap().contains("Progress"));
+            assert!(text.contains("Working and idle (1)"));
+            assert_eq!(text.lines().filter(|l| l.contains("P1")).count(), 1);
         }
     }
     for args in [
@@ -676,7 +681,10 @@ fn broken_repo_list_warns_but_keeps_the_current_repo() {
             .contains("repos.json")
     );
     let plain = dashboard::plain(&view);
-    assert_eq!(plain.lines().count(), 2);
+    assert!(plain.lines().next().unwrap().starts_with("warning:"));
+    assert!(plain.contains("Progress"));
+    assert!(plain.contains("Working and idle (1)"));
+    assert_eq!(plain.lines().filter(|l| l.contains("P1")).count(), 1);
     assert!(plain.contains("repos-unreadable"));
     assert!(!plain.as_bytes().contains(&27));
     assert_eq!(std::fs::read_to_string(list).unwrap(), "broken JSON");
