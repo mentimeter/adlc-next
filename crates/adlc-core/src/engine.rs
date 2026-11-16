@@ -492,6 +492,10 @@ impl Engine {
                 }
                 Ok(packet)
             }
+            Outcome::Progressed { message, next } => {
+                st.nudges.remove(open.id);
+                Err(Refusal::new("not-ready", message, next))
+            }
             Outcome::NotReady { message, next } => {
                 if crate::second_opinion_step::review_like(open.id) {
                     crate::publication::publish(repo, st)?;

@@ -743,7 +743,7 @@ pub fn after(
         };
         match crate::build_steps::prepare_without_test_first(&ctx) {
             Outcome::Pass => {}
-            Outcome::NotReady { message, next } => {
+            Outcome::NotReady { message, next } | Outcome::Progressed { message, next } => {
                 return Err(Refusal::new("not-ready", message, next));
             }
             Outcome::Ask { .. } | Outcome::Continue => {
