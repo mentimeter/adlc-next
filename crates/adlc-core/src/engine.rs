@@ -799,7 +799,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, behavior-change, sensitive-code, trust-root-change, unclear-request.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work.",
                             self.table.ids().join(", ")
                         ),
                     ));

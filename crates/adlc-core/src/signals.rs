@@ -766,6 +766,15 @@ pub fn signal_ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal>
     Ok(load_for_table(dir, table)?.map_or_else(Vec::new, |r| r.signals.ids()))
 }
 pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Refusal> {
+    // A known requirement can be explained before its checker is in this table.
+    if id == "base-proof" && table.index_of(id).is_none() {
+        return Ok(Some(json!({
+            "ok": true,
+            "step": id,
+            "why": "Existing work proves its tests against the base instead of claiming they were written first.",
+            "signals": step_signals(dir, id)?
+        })));
+    }
     let Some(signal) = SignalId::parse(id) else {
         return Ok(None);
     };

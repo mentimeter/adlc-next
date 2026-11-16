@@ -6,6 +6,7 @@ pub const ORDER: &[&str] = &[
     "plan-approval",
     "premortem",
     "test-first",
+    "base-proof",
     "build",
     "static-checks",
     "mutation",
@@ -69,6 +70,7 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::SensitiveCode => &["premortem", "plan-approval", "review", "second-opinion"],
         SignalId::TrustRootChange => &["plan-approval", "second-opinion"],
         SignalId::UnclearRequest => &["questions", "plan-approval"],
+        SignalId::ExistingWork => &["plan-approval", "base-proof", "review"],
     }
 }
 /// Explains recorded requirements without replacing the run's decisions with current defaults.
@@ -105,6 +107,9 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     let mut wanted = vec![];
     for s in signals.iter() {
         wanted.extend_from_slice(added_by(s.id));
+    }
+    if signals.contains(SignalId::ExistingWork) {
+        wanted.retain(|step| *step != "test-first");
     }
     let reviewers = crate::reviewers::select(signals);
     let mut out = RunSteps {

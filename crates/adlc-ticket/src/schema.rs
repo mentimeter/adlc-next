@@ -15,6 +15,11 @@ struct Node {
     items: Option<Box<Node>>,
     min_length: Option<u64>,
     min_items: Option<u64>,
+    max_length: Option<u64>,
+    max_items: Option<u64>,
+    minimum: Option<u64>,
+    one_of: Vec<Node>,
+    not: Option<Box<Node>>,
     pattern: Option<Pattern>,
 }
 
@@ -123,6 +128,37 @@ fn compile(value: &Value, root: &Value, refs: &mut Vec<String>) -> Result<Node, 
                 );
             }
             "items" => node.items = Some(Box::new(compile(value, root, refs)?)),
+            "oneOf" => {
+                node.one_of = value
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                    .ok_or("oneOf must be a nonempty array.")?
+                    .iter()
+                    .map(|v| compile(v, root, refs))
+                    .collect::<Result<_, _>>()?;
+            }
+            "not" => node.not = Some(Box::new(compile(value, root, refs)?)),
+            "maxLength" => {
+                node.max_length = Some(
+                    value
+                        .as_u64()
+                        .ok_or("maxLength must be a nonnegative integer.")?,
+                )
+            }
+            "maxItems" => {
+                node.max_items = Some(
+                    value
+                        .as_u64()
+                        .ok_or("maxItems must be a nonnegative integer.")?,
+                )
+            }
+            "minimum" => {
+                node.minimum = Some(
+                    value
+                        .as_u64()
+                        .ok_or("minimum must be a nonnegative integer.")?,
+                )
+            }
             "minLength" => {
                 node.min_length = Some(
                     value
@@ -190,6 +226,12 @@ fn validate(node: &Node, value: &Value, pointer: &str, out: &mut Vec<Violation>)
     }
     if let Some(text) = value.as_str() {
         if node
+            .max_length
+            .is_some_and(|max| text.chars().count() as u64 > max)
+        {
+            report("String is too long.".into());
+        }
+        if node
             .min_length
             .is_some_and(|min| (text.chars().count() as u64) < min)
         {
@@ -200,6 +242,9 @@ fn validate(node: &Node, value: &Value, pointer: &str, out: &mut Vec<Violation>)
         }
     }
     if let Some(array) = value.as_array() {
+        if node.max_items.is_some_and(|max| array.len() as u64 > max) {
+            report("Array has too many items.".into());
+        }
         if node.min_items.is_some_and(|min| (array.len() as u64) < min) {
             report("Array has too few items.".into());
         }
@@ -231,6 +276,31 @@ fn validate(node: &Node, value: &Value, pointer: &str, out: &mut Vec<Violation>)
     }
     if let Some(reference) = &node.reference {
         validate(reference, value, pointer, out);
+    }
+    if let Some(minimum) = node.minimum
+        && value.as_f64().is_some_and(|n| n < minimum as f64)
+    {
+        out.push(Violation {
+            pointer: pointer.into(),
+            message: "Number is below minimum.".into(),
+        });
+    }
+    let matches = |node: &Node| {
+        let mut errors = Vec::new();
+        validate(node, value, pointer, &mut errors);
+        errors.is_empty()
+    };
+    if !node.one_of.is_empty() && node.one_of.iter().filter(|n| matches(n)).count() != 1 {
+        out.push(Violation {
+            pointer: pointer.into(),
+            message: "Value must match exactly one alternative.".into(),
+        });
+    }
+    if node.not.as_ref().is_some_and(|n| matches(n)) {
+        out.push(Violation {
+            pointer: pointer.into(),
+            message: "Value matches a forbidden shape.".into(),
+        });
     }
 }
 

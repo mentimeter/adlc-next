@@ -309,7 +309,7 @@ pub fn check_step(
         return Err(problems.into());
     }
     if matches!(stage, Stage::Approval) {
-        let covered = approval::covered(&plan.spec, &ticket::decisions(&plan.ticket));
+        let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
         return match approval::decide(state_dir, &covered, answers)
             .map_err(|e| io_problem("approvals", e))?
         {
@@ -348,6 +348,6 @@ pub fn planner_change(
     if !check_decisions(&plan, state_dir, answers).is_empty() {
         return None;
     }
-    let covered = approval::covered(&plan.spec, &ticket::decisions(&plan.ticket));
+    let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
     approval::planner_change(state_dir, &covered, answers)
 }

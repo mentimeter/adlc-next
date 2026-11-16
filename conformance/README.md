@@ -14,6 +14,10 @@ written before the core, so a core change can be checked against it from the fir
 | [`adlc-core/tests/review.rs`](../crates/adlc-core/tests/review.rs), [`second_opinion.rs`](../crates/adlc-core/tests/second_opinion.rs), [`adlc-review/tests/round.rs`](../crates/adlc-review/tests/round.rs), [`adlc-review/tests/second_opinion.rs`](../crates/adlc-review/tests/second_opinion.rs) | The rounds-limit handover offers `another round` and `stop`; a granted round re-reviews only the last fix and a clean round passes; one answer grants one round; a dismissed high finding offers only `stop` (contract 6, issue #303) |
 | [`vectors/signals/`](vectors/signals) | Four add-only signals and their steps (contract 5 and 6, issue #5) |
 | [`vectors/signals/steps.jsonl`](vectors/signals/steps.jsonl) | Optional pull-request tail order and silent absence (contract 6, issue #15) |
+| [`vectors/existing-work/entry.jsonl`](vectors/existing-work/entry.jsonl) | Local entry facts and ordered refusals (contract 7.2, issue #324) |
+| [`vectors/existing-work/owner.jsonl`](vectors/existing-work/owner.jsonl) | Synthetic host replies, latest reviews of the head and runner reasons (contract 7.2, issue #324) |
+| [`vectors/existing-work/intent.jsonl`](vectors/existing-work/intent.jsonl) | Cleaned distinct words and the five-word intent threshold (contract 7.2, issue #324) |
+| [`vectors/existing-work/base-proof.jsonl`](vectors/existing-work/base-proof.jsonl) | Base and base-plus-tests outcomes (contract 6, issue #324) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
 | [`vectors/mutator/rust-test-repo.jsonl`](vectors/mutator/rust-test-repo.jsonl) | A type-error mutant is `unviable`, not killed; `unviableMin` is a lower bound on that separate outcome (contract 6 and 11.1, issue #78) |
@@ -70,6 +74,15 @@ The core's mutator integration tests also run all mutator vectors against Cargo'
 
 Reviewer-choice vectors run through `cargo test -p adlc-review --test choice reviewer_choice_vectors_pass`.
 They use the library runner, not a binary conformance area. A binary area can follow.
+
+Existing-work vectors are schema-checked data for pure in-process runners added with the core and pack steps.
+`entry` uses local facts only. `owner.reviewPages` holds response lengths, not more review records;
+`submittedOrder` orders reviews independently of their array order. Expected owner lists contain logins.
+`intent.expect.words` holds sorted distinct cleaned words from the selected source, or the commit messages
+when neither source qualifies. Its fixed filler list is `wip`, `fix`, `update`, `changes`, `tweak`, `cleanup`,
+`temp`, `misc`, `more`, `again`. Words are case-folded; `add` and `for` are not filler.
+In proof vectors, a null exit without a timeout means a signal, except when tests are not required:
+then neither run is needed and `no-test-report` records a freeze without a test claim.
 
 TypeScript pack scenarios run with `cargo test -p adlc-packs`. Install Node 24 and run
 `npm ci --ignore-scripts --no-audit --no-fund` in `packs/typescript/test-repo` (relative to this folder).

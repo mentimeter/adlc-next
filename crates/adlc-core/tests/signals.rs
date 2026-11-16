@@ -25,7 +25,13 @@ fn existing_work_signal_and_base_proof_have_explanations() {
     let signal = run.call(&["why", "existing-work"]);
     assert_eq!(signal["ok"], true, "{signal}");
     assert_eq!(signal["present"], false);
-    assert!(signal["steps"].as_array().unwrap().iter().any(|s|s["step"] == "base-proof"));
+    assert!(
+        signal["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["step"] == "base-proof")
+    );
     let step = run.call(&["why", "base-proof"]);
     assert_eq!(step["ok"], true, "{step}");
     assert_eq!(step["step"], "base-proof");
