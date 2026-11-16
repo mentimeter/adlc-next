@@ -110,6 +110,28 @@ fn working_tree_settings_policy_never_blocks_or_changes_a_run() {
 }
 
 #[test]
+fn settings_guard_and_cli_share_every_value_and_label() {
+    let (_, e) = engine();
+    started(&e);
+    let exe = std::env::current_exe().unwrap();
+    let listed = adlc_core::settings::list(std::path::Path::new("/")).unwrap();
+    for setting in listed["settings"].as_array().unwrap() {
+        for option in setting["options"].as_array().unwrap() {
+            let value = option["value"].as_str().map(str::to_owned).unwrap_or_else(|| option["value"].to_string());
+            let label = option["label"].as_str().unwrap();
+            for answer in [value.to_uppercase(), label.to_uppercase()] {
+                for quote in ["'", "\""] {
+                    let command = format!("'{}' settings set {} {quote}{answer}{quote}", exe.display(), setting["key"].as_str().unwrap());
+                    let reply = ask(&e, "child-matcher", "tool-before", json!({"parentSession":"no-run", "tool":"shell", "args":{"command":command}}));
+                    assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+                    assert!(reply["reason"].as_str().unwrap().contains("Child sessions"), "{reply}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn dispatch_vectors_include_explicit_model_settings() {
     for line in include_str!("../../../conformance/vectors/adapter/dispatch.jsonl").lines() {
         let v: Value = serde_json::from_str(line).unwrap();

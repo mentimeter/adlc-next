@@ -362,6 +362,37 @@ fn options_supply_exact_value_based_apply_commands() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn default_personal_path_symlink_writes_the_target() {
+    use std::os::unix::fs::symlink;
+    let repo = fixture::Repo::new();
+    let home = repo.0.join(".git/home");
+    let path = home.join(".config/adlc/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let target = repo.0.join(".git/target.json");
+    std::fs::write(&target, "{}").unwrap();
+    symlink(&target, &path).unwrap();
+    let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
+        .current_dir(&repo.0).env_remove("ADLC_NEXT_SETTINGS").env("HOME", &home)
+        .args(["settings", "set", "worktree.mode", "new"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(std::fs::symlink_metadata(path).unwrap().is_symlink());
+    assert_eq!(Settings::read(&target).unwrap().worktree_mode, adlc_core::settings::WorktreeMode::New);
+}
+
+#[test]
+fn untouched_values_keep_raw_bytes_including_unknown_lock_member() {
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let raw = r#"{ "z" : [1,  2], "a" : 1e2 }"#;
+    std::fs::write(&path, format!(r#"{{"unknown":{raw},"lock":false}}"#)).unwrap();
+    let (code, reply) = command(&repo, &["settings", "set", "worktree.mode", "new"]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(std::fs::read_to_string(path).unwrap().contains(raw));
+}
+
 #[test]
 fn policy_paths_and_locks_are_validated() {
     let repo = fixture::Repo::new();
