@@ -12,8 +12,8 @@ source. Register canonical shared git folders after a successful start, best eff
 The dashboard never writes that index or run state. Read schedules through the same display-only reader as stop.
 Stop reads only its selected entry, so a malformed different entry cannot hide the open step.
 
-Expose `dashboard` and `dash`, `--once`, `--json` and `--all`. Plain output is one line per row for this slice;
-the live view comes later. Keep zero-based step indexes and P labels, progress, clocks, questions, session ancestry,
+Expose `dashboard` and `dash`, `--once`, `--json`, `--all` and `--ascii`. Both `--once` and the bare verb print an
+aligned table; the live view comes later. Keep zero-based step indexes and P labels, progress, clocks, questions, session ancestry,
 worktree paths and optional open commands in rows so rendering and interaction can use the same snapshot.
 The exact fields and thresholds are in [contract §7.1](../contract.md#71-for-people), index paths in
 [§12](../contract.md#12-settings-and-policy), and derivation in [§13](../contract.md#13-a-runs-state).
@@ -36,9 +36,35 @@ for non-Unicode shared folders. The display must not panic merely because a nati
 Reserve a unique `.bad-<unix-ms>-<n>` archive name before moving invalid JSON, preserving every earlier backup.
 For other read errors, name the I/O problem to fix; starting a run cannot repair it.
 
+## Rendering
+
+Use a std-only [cell-width function](../../crates/adlc-core/src/dashboard/width.rs), rather than a terminal or Unicode
+dependency. It treats combining marks, ZWJ and variation selectors as zero cells, East Asian wide/fullwidth ranges
+and emoji as two, and other characters as one. VS16 promotes its base to two cells. Cuts keep marks with their base.
+ZWJ sequences count each base separately; this is a deterministic cell model, not a complete grapheme segmenter or
+a promise that every terminal agrees. Keep the ranges local so a width correction needs no dependency change.
+
+On a capable terminal, start every column after the state cell with `CSI <column> G`. Even terminals that draw ⚙️
+or ⏸️ at different widths then agree on the bar, P label and step-name positions. Pipes use computed padding and no
+escapes. Read `COLUMNS`, else query `tput cols` only on a terminal, else use 80; no unsafe ioctl is needed. Below 60
+cells, shorten columns; below eight, show only a bounded run count. The three-cell P label column stays fixed in
+the normal table, including P10 next to P0. Done keeps the last label and a full bar; failed keeps the stopped label,
+step name and bar position. Neither uses a redundant count. Round bar fill to the nearest cell.
+
+ASCII states are `? ~ ! * - + z` for waiting, stalled, failed, working, idle, done and abandoned. ASCII bars use `#`/`-`.
+Choose ASCII for `--ascii`, `TERM=dumb`, or a non-UTF-8 locale. No terminal means no colour, bold, dim or cursor moves;
+`NO_COLOR` removes colour on a terminal. Elapsed step time turns yellow at 20 minutes and red at 60 minutes, inclusive.
+Unknown time shows `--`. `session.gone:true` replaces elapsed time with red `session gone`; collection still leaves
+that optional field null. Group titles show counts and are dimmed; abandoned rows are dimmed too. Keep styling in
+explicit [Style](../../crates/adlc-core/src/dashboard/render.rs) inputs so tests can force it without a pty.
+
+The [rendering conformance tests](../../crates/adlc-core/tests/dashboard_render.rs) cover plain, styled and cursor-move
+output at 60, 80, 120 and 200 cells, including CJK, emoji, done, failed and P10/P11 labels. Smaller widths stay bounded.
+Existing snapshot JSON is unchanged. Its consumers do not need to parse the table.
+
 ## Limits
 
-This slice has no aligned bars, raw mode, keys, session launching, stopping or server requests. Server-only session
+These slices have no raw mode, keys, session launching, stopping or server requests. Server-only session
 fields stay null. In slice 3, Windows live view falls back to `--once`; raw mode needs a Unix terminal.
 Reads are per-file snapshots, not a transaction across all runs. A partial trailing log line is ignored until complete.
 An unreadable state remains visible as failed; a start that has not written state yet is skipped. Unknown clocks use
