@@ -205,7 +205,16 @@ fn bars_start_at_same_column() {
                     let bar = if style.emoji {
                         line.find(['█', '░']).unwrap()
                     } else {
-                        line.find("##").or_else(|| line.find("--")).unwrap()
+                        line.char_indices()
+                            .find(|(byte, _)| {
+                                line[*byte..]
+                                    .chars()
+                                    .take_while(|c| matches!(c, '#' | '-'))
+                                    .count()
+                                    >= 3
+                            })
+                            .unwrap()
+                            .0
                     };
                     let start = width::display_width(&line[..bar]);
                     let bar_len = line[bar..]
@@ -254,7 +263,10 @@ fn bars_start_at_same_column() {
                 }
             }
             assert_eq!(positions.len(), 9);
-            assert!(positions.windows(2).all(|p| p[0] == p[1]));
+            assert!(
+                positions.windows(2).all(|p| p[0] == p[1]),
+                "{cols} {style:?}: {positions:?}\n{text}"
+            );
             assert!(row_moves.windows(2).all(|p| p[0] == p[1]));
             assert!(text.contains("P10"));
             assert!(text.contains("P11"));
@@ -430,11 +442,11 @@ fn colour_only_on_terminal_and_no_color() {
     {
         use std::process::Command;
         let probe = Command::new("script").arg("--version").output();
-        if let Err(error) = &probe {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                eprintln!("skipped: dashboard pty colour check needs script installed");
-                return;
-            }
+        if let Err(error) = &probe
+            && error.kind() == std::io::ErrorKind::NotFound
+        {
+            eprintln!("skipped: dashboard pty colour check needs script installed");
+            return;
         }
         probe.unwrap();
         for value in [None, Some("1"), Some("")] {
