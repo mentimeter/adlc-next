@@ -1,27 +1,42 @@
 {
-  "schema": "adlc.ticket/1",
-  "id": "T-01M7J378MKZB8PVJEVQE1BACKK",
-  "title": "Remove partial runs when starting fails",
-  "request": {
-    "text": "Fix issue #47 in this repository (mentimeter/adlc-next): a `start` that fails leaves a partial run directory behind. Goal: a `start` that fails leaves no run directory behind. In `crates/adlc-core/src/engine.rs` `start`, use one cleanup-on-error guard for every step after `new_run_dir`: `table.bind`, the `request.txt` write and `persist`. Today only the `packet` refusal cleans up. Test it with a run directory that cannot be written, on unix. Done when: after any refused or failed `start`, `.git/adlc-next/runs` has no new entry, and a test proves it. Cleaning up runs that were created and later abandoned is out of scope. Keep the whole change inside `crates/adlc-core`.",
-    "source": {
-      "kind": "text",
-      "ref": null
-    }
-  },
-  "scope": ["crates/adlc-core/**"],
-  "signals": [],
-  "steps": ["plan"],
-  "size": "standard",
   "decisions": [],
-  "tests": {
-    "required": true,
-    "skipReason": null
-  },
+  "id": "T-01M7J378MKZB8PVJEVQE1BACKK",
   "links": {
     "issue": null,
     "stack": {
       "parent": null
     }
-  }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Fix issue #47 in this repository (mentimeter/adlc-next): a `start` that fails leaves a partial run directory behind. Goal: a `start` that fails leaves no run directory behind. In `crates/adlc-core/src/engine.rs` `start`, use one cleanup-on-error guard for every step after `new_run_dir`: `table.bind`, the `request.txt` write and `persist`. Today only the `packet` refusal cleans up. Test it with a run directory that cannot be written, on unix. Done when: after any refused or failed `start`, `.git/adlc-next/runs` has no new entry, and a test proves it. Cleaning up runs that were created and later abandoned is out of scope. Keep the whole change inside `crates/adlc-core`."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/**"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge: It changes `start` so failures clean up the run directory and adds a test for that behavior."
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Remove partial runs when starting fails"
 }
