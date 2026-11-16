@@ -121,7 +121,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             }
                         }
                     } else {
-                        print!("{}", crate::dashboard::plain(&view));
+                        let terminal = io::stdout().is_terminal();
+                        print!(
+                            "{}",
+                            crate::dashboard::render::table(
+                                &view,
+                                crate::dashboard::render::terminal_columns(terminal),
+                                crate::dashboard::render::Style::from_env(terminal, false),
+                            )
+                        );
                     }
                     return Ok(0);
                 }
