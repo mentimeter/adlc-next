@@ -1,4 +1,6 @@
-#[derive(Debug, PartialEq, Eq)]
+use serde::Serialize;
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub enum Verdict {
     Pass,
     Warn,
@@ -6,9 +8,51 @@ pub enum Verdict {
     Off,
     Refused,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Report {
     pub verdict: Verdict,
     pub text: String,
+    pub existing_work: Option<ExistingWork>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExistingWork {
+    pub base: String,
+    pub head: String,
+    pub commit_count: usize,
+    pub commits: Vec<ExistingCommit>,
+    pub owner: String,
+    pub intent: String,
+}
+
+#[derive(Serialize)]
+pub struct ExistingCommit {
+    pub sha: String,
+    pub subject: String,
+}
+
+impl ExistingWork {
+    pub(crate) fn text(&self) -> String {
+        let mut text = format!(
+            "Existing work: {} commits on base {}, up to {}.\n",
+            self.commit_count,
+            &self.base[..12],
+            &self.head[..12]
+        );
+        for commit in &self.commits {
+            text.push_str(&format!("- {} {}\n", &commit.sha[..7], commit.subject));
+        }
+        if self.commit_count > self.commits.len() {
+            text.push_str(&format!(
+                "+{} more\n",
+                self.commit_count - self.commits.len()
+            ));
+        }
+        text.push_str(&format!("{}\nIntent: from {}.\nTests were not written first. The core proved them against the base (base-proof).\n", self.owner, self.intent));
+        text
+    }
 }
 
 /// Names are untrusted data, not Markdown or GitHub mentions.
