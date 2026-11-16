@@ -25,7 +25,8 @@ impl Style {
         term: Option<&str>,
         locale: Option<&str>,
     ) -> Self {
-        let capable = terminal && term != Some("dumb");
+        // Windows console VT processing is not enabled by this command.
+        let capable = terminal && term != Some("dumb") && !cfg!(windows);
         let utf8 = locale.is_some_and(|l| {
             let l = l.to_ascii_lowercase();
             l.contains("utf-8") || l.contains("utf8")
@@ -44,7 +45,7 @@ impl Style {
             .find_map(|key| env::var(key).ok().filter(|s| !s.is_empty()));
         Self::detect(
             terminal,
-            env::var_os("NO_COLOR").is_some(),
+            env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
             ascii,
             env::var("TERM").ok().as_deref(),
             locale.as_deref(),
@@ -52,7 +53,7 @@ impl Style {
     }
 
     fn paint(self, text: &str, code: &str, enabled: bool) -> String {
-        if enabled {
+        if enabled && !text.is_empty() {
             format!("\x1b[{code}m{text}\x1b[0m")
         } else {
             text.into()
