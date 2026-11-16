@@ -35,6 +35,17 @@ pub(super) fn resolve(top: &Path, commit: &str) -> Result<String, PackError> {
     Ok(String::from_utf8_lossy(&out).trim().into())
 }
 struct Temp(PathBuf);
+fn private_dir(path: &Path) -> Result<(), PackError> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(path)
+        .map_err(|e| error(format!("Cannot create the base-proof folder: {e}.")))
+}
 impl Temp {
     fn new() -> Result<Self, PackError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -47,10 +58,13 @@ impl Temp {
                 .unwrap_or_default()
                 .as_nanos()
         ));
-        std::fs::create_dir(&path)
-            .map_err(|e| error(format!("Cannot create the base-proof folder: {e}.")))?;
+        private_dir(&path)?;
         let mut temp = Self(path);
         temp.0 = temp.0.canonicalize().map_err(|e| error(e.to_string()))?;
+        #[cfg(windows)]
+        {
+            temp.0 = adlc_evidence::windows_path(&temp.0).into();
+        }
         Ok(temp)
     }
 }
@@ -110,6 +124,7 @@ fn no_links(top: &Path, path: &str) -> Result<(), PackError> {
 }
 pub(super) struct Tree {
     temp: Temp,
+    path: PathBuf,
     base: BTreeMap<String, Entry>,
     head: BTreeMap<String, Entry>,
     checkout: PathBuf,
@@ -169,20 +184,37 @@ impl Tree {
         let objects = ids.iter().map(|id| (id.clone(), id.clone())).collect();
         let blobs = crate::changes::blob_contents(&view, &objects, &ids)?;
         let tree = Self {
+            path: temp.0.join("tree"),
             base,
             head,
             temp,
             checkout: top.into(),
             blobs,
         };
-        std::fs::create_dir(tree.path()).map_err(|e| error(e.to_string()))?;
+        private_dir(&tree.path())?;
         for (path, entry) in &tree.base {
             tree.write(path, entry)?;
         }
         Ok(tree)
     }
     pub(super) fn path(&self) -> PathBuf {
-        self.temp.0.join("tree")
+        self.path.clone()
+    }
+    /// Only cargo's build cache survives Run A; Run B gets a separate base export.
+    pub(super) fn fresh(&mut self) -> Result<(), PackError> {
+        let previous = self.path();
+        let target = self.cargo_target()?;
+        self.path = self.temp.0.join("tree-b");
+        private_dir(&self.path)?;
+        for (path, entry) in &self.base {
+            self.write(path, entry)?;
+        }
+        let fresh_target = self.cargo_target()?;
+        if target.is_dir() && !fresh_target.exists() {
+            std::fs::rename(target, fresh_target).map_err(|e| error(e.to_string()))?;
+        }
+        std::fs::remove_dir_all(previous).map_err(|e| error(e.to_string()))?;
+        Ok(())
     }
     pub(super) fn validate_tests(&self, paths: &[String]) -> Result<(), PackError> {
         for path in paths {

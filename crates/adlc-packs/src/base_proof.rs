@@ -135,6 +135,10 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     let diff = adlc_signals::diff_between(ctx.top, &proof.base, &proof.head)
         .map_err(|e| error(format!("Cannot read base-proof paths: {e}.")))?;
+    let has_live_test = diff.files.iter().any(|file| {
+        file.status != adlc_signals::Status::Deleted
+            && packs.iter().any(|pack| pack.is_test(&file.path))
+    });
     let mut paths = BTreeSet::new();
     for file in diff.files {
         if let adlc_signals::Status::Renamed { from } = file.status {
@@ -155,17 +159,23 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     if proof.tests.is_empty() {
         decide(true, 0, dummy, dummy).accepted()?;
     }
+    if !has_live_test {
+        return Err(PackError::new(
+            "No changed test file still exists at HEAD.",
+            "Add or keep a test that fails without the change, commit it, then call done.",
+        ));
+    }
     let selected = steps::selected_test(ctx.top, &paths)?;
     proof.command = Some(selected.command.clone());
     proof.scope = selected.paths;
-    let tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &proof.tests)?;
+    let mut tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &proof.tests)?;
     // Check before Run A as well as before overlay: no proof can follow a link.
     tree.validate_tests(&proof.tests)?;
     let mut frozen_paths = proof.tests.clone();
     frozen_paths.extend(steps::config_freeze(ctx));
     frozen_paths.push(ticket_path);
     let frozen = freeze::freeze_with_deletions(ctx.top, &frozen_paths)?;
-    let run = |id: &str| {
+    let run = |tree: &tree::Tree, id: &str| {
         let limits = steps::limits(ctx, "base-proof", id)?;
         let target = tree.cargo_target()?;
         command::run_with_env(
@@ -176,7 +186,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             &[("CARGO_TARGET_DIR", target.as_os_str())],
         )
     };
-    let a = run("run-a")?;
+    let a = run(&tree, "run-a")?;
     let a = RunResult {
         exit: a.exit,
         reported_test_failure: false,
@@ -185,8 +195,9 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         decide(true, proof.tests.len(), a, dummy).accepted()?;
     }
     tree.verify_tree(&proof.tests, false)?;
+    tree.fresh()?;
     tree.overlay(&proof.tests)?;
-    let b = run("run-b")?;
+    let b = run(&tree, "run-b")?;
     tree.verify_tree(&proof.tests, true)?;
     let b = RunResult {
         exit: b.exit,

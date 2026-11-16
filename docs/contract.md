@@ -81,7 +81,7 @@ published JSON Schema.
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
 **Proposed (#324).** A run for existing work uses `request.source.kind: "existing-work"`. The core writes the request:
-"Check the `<N>` commits on `<branch>` that no run has checked." `D1` is reserved for the intent answer in these
+"Check the <N> commits on this branch that no run has checked." `D1` is reserved for the intent answer in these
 runs, with `specSection: "Intent"`; planner questions start at `D2`.
 
 The optional, core-owned `existingWork` object in `adlc.ticket/1` holds:
@@ -171,9 +171,10 @@ not covered; #214 decides whether they freeze at approval.
 **Proposed (#324).** For existing work, the planner writes an as-built spec from `B..H`. `Intent` comes from the
 selected intent source (§7.2). `Done when` describes only behavior the diff shows; the planner adds no new work.
 These are planner instructions, checked by the person's approval and `spec-diff`, not a proof of what the diff means.
-The approval also covers `base`, `head`, `patchId`, the owner kind, sorted approver logins and the intent source.
+The approval also covers `base`, `head`, `patchId`, `commitCount`, the owner kind and reason, the pull request number,
+sorted approver logins and the intent source.
 Only a present `existingWork` adds this digest part; normal approval digests stay unchanged. The prompt adds base,
-head, commit count, owner and intent source. Review ids, timestamps, counts and subjects are not in that added digest.
+head, commit count, owner and intent source. Review ids, timestamps, review counts and subjects are not in that added digest.
 
 **Known limit (#78):** the ticket's `tests.required` and `tests.skipReason` are not covered by that approval digest.
 The core derives them from signals and seals the whole ticket. Mutation verifies that seal before reading
@@ -329,11 +330,13 @@ before dispatching the planner. The planner may change only this run's plan file
 Static checks, lint, test scopes and mutation measure from `B`, not the starting HEAD.
 
 `base-proof` runs only on `done`. Changed paths in `B..HEAD` matching the packs' `testFiles` are its tests, including
-deleted and renamed-away paths. A behavior change needs changed tests; the gate also requires a live changed test.
+deleted and renamed-away paths. A behavior change needs at least one changed test that still exists at HEAD,
+in both the core and the gate.
 The core exports raw base objects through an isolated git folder sharing only the object store. It runs no clone
 hooks, filters or lazy fetch. LFS objects stay pointers; submodules stay empty folders. The selected test command
 comes from the current config and the whole diff's scope (§11.1), and runs without a shell in that temporary tree.
-Run A uses the base alone. Run B overlays committed regular test files from HEAD, including deletions. Test symlinks
+Run A uses the base alone. Run B uses a fresh base export and overlays committed regular test files from HEAD,
+including deletions. Only the cargo target folder may carry over from Run A. Test symlinks
 and symlinked parents refuse. On non-Unix hosts a base containing any symlink refuses. Both runs share the step budget.
 
 | Run A | Run B | Result (**Proposed #324**) |

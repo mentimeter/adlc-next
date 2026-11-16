@@ -3,6 +3,7 @@ mod batch;
 mod chain;
 mod close;
 mod evidence;
+mod existing_work;
 mod flagged;
 mod git;
 mod github;
@@ -25,6 +26,7 @@ pub use chain::{
 };
 pub use close::{close_run, close_run_with_evidence};
 pub use evidence::{local_refs, publish, push, put_evidence, set_reviewed};
+pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;
 pub use git::{subject, untracked};
 pub use github::{GitHub, Secret};
@@ -41,6 +43,7 @@ pub use settings::{Settings, signing_settings};
 pub use sha::shard;
 pub use sign::{
     ApprovalSource, actor, approval_source, has_signature, signature_header, signature_shaped,
+    windows_path,
 };
 pub use statement::*;
 /// Current statement timestamp in UTC.

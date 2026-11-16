@@ -204,6 +204,9 @@ impl Covered {
                 field(work[key].as_str().unwrap_or_default());
             }
             field(work["owner"]["kind"].as_str().unwrap_or_default());
+            field(&work["commitCount"].to_string());
+            field(&work["owner"]["pullRequest"]["number"].to_string());
+            field(work["owner"]["reason"].as_str().unwrap_or_default());
             let mut logins: Vec<_> = work["owner"]["approvers"]
                 .as_array()
                 .into_iter()

@@ -160,9 +160,22 @@ pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
                 "--",
             ],
         )?;
+        let merged_paths = read(
+            &repo.top,
+            &[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                head,
+                "HEAD",
+                "--",
+            ],
+        )?;
         let prefix = format!(".adlc/changes/{}/", st.run);
         if paths
             .split(['\0', '\n'])
+            .chain(merged_paths.split('\0'))
             .filter(|p| !p.is_empty())
             .any(|p| {
                 !p.starts_with(&prefix)

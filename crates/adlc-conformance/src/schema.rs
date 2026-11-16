@@ -654,14 +654,11 @@ pub fn check_vector(file: &str, value: &Value) -> Result<(), String> {
     fields.extend_from_slice(spec.fields);
     check_fields(value, &fields, "vector")?;
     let id = value["id"].as_str().unwrap_or("");
-    let prefix =
-        if file == "signals/rules.jsonl" && id == "rules.planner-cannot-raise-existing-work" {
-            "rules.".to_owned()
-        } else if spec.file == TEST_REPO_FILE {
-            format!("{}.", test_repo_stem(file).expect("matched file"))
-        } else {
-            spec.id_prefix.to_owned()
-        };
+    let prefix = if spec.file == TEST_REPO_FILE {
+        format!("{}.", test_repo_stem(file).expect("matched file"))
+    } else {
+        spec.id_prefix.to_owned()
+    };
     if !id.starts_with(&prefix) || id.len() == prefix.len() {
         return Err(format!(
             "id {id:?} must start with {:?} and name the case",

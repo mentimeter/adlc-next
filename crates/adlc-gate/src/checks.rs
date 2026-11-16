@@ -157,6 +157,23 @@ pub(crate) fn check(
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
+    if existing && let Some(work) = ticket.get("existingWork") {
+        let expected = adlc_evidence::existing_work_digest(work)
+            .map_err(|_| error("Cannot encode existingWork; restore the approved ticket."))?;
+        for step in ["base-proof", "certificate"] {
+            if let Some(statement) = latest.get(step) {
+                let evidence: Vec<_> = statement
+                    .predicate
+                    .evidence
+                    .iter()
+                    .filter(|e| e.name == "existing-work")
+                    .collect();
+                if evidence.len() != 1 || evidence[0].digest != expected {
+                    findings.push(format!("The existingWork field differs from the {step} existing-work evidence digest; restore the approved ticket and restart the run."));
+                }
+            }
+        }
+    }
     if existing
         && !latest.get("review").is_some_and(|statement| {
             statement
@@ -367,10 +384,11 @@ fn frozen(
     let mut paths: Vec<_> = diff
         .files
         .iter()
+        .filter(|f| step == "base-proof" || f.status != Status::Deleted)
         .filter(|f| globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)))
         .map(|f| f.path.clone())
         .collect();
-    if tests_required
+    if (step == "test-first" || tests_required)
         && !diff
             .files
             .iter()

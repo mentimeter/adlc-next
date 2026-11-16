@@ -343,7 +343,7 @@ impl Engine {
         };
         let request = request.unwrap_or_else(|| {
             format!(
-                "Check the `{}` commits on `{branch}` that no run has checked.",
+                "Check the {} commits on this branch that no run has checked.",
                 existing_work.as_ref().unwrap()["commitCount"]
             )
         });

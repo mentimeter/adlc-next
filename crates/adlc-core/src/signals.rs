@@ -124,6 +124,44 @@ pub(crate) fn check_existing_work(top: &Path, dir: &Path, st: &RunState) -> Resu
             restart_next(dir),
         ));
     }
+    if run
+        .derived
+        .steps
+        .get(st.open)
+        .is_some_and(|step| step == "base-proof")
+    {
+        check_existing_work_ticket(top, dir, st)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_existing_work_ticket(
+    top: &Path,
+    dir: &Path,
+    st: &RunState,
+) -> Result<(), Refusal> {
+    let expected = st
+        .existing_work
+        .as_ref()
+        .map(crate::existing_work::ticket::for_ticket);
+    let ticket = adlc_ticket::ticket::load(
+        &top.join(format!(".adlc/changes/{}/ticket.json", st.run)),
+        &st.run,
+    )
+    .map_err(|_| {
+        Refusal::new(
+            "signals-state",
+            "Cannot read the ticket's existingWork record.",
+            restart_next(dir),
+        )
+    })?;
+    if ticket.get("existingWork") != expected.as_ref() {
+        return Err(Refusal::new(
+            "signals-state",
+            "The existingWork record differs between state.json and ticket.json.",
+            restart_next(dir),
+        ));
+    }
     Ok(())
 }
 

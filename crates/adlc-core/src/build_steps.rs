@@ -169,10 +169,7 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
         };
     }
     let _machine_lock = if matches!(step, "test-first" | "base-proof") {
-        match machine_lock() {
-            Ok(lock) => Some(lock),
-            Err(error) => return error,
-        }
+        machine_lock()
     } else {
         None
     };
@@ -242,24 +239,37 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
     }
 }
 
-/// Both proof steps share one lock. Waiting does not spend the command budget.
-fn machine_lock() -> Result<std::fs::File, Outcome> {
-    let error = |error| Outcome::NotReady {
-        message: format!("Cannot lock the machine's build checks: {error}."),
-        next: "Make the temporary folder writable, then call done again.".into(),
+/// This best-effort lock spreads build load; it never decides whether a step runs.
+fn machine_lock() -> Option<std::fs::File> {
+    let warning = |error: &dyn std::fmt::Display| {
+        eprintln!("Warning: continuing without the machine build lock: {error}.");
+        None
     };
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(std::env::temp_dir().join("adlc-next-heavy-step.lock"))
-        .map_err(error)?;
-    if file.try_lock().is_err() {
-        eprintln!("Waiting for another run's build checks to release the machine lock.");
-        file.lock().map_err(error)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    Ok(file)
+    let file = match options.open(std::env::temp_dir().join("adlc-next-heavy-step.lock")) {
+        Ok(file) => file,
+        Err(error) => return warning(&error),
+    };
+    let deadline = std::time::Instant::now() + steps::STEP_BUDGET;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return warning(&"the step budget elapsed while waiting");
+                }
+                std::thread::sleep(left.min(std::time::Duration::from_millis(100)));
+            }
+            Err(error) => return warning(&error),
+        }
+    }
 }
 fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
     Ctx {

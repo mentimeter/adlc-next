@@ -40,6 +40,8 @@ pub(crate) fn check(
         if git::is_ancestor(top, original, &view.head)? && base != merge {
             findings.push("Existing-work base differs from the gate's merge-base; restart the run from the trusted base.".into());
         }
+    } else if git::resolve(top, base).is_err() || !git::is_ancestor(top, base, &merge)? {
+        findings.push("Existing-work base is missing or outside the gate's base history; fetch the base history and restart the run from the trusted base.".into());
     }
     // A clean rebase may remove both original objects. The approved record pins
     // the patch id, just as a signed statement does for matching_subject.

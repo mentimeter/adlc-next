@@ -48,9 +48,13 @@ pub(crate) fn existing_work_evidence(
     let Some(work) = st.existing_work.as_ref() else {
         return Ok(vec![]);
     };
-    let mut work = crate::existing_work::ticket::for_ticket(work);
-    work["schema"] = serde_json::json!("adlc.existing-work/1");
-    let bytes = serde_json::to_vec(&work).map_err(|error| {
+    crate::signals::check_existing_work_ticket(
+        &repo.top,
+        &state::run_dir(&repo.common_dir, &st.run),
+        st,
+    )?;
+    let work = crate::existing_work::ticket::for_ticket(work);
+    let bytes = adlc_evidence::existing_work_bytes(&work).map_err(|error| {
         Refusal::new(
             "evidence",
             format!("Cannot encode existing-work evidence: {error}."),

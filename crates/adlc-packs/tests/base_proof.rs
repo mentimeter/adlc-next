@@ -536,7 +536,7 @@ fn deleting_the_only_changed_test_is_refused_before_running() {
 #[test]
 fn base_tree_folder_is_private() {
     let s = scripted(
-        "mode=$(stat -f %Lp . 2>/dev/null || stat -c %a .)\ntest \"$mode\" = 700 || exit 9\nif test -f tests/new.rs; then exit 1; fi",
+        "mode=$(stat -f %Lp . 2>/dev/null) || mode=$(stat -c %a .)\ntest \"$mode\" = 700 || exit 9\nif test -f tests/new.rs; then exit 1; fi",
     );
     s.change();
     s.proof();
