@@ -143,6 +143,7 @@ jobs:
             file "$BIN" | tee "$RUNNER_TEMP/file.txt"
             grep -Eq 'statically linked|static-pie linked' "$RUNNER_TEMP/file.txt"
           fi
+          bash scripts/check-no-fixture-tables.sh "$BIN"
           test "$("$BIN" --version)" = "adlc-next $V"
           ADLC_NEXT_BIN="$BIN" cargo test --locked -p adlc-conformance --test core path_rules 2>&1 | tee "$RUNNER_TEMP/path-rules.log"
           if grep -q 'skipped:' "$RUNNER_TEMP/path-rules.log"; then
