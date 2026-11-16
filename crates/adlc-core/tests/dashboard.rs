@@ -116,11 +116,16 @@ fn start_registers_repo() {
     );
     // Registry failure must not fail a successfully persisted start.
     let other = support::scratch_repo("dashboard-start-no-list");
+    let blocked_list = other.clone();
+    assert!(
+        blocked_list.starts_with(&other) && blocked_list != other,
+        "the failure fixture must keep the list and its lock inside the scratch folder"
+    );
     let out = support::command()
         .current_dir(&other)
         .args(["start", "Synthetic request"])
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
-        .env("ADLC_NEXT_REPOS", &other)
+        .env("ADLC_NEXT_REPOS", &blocked_list)
         .env("HOME", &other)
         .env("XDG_STATE_HOME", other.join("state"))
         .output()
@@ -601,4 +606,281 @@ fn adapter_driver_disables_repository_registration_without_the_rust_harness() {
             home.join(dir).display()
         );
     }
+}
+
+#[test]
+fn next_after_finish_does_not_move_finish_time_or_sort() {
+    let (path, common, mut st) = fixture("dashboard-finish-clock");
+    st.status = RunStatus::Finished;
+    save(&common, &st, NOW - dashboard::DONE_AFTER - 10);
+    let dir = state::run_dir(&common, RUN);
+    state::append_log(&dir, &json!({"ts":NOW-dashboard::DONE_AFTER,"request":{"op":"done"},"reply":{"ok":true,"finished":true}})).unwrap();
+    state::append_log(
+        &dir,
+        &json!({"ts":NOW,"request":{"op":"next"},"reply":{"ok":true,"finished":true}}),
+    )
+    .unwrap();
+    state::append_log(
+        &dir,
+        &json!({"ts":NOW+1,"request":{"op":"done"},"reply":{"ok":true,"finished":true}}),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot(&path, true).runs[0].times.finished,
+        Some(NOW - dashboard::DONE_AFTER)
+    );
+    assert_eq!(snapshot(&path, false).hidden.done, 1);
+    st.run = "T-00000000000000000000000002".into();
+    save(&common, &st, NOW - 100);
+    state::append_log(
+        &state::run_dir(&common, &st.run),
+        &json!({"ts":NOW-50,"request":{"op":"done"},"reply":{"ok":true,"finished":true}}),
+    )
+    .unwrap();
+    assert_eq!(snapshot(&path, true).runs[0].run, st.run);
+}
+
+#[test]
+fn only_waiting_rows_have_a_waiting_since() {
+    let (path, common, mut st) = fixture("dashboard-done-wait");
+    st.status = RunStatus::Finished;
+    st.waiting_for = WaitingFor::Owner;
+    save(&common, &st, NOW);
+    assert_eq!(snapshot(&path, true).runs[0].times.waiting_since, None);
+    st.status = RunStatus::Open;
+    st.questions = vec![
+        serde_json::from_value(json!({"id":"handover-build","text":"Retry?","options":[]}))
+            .unwrap(),
+    ];
+    save(&common, &st, NOW);
+    assert_eq!(snapshot(&path, true).runs[0].times.waiting_since, None);
+}
+
+#[test]
+fn broken_repo_list_warns_but_keeps_the_current_repo() {
+    let (path, _, _) = fixture("dashboard-broken-list");
+    let list = path.join("repos.json");
+    std::fs::write(&list, "broken JSON").unwrap();
+    let result = dashboard::collect(&path, Some(&list), false, NOW);
+    assert!(result.is_ok(), "{result:?}");
+    let view = result.unwrap();
+    assert_eq!(view.runs.len(), 1);
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["warnings"][0]["code"], "repos-unreadable");
+    assert!(
+        json["warnings"][0]["next"]
+            .as_str()
+            .unwrap()
+            .contains("repos.json")
+    );
+    let plain = dashboard::plain(&view);
+    assert_eq!(plain.lines().count(), 2);
+    assert!(plain.contains("repos-unreadable"));
+    assert!(!plain.as_bytes().contains(&27));
+    assert_eq!(std::fs::read_to_string(list).unwrap(), "broken JSON");
+}
+
+#[test]
+fn registration_preserves_a_broken_list_and_starts_fresh() {
+    let (path, common, _) = fixture("dashboard-repair-list");
+    let list = path.join("repos.json");
+    std::fs::write(&list, "broken JSON").unwrap();
+    repos::add_at(&list, &common).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(path.join("repos.json.bad")).unwrap(),
+        "broken JSON"
+    );
+    assert_eq!(repos::read(&list).unwrap(), vec![common]);
+}
+
+#[test]
+fn held_repository_lock_does_not_block_start() {
+    use std::{
+        fs::OpenOptions,
+        time::{Duration, Instant},
+    };
+    let path = support::scratch_repo("dashboard-held-lock");
+    let list = path.join("repos.json");
+    let bytes = b"{\"repos\":[]}\n";
+    std::fs::write(&list, bytes).unwrap();
+    // Hold both names so the retry regression is independent of the lock-name fix.
+    let old_lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(list.with_extension("lock"))
+        .unwrap();
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.join("repos.json.lock"))
+        .unwrap();
+    old_lock.lock().unwrap();
+    lock.lock().unwrap();
+    let mut child = support::command()
+        .current_dir(&path)
+        .args(["start", "Synthetic locked registration"])
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env("ADLC_NEXT_REPOS", &list)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let timely = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        timely,
+        "start blocked on the optional repository list: {out:?}"
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read(&list).unwrap(), bytes);
+}
+
+#[test]
+fn repository_lock_name_appends_to_the_full_path() {
+    let (path, common, _) = fixture("dashboard-lock-name");
+    let list = path.join("custom.index.json");
+    repos::add_at(&list, &common).unwrap();
+    assert!(path.join("custom.index.json.lock").exists());
+    assert!(!path.join("custom.index.lock").exists());
+}
+
+#[test]
+fn relative_repo_override_is_resolved_when_read() {
+    const CHILD: &str = "ADLC_TEST_RELATIVE_REPOS";
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(
+            repos::configured_path().unwrap(),
+            std::env::current_dir().unwrap().join("personal/repos.json")
+        );
+        return;
+    }
+    let path = support::scratch_repo("dashboard-relative-list");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "relative_repo_override_is_resolved_when_read",
+            "--nocapture",
+        ])
+        .current_dir(&path)
+        .env(CHILD, "1")
+        .env("ADLC_NEXT_REPOS", "personal/repos.json")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn stopped_and_old_done_runs_do_not_open_the_log() {
+    use std::time::{Duration, Instant};
+    const CHILD: &str = "ADLC_TEST_SKIP_LOG";
+    if let Ok(mode) = std::env::var(CHILD) {
+        let (path, common, mut st) = fixture("dashboard-skipped-log");
+        st.status = if mode == "stopped" {
+            RunStatus::Stopped
+        } else {
+            RunStatus::Finished
+        };
+        save(&common, &st, NOW - 10);
+        let dir = state::run_dir(&common, RUN);
+        let old = std::time::UNIX_EPOCH + Duration::from_millis(NOW - dashboard::DONE_AFTER);
+        std::fs::File::open(dir.join("state.json"))
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        std::fs::remove_file(dir.join("log.jsonl")).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(dir.join("log.jsonl"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        let view = snapshot(&path, false);
+        assert!(view.runs.is_empty());
+        assert_eq!(view.hidden.done, usize::from(mode == "done"));
+        std::fs::remove_file(dir.join("log.jsonl")).unwrap();
+        state::append_log(
+            &dir,
+            &json!({"ts":NOW-10,"request":{"op":"done"},"reply":{"ok":true,"finished":true}}),
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot(&path, true).runs.len(),
+            usize::from(mode == "done")
+        );
+        return;
+    }
+    for mode in ["stopped", "done"] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "stopped_and_old_done_runs_do_not_open_the_log",
+                "--nocapture",
+            ])
+            .env(CHILD, mode)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let timely = loop {
+            if child.try_wait().unwrap().is_some() {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let out = child.wait_with_output().unwrap();
+        assert!(timely, "{mode} opened the FIFO log: {out:?}");
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_paths_serialize_lossily_and_have_panic_free_keys() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let (path, _, _) = fixture("dashboard-non-utf8");
+    let mut view = snapshot(&path, true);
+    let invalid = PathBuf::from(OsString::from_vec(b"/synthetic/\xff".to_vec()));
+    view.repos[0].common_dir = invalid.clone();
+    let row = &mut view.runs[0];
+    row.common_dir = invalid.clone();
+    row.folder = Some(invalid.clone());
+    row.open = Some(dashboard::Open {
+        command: vec!["opencode".into(), "--session".into(), "s".into()],
+        cwd: invalid.clone(),
+    });
+    let key = row.key();
+    assert!(!key.is_empty());
+    let json = serde_json::to_value(&view).unwrap();
+    for value in [
+        &json["repos"][0]["commonDir"],
+        &json["runs"][0]["commonDir"],
+        &json["runs"][0]["folder"],
+        &json["runs"][0]["open"]["cwd"],
+    ] {
+        assert_eq!(value, invalid.to_string_lossy().as_ref());
+    }
+    let list = path.join("repos.json");
+    let actual = path.join(OsString::from_vec(b"repo-\xff".to_vec()));
+    std::fs::create_dir(&actual).unwrap();
+    repos::add_at(&list, &actual).unwrap();
+    assert!(std::fs::read_to_string(&list).unwrap().contains('\u{fffd}'));
 }

@@ -77,3 +77,49 @@ fn accepted_answer_starts_a_new_wait_window() {
     );
     assert_eq!(facts.waiting_since, Some(30));
 }
+
+#[test]
+fn remaining_question_wait_does_not_move_with_refused_done() {
+    let mut st = sample();
+    st.waiting_for = WaitingFor::Owner;
+    st.questions.push(crate::state::Question {
+        id: "B".into(),
+        text: "Which?".into(),
+        options: vec![],
+    });
+    let entries = vec![
+        json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"questions":[{"id":"A"},{"id":"B"}]}}),
+        json!({"ts":20,"request":{"op":"answer","question":"A"},"reply":{"ok":true,"questions":[{"id":"B"}]}}),
+    ];
+    let before = derive::LogFacts::from_entries(&st, &entries).waiting_since;
+    assert_eq!(before, Some(20));
+    let mut entries = entries;
+    for ts in [30, 40] {
+        entries.push(json!({"ts":ts,"request":{"op":"done"},"reply":{"ok":false}}));
+        assert_eq!(
+            derive::LogFacts::from_entries(&st, &entries).waiting_since,
+            before
+        );
+    }
+}
+
+#[test]
+fn question_saved_by_refused_call_has_a_fixed_wait_fallback() {
+    let mut st = sample();
+    st.waiting_for = WaitingFor::Owner;
+    st.questions.push(crate::state::Question {
+        id: "not-run-build".into(),
+        text: "Why not?".into(),
+        options: vec![],
+    });
+    let mut entries = vec![
+        json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true}}),
+        json!({"ts":20,"request":{"op":"done"},"reply":{"ok":false,"refusal":{"code":"dirty-tree"}}}),
+    ];
+    let before = derive::LogFacts::from_entries(&st, &entries).waiting_since;
+    entries.push(json!({"ts":30,"request":{"op":"done"},"reply":{"ok":false}}));
+    assert_eq!(
+        derive::LogFacts::from_entries(&st, &entries).waiting_since,
+        before
+    );
+}

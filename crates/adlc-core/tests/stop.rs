@@ -369,3 +369,23 @@ fn validates_explicit_ids() {
         );
     }
 }
+
+#[test]
+fn malformed_other_step_does_not_hide_the_open_step() {
+    struct KnownStep;
+    impl Confirm for KnownStep {
+        fn confirm(&mut self, text: &str) -> bool {
+            assert!(text.contains("Step: stub-one"), "{text}");
+            true
+        }
+    }
+    let (path, _, run) = setup("stop-partly-malformed-schedule");
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    let path = dir.join("step-table.json");
+    let mut table: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    table["steps"][1] = Value::Null;
+    std::fs::write(path, table.to_string()).unwrap();
+    let reply = stop::stop(&repo, Some(&run), &mut KnownStep).unwrap();
+    assert_eq!(reply["step"], "stub-one");
+}

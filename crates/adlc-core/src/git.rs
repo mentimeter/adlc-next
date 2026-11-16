@@ -106,4 +106,25 @@ mod tests {
         assert_eq!(refusal.code, "no-repo");
         assert!(!refusal.next.is_empty());
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_git_folder_has_no_verbatim_prefix() {
+        let path = temp_repo("git-plain-windows-path");
+        let repo = discover(&path).unwrap();
+        assert!(
+            !repo
+                .common_dir
+                .as_os_str()
+                .to_string_lossy()
+                .starts_with(r"\\?\")
+        );
+        let out = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(repo.common_dir)
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
 }
