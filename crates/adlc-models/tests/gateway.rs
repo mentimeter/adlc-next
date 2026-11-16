@@ -7,6 +7,37 @@ use serde_json::{Value, json};
 use std::io::Write;
 
 #[test]
+fn catalogue_get_shares_post_transport_without_a_body_or_argv_secret() {
+    let raw = support::secret();
+    let key = ApiKey::new(raw.clone()).unwrap();
+    let timeout = std::time::Duration::from_secs(10);
+    let post = gateway::build_curl_request_with_timeout(
+        &key,
+        "http://127.0.0.1:12345/v1",
+        &json!({}),
+        timeout,
+    )
+    .unwrap();
+    let get =
+        gateway::build_curl_get(&key, "http://127.0.0.1:12345/v1", "models", timeout).unwrap();
+    let mut expected = post.argv().to_vec();
+    let method = expected.iter().position(|arg| arg == "POST").unwrap();
+    expected[method] = "GET".into();
+    let url = expected
+        .iter()
+        .position(|arg| arg.ends_with("/chat/completions"))
+        .unwrap();
+    expected[url] = "http://127.0.0.1:12345/v1/models".into();
+    assert_eq!(get.argv(), expected);
+    assert!(!get.argv().iter().any(|arg| arg.contains(&raw)));
+    assert_eq!(
+        get.stdin_config(),
+        format!("header = \"Authorization: Bearer {raw}\"\n")
+    );
+    assert!(!get.stdin_config().contains("data-binary"));
+}
+
+#[test]
 fn curl_keeps_key_and_body_in_stdin_not_argv() {
     let raw = support::secret();
     let key = ApiKey::new(raw.clone()).unwrap();

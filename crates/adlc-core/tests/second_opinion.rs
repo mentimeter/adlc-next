@@ -278,6 +278,8 @@ fn missing_terminal_result_names_second_opinion() {
 #[test]
 fn trust_root_statement_names_family_and_model_and_counts_one_spend_call() {
     let (repo, engine, run) = run(clean, "trust-root-change");
+    repo.write(".adlc/config.json", r#"{"models":{"strengths":{"cheap":"acme/small","mid":["acme/mid","openai/medium"],"frontier":"acme/large"}}}"#);
+    commit(&repo);
     let reply = done(&engine);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply.to_string().contains("reviewers' family"), "{reply}");

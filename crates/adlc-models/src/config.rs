@@ -42,29 +42,10 @@ pub struct ModelsConfig {
 
 impl ModelsConfig {
     pub fn builtin() -> Self {
-        // Verified against the gateway's public /v1/models catalogue. Order is deliberate:
-        // the builder uses the first mid model, reviewers can use the second family.
-        let defaults = [
-            (Strength::Cheap, vec!["openai/gpt-4.1-mini"]),
-            (
-                Strength::Mid,
-                vec!["anthropic/claude-sonnet-4.5", "openai/gpt-4.1"],
-            ),
-            (Strength::Frontier, vec!["anthropic/claude-opus-4.5"]),
-        ];
+        let defaults: Value =
+            serde_json::from_str(crate::DEFAULT_MODELS).expect("built-in models are JSON");
         Self {
-            strengths: defaults
-                .into_iter()
-                .map(|(s, models)| {
-                    (
-                        s,
-                        models
-                            .into_iter()
-                            .map(|m| ModelId::parse(m).expect("built-in model id"))
-                            .collect(),
-                    )
-                })
-                .collect(),
+            strengths: strengths(&defaults["strengths"]).expect("valid built-in strengths"),
             roles: BTreeMap::new(),
             effort: BTreeMap::new(),
         }
@@ -83,26 +64,7 @@ impl ModelsConfig {
         let models = object(models, "models")?;
         keys(models, "models", &["strengths", "roles", "effort"])?;
         if let Some(strengths) = models.get("strengths") {
-            for (name, value) in object(strengths, "models.strengths")? {
-                let path = format!("models.strengths.{name}");
-                let strength = Strength::parse(name)
-                    .map_err(|_| error(&path, "strengths must be cheap, mid or frontier."))?;
-                let models = match value {
-                    Value::String(_) => vec![model(value, &path)?],
-                    Value::Array(list) if !list.is_empty() => list
-                        .iter()
-                        .enumerate()
-                        .map(|(i, value)| model(value, &format!("{path}[{i}]")))
-                        .collect::<Result<Vec<_>, _>>()?,
-                    _ => {
-                        return Err(error(
-                            &path,
-                            "give each strength a model id or a nonempty list of model ids.",
-                        ));
-                    }
-                };
-                config.strengths.insert(strength, models);
-            }
+            config.strengths.extend(self::strengths(strengths)?);
         }
         if let Some(roles) = models.get("roles") {
             for (name, value) in object(roles, "models.roles")? {
@@ -183,6 +145,38 @@ impl ModelsConfig {
             .map(|m| m.family().into())
             .collect()
     }
+
+    pub fn reviewer_ids(&self) -> impl Iterator<Item = &str> {
+        self.roles
+            .keys()
+            .filter_map(|role| role.strip_prefix("reviewer."))
+    }
+}
+
+fn strengths(value: &Value) -> Result<BTreeMap<Strength, Vec<ModelId>>, ConfigError> {
+    object(value, "models.strengths")?
+        .iter()
+        .map(|(name, value)| {
+            let path = format!("models.strengths.{name}");
+            let strength = Strength::parse(name)
+                .map_err(|_| error(&path, "strengths must be cheap, mid or frontier."))?;
+            let models = match value {
+                Value::String(_) => vec![model(value, &path)?],
+                Value::Array(list) if !list.is_empty() => list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, value)| model(value, &format!("{path}[{i}]")))
+                    .collect::<Result<Vec<_>, _>>()?,
+                _ => {
+                    return Err(error(
+                        &path,
+                        "give each strength a model id or a nonempty list of model ids.",
+                    ));
+                }
+            };
+            Ok((strength, models))
+        })
+        .collect()
 }
 
 fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, ConfigError> {

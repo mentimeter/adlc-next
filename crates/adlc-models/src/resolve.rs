@@ -55,6 +55,15 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
     if !matches!(role, Role::Reviewer(_)) || reviewer.family != builder.family {
         return reviewer;
     }
+    if reviewer.strength.is_none() && cfg.families().len() > 1 {
+        reviewer.same_family = true;
+        reviewer.note = Some(format!(
+            "Kept pinned {}, which shares the builder's family ({}). The family rule advises another family: pin a model from another family, or use a strength, to follow it.",
+            reviewer.model.as_str(),
+            builder.family
+        ));
+        return reviewer;
+    }
     let strength = reviewer.strength.unwrap_or(Strength::Mid);
     let strengths = std::iter::once(strength).chain(
         [Strength::Mid, Strength::Frontier, Strength::Cheap]

@@ -2,6 +2,68 @@ mod support;
 use adlc_models::*;
 
 #[test]
+fn builtin_equals_default_models() {
+    let defaults: serde_json::Value = serde_json::from_str(DEFAULT_MODELS).unwrap();
+    let initialized =
+        ModelsConfig::from_config_json(Some(&serde_json::json!({"models":defaults}).to_string()))
+            .unwrap();
+    let builtin = ModelsConfig::builtin();
+    for role in [
+        Role::Planner,
+        Role::Builder,
+        Role::Verifier,
+        Role::Fixer,
+        Role::Judge,
+        Role::SecondOpinion,
+        Role::Reviewer("tests".into()),
+    ] {
+        let actual = resolve(&builtin, &role);
+        let expected = resolve(&initialized, &role);
+        assert_eq!(actual.model, expected.model);
+        assert_eq!(actual.strength, expected.strength);
+        assert_eq!(actual.effort, expected.effort);
+        assert_eq!(actual.timeout, expected.timeout);
+    }
+    let role = Role::Reviewer("tests".into());
+    let actual = resolve_reviewer(&builtin, &role, &resolve(&builtin, &Role::Builder));
+    let expected = resolve_reviewer(&initialized, &role, &resolve(&initialized, &Role::Builder));
+    assert_eq!(actual.model, expected.model);
+    assert_eq!(builtin.families(), initialized.families());
+}
+
+#[test]
+fn defaults_exist_in_saved_catalogue() {
+    let catalogue: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/catalogue.json")).unwrap();
+    let ids: std::collections::BTreeSet<_> = catalogue["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    let defaults: serde_json::Value = serde_json::from_str(DEFAULT_MODELS).unwrap();
+    let mut models = Vec::new();
+    for value in defaults["strengths"].as_object().unwrap().values() {
+        match value {
+            serde_json::Value::String(id) => models.push(id.as_str()),
+            serde_json::Value::Array(list) => {
+                models.extend(list.iter().map(|id| id.as_str().unwrap()))
+            }
+            _ => panic!("defaults must contain model ids"),
+        }
+    }
+    models.push(JEV);
+    assert_eq!(models.len(), 5);
+    assert_eq!(ids.len(), 5);
+    for model in models {
+        assert!(
+            ids.contains(model),
+            "{model} is missing from the saved catalogue"
+        );
+    }
+}
+
+#[test]
 fn invalid_config_errors_name_the_exact_path() {
     for (text, path) in [
         ("[", "$"),

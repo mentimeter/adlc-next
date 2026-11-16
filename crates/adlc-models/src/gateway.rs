@@ -1,10 +1,18 @@
 //! OpenAI-compatible chat completions through system curl. No redirects or header logging.
 //! Curl supplies TLS; static release builds need no C crypto toolchain.
 
-pub use crate::curl::{CurlRequest, build_curl_request, build_curl_request_with_timeout};
-use crate::{ApiKey, ModelReply, ModelRequest, Provider, ProviderError, Usage};
+pub use crate::curl::{
+    CurlRequest, build_curl_get, build_curl_request, build_curl_request_with_timeout,
+};
+use crate::{ApiKey, ModelId, ModelReply, ModelRequest, Provider, ProviderError, Usage};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+type Catalogue = Result<BTreeSet<String>, ProviderError>;
+static CATALOGUES: OnceLock<Mutex<BTreeMap<String, Catalogue>>> = OnceLock::new();
 
 pub struct GatewayProvider {
     key: ApiKey,
@@ -53,9 +61,56 @@ impl GatewayProvider {
     pub fn scrub_value(&self, value: &Value) -> Value {
         self.key.scrub_value(value)
     }
+
+    /// Cache discovery failures too. Holding the lock prevents concurrent duplicate GETs.
+    pub fn catalogue(&self) -> Catalogue {
+        let mut cache = CATALOGUES
+            .get_or_init(|| Mutex::new(BTreeMap::new()))
+            .lock()
+            .expect("gateway catalogue lock");
+        cache
+            .entry(self.base.clone())
+            .or_insert_with(|| self.fetch_catalogue())
+            .clone()
+    }
+
+    fn fetch_catalogue(&self) -> Catalogue {
+        let request = build_curl_get(&self.key, &self.base, "models", Duration::from_secs(10))?;
+        let (status, text) = crate::curl::send(&self.curl, &request, &self.key)?;
+        if !(200..300).contains(&status) {
+            let body = match serde_json::from_str::<Value>(&text) {
+                Ok(value) => self.key.scrub_value(&value).to_string(),
+                Err(_) => self.key.scrub(&text),
+            };
+            return Err(ProviderError::Http { status, body });
+        }
+        let invalid = || ProviderError::Transport {
+            message: "The gateway model catalogue is not a list of model ids.".into(),
+            next: "Check ADLC_AI_GATEWAY_URL and the gateway's /models response.",
+        };
+        let value: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
+        value["data"]
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .map(|item| {
+                item["id"]
+                    .as_str()
+                    .filter(|id| ModelId::parse(id).is_ok())
+                    .map(|id| self.key.scrub(id))
+                    .ok_or_else(invalid)
+            })
+            .collect()
+    }
 }
 
 impl Provider for GatewayProvider {
+    fn lists(&self, model: &ModelId) -> Option<bool> {
+        self.catalogue()
+            .ok()
+            .map(|ids| ids.contains(model.as_str()))
+    }
+
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
         let mut body = json!({
             "model": request.model.as_str(),

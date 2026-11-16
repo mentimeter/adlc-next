@@ -495,6 +495,38 @@ fn defaults_equal_repository_models_and_parse() {
 }
 
 #[test]
+fn initialized_models_equal_builtin_role_choices() {
+    let repo = Repo::new();
+    let (code, text) = repo.init();
+    assert_eq!(code, 0, "{text}");
+    let written = fs::read_to_string(repo.0.join(".adlc/config.json")).unwrap();
+    let root: Value = serde_json::from_str(&written).unwrap();
+    let defaults: Value = serde_json::from_str(adlc_models::DEFAULT_MODELS).unwrap();
+    assert_eq!(root["models"], defaults);
+    let initialized = adlc_models::ModelsConfig::from_config_json(Some(&written)).unwrap();
+    let builtin = adlc_models::ModelsConfig::builtin();
+    use adlc_models::{Role, resolve, resolve_reviewer};
+    for role in [
+        Role::Planner,
+        Role::Builder,
+        Role::Verifier,
+        Role::Fixer,
+        Role::SecondOpinion,
+        Role::Judge,
+    ] {
+        assert_eq!(
+            resolve(&initialized, &role).model,
+            resolve(&builtin, &role).model
+        );
+    }
+    let role = Role::Reviewer("tests".into());
+    assert_eq!(
+        resolve_reviewer(&initialized, &role, &resolve(&initialized, &Role::Builder)).model,
+        resolve_reviewer(&builtin, &role, &resolve(&builtin, &Role::Builder)).model
+    );
+}
+
+#[test]
 fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
     let r = Repo::new();
     for _ in 0..2 {

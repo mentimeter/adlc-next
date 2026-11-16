@@ -1,5 +1,5 @@
 use crate::*;
-use adlc_models::{ModelReply, Provider, ProviderError, Resolution};
+use adlc_models::{JudgeSource, ModelId, ModelReply, ModelsConfig, Provider, ProviderError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -111,33 +111,72 @@ pub fn decide(
         })
         .collect()
 }
+
+pub fn usable(answer: &Value) -> bool {
+    serde_json::from_value::<Answer>(answer.clone()).is_ok()
+}
+
+/// Signals plus the actual judge choice, absent when no model call was needed.
+pub struct JudgedSignals {
+    pub signals: Vec<Signal>,
+    pub model: Option<ModelId>,
+    pub source: Option<JudgeSource>,
+    pub note: Option<String>,
+}
+
+impl std::ops::Deref for JudgedSignals {
+    type Target = [Signal];
+    fn deref(&self) -> &Self::Target {
+        &self.signals
+    }
+}
+
+impl IntoIterator for JudgedSignals {
+    type Item = Signal;
+    type IntoIter = std::vec::IntoIter<Signal>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.signals.into_iter()
+    }
+}
+
 pub fn ask(
     provider: &dyn Provider,
-    resolution: &Resolution,
+    config: &ModelsConfig,
     spend: Option<&Path>,
     undecided: &[Undecided],
     from: Source,
     request: &str,
     diff: &Diff,
-) -> Vec<Signal> {
+) -> JudgedSignals {
+    let no_call = |signals| JudgedSignals {
+        signals,
+        model: None,
+        source: None,
+        note: None,
+    };
     if undecided.is_empty() {
-        return vec![];
+        return no_call(vec![]);
     }
     let (packet, schema) = packet(undecided, request, diff);
     // An oversized packet cannot safely rule a signal out. Never silently omit input.
     if packet.len() > 1024 * 1024 {
-        return undecided
-            .iter()
-            .map(|u| Signal {
-                id: u.id,
-                from,
-                reason: "judge packet truncated; add conservatively".into(),
-            })
-            .collect();
+        return no_call(
+            undecided
+                .iter()
+                .map(|u| Signal {
+                    id: u.id,
+                    from,
+                    reason: "judge packet truncated; add conservatively".into(),
+                })
+                .collect(),
+        );
     }
-    decide(
-        undecided,
-        from,
-        adlc_models::call_role(provider, resolution, "signals", &packet, schema, spend),
-    )
+    let answer =
+        adlc_models::call_judge(provider, config, "signals", &packet, schema, spend, &usable);
+    JudgedSignals {
+        signals: decide(undecided, from, answer.reply),
+        model: Some(answer.model),
+        source: Some(answer.source),
+        note: answer.note,
+    }
 }

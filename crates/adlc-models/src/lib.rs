@@ -8,6 +8,7 @@ pub use curl::{
 
 pub mod call;
 pub mod config;
+pub mod defaults;
 pub mod gateway;
 pub mod harness;
 pub mod key;
@@ -19,8 +20,9 @@ pub mod spend;
 #[cfg(feature = "stub")]
 pub mod stub;
 
-pub use call::call_role;
+pub use call::{JudgeAnswer, JudgeSource, call_judge, call_role, judge_source};
 pub use config::{ConfigError, ModelsConfig};
+pub use defaults::{DEFAULT_MODELS, JEV};
 pub use gateway::GatewayProvider;
 pub use harness::{Harness, harness_dispatch};
 pub use key::ApiKey;

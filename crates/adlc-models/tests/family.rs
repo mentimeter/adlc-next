@@ -43,16 +43,27 @@ fn reviewer_replacement_uses_source_strength_and_effort() {
 }
 
 #[test]
-fn pinned_reviewer_replaced_by_strength_uses_that_strengths_effort() {
+fn pinned_reviewer_default_keeps_its_model_and_effort() {
     let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"mid":["acme/m","globex/m"]},"roles":{"builder":"acme/b","reviewer":{"model":"acme/r","effort":"stale"}},"effort":{"mid":"medium"}}}"#)).unwrap();
     let reviewer = resolve_reviewer(
         &cfg,
         &Role::Reviewer("tests".into()),
         &resolve(&cfg, &Role::Builder),
     );
-    assert_eq!(reviewer.model.as_str(), "globex/m");
-    assert_eq!(reviewer.strength, Some(Strength::Mid));
-    assert_eq!(reviewer.effort.as_deref(), Some("medium"));
+    assert_eq!(reviewer.model.as_str(), "acme/r");
+    assert_eq!(reviewer.strength, None);
+    assert_eq!(reviewer.effort.as_deref(), Some("stale"));
+    assert_eq!(reviewer.timeout, Strength::Mid.timeout());
+    assert!(reviewer.same_family);
+    let note = reviewer.note.unwrap();
+    for expected in [
+        "Kept pinned acme/r",
+        "family (acme)",
+        "pin a model from another family",
+        "use a strength",
+    ] {
+        assert!(note.contains(expected), "{note}");
+    }
 }
 
 #[test]
@@ -82,7 +93,7 @@ fn reviewer_searches_its_own_strength_before_mid() {
 #[test]
 fn frontier_reviewer_crosses_strengths_for_another_family() {
     let cfg =
-        ModelsConfig::from_config_json(Some(r#"{"models":{"roles":{"reviewer":"frontier"}}}"#))
+        ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"mid":["acme/a","globex/b"],"frontier":"acme/f"},"roles":{"reviewer":"frontier"}}}"#))
             .unwrap();
     let builder = resolve(&cfg, &Role::Builder);
     let original = resolve(&cfg, &Role::Reviewer("tests".into()));
@@ -165,15 +176,27 @@ fn reviewer_of_builders_family_is_replaced() {
 }
 
 #[test]
-fn pinned_reviewer_is_replaced_too() {
+fn pinned_reviewer_keeps_pin_with_a_family_advisory() {
     let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"mid":["acme/m","globex/m"]},"roles":{"builder":"acme/pinned","reviewer.tests":"acme/other"}}}"#)).unwrap();
     let r = resolve_reviewer(
         &cfg,
         &Role::Reviewer("tests".into()),
         &resolve(&cfg, &Role::Builder),
     );
-    assert_eq!(r.model.as_str(), "globex/m");
-    assert!(r.note.is_some());
+    assert_eq!(r.model.as_str(), "acme/other");
+    assert_eq!(r.strength, None);
+    assert_eq!(r.effort, None);
+    assert_eq!(r.family, "acme");
+    assert!(r.same_family);
+    let note = r.note.unwrap();
+    for expected in [
+        "Kept pinned acme/other",
+        "family (acme)",
+        "pin a model from another family",
+        "use a strength",
+    ] {
+        assert!(note.contains(expected), "{note}");
+    }
 }
 
 #[test]
@@ -190,4 +213,21 @@ fn single_family_keeps_model_and_says_so() {
     assert_eq!(r.model.as_str(), "acme/m");
     assert!(r.same_family);
     assert!(r.note.unwrap().contains("one family"));
+}
+
+#[test]
+fn single_family_pinned_reviewer_keeps_the_existing_note() {
+    let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/s","mid":"acme/m","frontier":"acme/f"},"roles":{"reviewer.tests":{"model":"acme/pinned","effort":"high"}}}}"#)).unwrap();
+    let reviewer = resolve_reviewer(
+        &cfg,
+        &Role::Reviewer("tests".into()),
+        &resolve(&cfg, &Role::Builder),
+    );
+    assert_eq!(reviewer.model.as_str(), "acme/pinned");
+    assert_eq!(reviewer.strength, None);
+    assert_eq!(reviewer.effort.as_deref(), Some("high"));
+    assert!(reviewer.same_family);
+    let note = reviewer.note.unwrap();
+    assert!(note.contains("Only one family"), "{note}");
+    assert!(!note.contains("Kept pinned"), "{note}");
 }

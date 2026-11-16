@@ -82,15 +82,12 @@ pub fn rules_reply(v: &Value) -> Value {
         })
     };
     let provider = ScriptedProvider::new(vec![result]);
-    let resolution = adlc_models::resolve(
-        &adlc_models::ModelsConfig::builtin(),
-        &adlc_models::Role::Judge,
-    );
+    let config = adlc_models::ModelsConfig::builtin();
     let mut signals = SignalSet::default();
     signals.merge(outcome.raised);
     signals.merge(judge::ask(
         &provider,
-        &resolution,
+        &config,
         None,
         &outcome.undecided,
         if v["phase"] == "request" {

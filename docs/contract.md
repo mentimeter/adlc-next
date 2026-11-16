@@ -237,7 +237,7 @@ Rules (**decided**):
 - A repository can add a path-based signal, add steps to a signal, or switch a signal off for a directory. An
   organisation's policy can lock a signal.
 - A signal engine is rules first (paths, file types, the diff), then one typed judgment for what rules cannot decide.
-  Without a provider for typed judgments, the configured cheap model answers.
+  The `judge` row in section 7.4 defines its model and fallback.
 
 **Proposed (#5).** The exact rules for the four initial signals are the vectors in
 `conformance/vectors/signals/`. Rules ignore only `.adlc/changes/<one segment>/<file>` where
@@ -464,6 +464,9 @@ the key or authentication output. Each prerequisite prints `<name>: ok` or `<nam
 Missing prerequisites exit zero; plugin, config-folder and
 PATH failures still exit one. New checks appear before the signing-key limit note; `OK`, when printed, stays last.
 A `git-signing: note:` line follows the prerequisite checks when `commit.gpgsign` is set.
+Doctor also lists each supported role and configured reviewer: its model, strength or pin, effort, and any family
+advice. The judge line names Jev or the fallback and its reason. Without a key, Jev is unknown and the fallback
+answers. Discovery failures never fail doctor. Outside a repository, doctor uses the built-in models.
 
 One command, `/adlc-next` for now and `/adlc` after the final switch (**decided**):
 
@@ -875,7 +878,7 @@ Rules for `done` (**decided**, spike 6):
 | `adlc-next serve` | Long-lived, JSON Lines on stdin and stdout, for harnesses with in-process plugins (OpenCode) |
 | `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (**decided**, spike 4) |
 | `adlc-next verify` | The pull request gate, in CI |
-| `adlc-next doctor` | Checks and repairs what the core needs on a machine, and names the signing-key limit of section 8 |
+| `adlc-next doctor` | Checks and repairs what the core needs on a machine, lists model choices, and names the signing-key limit of section 8 |
 
 `adlc-next verify --chain <ticket> [--mode warn|enforce] [--repo owner/name]` checks one chain's links and signatures.
 It reads signing settings from the working tree's `.adlc/config.json`, not the trusted base branch. It does not yet
@@ -952,11 +955,11 @@ to a pass in a median of 8 turns for 9 cents; the strongest model also passed, i
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
 | `investigator` | Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change |
-| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's | A provider, or the harness | One review angle on a packet |
+| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
-| `judge` | Direct call | cheap | A provider | Typed judgments for signals |
+| `judge` | Direct call | Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals |
 | `advisor` | Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
 **The advisor** is the one role that advises the main agent. It gets a short packet, returns advice only, and has no
@@ -974,9 +977,15 @@ tools. The core calls it, not the main agent, at three points:
 - The receiver returns a short result, not a transcript. The core checks the result itself before the run moves on.
 - A role that only reads a packet may run through a provider or through the harness (**decided**). A role that reads or
   changes the repository runs through the harness.
-- No role reviews work of its own model family when another family is configured. When only one family is available,
-  the statement says so.
+- An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned model
+  is kept; the run output and doctor show an advisory note. When only one family is available, the statement says so.
 - The policy maps each role to a strength or a model, and may change any row above.
+
+The judge tries Jev at most once, with no effort override and the cheap call limit. If that call fails or returns
+an unusable typed answer, the resolved cheap judge answers once instead. A configured judge strength changes that
+fallback. A pinned judge skips Jev and fallback. The run log and spend records name the model that answered.
+A billed but unusable Jev reply keeps its own spend entry. If spend cannot be saved, stop without another paid call.
+Gateway model discovery has a ten-second limit. Cache its result, including failure, per process and gateway base URL.
 
 ## 8. The adapter
 
@@ -2052,6 +2061,8 @@ Models (**decided**): the core names roles (`planner`, `builder`, `reviewer.<id>
 `second-opinion`, `judge`). A role points to a strength (`cheap`, `mid`, `frontier`) or to a model. The policy maps each
 strength to a model per provider and may set an effort level. Each step that only reads a packet can run through a
 provider (in parallel, with its cost counted) or through the harness, so that plan credits can be used.
+The built-in model settings equal the settings `init` writes. Both use one shared default list, checked offline
+against the saved gateway catalogue.
 
 ## 13. A run's state
 

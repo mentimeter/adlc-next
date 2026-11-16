@@ -104,12 +104,16 @@ impl ProviderError {
 }
 
 pub trait Provider: Send + Sync {
+    fn lists(&self, _model: &ModelId) -> Option<bool> {
+        None
+    }
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError>;
 }
 
 pub struct ScriptedProvider {
     replies: Mutex<VecDeque<Result<ModelReply, ProviderError>>>,
     requests: Mutex<Vec<ModelRequest>>,
+    catalogue: Option<Vec<ModelId>>,
 }
 
 impl ScriptedProvider {
@@ -117,7 +121,13 @@ impl ScriptedProvider {
         Self {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
+            catalogue: None,
         }
+    }
+
+    pub fn with_catalogue(mut self, models: Vec<ModelId>) -> Self {
+        self.catalogue = Some(models);
+        self
     }
 
     pub fn requests(&self) -> Vec<ModelRequest> {
@@ -129,6 +139,10 @@ impl ScriptedProvider {
 }
 
 impl Provider for ScriptedProvider {
+    fn lists(&self, model: &ModelId) -> Option<bool> {
+        self.catalogue.as_ref().map(|ids| ids.contains(model))
+    }
+
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
         self.requests
             .lock()

@@ -5,7 +5,7 @@ use crate::{
     state::{self, Question, RunState, SignalBase, WaitingFor},
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
-use adlc_models::{GatewayProvider, ModelsConfig, Role};
+use adlc_models::{GatewayProvider, ModelsConfig};
 use adlc_signals::{
     Diff, RepoRules, RuleOutcome, Signal, SignalId, SignalSet, Source, steps::RunSteps,
 };
@@ -510,15 +510,36 @@ fn judge(
         .ok()
         .zip(GatewayProvider::from_env().ok());
     let judged = match result {
-        Some((config, provider)) => adlc_signals::judge::ask(
-            &provider,
-            &adlc_models::resolve(&config, &Role::Judge),
-            Some(&dir.join("spend.jsonl")),
-            &outcome.undecided,
-            from,
-            request,
-            diff,
-        ),
+        Some((config, provider)) => {
+            let judged = adlc_signals::judge::ask(
+                &provider,
+                &config,
+                Some(&dir.join("spend.jsonl")),
+                &outcome.undecided,
+                from,
+                request,
+                diff,
+            );
+            if let (Some(model), Some(source)) = (&judged.model, judged.source) {
+                let event = provider.scrub_value(&json!({"event":"judge","model":model.as_str(),"source":source.as_str(),"note":judged.note}));
+                if state::append_log(dir, &event).is_err() {
+                    // Never repeat a paid call when its evidence cannot be saved.
+                    return signals
+                        .into_iter()
+                        .chain(adlc_signals::judge::decide(
+                            &outcome.undecided,
+                            from,
+                            Err(adlc_models::ProviderError::Transport {
+                                message: "Cannot append the judge log; add signals conservatively."
+                                    .into(),
+                                next: "Make the run folder writable before another paid call.",
+                            }),
+                        ))
+                        .collect();
+                }
+            }
+            judged.signals
+        }
         None => adlc_signals::judge::decide(
             &outcome.undecided,
             from,
