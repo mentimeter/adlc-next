@@ -1,6 +1,7 @@
 //! A read-only loopback host whose pull request can appear during a run.
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     sync::{
@@ -13,6 +14,7 @@ pub struct Server {
     pub url: String,
     pub requests: Arc<Mutex<Vec<String>>>,
     pulls: Arc<Mutex<Value>>,
+    routes: Arc<Mutex<BTreeMap<String, (u16, Value)>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -23,6 +25,8 @@ impl Server {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let pulls = Arc::new(Mutex::new(json!([])));
         let stop = Arc::new(AtomicBool::new(false));
+        let routes = Arc::new(Mutex::new(BTreeMap::<String, (u16, Value)>::new()));
+        let scripted = routes.clone();
         let (recorded, response, stopped) = (requests.clone(), pulls.clone(), stop.clone());
         let thread = thread::spawn(move || {
             for stream in listener.incoming() {
@@ -44,14 +48,17 @@ impl Server {
                         break;
                     }
                 }
-                let body = response.lock().unwrap().to_string();
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                let path = first.split_whitespace().nth(1).unwrap_or("");
+                let (status, body) = scripted.lock().unwrap().get(path).cloned().unwrap_or_else(|| (200, response.lock().unwrap().clone()));
+                let body = body.to_string();
+                write!(stream, "HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
         Self {
             url: format!("http://{address}"),
             requests,
             pulls,
+            routes,
             stop,
             thread: Some(thread),
         }
@@ -61,6 +68,10 @@ impl Server {
     }
     pub fn respond(&self, pulls: Value) {
         *self.pulls.lock().unwrap() = pulls;
+    }
+    #[allow(dead_code)]
+    pub fn respond_path(&self, path: &str, status: u16, value: Value) {
+        self.routes.lock().unwrap().insert(path.into(), (status, value));
     }
 }
 impl Drop for Server {
