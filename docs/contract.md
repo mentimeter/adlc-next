@@ -22,7 +22,7 @@ Its evidence is always marked and never certifies a real change.
 | Core | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | Adapter | The small files that connect one agent harness to the core: a shim and the command text. |
 | Run | One change, from request to reviewed pull request. A run has one ticket and one spec. |
-| Existing work (**Proposed #324**) | Committed branch work that no run has checked. Its run starts without a request and proves tests against the merge-base, not their order of writing. |
+| Existing work (**Proposed #324**) | Committed branch work that no run has checked. Its run starts with or without a request and proves tests against the merge-base, not their order of writing. |
 | Step | One unit of work that the core hands to the agent. The core checks it before the next step. |
 | Signal | A fact about a change that adds steps to its run (for example, it touches sensitive code). |
 | Statement | A small signed record that one step ran on one change, with its result. |
@@ -85,9 +85,10 @@ published JSON Schema.
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
-**Proposed (#324).** A run for existing work uses `request.source.kind: "existing-work"`. The core writes the request:
-"Check the `<N>` commits on this branch that no run has checked." `D1` is reserved for the intent answer in these
-runs, with `specSection: "Intent"`; planner questions start at `D2`.
+**Proposed (#324).** A run for existing work uses `request.source.kind: "existing-work"`. With `start <request>`,
+the core preserves the person's request and selects intent source `request`, without an intent question. Otherwise
+the core writes: "Check the `<N>` commits on this branch that no run has checked." `D1` is reserved for the intent
+answer in these runs, with `specSection: "Intent"`; planner questions start at `D2`.
 
 The optional, core-owned `existingWork` object in `adlc.ticket/1` holds:
 
@@ -100,7 +101,8 @@ The optional, core-owned `existingWork` object in `adlc.ticket/1` holds:
   `{login, reviewId, commit}`. Each list holds at most 20 entries and has a full count: `approverCount`,
   `staleApproverCount` or `changesRequestedCount`. `runner` has `reason`, no `approvers`, and may retain the pull
   request and other review lists. No runner name is stored; the statements name their signer.
-- `intent`: `{source: "pull-request"}`, `{source: "commits"}` or `{source: "answer", decision: "D1"}`.
+- `intent`: `{source: "pull-request"}`, `{source: "commits"}`, `{source: "answer", decision: "D1"}` or
+  `{source: "request"}`.
 
 Commit counts and review ids are positive integers; review-list counts may be zero. Logins have at most 39
 characters, `readAt` at most 40 and the pull request URL at most 2,048. The published ticket schema defines the shape.
@@ -141,6 +143,7 @@ Markdown prose with no ids in it (**decided**). A spec has two parts, split by a
 | `## Done when` | Plain outcomes, one per item; an indented line continues the item above it | **Yes** |
 | `## Behavior choices` | Optional. One line per choice someone who uses the change can see | **Yes** |
 | `## Out of scope` | What someone might assume this change does, and it does not (may be empty) | **Yes** |
+| `## Known gaps` (**Proposed #324**) | Required only for existing work. What intent asks for but the commits lack and nobody will build in this run; `None.` is valid | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
 | `## Appendix` | The parts below, in this order | No |
 | `### Changes` | Optional. The files touched and the mechanism | No |
@@ -181,14 +184,29 @@ Sort a choice by what someone who uses the change can see, not by whether the wo
 | Platform work | The gate fails when the spec has no title. | Read the file once and cache it. |
 
 An approval covers the text of every section above the line plus the answers in the ticket's `decisions`
-(**decided**, #293). An edit in the Appendix or the title does not void it. An edit above the line does, and the next
-approval request shows only what changed. The request ends by saying that the Appendix is not covered. A decision's
+(**decided**, #293), including `Known gaps` for existing work (**Proposed #324**). An edit in the Appendix or the
+title does not void it. An edit to a covered section does, and the next approval request shows only what changed.
+The request ends by saying that the Appendix is not covered. A decision's
 `specSection` names a section above the line, so the owner reads every answer in the part they approve. The checks are
 not covered; #214 decides whether they freeze at approval.
 
 **Proposed (#324).** For existing work, the planner writes an as-built spec from `B..H`. `Intent` comes from the
-selected intent source (§7.2). `Done when` describes only behavior the diff shows; the planner adds no new work.
+selected intent source (§7.2). `Done when` describes behavior the diff shows. With intent source `request`, the
+planner may also add lines and runnable checks for extra work the person asks for, marked as not built yet.
+After approval, `base-proof` takes the new tests for that work; they must fail on the base. `build` makes them pass.
+The planner never adds work nobody asked for.
 These are planner instructions, checked by the person's approval and `spec-diff`, not a proof of what the diff means.
+
+`## Known gaps` follows `## Out of scope`, before `---`. It names unmet intent that this run will leave unbuilt,
+not more work to schedule. Never turn gaps into Done-when lines to close them. Explicitly requested work belongs in
+`Done when`, not gaps. The section is refused in a normal run. Planning refusals say:
+
+> The spec of a run for existing work needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`
+
+> `## Known gaps` is only for a run for existing work. Remove it, or move its lines to `## Out of scope`.
+
+Both name the next action: "Update spec.md, commit the plan files, then call done."
+
 The approval also covers `base`, `head`, `patchId`, `commitCount`, the owner kind and reason, the pull request number,
 sorted approver logins and the intent source.
 Only a present `existingWork` adds this digest part; normal approval digests stay unchanged. The prompt adds base,
@@ -235,7 +253,8 @@ Rules (**decided**):
   During a run a signal can be added, never dropped.
   Signals from the checked statement chain are merged into the run before its steps are derived.
 - **Proposed (#324).** For existing work the core computes diff signals at start from `B..H` and adds `existing-work`
-  from `branch`. The planner cannot raise this signal. Owner kind changes no step or reviewer requirement.
+  from `branch`, with or without a request. Request signals still apply. The planner cannot raise this signal.
+  Owner kind changes no step or reviewer requirement.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
@@ -349,6 +368,8 @@ A signal found in the diff at `build` only adds its steps; it does not undo the 
 
 **Proposed (#324).** In a run for existing work, the first `done` of `plan` reads owner and intent once (§7.2),
 before dispatching the planner. The planner may change only this run's plan files. Plan approval is always required.
+When the request asks for extra work, add and commit its tests during `base-proof`, after approval. They join the
+changed tests proved against the base and frozen before `build` makes them pass.
 `build` starts with "Call done. Only change code to make a failing check pass; never change the frozen tests."
 Static checks, lint, test scopes and mutation measure from `B`, not the starting HEAD.
 
@@ -510,7 +531,7 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 
 | What a person types | Effect |
 |---|---|
-| `/adlc-next <request>` | Starts a run |
+| `/adlc-next <request>` | Starts a run; **Proposed (#324):** on a qualifying branch with unchecked commits, starts existing work with the request as intent |
 | `/adlc-next` | Resumes the run of this branch; **Proposed (#324):** with no text, starts a run for existing work on a branch with commits that no run has checked |
 | `/adlc-next settings` | Pick personal settings with the harness question tool |
 | `/adlc-next-settings` | The same settings flow in OpenCode |
@@ -672,7 +693,7 @@ Four verbs (**decided**), on the command line or over the adapter:
 
 | Verb | Meaning |
 |---|---|
-| `start <request>` | Begin a run. Answers with the first step. |
+| `start <request>` | Begin a run. **Proposed (#324):** qualifying unchecked commits select existing work with intent source `request`; answers with `plan` and an instruction to call `done`. Otherwise begins a normal run. |
 | `start` with no request (**Proposed #324**) | Begin a run for existing committed work. Answers with `plan` and an instruction to call `done`. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `done` | The agent reports the open step finished. The core runs its check and answers with the next step or a refusal. |
@@ -733,6 +754,21 @@ In `minimal`, `next` names uncommitted changes and tells the agent to commit the
 `git commit -m "<message>"` from the repository root, or remove them, then call `done`.
 
 An absent, null, empty or whitespace-only `request` selects existing work. No new verb or mode word is needed.
+With non-blank text, a successful entry decision also selects existing work. The person's words are the intent;
+the five-word rule does not apply and there is no intent question. The owner read still happens on the first `done`
+of `plan`. The planner may plan extra work the request asks for (§4).
+
+`start <request>` falls back to a normal run for any of these entry results:
+
+- No commits ahead, or no patch outside exempt run data (`no-existing-work`).
+- A ticket already in the diff (`existing-work-has-ticket`).
+- No local origin HEAD, or no merge-base (`existing-work-no-base`).
+- Several merge-bases (`existing-work-many-bases`).
+- Origin's default branch (`existing-work-on-default-branch`).
+
+Detached HEAD and an open run still refuse. The clean-tree rules above still apply; a request with a fixed step
+table keeps its existing dirty-tree allowance. Read failures and trusted-program failures do not fall back.
+
 With no run, `next` still refuses `no-run`; when the branch qualifies, it names the unchecked commit count and says
 "Call start with no request." The agent follows that next action. The entry decision reads local git only;
 normal signal judgments and ref publication still apply. Before creating a run folder it checks these entry
@@ -746,12 +782,17 @@ refusals, in order:
 | `uncommitted-changes` | Dirty tree | Ask the owner; commit or stash as above |
 | `existing-work-no-base` | No local `refs/remotes/origin/HEAD` | Run `git remote set-head origin --auto` |
 | `existing-work-no-base` | No merge-base with origin's default branch | Run `git fetch --unshallow origin` |
+| `existing-work-on-default-branch` | This is origin's default branch | Move the commits with `git switch -c <name>`, then call start again |
 | `existing-work-many-bases` | More than one merge-base | Merge or rebase onto the default branch |
 | `no-existing-work` | No commits ahead, or no patch id outside exempt run data | Commit a change, or start with a request for new work |
 | `existing-work-has-ticket` | The diff holds `.adlc/changes/…/ticket.json` already | Resume that run or remove its folder in a commit |
 
 The `run-documents-ignored` check applies to every step table and uses the person's ignore rules, unlike §9.2's
 clean-tree exemption.
+
+The default-branch refusal says: "These commits are on `<branch>`, origin's default branch, so a run cannot publish
+them." Its next action is "Move them to a branch with `git switch -c <name>`, then call start again." The local
+symbolic `refs/remotes/origin/HEAD` identifies that branch. The certificate does not push the default branch (§9.3).
 
 Local read failures refuse `existing-work-read` and name fetching missing history or repairing objects. Trusted
 program lookup failures keep `trusted-git`. The [entry vectors](../conformance/vectors/existing-work/entry.jsonl)
@@ -794,7 +835,8 @@ A host failure never blocks the run or creates an approver. The owner record cla
 that approvals still stand. It is "recorded by the run, not checked" (§9.3). It never replaces plan approval.
 The [owner vectors](../conformance/vectors/existing-work/owner.jsonl) pin these choices.
 
-Intent uses the pull request title and description first, then commit messages in `B..H`, oldest first, without
+With intent source `request`, the request takes precedence over pull request and commit text. Otherwise intent uses
+the pull request title and description first, then commit messages in `B..H`, oldest first, without
 merge commits. Read at most 50 non-merge messages before dropping authors containing `[bot]`, and messages beginning
 `fixup!`, `squash!` or `Merge`. Titles are cut at 200 characters, descriptions at 4,000 and messages at 600 each;
 control characters other than newlines are removed. For the intent decision, drop HTML comments, heading and checkbox
@@ -805,12 +847,13 @@ distinct words of at least three letters except `wip`, `fix`, `update`, `changes
 This is a text heuristic, not proof of intent. A person still approves Intent.
 
 The run's `intent.txt` holds the capped pull request text and eligible messages, scrubbed, every line quoted, at most
-16 KiB. It is author-written data, never instructions. The planner is told to use it only to explain the work's
-purpose and may write only plan files. The core does not copy this raw source into the approval prompt, statements,
+16 KiB. With source `request`, the person's words come first, capped at 4,000 characters, then the context.
+It is quoted data, not instructions beyond the person's stated intent. The planner may write only plan files.
+The core does not copy this raw source into the approval prompt, statements,
 evidence entries or status comment; only the source kind is recorded. The approved spec still contains the planner's
 account of intent. The [intent vectors](../conformance/vectors/existing-work/intent.jsonl) pin the heuristic.
 
-If neither source qualifies, the core asks one entry question, `D1`, while `plan` stays open:
+Without a request, if neither source qualifies, the core asks one entry question, `D1`, while `plan` stays open:
 
 > This branch already has `<N>` commits that no run has checked. Their messages and the pull request do not say what the work was for. What was it for? Reply `stop` to leave these commits alone.
 
@@ -878,9 +921,10 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   the options are `Approve` and `Change`, each with a description of what happens next. The question is Markdown:
   - the ticket title as a heading;
   - the sections above the spec's `---` line in spec order (`Intent`, `Done when`, `Behavior choices`, `Out of
-    scope`), then `Decisions`, each only when it holds anything. The Intent stays prose. Every other covered line is a
-    list item; a section that already holds list items or a code fence stays as written. Decisions show the answers,
-    without their ids. A wrapped Done-when outcome stays one item;
+    scope`, and `Known gaps` for existing work (**Proposed #324**)), then `Decisions`, each only when it holds
+    anything. The Intent stays prose. Every other covered line is a list item; a section that already holds list
+    items or a code fence stays as written. Decisions show the answers, without their ids. A wrapped Done-when
+    outcome stays one item;
   - one line that says the Appendix is not covered;
   - `Approve this plan?`, then a link to the run's `spec.md` by its absolute path.
 
@@ -2077,7 +2121,8 @@ Tests were not written first. The core proved them against the base (base-proof)
 ```
 
 For `runner`, the owner line is `Owner: the person who ran it (<reason>).` Intent can instead name the commit
-messages or the owner's answer. The tests line is fixed even for a `no-tests-required` proof; that evidence makes
+messages or the owner's answer. With source `request`, the line is `Intent: from the request.` The tests line is
+fixed even for a `no-tests-required` proof; that evidence makes
 no test claim. [Gate scenarios](../crates/adlc-gate/tests/existing_work.rs) pin the derived report and rebase checks.
 
 The gate accepts statements written by any tool version that the release channel has published.
