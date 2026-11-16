@@ -239,7 +239,24 @@ impl Context {
             .transpose()?;
         let policy = policy_path
             .as_deref()
-            .map(|path| read_object(path, false))
+            .map(|path| {
+                let metadata = fs::symlink_metadata(path).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        Refusal::new("settings-invalid", format!("The policy file named in .adlc/config.json does not exist: {}.", path.display()),
+                            "Create the policy file or remove `policy` from .adlc/config.json, then retry.")
+                    } else {
+                        invalid(path, "policy")
+                    }
+                })?;
+                let top = repo.as_ref().expect("policy belongs to repository").top.canonicalize()
+                    .map_err(|_| invalid(path, "policy"))?;
+                let real = path.canonicalize().map_err(|_| invalid(path, "policy"))?;
+                if metadata.is_symlink() || !metadata.is_file() || !real.starts_with(top) {
+                    return Err(Refusal::new("settings-invalid", format!("Cannot read policy at {}.", path.display()),
+                        "Replace the policy path with a regular, non-symlink file inside the repository, then retry."));
+                }
+                read_object(path, false)
+            })
             .transpose()?
             .unwrap_or(json!({}));
         if policy.get("lock").is_some_and(|lock| !lock.is_object()) {
@@ -299,6 +316,9 @@ impl Context {
         let mut ask = serde_json::Map::new();
         let mut options = Vec::new();
         for resolved in &self.values {
+            if resolved.locked_by.is_some() {
+                continue;
+            }
             let definition = &resolved.definition;
             let label = definition
                 .options
