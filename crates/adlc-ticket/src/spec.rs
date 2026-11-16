@@ -286,12 +286,13 @@ impl Spec {
     }
     /// The caller supplies the core-owned run kind, never a claim in the spec.
     pub fn check_existing_work(&self, existing_work: bool) -> Vec<Problem> {
-        let present = self.section(Section::KnownGaps).is_some();
+        let gaps = self.section(Section::KnownGaps);
+        let present = gaps.is_some_and(|text| !text.trim().is_empty());
         let message = match (existing_work, present) {
             (true, false) => {
                 "The spec of a run for existing work needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"
             }
-            (false, true) => {
+            (false, _) if gaps.is_some() => {
                 "`## Known gaps` is only for a run for existing work. Remove it, or move its lines to `## Out of scope`."
             }
             _ => return Vec::new(),
