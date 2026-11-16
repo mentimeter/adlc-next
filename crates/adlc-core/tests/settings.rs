@@ -77,7 +77,13 @@ fn sources_and_organisation_lock() {
     assert_eq!(reply["settings"][1]["source"], "organisation");
     assert_eq!(reply["settings"][1]["current"], "off");
     assert!(reply["questions"]["ask"].get("worktree.mode").is_none());
-    assert_eq!(reply["questions"]["select"]["questions"][0]["options"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reply["questions"]["select"]["questions"][0]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     let (code, reply) = command(&repo, &["settings", "set", "worktree.mode", "reuse"]);
     assert_eq!(code, 1);
     assert_eq!(reply["refusal"]["code"], "setting-locked");
@@ -260,9 +266,22 @@ fn writes_keep_permissions_and_follow_regular_file_symlinks() {
 #[test]
 fn runs_ignore_working_tree_policy_and_repository_settings() {
     let repo = fixture::Repo::new();
-    config(&repo, json!({"policy":".adlc/absent.json", "worktree":{"mode":"invalid"}}));
-    for args in [&["add", ".adlc/config.json"][..], &["commit", "-qm", "Synthetic settings"]] {
-        assert!(std::process::Command::new("git").current_dir(&repo.0).args(args).status().unwrap().success());
+    config(
+        &repo,
+        json!({"policy":".adlc/absent.json", "worktree":{"mode":"invalid"}}),
+    );
+    for args in [
+        &["add", ".adlc/config.json"][..],
+        &["commit", "-qm", "Synthetic settings"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&repo.0)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     let (code, reply) = command(&repo, &["start", "Synthetic documentation"]);
     assert_eq!(code, 0, "{reply}");
@@ -278,13 +297,22 @@ fn explicit_personal_choices_are_written_even_when_effective_values_match() {
         assert_ne!(reply["unchanged"], true, "{reply}");
     }
     let (_, reply) = command(&repo, &["settings"]);
-    assert!(reply["settings"].as_array().unwrap().iter().all(|s| s["source"] == "personal"));
+    assert!(
+        reply["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["source"] == "personal")
+    );
 }
 
 #[test]
 fn duplicate_keys_refuse_reads_and_writes_without_changing_bytes() {
     for (text, key) in [
-        (r#"{"worktree":{"mode":"new"},"worktree":{"mode":"off"}}"#, "worktree"),
+        (
+            r#"{"worktree":{"mode":"new"},"worktree":{"mode":"off"}}"#,
+            "worktree",
+        ),
         (r#"{"worktree":{"mode":"new","mode":"off"}}"#, "mode"),
     ] {
         let repo = fixture::Repo::new();
@@ -292,12 +320,20 @@ fn duplicate_keys_refuse_reads_and_writes_without_changing_bytes() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
         assert!(Settings::read(&path).is_err());
-        for args in [&["settings"][..], &["settings", "set", "worktree.mode", "ask"]] {
+        for args in [
+            &["settings"][..],
+            &["settings", "set", "worktree.mode", "ask"],
+        ] {
             let (code, reply) = command(&repo, args);
             assert_eq!(code, 1, "{reply}");
             assert_eq!(reply["refusal"]["code"], "settings-invalid");
             assert!(reply["refusal"]["next"].as_str().unwrap().contains(key));
-            assert!(reply["refusal"]["next"].as_str().unwrap().contains(path.to_str().unwrap()));
+            assert!(
+                reply["refusal"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains(path.to_str().unwrap())
+            );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
     }
@@ -310,7 +346,13 @@ fn missing_policy_names_the_recovery() {
     let (code, reply) = command(&repo, &["settings"]);
     assert_eq!(code, 1);
     let refusal = reply["refusal"].to_string();
-    for word in ["does not exist", ".adlc/config.json", "Create", "remove", "policy"] {
+    for word in [
+        "does not exist",
+        ".adlc/config.json",
+        "Create",
+        "remove",
+        "policy",
+    ] {
         assert!(refusal.contains(word), "{refusal}");
     }
 }
@@ -354,10 +396,21 @@ fn options_supply_exact_value_based_apply_commands() {
     let (_, reply) = command(&repo, &["settings"]);
     for setting in reply["settings"].as_array().unwrap() {
         for option in setting["options"].as_array().unwrap() {
-            let value = option["value"].as_str().map(str::to_owned).unwrap_or_else(|| option["value"].to_string());
+            let value = option["value"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| option["value"].to_string());
             let apply = &option["apply"];
-            assert_eq!(apply["args"], json!(["settings", "set", setting["key"], value]));
-            assert!(apply["command"].as_str().unwrap().contains(env!("CARGO_BIN_EXE_adlc-next")));
+            assert_eq!(
+                apply["args"],
+                json!(["settings", "set", setting["key"], value])
+            );
+            assert!(
+                apply["command"]
+                    .as_str()
+                    .unwrap()
+                    .contains(env!("CARGO_BIN_EXE_adlc-next"))
+            );
         }
     }
 }
@@ -374,11 +427,18 @@ fn default_personal_path_symlink_writes_the_target() {
     std::fs::write(&target, "{}").unwrap();
     symlink(&target, &path).unwrap();
     let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
-        .current_dir(&repo.0).env_remove("ADLC_NEXT_SETTINGS").env("HOME", &home)
-        .args(["settings", "set", "worktree.mode", "new"]).output().unwrap();
+        .current_dir(&repo.0)
+        .env_remove("ADLC_NEXT_SETTINGS")
+        .env("HOME", &home)
+        .args(["settings", "set", "worktree.mode", "new"])
+        .output()
+        .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(std::fs::symlink_metadata(path).unwrap().is_symlink());
-    assert_eq!(Settings::read(&target).unwrap().worktree_mode, adlc_core::settings::WorktreeMode::New);
+    assert_eq!(
+        Settings::read(&target).unwrap().worktree_mode,
+        adlc_core::settings::WorktreeMode::New
+    );
 }
 
 #[test]

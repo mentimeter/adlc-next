@@ -39,7 +39,12 @@ fn personal_settings_questions_and_round_trip() {
             assert_eq!(apply["args"][0], "settings");
             assert_eq!(apply["args"][1], "set");
             assert_eq!(apply["args"][2], key);
-            assert!(apply["command"].as_str().unwrap().contains(" settings set "));
+            assert!(
+                apply["command"]
+                    .as_str()
+                    .unwrap()
+                    .contains(" settings set ")
+            );
         }
     }
     assert_eq!(
@@ -55,13 +60,25 @@ fn personal_settings_questions_and_round_trip() {
 
 #[test]
 fn settings_refusal_codes_and_locked_questions() {
-    let Some(bin) = core::bin_or_skip("settings_refusal_codes_and_locked_questions") else { return };
+    let Some(bin) = core::bin_or_skip("settings_refusal_codes_and_locked_questions") else {
+        return;
+    };
     let repo = fixture::Repo::new();
     let path = repo.0.join(".git/settings.json");
     let run = |args: &[&str], empty: bool| {
-        let output = core::isolated_command(&bin).current_dir(&repo.0)
-            .env("ADLC_NEXT_SETTINGS", if empty { std::path::Path::new("") } else { &path })
-            .args(args).output().unwrap();
+        let output = core::isolated_command(&bin)
+            .current_dir(&repo.0)
+            .env(
+                "ADLC_NEXT_SETTINGS",
+                if empty {
+                    std::path::Path::new("")
+                } else {
+                    &path
+                },
+            )
+            .args(args)
+            .output()
+            .unwrap();
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     for (key, value, code, empty) in [
@@ -74,29 +91,49 @@ fn settings_refusal_codes_and_locked_questions() {
         assert_eq!(reply["refusal"]["code"], code);
     }
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
-    std::fs::write(repo.0.join(".adlc/config.json"), r#"{"policy":".adlc/policy.json"}"#).unwrap();
-    std::fs::write(repo.0.join(".adlc/policy.json"), r#"{"lock":{"worktree.mode":"off"}}"#).unwrap();
+    std::fs::write(
+        repo.0.join(".adlc/config.json"),
+        r#"{"policy":".adlc/policy.json"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo.0.join(".adlc/policy.json"),
+        r#"{"lock":{"worktree.mode":"off"}}"#,
+    )
+    .unwrap();
     let reply = run(&["settings", "set", "worktree.mode", "new"], false);
     assert!(core::is_refusal(&reply));
     assert_eq!(reply["refusal"]["code"], "setting-locked");
     let reply = run(&["settings"], false);
     assert!(reply["settings"][1]["lockedBy"].is_object());
     assert!(reply["questions"]["ask"].get("worktree.mode").is_none());
-    assert_eq!(reply["questions"]["select"]["questions"][0]["options"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reply["questions"]["select"]["questions"][0]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
 fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
     use serde_json::json;
     use std::time::Duration;
-    let Some(bin) = core::bin_or_skip("settings_guard_uses_exact_core_path_and_session_run_boundaries") else { return };
+    let Some(bin) =
+        core::bin_or_skip("settings_guard_uses_exact_core_path_and_session_run_boundaries")
+    else {
+        return;
+    };
     let repo = fixture::Repo::new();
     let mut serve = core::Serve::start(&bin, &repo.0).unwrap();
     let mut id = 0;
     let mut ask = |mut request: Value| {
         id += 1;
         request["id"] = json!(id);
-        serve.ask(&request.to_string(), Duration::from_secs(10)).unwrap()
+        serve
+            .ask(&request.to_string(), Duration::from_secs(10))
+            .unwrap()
     };
     let reply = ask(json!({"session":"owner","op":"start","request":"Synthetic change"}));
     assert_eq!(reply["ok"], true, "{reply}");
@@ -105,14 +142,40 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
     for (session, parent, prefix, suffix, decision) in [
         ("owner", None, exe.as_str(), "worktree.mode NEW", "allow"),
         ("owner", None, exe.as_str(), "pullRequest.hold true", "deny"),
-        ("free", None, exe.as_str(), "pullRequest.hold 'HOLD PULL REQUEST'", "allow"),
-        ("child", Some("free"), exe.as_str(), "worktree.mode new", "deny"),
-        ("descendant", Some("owner"), exe.as_str(), "pullRequest.hold true", "deny"),
+        (
+            "free",
+            None,
+            exe.as_str(),
+            "pullRequest.hold 'HOLD PULL REQUEST'",
+            "allow",
+        ),
+        (
+            "child",
+            Some("free"),
+            exe.as_str(),
+            "worktree.mode new",
+            "deny",
+        ),
+        (
+            "descendant",
+            Some("owner"),
+            exe.as_str(),
+            "pullRequest.hold true",
+            "deny",
+        ),
         ("owner", None, "adlc-next", "worktree.mode new", "deny"),
-        ("owner", None, exe.as_str(), "worktree.mode new; touch src/lib.rs", "deny"),
+        (
+            "owner",
+            None,
+            exe.as_str(),
+            "worktree.mode new; touch src/lib.rs",
+            "deny",
+        ),
     ] {
-        let reply = ask(json!({"session":session,"parentSession":parent,"op":"tool-before","tool":"bash",
-            "args":{"command":format!("{prefix} settings set {suffix}")}}));
+        let reply = ask(
+            json!({"session":session,"parentSession":parent,"op":"tool-before","tool":"bash",
+            "args":{"command":format!("{prefix} settings set {suffix}")}}),
+        );
         assert_eq!(reply["decision"], decision, "{suffix}: {reply}");
     }
 }

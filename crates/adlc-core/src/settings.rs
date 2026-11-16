@@ -299,7 +299,7 @@ impl Context {
         }
         Ok(Self { file, values })
     }
-    fn json(&self) -> Value {
+    fn json(&self, exe: &str) -> Value {
         let settings: Vec<_> = self
             .values
             .iter()
@@ -313,11 +313,22 @@ impl Context {
                     .as_ref()
                     .map(|file| json!({"level":"organisation", "file":file}))
                     .unwrap_or(Value::Null);
-                for (printed, option) in value["options"].as_array_mut().expect("options").iter_mut().zip(&resolved.definition.options) {
+                for (printed, option) in value["options"]
+                    .as_array_mut()
+                    .expect("options")
+                    .iter_mut()
+                    .zip(&resolved.definition.options)
+                {
                     let answer = option_text(option);
                     let args = ["settings", "set", resolved.definition.key, answer.as_str()];
-                    let command = std::env::current_exe().ok().and_then(|path| path.into_os_string().into_string().ok())
-                        .map(|exe| format!("{} {}", shell_quote(&exe), args.iter().map(|arg| shell_quote(arg)).collect::<Vec<_>>().join(" ")));
+                    let command = format!(
+                        "{} {}",
+                        shell_quote(exe),
+                        args.iter()
+                            .map(|arg| shell_quote(arg))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    );
                     printed["apply"] = json!({"args":args,"command":command});
                 }
                 value
@@ -346,7 +357,22 @@ impl Context {
     }
 }
 pub fn list(cwd: &Path) -> Result<Value, Refusal> {
-    Ok(Context::load(cwd)?.json())
+    let exe = current_core().ok_or_else(|| {
+        Refusal::new(
+            "settings-invalid",
+            "Cannot print the absolute path of the running core.",
+            "Run settings from a core binary at a UTF-8 path, then retry.",
+        )
+    })?;
+    Ok(Context::load(cwd)?.json(&exe))
+}
+
+fn current_core() -> Option<String> {
+    std::env::current_exe()
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
 }
 
 /// Only literal settings calls bypass the open step's repository-write scope.
@@ -356,31 +382,61 @@ pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<&'static s
         return None;
     }
     let command = args.get("command")?.as_str()?.trim();
-    let exe = std::env::current_exe().ok()?.into_os_string().into_string().ok()?;
-    let prefixes = [shell_quote(&exe), format!("'{}'", exe.replace('\'', "'\\''")), format!("\"{exe}\"")];
-    let rest = prefixes.iter().find_map(|prefix| command.strip_prefix(&format!("{prefix} settings set ")))?;
+    let exe = current_core()?;
+    let mut prefixes = vec![
+        shell_quote(&exe),
+        format!("'{}'", exe.replace('\'', "'\\''")),
+    ];
+    // A double-quoted path is literal only when it cannot expand or escape.
+    if !exe.contains(['$', '`', '\\', '"']) {
+        prefixes.push(format!("\"{exe}\""));
+    }
+    let rest = prefixes
+        .iter()
+        .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings set ")))?;
     let (key, token) = rest.split_once(' ')?;
-    let answer = if (token.starts_with('\'') && token.ends_with('\'')) || (token.starts_with('"') && token.ends_with('"')) {
+    let answer = if (token.starts_with('\'') && token.ends_with('\''))
+        || (token.starts_with('"') && token.ends_with('"'))
+    {
         token.get(1..token.len().checked_sub(1)?)?
     } else {
-        if token.chars().any(char::is_whitespace) { return None; }
+        if token.chars().any(char::is_whitespace) {
+            return None;
+        }
         token
     };
-    definitions().into_iter().find(|definition| definition.key == key && match_answer(definition, answer).is_some()).map(|definition| definition.key)
+    definitions()
+        .into_iter()
+        .find(|definition| definition.key == key && match_answer(definition, answer).is_some())
+        .map(|definition| definition.key)
 }
 
 fn shell_quote(text: &str) -> String {
-    if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/_-.".contains(&byte)) {
+    if !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/_-.".contains(&byte))
+    {
         text.into()
     } else {
         format!("'{}'", text.replace('\'', "'\\''"))
     }
 }
 fn option_text(option: &OptionValue) -> String {
-    option.value.as_str().map_or_else(|| option.value.to_string(), str::to_string)
+    option
+        .value
+        .as_str()
+        .map_or_else(|| option.value.to_string(), str::to_string)
 }
 fn match_answer(definition: &Definition, answer: &str) -> Option<Value> {
-    definition.options.iter().find(|option| option.label.eq_ignore_ascii_case(answer) || option_text(option).eq_ignore_ascii_case(answer)).map(|option| option.value.clone())
+    definition
+        .options
+        .iter()
+        .find(|option| {
+            option.label.eq_ignore_ascii_case(answer)
+                || option_text(option).eq_ignore_ascii_case(answer)
+        })
+        .map(|option| option.value.clone())
 }
 
 pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
@@ -394,25 +450,24 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
                 "Use pullRequest.hold or worktree.mode, then retry.",
             )
         })?;
-    let value = match_answer(&definition, answer)
-        .ok_or_else(|| {
-            Refusal::new(
-                "setting-value",
-                format!("Invalid value for {key}: {answer}."),
-                format!(
-                    "Set {key} to one of: {}.",
-                    definition
-                        .options
-                        .iter()
-                        .map(|option| option
-                            .value
-                            .as_str()
-                            .map_or_else(|| option.value.to_string(), str::to_string))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            )
-        })?;
+    let value = match_answer(&definition, answer).ok_or_else(|| {
+        Refusal::new(
+            "setting-value",
+            format!("Invalid value for {key}: {answer}."),
+            format!(
+                "Set {key} to one of: {}.",
+                definition
+                    .options
+                    .iter()
+                    .map(|option| option
+                        .value
+                        .as_str()
+                        .map_or_else(|| option.value.to_string(), str::to_string))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+    })?;
     let context = Context::load(cwd)?;
     let resolved = context
         .values
