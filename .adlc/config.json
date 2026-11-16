@@ -20,43 +20,43 @@
         "command": "cargo test --offline -p adlc-core"
       },
       {
-        "paths": ["crates/adlc-evidence/**", "docs/**"],
+        "paths": ["crates/adlc-evidence/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-evidence"
       },
       {
-        "paths": ["crates/adlc-gate/**", "docs/**"],
+        "paths": ["crates/adlc-gate/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-gate"
       },
       {
-        "paths": ["crates/adlc-lint/**", "docs/**"],
+        "paths": ["crates/adlc-lint/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-lint"
       },
       {
-        "paths": ["crates/adlc-models/**", "docs/**"],
+        "paths": ["crates/adlc-models/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-models"
       },
       {
-        "paths": ["crates/adlc-mutator/**", "docs/**"],
+        "paths": ["crates/adlc-mutator/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-mutator"
       },
       {
-        "paths": ["crates/adlc-packs/**", "docs/**"],
+        "paths": ["crates/adlc-packs/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-packs"
       },
       {
-        "paths": ["crates/adlc-paths/**", "docs/**"],
+        "paths": ["crates/adlc-paths/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-paths"
       },
       {
-        "paths": ["crates/adlc-review/**", "docs/**"],
+        "paths": ["crates/adlc-review/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-review"
       },
       {
-        "paths": ["crates/adlc-signals/**", "docs/**"],
+        "paths": ["crates/adlc-signals/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-signals"
       },
       {
-        "paths": ["crates/adlc-ticket/**", "docs/**"],
+        "paths": ["crates/adlc-ticket/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-ticket"
       }
     ]

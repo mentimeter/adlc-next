@@ -70,7 +70,11 @@ fn repository_config_is_accepted_by_every_reader() {
             .expect("set name in the crate's [package] table");
         let paths = serde_json::json!([
             format!("crates/{}/**", entry.file_name().to_str().unwrap()),
-            "docs/**"
+            if matches!(package, "adlc-core" | "adlc-conformance") {
+                "docs/**"
+            } else {
+                "docs/decisions/**"
+            }
         ]);
         let matching: Vec<_> = scopes
             .iter()
@@ -97,7 +101,10 @@ fn repository_config_is_accepted_by_every_reader() {
     .unwrap()
     .unwrap();
     assert_eq!(scoped.command, "cargo test --offline -p adlc-gate");
-    assert_eq!(scoped.paths.unwrap(), ["crates/adlc-gate/**", "docs/**"]);
+    assert_eq!(
+        scoped.paths.unwrap(),
+        ["crates/adlc-gate/**", "docs/decisions/**"]
+    );
     let scripts = select_test_command(
         &root,
         &[
@@ -193,32 +200,53 @@ fn repository_config_is_accepted_by_every_reader() {
 
 #[test]
 fn repository_core_and_contract_changes_use_core_tests() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let selected = select_test_command(
-        &root,
+    assert_selected_test_command(
+        &["crates/adlc-core/src/main.rs", "docs/contract.md"],
+        "cargo test --offline -p adlc-core",
+        Some(&["crates/adlc-core/**", "docs/**"]),
+    );
+}
+
+#[test]
+fn repository_conformance_and_contract_changes_use_conformance_tests() {
+    assert_selected_test_command(
         &[
-            "crates/adlc-core/src/main.rs".into(),
-            "docs/contract.md".into(),
+            "crates/adlc-conformance/tests/vectors.rs",
+            "docs/contract.md",
         ],
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(selected.command, "cargo test --offline -p adlc-core");
-    assert_eq!(selected.paths.unwrap(), ["crates/adlc-core/**", "docs/**"]);
+        "cargo test --offline -p adlc-conformance",
+        Some(&["crates/adlc-conformance/**", "docs/**"]),
+    );
 }
 
 #[test]
 fn repository_gate_and_decision_changes_use_gate_tests() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let selected = select_test_command(
-        &root,
+    assert_selected_test_command(
         &[
-            "crates/adlc-gate/src/git.rs".into(),
-            "docs/decisions/0202-scoped-test-commands.md".into(),
+            "crates/adlc-gate/src/git.rs",
+            "docs/decisions/0202-scoped-test-commands.md",
         ],
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(selected.command, "cargo test --offline -p adlc-gate");
-    assert_eq!(selected.paths.unwrap(), ["crates/adlc-gate/**", "docs/**"]);
+        "cargo test --offline -p adlc-gate",
+        Some(&["crates/adlc-gate/**", "docs/decisions/**"]),
+    );
+}
+
+#[test]
+fn repository_gate_and_contract_changes_use_full_tests() {
+    assert_selected_test_command(
+        &["crates/adlc-gate/src/git.rs", "docs/contract.md"],
+        "cargo test --workspace --offline",
+        None,
+    );
+}
+
+fn assert_selected_test_command(files: &[&str], command: &str, paths: Option<&[&str]>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let files: Vec<_> = files.iter().map(|file| (*file).to_owned()).collect();
+    let selected = select_test_command(&root, &files).unwrap().unwrap();
+    assert_eq!(selected.command, command);
+    assert_eq!(
+        selected.paths,
+        paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect())
+    );
 }
