@@ -19,8 +19,8 @@ Verbs:
   done [--step ID]        report the open step finished
   answer <qid> <text…>    submit the owner's answer, word for word
   status                  where the run is and who is waiting
-  dashboard | dash [--once] [--json] [--all]
-                          list runs once; the live view comes later
+  dashboard | dash [--once] [--json] [--all] [--ascii]
+                          show a run table; --ascii uses plain state symbols and bars
   why [signal, step or reviewer.<id>]  why a signal, step or reviewer applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
   approve [--run ID]      approve the covered plan in a person's terminal
