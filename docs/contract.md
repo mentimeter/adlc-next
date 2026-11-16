@@ -1973,7 +1973,7 @@ Derive states in this order:
    yields a failed row with request `(state unreadable)`, no branch, no session and unknown timestamps.
 3. Open runs waiting for `owner` or `engineer` are `waiting`. `waitingSince` is the first counted entry after the last
    accepted answer whose reply lists a still-open question, falling back to the last event. An unanswered wait never
-   ages into stalled or abandoned. Other states have null `waitingSince`.
+   ages into stalled or abandoned. Runs not waiting for a person have null `waitingSince`.
 4. Runs waiting for `agent` or `ci` become `stalled` after 30 minutes without an event and `abandoned` after 7 days.
 5. Otherwise, runs are `working` before 5 minutes and `idle` from 5 minutes without an event. Server data comes later.
 

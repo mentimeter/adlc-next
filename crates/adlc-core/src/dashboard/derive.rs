@@ -37,10 +37,12 @@ impl LogFacts {
             }
             facts.last_event = facts.last_event.max(ts);
             let reply = &entry["reply"];
-            if op == "answer" && reply["ok"] == true {
+            let accepted_answer = op == "answer" && reply["ok"] == true;
+            if accepted_answer {
                 facts.waiting_since = None;
             }
             if facts.waiting_since.is_none()
+                && !accepted_answer
                 && reply["questions"].as_array().is_some_and(|qs| {
                     qs.iter()
                         .any(|q| st.questions.iter().any(|open| q["id"] == open.id))
