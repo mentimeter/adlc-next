@@ -36,7 +36,8 @@ fn settings_command_embeds_core_questions() {
             "\"select\"",
             "\"ask\"",
             "worktree.mode",
-            "adlc-next settings set",
+            "settings set",
+            "apply",
             "word for word",
         ] {
             assert!(text.contains(fragment), "{text}");
@@ -48,26 +49,32 @@ fn settings_command_embeds_core_questions() {
 fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes() {
     let (_, e) = engine();
     started(&e);
-    for (command, expected) in [
-        ("adlc-next settings set worktree.mode new", "allow"),
-        ("adlc-next settings set pullRequest.hold true", "allow"),
+    // Only the running core's exact path may bypass the shell guard, never PATH lookup.
+    let exe = std::env::current_exe().unwrap();
+    let exe = exe.to_str().unwrap();
+    for (suffix, expected) in [
+        ("worktree.mode new", "allow"),
+        ("worktree.mode NEW", "allow"),
+        ("worktree.mode 'NeW'", "allow"),
+        ("pullRequest.hold true", "deny"),
         (
-            "adlc-next settings set pullRequest.hold 'Hold pull request'",
-            "allow",
-        ),
-        (
-            "adlc-next settings set worktree.mode new; touch src/lib.rs",
+            "pullRequest.hold 'Hold pull request'",
             "deny",
         ),
         (
-            "ADLC_NEXT_SETTINGS=src/lib.rs adlc-next settings set worktree.mode new",
+            "worktree.mode new; touch src/lib.rs",
             "deny",
         ),
         (
-            "adlc-next settings set worktree.mode $(touch src/lib.rs)",
+            "worktree.mode $(touch src/lib.rs)",
+            "deny",
+        ),
+        (
+            "worktree.mode new && touch src/lib.rs",
             "deny",
         ),
     ] {
+        let command = format!("'{exe}' settings set {suffix}");
         let reply = ask(
             &e,
             "s-1",
@@ -76,6 +83,27 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         );
         assert_eq!(reply["decision"], expected, "{command}: {reply}");
     }
+    for command in ["adlc-next settings set worktree.mode new".to_string(), format!("ADLC_NEXT_SETTINGS=src/lib.rs '{exe}' settings set worktree.mode new")] {
+        let reply = ask(&e, "s-1", "tool-before", json!({"tool":"bash", "args":{"command":command}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+    }
+    for key in ["worktree.mode new", "pullRequest.hold true"] {
+        let command = format!("'{exe}' settings set {key}");
+        let reply = ask(&e, "unbound", "tool-before", json!({"tool":"bash", "args":{"command":command}}));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+        let reply = ask(&e, "child", "tool-before", json!({"parentSession":"unbound", "tool":"bash", "args":{"command":command}}));
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        let reply = ask(&e, "child", "tool-before", json!({"tool":"bash", "args":{"command":command}}));
+        assert_eq!(reply["decision"], "deny", "recorded parent: {reply}");
+    }
+}
+
+#[test]
+fn working_tree_settings_policy_never_blocks_or_changes_a_run() {
+    let (repo, e) = engine();
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(repo.join(".adlc/config.json"), r#"{"policy":".adlc/absent.json","worktree":{"mode":"invalid"}}"#).unwrap();
+    started(&e);
 }
 
 #[test]
