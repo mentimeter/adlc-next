@@ -514,7 +514,8 @@ Neither is an agent verb; tool calls have the best-effort restrictions in [secti
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
 **Dashboard (#332, slice 1).** `adlc-next dashboard` (short `dash`) lists local runs across registered repositories
-and the current repository. `--once` prints one plain line per visible row and exits. With no flags it does the same:
+and the current repository. `--once` prints one plain line per visible row and exits. These lines are for people;
+scripts should use `--json`. With no flags it does the same:
 the live view comes later. `--json` prints the versioned snapshot below. `--all` also includes old done and abandoned
 runs. These flags can be combined; JSON takes precedence over plain output. Other arguments, including `--session`,
 `--run` and `--open`, are usage errors that name the accepted command. `status` keeps its existing meaning.
