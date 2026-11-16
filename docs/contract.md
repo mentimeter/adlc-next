@@ -1981,7 +1981,8 @@ and never changes whether a run is guarded or may advance.
 Derive states in this order:
 
 1. Stopped runs have no row. Finished runs are `done`; `finished` is the first counted entry whose reply says
-   `finished:true` or `status:finished`. Older logs without that marker use their first counted timestamp (zero when
+   `finished:true` or `status:finished`, or is an accepted packet with `step:null` and a completed `position:[n,n]`.
+   Older logs without that marker use their first counted timestamp (zero when
    unknown). Later requests never move the finish time.
 2. An open run with a `handover-*` question is `failed`; there is no failed run status. Unreadable `state.json` also
    yields a failed row with request `(state unreadable)`, no branch, no session and unknown timestamps.

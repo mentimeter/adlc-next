@@ -40,7 +40,14 @@ impl LogFacts {
             }
             facts.last_event = facts.last_event.max(ts);
             let reply = &entry["reply"];
-            if reply["finished"] == true || reply["status"] == "finished" {
+            let completed_packet = reply["ok"] == true
+                && reply.get("step") == Some(&Value::Null)
+                && reply["position"].as_array().is_some_and(|position| {
+                    position.len() == 2
+                        && position[0].as_u64().is_some()
+                        && position[0] == position[1]
+                });
+            if completed_packet || reply["finished"] == true || reply["status"] == "finished" {
                 facts.finished.get_or_insert(ts);
             }
             let accepted_answer = op == "answer" && reply["ok"] == true;
