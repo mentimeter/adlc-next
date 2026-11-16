@@ -13,34 +13,77 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
         return;
     }
     let run = Run::open(true, false, false, false);
-    let signals = run.ticket()["signals"].as_array().unwrap().clone();
-    let normal: Vec<_> = signals
-        .into_iter()
-        .filter(|s| s["id"] != "existing-work")
-        .collect();
-    let normal: adlc_signals::SignalSet = serde_json::from_value(json!(normal)).unwrap();
-    let available = adlc_core::steps::builtin().ids();
-    let normal = adlc_signals::steps::derive(&normal, &available);
     let ticket = run.ticket();
     let steps = ticket["steps"].as_array().unwrap();
-    for step in normal.steps.iter().filter(|s| {
-        matches!(
-            s.as_str(),
-            "plan-approval" | "build" | "static-checks" | "mutation" | "review" | "second-opinion"
-        )
-    }) {
-        assert!(steps.contains(&json!(step)), "{step}: {ticket}");
-    }
-    for step in ["base-proof", "plan-approval", "review"] {
-        assert!(steps.contains(&json!(step)));
-    }
-    assert!(!steps.contains(&json!("test-first")));
     let signals: Value =
         serde_json::from_slice(&std::fs::read(run.dir().join("signals.json")).unwrap()).unwrap();
     assert!(
         signals["reviewers"].to_string().contains("spec-diff"),
         "{signals}"
     );
+    // A separate branch at the original head has precisely the same code diff,
+    // but an explicit request makes this a normal run through the engine.
+    git(
+        &run.repo.0,
+        &[
+            "checkout",
+            "-q",
+            "-b",
+            "normal",
+            run.state()["existingWork"]["head"].as_str().unwrap(),
+        ],
+    );
+    let models = adlc_models::stub::Stub::start(vec![adlc_models::stub::Response::json(
+        200,
+        json!({
+            "model":"synthetic/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
+            "choices":[{"message":{"content":json!({"verdicts":[
+                {"signal":"behavior-change","verdict":"add","reason":"same synthetic diff"},
+                {"signal":"unclear-request","verdict":"none","reason":"clear request"}
+            ]}).to_string()}}]
+        }),
+    )]);
+    let mut serve = adlc_conformance::core::Serve::start_with_env(
+        std::path::Path::new(support::BIN),
+        &run.repo.0,
+        &[
+            (adlc_models::GatewayProvider::BASE_ENV, &models.url()),
+            (adlc_models::ApiKey::ENV, "synthetic-model-value"),
+        ],
+    )
+    .unwrap();
+    let started = serve.ask(&json!({"op":"start","session":"normal-comparison","request":"Make answer return forty-two"}).to_string(), std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let normal: Value = serde_json::from_slice(
+        &std::fs::read(
+            run.repo
+                .0
+                .join(".git/adlc-next/runs")
+                .join(started["run"].as_str().unwrap())
+                .join("signals.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        normal["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("test-first")),
+        "{normal}"
+    );
+    for step in normal["steps"].as_array().unwrap().iter().filter(|s| {
+        matches!(
+            s.as_str().unwrap(),
+            "plan-approval" | "build" | "static-checks" | "mutation" | "review" | "second-opinion"
+        )
+    }) {
+        assert!(steps.contains(step), "{step}: {ticket}");
+    }
+    for step in ["base-proof", "plan-approval", "review"] {
+        assert!(steps.contains(&json!(step)));
+    }
+    assert!(!steps.contains(&json!("test-first")));
 }
 
 #[test]
