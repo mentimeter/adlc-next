@@ -442,6 +442,19 @@ signed `plan-approval` statement. Both work only while `plan-approval` is open.
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
+**Proposed (#240). A person stops a run.** `adlc-next stop` selects this branch's run; `--run ID` selects a run
+from any branch or worktree in the clone. It takes no `--session`; use `--run ID` to select a run.
+It shows the id, branch, request, open step and `waitingFor`, then asks
+the person to type `stop`. Both stdin and stdout must be terminals. After confirmation, a busy run prints
+"Waiting for the running operation to finish…" on stderr and waits for the run lock. It reloads before saving
+`status: stopped` and clearing open questions; it keeps progress, answers and `waitingFor`. It prints
+`{"ok":true,"run":"T-…","status":"stopped","step":"…","sessions":[…]}`; `sessions` lists the recorded holders
+and ancestors this run no longer guards. Another open run can still guard them. An unreadable schedule shows
+`Step: (unknown)` and replies with `"step":null`; it does not prevent stopping. A refusal prints JSON and exits one.
+Finished or stopped runs, including ones closed while stop waits, refuse `run-finished` or `run-stopped`;
+absent branch runs, cancelled confirmation and non-terminal calls refuse `no-run`, `stop-cancelled` and `person-stop-required`. Stopping writes no
+certificate. A late answer is `unknown-question`; `start` begins a new run from its first step.
+
 ### 7.2 For the agent
 
 **Proposed (#23).** `why reviewer.<id>` returns `ok`, `reviewer`, `state` and `reasons`. State is `chosen` or
@@ -467,6 +480,8 @@ The adapter waits up to 600 s for a `done` reply. Each step check's commands sha
 leaving 60 s for output draining, state checks and the reply. This margin is pinned by
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in
 [`opencode_adapter.rs`](../crates/adlc-core/tests/opencode_adapter.rs).
+
+**Proposed (#240).** `stop` is not an agent verb or a serve op; a serve request refuses `unknown-op`.
 
 No verb or serve op writes a `plan-approval` statement. `answer` with `approve` is refused; its next action names the
 chat prompt and `adlc-next approve`.
@@ -732,6 +747,10 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
   and `run`; program keys also include `bin`, `binary` and `exe`. File-tool content is not command text. The adapter does
   not enumerate LSP tool names, so `lsp*` retains its read classification but still gets command-argument checks in
   every step, including planning.
+
+**Proposed (#240).** Agent tool calls cannot run `adlc-next stop`, including through the shell and environment
+wrappers listed above. The denial says "Stopping a run is reserved for the person." Its next action asks the owner
+to run `adlc-next stop` in their terminal. Only the verb position is reserved: `answer handover-<step> stop` stays allowed.
 
 Unreadable eval or inline-code arguments are denied when the same line names a reserved command or sets a variable
 that the code uses. Variable program words follow the separate literal-value and hidden-code rules above.
@@ -1084,8 +1103,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per try at a step. A refused `done` that counts
   as a flail (§7.2) starts a new count; a refusal that does not count, such as `uncommitted-changes`, keeps it. On resume
-  the core adopts the new session. Every holder, its recorded ancestors, and their subagents stay guarded until the run finishes
-  or stops.
+  the core adopts the new session. Every holder, its recorded ancestors, and their subagents stay guarded
+  [until the run finishes or stops](#71-for-people).
   Ancestors learned later count too. The guard checks every distinct open run that any session in the caller's whole
   parent chain belongs to. All must allow the call; the first denial supplies the reason and next action. With several
   runs, a denial names the run that denied it. A loop or more than 32 parent links denies the call.
@@ -1712,6 +1731,8 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
 
 - Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
   (**decided**). The log holds every request and its answer.
+- **Proposed (#240).** A confirmed stop appends `{"ts":…, "request":{"op":"stop","session":"cli","run":"T-…","source":"terminal"}, "reply":{…}}`
+  with the stop reply from §7.1. Cancelled or refused stops leave state and log unchanged.
 - Build and static checks take frozen tests and config from the last passing test-first statement's subject commit,
   and the built tree from the last passing build statement (or a fresh checked minimal run). `frozen.json`
   and `built.json` are caches, not authority: dropping a frozen path or replacing its hash refuses; replacing a build

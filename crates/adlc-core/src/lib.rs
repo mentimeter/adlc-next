@@ -23,6 +23,7 @@ pub mod settings;
 pub mod signing;
 pub mod state;
 pub mod steps;
+pub mod stop;
 
 mod statements;
 

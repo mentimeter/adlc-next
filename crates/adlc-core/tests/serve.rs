@@ -12,6 +12,18 @@ use support::{BIN, scratch_repo};
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[test]
+fn stop_is_not_a_serve_operation() {
+    let repo = scratch_repo("serve-stop");
+    let mut serve = core::Serve::start(Path::new(BIN), &repo).unwrap();
+    let reply = ask(
+        &mut serve,
+        r#"{"id":"stop","session":"holder","op":"stop"}"#,
+    );
+    assert_eq!(reply["id"], "stop");
+    assert_refusal(&reply, "unknown-op");
+}
+
+#[test]
 fn serve_echoes_id_and_ok() {
     let repo = scratch_repo("serve-echo");
     let inputs = [

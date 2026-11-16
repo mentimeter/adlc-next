@@ -989,3 +989,25 @@ fn signing_rereview_uses_program_specific_options_and_nested_scopes() {
         assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
     }
 }
+#[test]
+fn stop_is_reserved_only_at_the_verb_position_through_wrappers() {
+    for command in [
+        "adlc-next stop",
+        "adlc-next --run T-00000000000000000000000000 stop",
+        "sh -c 'adlc-next stop'",
+        "env -i adlc-next stop",
+        "command adlc-next stop",
+        "sh -c 'env -i adlc-next stop'",
+    ] {
+        assert!(adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+    for command in [
+        "adlc-next answer handover-build stop",
+        "sh -c 'adlc-next answer handover-build stop'",
+        "adlc-next start stop",
+        "echo stop",
+        "adlc-next --session stop status",
+    ] {
+        assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}

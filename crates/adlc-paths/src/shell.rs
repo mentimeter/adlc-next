@@ -163,6 +163,7 @@ pub fn reserved_signing(command: &str) -> bool {
 
 pub(crate) enum SigningDenial {
     Command,
+    Stop,
     ParseError,
     GitEnvironment,
     HiddenCode,
@@ -203,6 +204,33 @@ fn reply_markers(text: &str) -> bool {
         || text.contains("permission.reply")
 }
 
+// Keep token boundaries across argv punctuation and simple string joins. Do not
+// split path words: a checkout folder named adlc-next is not a program marker.
+fn stop_markers(text: &str) -> bool {
+    let joined: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut program = false;
+    let mut stop = false;
+    for word in
+        joined.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '\\'))
+    {
+        program |= matches!(
+            word.trim_end_matches('.'),
+            "adlc-next"
+                | "adlc-next.exe"
+                | "adlc-next.cmd"
+                | "adlc-next.bat"
+                | "adlc-next.com"
+                | "adlc-next.ps1"
+        );
+        stop |= word == "stop";
+    }
+    program && stop
+}
+
 fn signing_markers(text: &str) -> bool {
     fn contains(text: &str) -> bool {
         (text.contains("adlc-next") && text.contains("approve"))
@@ -218,13 +246,44 @@ fn signing_markers(text: &str) -> bool {
             .any(|marker| text.contains(marker))
     }
     let lower = text.to_ascii_lowercase();
-    contains(&lower)
+    stop_markers(text)
+        || contains(&lower)
         || contains(
             &lower
                 .chars()
                 .filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '"' | '`' | '+' | ',' | '\\'))
                 .collect::<String>(),
         )
+}
+
+#[cfg(test)]
+mod stop_marker_tests {
+    use super::stop_markers;
+
+    #[test]
+    fn markers_keep_word_boundaries_without_requiring_adjacent_arguments() {
+        for text in [
+            "subprocess.run([\"adlc-next\",\"stop\"])",
+            "os.system(\"adlc-next\" + \" stop\")",
+            "os.system(\"adlc-next --run T stop\")",
+            "os.system(\"adlc-next.exe stop\")",
+            "$(which adlc-next) stop",
+            "`which adlc-next` stop",
+        ] {
+            assert!(stop_markers(text), "{text}");
+        }
+        for text in [
+            "cd /x/adlc-next && cargo test --test stop -- --nocapture $(echo)",
+            "cd /x/adlc-next && git commit -m \"$(echo stopped)\"",
+            "adlc-next nonstop",
+            "adlc-next stopped",
+            "not-adlc-next stop",
+            "\"$DOCKER\" compose stop web",
+            "$PG_CTL stop -D data",
+        ] {
+            assert!(!stop_markers(text), "{text}");
+        }
+    }
 }
 
 enum Names {
@@ -1151,6 +1210,7 @@ fn signing_prefix_len(words: &[Word]) -> usize {
 
 #[derive(Default)]
 struct SigningRead {
+    stop: bool,
     parse_error: bool,
     hidden_code: bool,
     too_deep: bool,
@@ -1164,6 +1224,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         inherited: Option<&SigningFacts>,
         inherited_pipe: bool,
     ) -> bool {
+        state.stop |= stop_markers(command);
         if depth > 8 {
             state.too_deep = true;
             return true;
@@ -1375,7 +1436,11 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 } else if matches!(kind, CodeRunner::Shell | CodeRunner::Cmd) {
                     reserved(&word.text, depth + 1, state, Some(facts), piped)
                 } else {
-                    signing_markers(&word.text)
+                    // Inline code may name an executable by absolute path. Its
+                    // text markers are conservative; shell argv is parsed above.
+                    let stop = stop_markers(&word.text.replace(['/', '\\'], " "));
+                    state.stop |= stop;
+                    stop || signing_markers(&word.text)
                 }
             }) {
                 return true;
@@ -1401,9 +1466,30 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 && facts.runs_written_script(&name, Some(kind), args, redirects);
         }
         match name.as_str() {
-            "adlc-next" => args
-                .iter()
-                .any(|w| w.text == "approve" || w.literal().is_err()),
+            "adlc-next" => {
+                // Only the first verb can stop a run; a relayed handover answer
+                // stays allowed. Global options each consume one value.
+                let mut verb = args;
+                while verb
+                    .first()
+                    .is_some_and(|word| matches!(word.text.as_str(), "--session" | "--run"))
+                    && verb.len() >= 2
+                {
+                    verb = &verb[2..];
+                }
+                if verb.first().is_some_and(|word| {
+                    word.text == "stop"
+                        || simple_variable(word)
+                            .and_then(|name| facts.values.get(name))
+                            .and_then(Option::as_ref)
+                            .is_some_and(|values| values.iter().any(|value| value == "stop"))
+                }) {
+                    state.stop = true;
+                    return true;
+                }
+                args.iter()
+                    .any(|w| w.text == "approve" || w.literal().is_err())
+            }
             // Network clients can reach the harness server, which answers
             // approval prompts. Deny a request that names a reply endpoint.
             "curl" | "wget" | "http" | "https" | "xh" | "xhs" | "opencode" | "nc" | "ncat"
@@ -1511,6 +1597,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     reserved(command, 0, &mut state, None, false).then(|| {
         if state.too_deep {
             SigningDenial::TooDeep
+        } else if state.stop {
+            SigningDenial::Stop
         } else if state.parse_error {
             SigningDenial::ParseError
         } else if state.hidden_code {
