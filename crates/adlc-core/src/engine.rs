@@ -10,7 +10,7 @@ use crate::lookup::StoreLookup;
 use crate::refusal::Refusal;
 use crate::state::{self, Answer, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
-use adlc_paths::decide::decide_for_session;
+use adlc_paths::decide::{RunLookup, decide_for_session};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io;
@@ -210,8 +210,18 @@ impl Engine {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
-        let mut reply = if crate::settings::literal_set_command(tool, args) {
-            json!({"decision":"allow"})
+        let mut reply = if let Some(key) = crate::settings::literal_set_command(tool, args) {
+            if parent.is_some() || state::parent_of(&repo.common_dir, session).is_some() {
+                json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":"Run the printed command in a terminal instead."})
+            } else {
+                match runs.runs_for_session(session) {
+                    Err(denial) => denial.to_json(),
+                    Ok(open) if key == "pullRequest.hold" && !open.is_empty() => {
+                        json!({"decision":"deny", "reason":"An open run must not change pullRequest.hold.", "next":"Run the printed command in a terminal, or retry when no run is open."})
+                    }
+                    Ok(_) => json!({"decision":"allow"}),
+                }
+            }
         } else {
             decide_for_session(&runs, session, tool, args).to_json()
         };
