@@ -133,7 +133,7 @@ pub(crate) fn commit(
 
 /// Reads only commit headers: a trailer or statement field is not a signature.
 pub fn has_signature(repo: &Path, commit: &str) -> Result<bool, Error> {
-    let raw = git::run(repo, &["cat-file", "commit", commit], &[])?;
+    let raw = git::commit(repo, commit)?;
     Ok(raw
         .split(|b| *b == b'\n')
         .take_while(|line| !line.is_empty())
@@ -142,7 +142,7 @@ pub fn has_signature(repo: &Path, commit: &str) -> Result<bool, Error> {
 
 /// Local approval checks only signature shape. Only the host verifies identity.
 pub fn signature_shaped(repo: &Path, commit: &str) -> Result<bool, Error> {
-    let raw = git::run(repo, &["cat-file", "commit", commit], &[])?;
+    let raw = git::commit(repo, commit)?;
     let format = git::text(repo, &["rev-parse", "--show-object-format"], &[])?;
     let expected = match format.as_str() {
         "sha1" => b"gpgsig".as_slice(),
@@ -171,7 +171,11 @@ pub fn signature_header(raw: &[u8], expected: &[u8]) -> bool {
 
 /// Exactly one actor trailer is required; ambiguous or missing actors are runs.
 pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
-    let message = git::run(repo, &["show", "-s", "--format=%B", commit], &[])?;
+    let message = match crate::memo::message(repo, commit) {
+        Some(Ok(Some(message))) => message,
+        Some(Err(error)) => return Err(error),
+        _ => git::uncached(repo, &["show", "-s", "--format=%B", commit], &[])?,
+    };
     let text = String::from_utf8_lossy(&message);
     let values: Vec<_> = text
         .lines()
@@ -208,7 +212,7 @@ pub fn approval_source(repo: &Path, commit: &str) -> Result<Option<ApprovalSourc
 pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), Error> {
     if let Verify::AllowedSigners(file) = verify {
         let config = format!("gpg.ssh.allowedSignersFile={}", config_path(file));
-        let raw = git::run(repo, &["cat-file", "commit", commit], &[])?;
+        let raw = git::commit(repo, commit)?;
         let format = git::text(repo, &["rev-parse", "--show-object-format"], &[])?;
         let expected = match format.as_str() {
             "sha1" => b"gpgsig".as_slice(),

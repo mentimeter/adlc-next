@@ -21,8 +21,7 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
     let mut tip = git::resolve(repo, &reference)?;
     let mut entries = Vec::new();
     while let Some(commit) = tip {
-        let raw = git::run(repo, &["cat-file", "commit", &commit], &[])
-            .map_err(|e| invalid(&commit, &e.message))?;
+        let raw = git::commit(repo, &commit).map_err(|e| invalid(&commit, &e.message))?;
         let header = raw.split(|b| *b == b'\n').take_while(|s| !s.is_empty());
         let parents: Vec<_> = header
             .filter_map(|line| line.strip_prefix(b"parent "))
@@ -33,30 +32,49 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
         tip = parents
             .first()
             .map(|p| String::from_utf8_lossy(p).into_owned());
-        let tree = git::run(repo, &["ls-tree", "-z", &commit], &[])?;
-        let files: Vec<_> = tree.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
-        if files.len() != 1
-            || !files[0].starts_with(b"100644 blob ")
-            || !files[0].ends_with(b"\tstatement.json")
-        {
-            return Err(invalid(
-                &commit,
-                "the tree must contain only statement.json as a regular file",
-            ));
+        if let Some(bytes) = crate::batch::statement(repo, &commit, &raw) {
+            entries.push((commit, bytes?));
+            continue;
         }
-        let bytes = git::run(repo, &["show", &format!("{commit}:statement.json")], &[])?;
+        let bytes = read_statement(repo, &commit)?;
         entries.push((commit, bytes));
     }
     entries.reverse();
     Ok(entries)
 }
 
+pub(crate) fn read_statement(repo: &Path, commit: &str) -> Result<Vec<u8>, Error> {
+    let tree = git::uncached(repo, &["ls-tree", "-z", commit], &[])?;
+    let files: Vec<_> = tree.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
+    if files.len() != 1
+        || !files[0].starts_with(b"100644 blob ")
+        || !files[0].ends_with(b"\tstatement.json")
+    {
+        return Err(invalid(
+            commit,
+            "the tree must contain only statement.json as a regular file",
+        ));
+    }
+    git::uncached(repo, &["show", &format!("{commit}:statement.json")], &[])
+}
+
 /// Checks exact stored bytes and every link. Unsigned mode is not authentication.
 pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainReport, Error> {
-    let entries = read_chain(repo, ticket)?;
-    check_entries(repo, ticket, verify, &entries)?;
+    crate::reuse_object_reads(|| {
+        let entries = read_chain(repo, ticket)?;
+        check_chain_entries(repo, ticket, verify, &entries)
+    })
+}
+
+fn check_chain_entries(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+) -> Result<ChainReport, Error> {
+    check_entries(repo, ticket, verify, entries)?;
     let mut signatures = Vec::new();
-    for (commit, bytes) in &entries {
+    for (commit, bytes) in entries {
         let st = statement::decode(commit, bytes)?;
         let actor = sign::actor(repo, commit)?;
         let outcome = if st.predicate.step == "plan-approval" && actor != "person" {
@@ -83,7 +101,7 @@ pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainRe
     }
     Ok(ChainReport {
         signed: !entries.is_empty() && matches!(verify, Verify::AllowedSigners(_)),
-        commits: entries.into_iter().map(|e| e.0).collect(),
+        commits: entries.iter().map(|e| e.0.clone()).collect(),
         signatures: crate::SignatureReport::new(signatures),
     })
 }
@@ -91,9 +109,10 @@ pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainRe
 /// Keeps signal ids from a checked chain, including ids unknown to this version.
 /// A ticket without a certificate ref has no chain signals.
 pub fn chain_signals(repo: &Path, ticket: &str) -> Result<Vec<String>, Error> {
-    check_chain(repo, ticket, &Verify::Unsigned)?;
+    let entries = read_chain(repo, ticket)?;
+    check_chain_entries(repo, ticket, &Verify::Unsigned, &entries)?;
     let mut signals = Vec::new();
-    for (commit, bytes) in read_chain(repo, ticket)? {
+    for (commit, bytes) in entries {
         for id in statement::decode(&commit, &bytes)?.predicate.signals {
             if !signals.contains(&id) {
                 signals.push(id);

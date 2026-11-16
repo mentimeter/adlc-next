@@ -591,6 +591,14 @@ impl Fixture {
         });
     }
     fn chain_steps(&self, steps: &[&str], signed: bool, edit: impl Fn(usize, &mut Statement)) {
+        reuse_object_reads(|| self.chain_steps_scoped(steps, signed, edit));
+    }
+    fn chain_steps_scoped(
+        &self,
+        steps: &[&str],
+        signed: bool,
+        edit: impl Fn(usize, &mut Statement),
+    ) {
         // Appending statements changes the certificate ref, not these commit objects.
         let mut digests = std::collections::BTreeMap::new();
         for (index, step) in steps.iter().enumerate() {
@@ -683,6 +691,42 @@ fn complete_chain_passes() {
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(r.text.contains("not-checked"));
+}
+
+#[test]
+fn verify_reads_each_statement_object_once() {
+    const CHILD: &str = "ADLC_GATE_OBJECT_READS_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let f = Fixture::standard();
+        f.chain(None, None, true);
+        let entries = read_chain(&f.repo.0, ID).unwrap();
+        let expected = repo::chain_objects(&f.repo.0, &entries);
+        let trace = std::env::var_os("GIT_TRACE2_EVENT").unwrap();
+        std::fs::write(&trace, "").unwrap();
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+        repo::assert_batch_trace(std::path::Path::new(&trace), &expected);
+        return;
+    }
+    let home = Repo::new();
+    let trace = home.0.join("object-reads.jsonl");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "verify_reads_each_statement_object_once",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("GIT_TRACE2_EVENT", &trace);
+    let out = repo::run_command(&mut child, &[], repo::command::ISOLATED_TIMEOUT).unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed;"));
 }
 
 #[test]

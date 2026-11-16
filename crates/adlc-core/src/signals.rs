@@ -158,8 +158,7 @@ fn verified(
 /// Applicability comes from protected run state and a validated statement chain,
 /// not the planning ticket. Test-first evidence also retains the requirement.
 pub(crate) fn tests_required(top: &Path, run: &str, dir: &Path) -> Result<bool, Refusal> {
-    let repo = crate::git::discover(top)?;
-    let st = state::load(&repo.common_dir, run)?;
+    let st = state::load_from_dir(dir, run)?;
     let signals = if st.signal_base.is_some() || dir.join("signals.json").exists() {
         // The engine verifies the supported pending schedule before checks run.
         Some(verified(top, dir, &st, &[])?)
@@ -180,8 +179,7 @@ fn restart_next(dir: &Path) -> String {
 
 /// The pack freeze starts at the recorded run start, not a mutable cache alone.
 pub(crate) fn frozen_base(top: &Path, run: &str, dir: &Path) -> Result<Option<String>, Refusal> {
-    let repo = crate::git::discover(top)?;
-    let st = state::load(&repo.common_dir, run)?;
+    let st = state::load_from_dir(dir, run)?;
     let signals = verified(top, dir, &st, &[])?;
     let base = checked_base(dir, &st, &signals)?;
     let start = match base.start_head.as_ref().or(base.base.as_ref()) {

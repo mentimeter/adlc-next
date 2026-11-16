@@ -25,6 +25,15 @@ pub fn verify(
     host: &dyn HostVerifier,
     comments: &dyn Comments,
 ) -> Report {
+    adlc_evidence::reuse_object_reads(|| verify_scoped(input, git, host, comments))
+}
+
+fn verify_scoped(
+    input: Input<'_>,
+    git: &dyn GitRead,
+    host: &dyn HostVerifier,
+    comments: &dyn Comments,
+) -> Report {
     let refusal = |e: adlc_evidence::Error| Report {
         verdict: Verdict::Refused,
         text: input.secret.scrub(&e.to_string()),

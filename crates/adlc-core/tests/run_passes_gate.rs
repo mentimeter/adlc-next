@@ -731,12 +731,126 @@ fn done_reads_each_statement_object_once() {
     let run = Run::build_open();
     let chain = run.chain();
     assert!(!chain.is_empty());
+    let expected = fixture::chain_objects(&run.repo.0, &chain);
     let trace = run.repo.0.join(".git/object-reads.jsonl");
     let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
     assert_eq!(reply["step"], "static-checks", "{reply}");
-    let mut reads = std::collections::BTreeSet::new();
+    // State checks, step setup and recording are separated by command boundaries.
+    // Immutable raw bytes survive those boundaries: each statement object is
+    // still requested exactly once across the whole request, not once per batch.
+    fixture::assert_batch_trace_phases(&trace, &expected, 3);
+}
+
+#[test]
+#[should_panic(expected = "repeated batch request")]
+fn batch_trace_rejects_duplicate_requests_within_a_phase() {
+    let repo = Repo::new();
+    let trace = repo.0.join("duplicate.jsonl");
+    let oid = "a".repeat(40);
+    let event = json!({"event":"adlc_batch_request", "oid":oid});
+    std::fs::write(&trace, format!("{event}\n{event}\n")).unwrap();
+    fixture::assert_batch_trace_phases(&trace, &[oid], 1);
+}
+
+#[test]
+fn done_discovers_the_repository_once() {
+    if fixture::isolated("done_discovers_the_repository_once") {
+        return;
+    }
+    let run = Run::build_open();
+    let trace = run.repo.0.join(".git/discovery.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let discoveries = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "start")
+        .filter(|event| {
+            event["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "--show-toplevel")
+        })
+        .count();
+    assert_eq!(discoveries, 1, "one done must discover the repository once");
+}
+
+#[test]
+fn checked_done_checks_the_clean_tree_twice() {
+    if fixture::isolated("checked_done_checks_the_clean_tree_twice") {
+        return;
+    }
+    let run = Run::build_open();
+    for (index, next) in [json!("static-checks"), Value::Null]
+        .into_iter()
+        .enumerate()
+    {
+        let trace = run.repo.0.join(format!(".git/clean-count-{index}.jsonl"));
+        let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["step"], next, "{reply}");
+        let count = std::fs::read_to_string(trace)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["event"] == "start")
+            .filter(|event| {
+                event["argv"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|arg| arg == "status")
+            })
+            .count();
+        assert_eq!(
+            count, 2,
+            "one checked done needs only the pre-check and post-check status reads"
+        );
+    }
+}
+
+#[test]
+fn done_reads_publication_settings_once() {
+    if fixture::isolated("done_reads_publication_settings_once") {
+        return;
+    }
+    let run = Run::build_open();
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let trace = run.repo.0.join(".git/publisher-count.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    let count = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "start")
+        .filter(|event| {
+            let args = event["argv"].as_array().unwrap();
+            args.iter().any(|arg| arg == "config") && args.iter().any(|arg| arg == "--list")
+        })
+        .count();
+    assert_eq!(count, 1, "one request must read publication settings once");
+}
+
+#[test]
+fn done_closes_batches_before_check_commands() {
+    if fixture::isolated("done_closes_batches_before_check_commands") {
+        return;
+    }
+    let run = Run::build_open();
+    let trace = run.repo.0.join(".git/check-command-boundary.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let mut open = 0;
+    let mut commands = 0;
     for line in std::fs::read_to_string(trace).unwrap().lines() {
         let event: Value = serde_json::from_str(line).unwrap();
+        if event["event"] == "adlc_batch_closed" {
+            open -= 1;
+        }
         if event["event"] != "start" {
             continue;
         }
@@ -744,40 +858,49 @@ fn done_reads_each_statement_object_once() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|arg| arg.as_str().unwrap())
+            .map(|v| v.as_str().unwrap())
             .collect();
-        let (form, oid) = match args.as_slice() {
-            [.., "cat-file", "commit", oid] => ("commit", *oid),
-            [.., "ls-tree", "-z", oid] => ("tree", *oid),
-            [.., "show", "-s", "--format=%B", oid] => ("message", *oid),
-            [.., "show", path] => {
-                let Some(oid) = path.strip_suffix(":statement.json") else {
-                    continue;
-                };
-                ("statement", oid)
-            }
-            _ => continue,
-        };
-        if !matches!(oid.len(), 40 | 64)
-            || !oid
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            continue;
+        if args.ends_with(&["cat-file", "--batch"]) {
+            open += 1;
         }
-        assert!(
-            reads.insert((form.to_string(), oid.to_string())),
-            "repeated {form} read for {oid}"
-        );
-    }
-    for (oid, _) in chain {
-        for form in ["commit", "tree", "message", "statement"] {
-            assert!(
-                reads.contains(&(form.to_string(), oid.clone())),
-                "missing {form} read for {oid}"
+        if args.last() == Some(&"--version") {
+            assert_eq!(
+                open, 0,
+                "a person's check command must not inherit a live batch"
             );
+            commands += 1;
         }
     }
+    assert!(commands > 0);
+    assert_eq!(open, 0);
+}
+
+#[test]
+fn done_builds_its_first_publisher_after_the_check() {
+    if fixture::isolated("done_builds_its_first_publisher_after_the_check") {
+        return;
+    }
+    let run = Run::build_open();
+    let trace = run.repo.0.join(".git/publisher-order.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let events: Vec<Value> = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let checked = events
+        .iter()
+        .position(|e| e["event"] == "adlc_check_finished")
+        .expect("check completion must be traced");
+    let publisher = events
+        .iter()
+        .position(|e| e["event"] == "adlc_publisher_build")
+        .expect("Publisher construction must be traced");
+    assert!(
+        publisher > checked,
+        "publication settings must be read after the person's check"
+    );
 }
 
 #[test]

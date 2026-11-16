@@ -459,22 +459,25 @@ impl Engine {
             adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
         };
         let outcome = match verified {
-            Ok(()) => (open.check)(&ctx),
+            Ok(()) => adlc_evidence::check_boundary(|| (open.check)(&ctx)),
             Err(error) => Outcome::NotReady {
                 message: error.message,
                 next: error.next,
             },
         };
-        if let Some(head) = checked_head {
-            crate::statements::require_clean(repo, open.id, crate::statements::DONE_CLEAN_NEXT)?;
-            if crate::statements::head(repo)? != head {
+        let clean = if let Some(head) = checked_head {
+            let clean = crate::statements::clean_head(repo, open.id)?;
+            if clean.head() != head {
                 return Err(Refusal::new(
                     "uncommitted-changes",
                     "The check changed HEAD, so its result does not certify the original commit.",
                     "Review the check's commit, restore the intended HEAD, then retry done.",
                 ));
             }
-        }
+            Some(clean)
+        } else {
+            None
+        };
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         // Review can finish with an owner question or a stale-snapshot refusal,
         // not just Pass. Record its terminal facts before returning any of them.
@@ -482,7 +485,7 @@ impl Engine {
             && crate::second_opinion_step::terminal(&dir, open.id)
                 .is_ok_and(|result| result.is_some());
         let review_record = if terminal_review {
-            crate::statements::record(repo, st, open.id, &self.table)?
+            crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())?
         } else {
             crate::statements::Recorded::default()
         };
@@ -547,7 +550,8 @@ impl Engine {
                 {
                     // Even fixed review-only tables must use the same writer.
                     // record() refuses a Pass without a terminal review payload.
-                    crate::statements::record(repo, st, open.id, &self.table)?.notice
+                    crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())?
+                        .notice
                 } else {
                     None
                 };
@@ -589,11 +593,7 @@ impl Engine {
                 }
                 if last {
                     if self.table.signal_driven() {
-                        crate::statements::require_clean(
-                            repo,
-                            open.id,
-                            crate::statements::DONE_CLEAN_NEXT,
-                        )?;
+                        crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
                     let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
                         repo: &repo.top,
@@ -1107,6 +1107,52 @@ mod tests {
             }])
             .unwrap(),
         )
+    }
+
+    #[test]
+    fn check_starts_without_request_readers_or_publication_settings() {
+        fn check(ctx: &CheckCtx) -> Outcome {
+            if ctx.on_done {
+                assert_eq!(
+                    adlc_evidence::request_resource_counts(),
+                    (0, 0),
+                    "the check must not inherit an open batch or a Publisher"
+                );
+            }
+            Outcome::Continue
+        }
+        let repo = temp_repo("check-reader-boundary");
+        git::git(
+            &repo,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic base",
+            ],
+        )
+        .unwrap();
+        let engine = custom(&repo, check);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap();
+        adlc_evidence::not_run(&adlc_evidence::NotRun {
+            repo: &repo,
+            ticket: run,
+            step: "build",
+            reason: "Synthetic evidence",
+            signals: &[],
+            signer: &adlc_evidence::Signer::Unsigned,
+        })
+        .unwrap();
+        adlc_evidence::reuse_object_reads(|| {
+            adlc_evidence::read_chain(&repo, run).unwrap();
+            adlc_evidence::git_publish_command(&repo).unwrap();
+            assert_eq!(adlc_evidence::request_resource_counts(), (1, 1));
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["ok"], true, "{reply}");
+        });
     }
     #[test]
     fn probe_applies_ask_on_open() {

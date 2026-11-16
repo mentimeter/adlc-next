@@ -4,10 +4,22 @@ use std::path::{Path, PathBuf};
 
 type Key = (PathBuf, Vec<String>);
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(crate) struct SubjectKey {
+    repo: PathBuf,
+    head: String,
+    base: Option<String>,
+    run: Option<String>,
+}
+
 #[derive(Default)]
 struct Memo {
     depth: usize,
     reads: HashMap<Key, Vec<u8>>,
+    subjects: HashMap<SubjectKey, crate::Digest>,
+    batches: HashMap<PathBuf, crate::batch::Batch>,
+    objects: HashMap<PathBuf, crate::batch::Objects>,
+    publishers: HashMap<PathBuf, std::rc::Rc<crate::program::Publisher>>,
 }
 
 thread_local! {
@@ -22,6 +34,10 @@ impl Drop for Scope {
             memo.depth -= 1;
             if memo.depth == 0 {
                 memo.reads.clear();
+                memo.subjects.clear();
+                memo.batches.clear();
+                memo.objects.clear();
+                memo.publishers.clear();
             }
         });
     }
@@ -31,6 +47,108 @@ pub fn reuse_object_reads<T>(f: impl FnOnce() -> T) -> T {
     MEMO.with_borrow_mut(|memo| memo.depth += 1);
     let _scope = Scope;
     f()
+}
+
+/// End the read phase before running code that can change the repository.
+pub fn reset_request_reads() {
+    MEMO.with_borrow_mut(|memo| {
+        memo.batches.clear();
+        memo.reads.clear();
+        memo.subjects.clear();
+        memo.publishers.clear();
+        // Successful raw bytes keyed by full object id remain immutable. Keep
+        // those request-local bytes, not a process or configuration snapshot.
+    });
+}
+
+/// Read helpers inside a step may open another batch. Close those helpers too
+/// when the step returns, including on unwind; publication then starts fresh.
+pub fn check_boundary<T>(f: impl FnOnce() -> T) -> T {
+    struct Finished;
+    impl Drop for Finished {
+        fn drop(&mut self) {
+            reset_request_reads();
+            crate::batch::trace(serde_json::json!({"event":"adlc_check_finished"}));
+        }
+    }
+    reset_request_reads();
+    let _finished = Finished;
+    f()
+}
+
+pub(crate) fn active() -> bool {
+    MEMO.with_borrow(|memo| memo.depth > 0)
+}
+
+#[cfg(test)]
+pub(crate) fn batch_count() -> usize {
+    MEMO.with_borrow(|memo| memo.batches.len())
+}
+
+#[cfg(feature = "test-trace")]
+#[doc(hidden)]
+pub fn request_resource_counts() -> (usize, usize) {
+    MEMO.with_borrow(|memo| (memo.batches.len(), memo.publishers.len()))
+}
+
+pub(crate) fn publisher(
+    repo: &Path,
+    build: impl FnOnce() -> Result<crate::program::Publisher, crate::Error>,
+) -> Result<std::rc::Rc<crate::program::Publisher>, crate::Error> {
+    // This is a read-phase snapshot, not immutable object data. Check boundaries
+    // discard it. The engine's first build must happen after the person's check;
+    // done_builds_its_first_publisher_after_the_check pins that ordering.
+    if !active() {
+        return build().map(std::rc::Rc::new);
+    }
+    MEMO.with_borrow_mut(|memo| {
+        if let Some(publisher) = memo.publishers.get(repo) {
+            return Ok(publisher.clone());
+        }
+        let publisher = std::rc::Rc::new(build()?);
+        memo.publishers
+            .insert(repo.to_path_buf(), publisher.clone());
+        Ok(publisher)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn object(repo: &Path, oid: &str, kind: &str) -> Option<Result<Vec<u8>, crate::Error>> {
+    from_batch(repo, oid, |batch| batch.read(oid, kind))
+}
+
+pub(crate) fn maybe_object(
+    repo: &Path,
+    oid: &str,
+    kind: &str,
+) -> Option<Result<Option<Vec<u8>>, crate::Error>> {
+    from_batch(repo, oid, |batch| batch.read_if_kind(oid, kind))
+}
+
+pub(crate) fn message(repo: &Path, oid: &str) -> Option<Result<Option<Vec<u8>>, crate::Error>> {
+    from_batch(repo, oid, |batch| batch.message(repo, oid))
+}
+
+fn from_batch<T>(
+    repo: &Path,
+    oid: &str,
+    read: impl FnOnce(&mut crate::batch::Batch) -> Result<T, crate::Error>,
+) -> Option<Result<T, crate::Error>> {
+    if !active() || !full_oid(oid) {
+        return None;
+    }
+    Some(MEMO.with_borrow_mut(|memo| {
+        if !memo.batches.contains_key(repo) {
+            let objects = memo.objects.entry(repo.to_path_buf()).or_default().clone();
+            memo.batches
+                .insert(repo.to_path_buf(), crate::batch::Batch::new(repo, objects)?);
+        }
+        let result = read(memo.batches.get_mut(repo).expect("opened batch"));
+        if result.is_err() {
+            memo.batches.remove(repo);
+        }
+        result
+    }))
 }
 
 pub(crate) fn key(repo: &Path, args: &[&str], input: &[u8]) -> Option<Key> {
@@ -44,17 +162,59 @@ pub(crate) fn key(repo: &Path, args: &[&str], input: &[u8]) -> Option<Key> {
         ["show", path] => path.strip_suffix(":statement.json")?,
         _ => return None,
     };
-    if !matches!(oid.len(), 40 | 64)
-        || !oid
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !full_oid(oid) {
         return None;
     }
     Some((
         repo.to_path_buf(),
         args.iter().map(|s| s.to_string()).collect(),
     ))
+}
+
+fn full_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64)
+        && oid
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) fn subject_key(repo: &Path, head: &str, base: Option<&str>) -> Option<SubjectKey> {
+    if !MEMO.with_borrow(|memo| memo.depth > 0)
+        || !full_oid(head)
+        || base.is_some_and(|base| !full_oid(base))
+    {
+        return None;
+    }
+    Some(SubjectKey {
+        repo: repo.to_path_buf(),
+        head: head.into(),
+        base: base.map(str::to_string),
+        run: None,
+    })
+}
+
+pub(crate) fn change_subject_key(
+    repo: &Path,
+    head: &str,
+    change: Option<crate::Change<'_>>,
+) -> Option<SubjectKey> {
+    let mut key = subject_key(repo, head, change.map(|change| change.base))?;
+    // The same full-id pair has a different diff when a different run's data is
+    // excluded. The read selector belongs in the key, just like the repository.
+    key.run = change.map(|change| change.run.to_string());
+    Some(key)
+}
+
+pub(crate) fn subject(key: &SubjectKey) -> Option<crate::Digest> {
+    MEMO.with_borrow(|memo| memo.subjects.get(key).cloned())
+}
+
+pub(crate) fn insert_subject(key: SubjectKey, digest: crate::Digest, resolved_base: Option<&str>) {
+    // Forty hex characters can be an abbreviation in a SHA-256 repository.
+    // Only git's exact resolved ids can establish a reusable binding.
+    if key.head == digest.git_commit && key.base.as_deref() == resolved_base {
+        MEMO.with_borrow_mut(|memo| memo.subjects.insert(key, digest));
+    }
 }
 
 pub(crate) fn get(key: &Key) -> Option<Vec<u8>> {
@@ -68,6 +228,77 @@ pub(crate) fn insert(key: Key, bytes: Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subject_keys_require_full_ids_and_keep_repository_head_and_base_separate() {
+        let repo = Path::new("synthetic");
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        assert!(subject_key(repo, &head, Some(&base)).is_none());
+        reuse_object_reads(|| {
+            for width in [40, 64] {
+                assert!(subject_key(repo, &"a".repeat(width), Some(&"b".repeat(width))).is_some());
+                assert!(subject_key(repo, &"a".repeat(width), None).is_some());
+            }
+            for invalid in [
+                "HEAD".into(),
+                "refs/heads/main".into(),
+                "a".repeat(39),
+                "a".repeat(41),
+                "A".repeat(40),
+                "g".repeat(40),
+            ] {
+                assert!(subject_key(repo, &invalid, Some(&base)).is_none());
+                assert!(subject_key(repo, &head, Some(&invalid)).is_none());
+            }
+            let key = subject_key(repo, &head, Some(&base)).unwrap();
+            let digest = crate::Digest {
+                git_commit: head.clone(),
+                git_tree: "c".repeat(40),
+                patch_id: Some("d".repeat(40)),
+            };
+            insert_subject(key.clone(), digest.clone(), Some(&base));
+            assert_eq!(subject(&key), Some(digest));
+            for other in [
+                subject_key(Path::new("other"), &head, Some(&base)),
+                subject_key(repo, &base, Some(&head)),
+                subject_key(repo, &head, Some(&head)),
+                subject_key(repo, &head, None),
+            ] {
+                assert!(subject(&other.unwrap()).is_none());
+            }
+        });
+        reuse_object_reads(|| {
+            assert!(subject(&subject_key(repo, &head, Some(&base)).unwrap()).is_none());
+        });
+    }
+
+    #[test]
+    fn subject_scopes_are_thread_local_and_clear_on_unwind() {
+        let repo = Path::new("synthetic");
+        let head = "a".repeat(40);
+        let key = || subject_key(repo, &head, None).unwrap();
+        let result = std::panic::catch_unwind(|| {
+            reuse_object_reads(|| {
+                insert_subject(
+                    key(),
+                    crate::Digest {
+                        git_commit: head.clone(),
+                        git_tree: "b".repeat(40),
+                        patch_id: None,
+                    },
+                    None,
+                );
+                std::thread::scope(|scope| {
+                    scope.spawn(|| reuse_object_reads(|| assert!(subject(&key()).is_none())));
+                });
+                assert!(subject(&key()).is_some());
+                reuse_object_reads(|| panic!("synthetic subject unwind"));
+            });
+        });
+        assert!(result.is_err());
+        reuse_object_reads(|| assert!(subject(&key()).is_none()));
+    }
 
     #[test]
     fn only_exact_full_id_reads_with_empty_input_qualify() {
