@@ -20,6 +20,7 @@ pub struct PackError {
 pub(crate) enum ErrorKind {
     Other,
     ProgramUnavailable,
+    Progressed,
 }
 
 impl PackError {

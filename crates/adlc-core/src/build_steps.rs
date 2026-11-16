@@ -83,6 +83,7 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
             return match steps::static_checks(&pack) {
                 Verdict::Pass => Outcome::Pass,
                 Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
+                Verdict::Progressed { message, next } => Outcome::Progressed { message, next },
             };
         }
     }
@@ -160,6 +161,7 @@ fn check(ctx: &CheckCtx, step: &str, run: fn(&Ctx) -> Verdict) -> Outcome {
     match run(&pack) {
         Verdict::Pass => Outcome::Pass,
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
+        Verdict::Progressed { message, next } => Outcome::Progressed { message, next },
     }
 }
 fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {

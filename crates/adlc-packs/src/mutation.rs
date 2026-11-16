@@ -521,6 +521,48 @@ fn no_progress(mutant: &Value, baseline: Duration) -> PackError {
         "Call done to continue the saved mutation run. If it is cut again, the mutant may hang longer than one call allows; reduce the load or ask the owner to stop the run.",
     )
 }
+pub(crate) fn resumes(cached: Option<&Value>, key: &str) -> bool {
+    cached.is_some_and(|v| {
+        v["key"] == key && v["binaryVersion"] == crate::BINARY_VERSION && v["baselineMs"].is_u64()
+    })
+}
+
+pub(crate) fn pending_result(
+    result: &Value,
+    reuse: bool,
+    completed_before: usize,
+) -> Result<(), PackError> {
+    let mutants = result["mutants"]
+        .as_array()
+        .ok_or_else(|| error("Mutation result needs mutants."))?;
+    let pending = mutants.iter().filter(|m| m["outcome"] == "pending").count();
+    if pending == 0 {
+        return Ok(());
+    }
+    if mutants.len() - pending <= completed_before {
+        let mutant = mutants
+            .iter()
+            .find(|m| m["outcome"] == "pending")
+            .expect("pending mutant");
+        return Err(no_progress(
+            mutant,
+            Duration::from_millis(result["baselineMs"].as_u64().unwrap_or(0)),
+        ));
+    }
+    let mut error = PackError::new(
+        format!(
+            "Ran {} of {} mutants; call done to continue.",
+            mutants.len() - pending,
+            mutants.len()
+        ),
+        "Call done to continue the saved mutation run.",
+    );
+    if reuse {
+        error.kind = crate::ErrorKind::Progressed;
+    }
+    Err(error)
+}
+
 fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
     let state = ctx.run_dir.join("mutation");
     fs::create_dir_all(&state).map_err(|e| error(e.to_string()))?;
@@ -619,9 +661,7 @@ fn check_inner(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(error(e.to_string())),
     };
-    let reuse = cached.as_ref().is_some_and(|v| {
-        v["key"] == key && v["binaryVersion"] == crate::BINARY_VERSION && v["baselineMs"].is_u64()
-    });
+    let reuse = resumes(cached.as_ref(), &key);
     let complete = reuse
         && cached.as_ref().unwrap()["mutants"]
             .as_array()
@@ -740,30 +780,8 @@ fn check_inner(
             "The test command changed files while running mutants. Restore them and stop it from editing files.",
         ));
     }
-    let mutants = result["mutants"]
-        .as_array()
-        .ok_or_else(|| error("Mutation result needs mutants."))?;
-    let pending = mutants.iter().filter(|m| m["outcome"] == "pending").count();
-    if pending > 0 {
-        if mutants.len() - pending == completed_before {
-            let mutant = mutants
-                .iter()
-                .find(|m| m["outcome"] == "pending")
-                .expect("pending mutant");
-            return Err(no_progress(
-                mutant,
-                Duration::from_millis(result["baselineMs"].as_u64().unwrap_or(0)),
-            ));
-        }
-        return Err(PackError::new(
-            format!(
-                "Ran {} of {} mutants; call done to continue.",
-                mutants.len() - pending,
-                mutants.len()
-            ),
-            "Call done to continue the saved mutation run.",
-        ));
-    }
+    pending_result(&result, reuse, completed_before)?;
+    let mutants = result["mutants"].as_array().expect("checked mutants");
     let survivors = unexplained(ctx, &result)?;
     if !survivors.is_empty() {
         let mut message = survivors

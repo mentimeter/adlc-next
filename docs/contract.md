@@ -311,7 +311,15 @@ for the next call, never counted as caught. The pinning tests are
 `slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
-A call with pending mutants returns `not-ready` and counts as a try. When a mutant started but none finished, the refusal names
+A call with pending mutants returns `not-ready`. It does not count as a try when it resumed the saved run with the
+same cache key and finished more mutants in this call. Progress keeps any earlier try count and starts a new nudge
+count for the step (§7.2). A fresh run (including a new commit or binary) counts as a try even when it finishes mutants.
+A call that finishes none also counts. Each cache key allows at most N−1 progress calls for N mutants; the first call
+with a new key counts. The real-check pinning tests are
+`same_key_check_that_finishes_the_next_mutant_reports_progress` and
+`different_key_check_that_finishes_a_mutant_counts` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
+When a mutant started but none finished, the refusal names
 the pending mutant, its full limit and the time it received. Its next action says to call done to continue; if it is
 cut again, it may hang longer than one call allows, so reduce the load or ask the owner to stop the run. This is pinned
 by `call_that_finishes_no_mutant_names_it_and_the_next_action` in
@@ -543,6 +551,13 @@ Rules for `done` (**decided**, spike 6):
   `handover-<step>` and options `retry` and `stop`. The question text and the refusal's next action keep the last
   refusal's own next action. `retry` clears the count, giving the agent 3 more tries; the question says so.
   `stop` stops the run.
+- A mutation `not-ready` that resumes the same cache key and finishes more mutants (§6) adds no try and keeps any
+  earlier count. Other `not-ready` results count as before. The pinning tests are
+  `progressing_not_ready_does_not_count_a_try` and `progress_keeps_an_earlier_count` in
+  [`engine.rs`](../crates/adlc-core/src/engine.rs).
+- Each step gets at most three end-of-turn nudges. A counted try, an owner's `retry`, or mutation progress starts a
+  new nudge count for that step. The progress check is `turn_ended_nudges_again_after_progress` in
+  [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs).
 - In `plan`, `questions` and `plan-approval`, `done` runs the step check, updates and seals the ticket's run fields,
   and saves signals before requiring `.adlc/changes/<run>/` to be clean. A dirty folder refuses with
   `uncommitted-changes`, leaves the step open and does not count as a flail. The next action names

@@ -506,7 +506,14 @@ impl Engine {
                 }
                 Ok(packet)
             }
-            Outcome::NotReady { message, next } => {
+            // Review-like steps still publish terminal facts and include their notice.
+            Outcome::Progressed { message, next }
+                if !crate::second_opinion_step::review_like(open.id) =>
+            {
+                st.nudges.remove(open.id);
+                Err(Refusal::new("not-ready", message, next))
+            }
+            Outcome::NotReady { message, next } | Outcome::Progressed { message, next } => {
                 if crate::second_opinion_step::review_like(open.id) {
                     crate::publication::publish(repo, st)?;
                 }
@@ -1215,6 +1222,68 @@ mod tests {
                 .unwrap()
                 .contains("Restore")
         );
+    }
+
+    fn progressing(ctx: &CheckCtx) -> Outcome {
+        let message = "Ran 2 of 9 mutants; call done to continue.".into();
+        let next = "Call done to continue the saved mutation run.".into();
+        if ctx.top.join("count-try").exists() {
+            Outcome::NotReady { message, next }
+        } else {
+            Outcome::Progressed { message, next }
+        }
+    }
+
+    #[test]
+    fn progressing_not_ready_does_not_count_a_try() {
+        let repo = temp_repo("engine-mutation-progress");
+        let engine = custom(&repo, progressing);
+        ask(&engine, "start", json!({"request":"x"}));
+        for _ in 0..5 {
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert_eq!(
+                reply["refusal"],
+                json!({
+                    "code":"not-ready",
+                    "message":"Ran 2 of 9 mutants; call done to continue.",
+                    "next":"Call done to continue the saved mutation run."
+                })
+            );
+            let status = ask(&engine, "status", json!({}));
+            assert_eq!(status["flail"]["count"], 0, "{status}");
+            let packet = ask(&engine, "next", json!({}));
+            assert_eq!(packet["step"], "custom", "{packet}");
+            assert_eq!(packet["waitingFor"], "agent", "{packet}");
+            assert!(packet["questions"].is_null(), "{packet}");
+        }
+    }
+
+    #[test]
+    fn progress_keeps_an_earlier_count() {
+        let repo = temp_repo("engine-mutation-keeps-count");
+        let engine = custom(&repo, progressing);
+        ask(&engine, "start", json!({"request":"x"}));
+        for (counted, count) in [(true, 1), (false, 1), (true, 2), (true, 3)] {
+            if counted {
+                std::fs::write(repo.join("count-try"), "yes").unwrap();
+            } else {
+                std::fs::remove_file(repo.join("count-try")).unwrap();
+            }
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+            let status = ask(&engine, "status", json!({}));
+            assert_eq!(status["flail"]["count"], count, "{status}");
+            let packet = ask(&engine, "next", json!({}));
+            if count < 3 {
+                assert_eq!(packet["waitingFor"], "agent", "{packet}");
+                assert!(packet["questions"].is_null(), "{packet}");
+            } else {
+                assert_eq!(packet["waitingFor"], "owner", "{packet}");
+                assert_eq!(packet["questions"][0]["id"], "handover-custom");
+                assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
+            }
+        }
     }
 
     #[test]

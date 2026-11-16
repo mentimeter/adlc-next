@@ -352,6 +352,45 @@ fn turn_ended_nudges_again_after_a_counted_try() {
     assert!(turn(&e, "s-1")["nudge"].is_null());
 }
 #[test]
+fn turn_ended_nudges_again_after_progress() {
+    let repo = scratch_repo("adapter-mutation-progress");
+    let e = Engine::new(
+        repo,
+        steps::StepTable::new(vec![steps::Step {
+            id: "mutation",
+            instruction: "Call done to continue the saved mutation run.",
+            may_write: &[],
+            why: "Synthetic mutation progress",
+            check: |_| steps::Outcome::Progressed {
+                message: "Ran 2 of 9 mutants; call done to continue.".into(),
+                next: "Call done to continue the saved mutation run.".into(),
+            },
+            dispatch: None,
+        }])
+        .unwrap(),
+    );
+    started(&e);
+    for _ in 0..2 {
+        for _ in 0..3 {
+            let reply = turn(&e, "s-1");
+            assert!(
+                reply["nudge"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("`mutation`")),
+                "{reply}"
+            );
+        }
+        assert!(turn(&e, "s-1")["nudge"].is_null());
+        let refused = ask(&e, "s-1", "done", json!({}));
+        support::model::assert_refusal(&refused, "not-ready");
+        let status = ask(&e, "s-1", "status", json!({}));
+        assert_eq!(status["flail"], json!({"count":0,"limit":3}), "{status}");
+        assert_eq!(status["waitingFor"], "agent", "{status}");
+    }
+    assert!(turn(&e, "s-1")["nudge"].is_string());
+}
+
+#[test]
 fn turn_ended_nudges_again_after_owner_retry() {
     let (_, e) = engine();
     started(&e);

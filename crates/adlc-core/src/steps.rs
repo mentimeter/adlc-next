@@ -85,6 +85,7 @@ pub enum Outcome {
     Continue,
     Ask { questions: Vec<Question> },
     NotReady { message: String, next: String },
+    Progressed { message: String, next: String },
 }
 
 /// One step. A check may run commands only when `CheckCtx::on_done` is true.

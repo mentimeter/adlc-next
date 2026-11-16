@@ -37,6 +37,7 @@ pub struct Ctx<'a> {
 pub enum Verdict {
     Pass,
     NotReady { message: String, next: String },
+    Progressed { message: String, next: String },
 }
 
 /// Read the diagnostic record. Statements must use `statement_replaced_checks` instead.
@@ -96,9 +97,15 @@ pub fn statement_test_scope(
 }
 impl From<PackError> for Verdict {
     fn from(e: PackError) -> Self {
-        Self::NotReady {
-            message: e.message,
-            next: e.next,
+        match e.kind {
+            crate::ErrorKind::Progressed => Self::Progressed {
+                message: e.message,
+                next: e.next,
+            },
+            _ => Self::NotReady {
+                message: e.message,
+                next: e.next,
+            },
         }
     }
 }
