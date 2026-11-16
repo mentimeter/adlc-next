@@ -1859,8 +1859,10 @@ Security and correctness reviewers audit every ignore for a false reason or a hi
 
 **Dashboard repository list (#332).** `$XDG_STATE_HOME/adlc/repos.json`, or `~/.local/state/adlc/repos.json` when
 `XDG_STATE_HOME` is absent or empty, stores `{"repos":["<canonical git common dir>"]}`. On Windows the path is
-`%LOCALAPPDATA%\adlc\repos.json`. `ADLC_NEXT_REPOS` overrides it; an empty override disables the list.
-After persisting a successful `start`, the core adds its canonical shared git folder. It locks `repos.lock`, reads,
+`%LOCALAPPDATA%\adlc\repos.json`. `ADLC_NEXT_REPOS` overrides it; an empty override disables the list. Relative
+paths resolve against the current directory when the environment is read, before constructing the engine.
+After persisting a successful `start`, the core adds its canonical shared git folder. It locks `<path>.lock`
+(append `.lock` to the full configured list path, without replacing an extension), reads,
 adds only a new entry, sorts and deduplicates, writes a same-folder temporary file, syncs and renames it. A registration
 failure never fails `start`. Lock acquisition uses at most ten nonblocking attempts, with 50 ms between attempts;
 after that it skips registration, so a busy list cannot indefinitely block `start` or `serve`.

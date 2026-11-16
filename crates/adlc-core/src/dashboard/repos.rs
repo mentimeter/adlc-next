@@ -13,6 +13,12 @@ struct List {
 }
 
 pub fn configured_path() -> Option<PathBuf> {
+    std::path::absolute(environment_path()?)
+        .ok()
+        .map(crate::git::plain_path)
+}
+
+fn environment_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("ADLC_NEXT_REPOS") {
         return (!path.is_empty()).then(|| PathBuf::from(path));
     }
@@ -64,14 +70,12 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
         .truncate(false)
         .read(true)
         .write(true)
-        .open(path.with_extension("lock"))?;
+        .open(suffixed(path, ".lock"))?;
     lock_bounded(&lock)?;
     let mut repos = match read(path) {
         Ok(repos) => repos,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            let mut bad = path.as_os_str().to_os_string();
-            bad.push(".bad");
-            fs::rename(path, PathBuf::from(bad))?;
+            fs::rename(path, suffixed(path, ".bad"))?;
             vec![]
         }
         Err(error) => return Err(error),
@@ -82,7 +86,7 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
     repos.push(common_dir);
     repos.sort();
     repos.dedup();
-    let tmp = path.with_extension("json.tmp");
+    let tmp = suffixed(path, ".tmp");
     let result = (|| {
         let mut file = File::create(&tmp)?;
         serde_json::to_writer(&mut file, &List { repos }).map_err(io::Error::other)?;
@@ -99,6 +103,12 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
         let _ = fs::remove_file(tmp);
     }
     result
+}
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 fn lock_bounded(file: &File) -> io::Result<()> {
