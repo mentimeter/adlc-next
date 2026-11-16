@@ -137,6 +137,22 @@ fn nul_messages_and_output_encoding_match_reads_outside_the_scope() {
         assert_eq!(outside, Ok("run".to_string()));
         assert_eq!(reuse_object_reads(|| result(actor(&repo.0, &oid))), outside);
     }
+
+    // With no log output override, Git uses commitEncoding for output even
+    // when this particular commit has no encoding header.
+    git(&repo.0, &["config", "--unset", "i18n.logOutputEncoding"]);
+    git(&repo.0, &["config", "i18n.commitEncoding", "IBM037"]);
+    let oid = literal_commit(
+        &repo.0,
+        format!("{headers}\n\nAdlc-Actor: person\n").as_bytes(),
+    );
+    let outside = result(actor(&repo.0, &oid));
+    assert_eq!(outside, Ok("run".to_string()));
+    assert_eq!(
+        reuse_object_reads(|| result(actor(&repo.0, &oid))),
+        outside,
+        "unset logOutputEncoding must inherit commitEncoding"
+    );
 }
 
 #[test]
