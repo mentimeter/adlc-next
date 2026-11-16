@@ -127,4 +127,22 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn normal_paths_strip_only_drive_and_unc_verbatim_prefixes() {
+        for (input, expected) in [
+            (r"\\?\C:\sample\.git", r"C:\sample\.git"),
+            (
+                r"\\?\UNC\host\share\sample\.git",
+                r"\\host\share\sample\.git",
+            ),
+            (
+                r"\\?\Volume{synthetic}\sample",
+                r"\\?\Volume{synthetic}\sample",
+            ),
+        ] {
+            assert_eq!(plain_path(PathBuf::from(input)), PathBuf::from(expected));
+        }
+    }
 }
