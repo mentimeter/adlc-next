@@ -104,6 +104,20 @@ fn known_gaps_none_is_valid() {
     let problems = check_run_spec(&text, true);
     assert!(problems.is_empty(), "{problems:?}");
 }
+
+#[test]
+fn blank_known_gaps_is_missing_and_names_none_as_valid() {
+    let text = format!("{HUMAN}\n## Known gaps\n \t\n\n---\n\n{APPENDIX}");
+    let spec = spec::parse(&text).unwrap();
+    let problems = spec.check_existing_work(true);
+    assert_eq!(problems.len(), 1);
+    assert!(
+        problems[0]
+            .message
+            .contains("needs a `## Known gaps` section")
+    );
+    assert!(problems[0].message.contains("`None.`"));
+}
 #[test]
 fn done_when_line_without_check_is_refused_with_its_line() {
     let problems = spec::parse(&fixture("missing-check"))
