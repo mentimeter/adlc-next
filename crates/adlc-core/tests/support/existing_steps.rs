@@ -23,6 +23,15 @@ pub struct Run {
 }
 impl Run {
     pub fn open(behavior: bool, base_red: bool, hollow: bool, scoped: bool) -> Self {
+        Self::open_with_request(behavior, base_red, hollow, scoped, None)
+    }
+    pub fn open_with_request(
+        behavior: bool,
+        base_red: bool,
+        hollow: bool,
+        scoped: bool,
+        request: Option<&str>,
+    ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
@@ -116,7 +125,7 @@ impl Run {
             host,
             tail: false,
         };
-        let reply = run.call(&["start"]);
+        let reply = run.call_request(&["start"], request);
         assert_eq!(reply["step"], "plan", "{reply}");
         run.id = reply["run"].as_str().unwrap().into();
         let reply = run.call(&["done"]);
@@ -146,6 +155,9 @@ impl Run {
         run
     }
     pub fn call(&self, args: &[&str]) -> Value {
+        self.call_request(args, None)
+    }
+    fn call_request(&self, args: &[&str], request: Option<&str>) -> Value {
         let settings = self.repo.0.join(".git/existing-settings.json");
         std::fs::write(
             &settings,
@@ -167,7 +179,8 @@ impl Run {
         .unwrap();
         let reply = serve
             .ask(
-                &json!({"op":args[0],"session":"existing-steps","id":"1"}).to_string(),
+                &json!({"op":args[0],"session":"existing-steps","id":"1","request":request})
+                    .to_string(),
                 std::time::Duration::from_secs(30),
             )
             .unwrap();

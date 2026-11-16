@@ -219,6 +219,21 @@ fn existing_work_chain_passes() {
 }
 
 #[test]
+fn status_comment_says_intent_from_the_request() {
+    let mut f = Fixture::new();
+    f.ticket["existingWork"]["intent"]["source"] = json!("request");
+    f.save();
+    f.chain(STEPS, |_| {});
+    let report = f.report();
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        report.text.contains("Intent: from the request."),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
 fn existing_work_needs_base_proof_not_test_first() {
     for replacement in [false, true] {
         let mut f = Fixture::new();

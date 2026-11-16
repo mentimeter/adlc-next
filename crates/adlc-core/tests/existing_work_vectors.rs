@@ -16,8 +16,21 @@ fn vectors(name: &str) -> Vec<Value> {
 fn entry_vectors_pass() {
     for v in vectors("entry") {
         let facts = serde_json::from_value(v["facts"].clone()).unwrap();
-        let result = entry::decide(&facts).err().map_or("ok", |error| error.code);
-        assert_eq!(result, v["expect"], "{}", v["id"]);
+        let result = entry::decide(&facts);
+        assert_eq!(
+            result.as_ref().err().map_or("ok", |error| error.code),
+            v["expect"],
+            "{}",
+            v["id"]
+        );
+        if let Err(error) = result {
+            if let Some(message) = v.get("message") {
+                assert_eq!(error.message, *message, "{}", v["id"]);
+            }
+            if let Some(next) = v.get("next") {
+                assert_eq!(error.next, *next, "{}", v["id"]);
+            }
+        }
     }
 }
 

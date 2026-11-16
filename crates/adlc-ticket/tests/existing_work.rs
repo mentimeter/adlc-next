@@ -44,7 +44,7 @@ fn existing_work_ticket_is_optional_and_validated() {
         ),
         ("/existingWork/owner/approvers/0/login", json!("bad/login")),
         ("/existingWork/owner/reason", json!("no-token")),
-        ("/existingWork/intent/source", json!("request")),
+        ("/existingWork/intent/source", json!("unknown")),
         ("/existingWork/intent/decision", json!("D1")),
         ("/existingWork/base", json!("not-a-commit")),
         ("/existingWork/commitCount", json!(-1)),
@@ -227,4 +227,22 @@ fn approval_binds_existing_work_displayed_fields() {
     let before = approval_request(&runner).0;
     runner["existingWork"]["owner"]["reason"] = json!("host-error");
     assert_ne!(before, approval_request(&runner).0);
+}
+
+#[test]
+fn request_intent_is_valid_and_covered_by_approval() {
+    let mut value = ticket();
+    value["existingWork"]["intent"] = json!({"source":"request"});
+    assert!(schema::ticket().validate(&value).is_empty());
+    let (request, text) = approval_request(&value);
+    assert!(text.contains("Intent: from your request."), "{text}");
+    for source in ["pull-request", "commits", "answer"] {
+        value["existingWork"]["intent"] = json!({"source":source});
+        if source == "answer" {
+            value["existingWork"]["intent"]["decision"] = json!("D1");
+        }
+        assert_ne!(request, approval_request(&value).0);
+    }
+    value["existingWork"]["intent"] = json!({"source":"request","decision":"D1"});
+    assert!(!schema::ticket().validate(&value).is_empty());
 }

@@ -21,8 +21,7 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
         signals["reviewers"].to_string().contains("spec-diff"),
         "{signals}"
     );
-    // A separate branch at the original head has precisely the same code diff,
-    // but an explicit request makes this a normal run through the engine.
+    // Without a recorded default branch, text still starts a normal run.
     git(
         &run.repo.0,
         &[
@@ -32,6 +31,10 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
             "normal",
             run.state()["existingWork"]["head"].as_str().unwrap(),
         ],
+    );
+    git(
+        &run.repo.0,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
     );
     let models = adlc_models::stub::Stub::start(vec![adlc_models::stub::Response::json(
         200,

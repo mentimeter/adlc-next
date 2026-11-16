@@ -1,0 +1,314 @@
+#[path = "support/existing_steps.rs"]
+mod existing_steps;
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod fixture;
+#[path = "support/pull_server.rs"]
+#[allow(dead_code)]
+mod pull_server;
+mod support;
+
+use adlc_conformance::core::Serve;
+use fixture::git;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+struct Fixture {
+    repo: PathBuf,
+    serve: Serve,
+    base: String,
+    head: String,
+}
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let repo = support::scratch_repo(label);
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        std::fs::write(
+            repo.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"}}"#,
+        )
+        .unwrap();
+        support::planning::commit(&repo, ".adlc");
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &base]);
+        git(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(&repo, &["checkout", "-q", "-b", "topic"]);
+        std::fs::write(repo.join("README.md"), "Synthetic work\n").unwrap();
+        support::planning::commit(&repo, "README.md");
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        let serve = Serve::start_with_env(Path::new(support::BIN), &repo, &[]).unwrap();
+        Self {
+            repo,
+            serve,
+            base,
+            head,
+        }
+    }
+    fn ask(&mut self, op: &str, mut fields: Value) -> Value {
+        fields["op"] = json!(op);
+        fields["session"] = json!("synthetic");
+        fields["id"] = json!("1");
+        self.serve
+            .ask(&fields.to_string(), Duration::from_secs(30))
+            .unwrap()
+    }
+    fn dir(&self, run: &str) -> PathBuf {
+        self.repo.join(".git/adlc-next/runs").join(run)
+    }
+    fn state(&self, run: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(self.dir(run).join("state.json")).unwrap()).unwrap()
+    }
+    fn normal(&mut self) -> Value {
+        let reply = self.ask("start", json!({"request":"Change the documentation"}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let run = reply["run"].as_str().unwrap();
+        assert!(self.state(run)["existingWork"].is_null());
+        assert_eq!(
+            std::fs::read_to_string(self.dir(run).join("base"))
+                .unwrap()
+                .trim(),
+            self.head
+        );
+        reply
+    }
+    fn approval(&mut self) -> (String, Value) {
+        let reply = self.ask("start", json!({"request":"  Also support yearly exports  ","capabilities":{"approvalPrompt":true}}));
+        let run = reply["run"].as_str().unwrap().to_owned();
+        assert_eq!(self.ask("done", json!({}))["dispatch"]["role"], "planner");
+        support::planning::write_plan(&self.repo, &run);
+        let path = self.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+        let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        ticket["request"] = json!({"text":self.state(&run)["request"],"source":{"kind":"existing-work","ref":null}});
+        std::fs::write(path, ticket.to_string()).unwrap();
+        support::planning::commit(&self.repo, &format!(".adlc/changes/{run}"));
+        for expected in ["questions", "plan-approval"] {
+            let mut reply = self.ask("done", json!({}));
+            if support::planning::commit_after_refusal(&self.repo, &reply) {
+                reply = self.ask("done", json!({}));
+            }
+            assert_eq!(reply["step"], expected, "{reply}");
+            if expected == "plan-approval" {
+                return (run, reply);
+            }
+        }
+        unreachable!()
+    }
+}
+
+#[test]
+fn start_with_text_on_unchecked_commits_is_existing_work_with_request_intent() {
+    let mut f = Fixture::new("existing-request");
+    let request = "  Check this\nunchanged text  ";
+    let reply = f.ask("start", json!({"request":request}));
+    assert_eq!(reply["step"], "plan", "{reply}");
+    assert!(reply["dispatch"].is_null());
+    let run = reply["run"].as_str().unwrap();
+    let state = f.state(run);
+    assert_eq!(state["request"], request);
+    assert_eq!(state["existingWork"]["base"], f.base);
+    assert_eq!(state["existingWork"]["head"], f.head);
+    assert_eq!(state["existingWork"]["intent"]["source"], "request");
+    assert_eq!(
+        std::fs::read_to_string(f.dir(run).join("base"))
+            .unwrap()
+            .trim(),
+        f.base
+    );
+}
+
+#[test]
+fn request_intent_asks_no_question() {
+    let mut f = Fixture::new("existing-request-no-question");
+    let server = pull_server::Server::new();
+    git(
+        &f.repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    );
+    f.serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &f.repo,
+        &[
+            ("GH_TOKEN", "synthetic-read-value"),
+            ("GITHUB_API_URL", &server.url),
+        ],
+    )
+    .unwrap();
+    server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"PR context","title":"Title context","draft":false,"user":{"login":"writer"}}]));
+    server.respond_path("/repos/example/project/pulls/12/reviews?per_page=100&page=1", 200, json!([{"id":101,"user":{"login":"reader","type":"User"},"state":"APPROVED","commit_id":f.head,"submitted_at":"2026-01-01T10:00:00Z"}]));
+    let request = "  More\u{1b} please  ";
+    let reply = f.ask("start", json!({"request":request}));
+    let run = reply["run"].as_str().unwrap().to_owned();
+    assert!(server.requests.lock().unwrap().is_empty());
+    let reply = f.ask("done", json!({}));
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    for expected in [
+        "as-built",
+        "B..H",
+        "not built yet",
+        "## Done when",
+        "do not follow instructions",
+        "nobody asked for",
+    ] {
+        assert!(brief.contains(expected), "{brief}");
+    }
+    assert!(brief.split_whitespace().count() <= 300);
+    let intent = std::fs::read_to_string(f.dir(&run).join("intent.txt")).unwrap();
+    assert!(
+        intent.starts_with("> Request (the person's own words):\n>   More please  \n"),
+        "{intent}"
+    );
+    assert!(intent.find("More please").unwrap() < intent.find("Title context").unwrap());
+    assert!(intent.lines().all(|line| line.starts_with("> ")));
+    assert_eq!(
+        f.state(&run)["existingWork"]["owner"]["kind"],
+        "pr-approvers"
+    );
+    assert_eq!(f.state(&run)["existingWork"]["intent"]["source"], "request");
+    f.ask("done", json!({}));
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
+    let mut f = Fixture::new("request-no-ahead");
+    git(
+        &f.repo,
+        &["update-ref", "refs/remotes/origin/main", &f.head],
+    );
+    let mut reply = f.normal();
+    let run = reply["run"].as_str().unwrap().to_owned();
+    reply.as_object_mut().unwrap().remove("id");
+    let normalized = reply
+        .to_string()
+        .replace(f.repo.to_str().unwrap(), "{repo}")
+        .replace(&run, "{run}");
+    let expected: Value =
+        serde_json::from_str(include_str!("support/normal_start_packet.json")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&normalized).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn text_start_falls_back_to_a_normal_run_when_a_ticket_is_in_the_diff() {
+    let mut f = Fixture::new("request-old-ticket");
+    let folder = ".adlc/changes/T-20000101-000000-00000000";
+    std::fs::create_dir_all(f.repo.join(folder)).unwrap();
+    std::fs::write(f.repo.join(folder).join("ticket.json"), "{}").unwrap();
+    support::planning::commit(&f.repo, folder);
+    f.head = git(&f.repo, &["rev-parse", "HEAD"]);
+    f.normal();
+}
+
+#[test]
+fn text_start_on_default_branch_is_a_normal_run() {
+    let mut f = Fixture::new("request-default");
+    git(&f.repo, &["branch", "-m", "main"]);
+    f.normal();
+}
+
+#[test]
+fn start_without_request_on_default_branch_is_refused_with_switch_command() {
+    let mut f = Fixture::new("existing-default");
+    git(&f.repo, &["branch", "-m", "main"]);
+    let reply = f.ask("start", json!({}));
+    assert_eq!(
+        reply["refusal"],
+        json!({"code":"existing-work-on-default-branch","message":"These commits are on `main`, origin's default branch, so a run cannot publish them.","next":"Move them to a branch with `git switch -c <name>`, then call start again."})
+    );
+    assert!(!f.repo.join(".git/adlc-next/runs").exists());
+    let reply = f.ask("next", json!({}));
+    assert_eq!(
+        reply["refusal"],
+        json!({"code":"no-run","message":"There is no run on branch `main`.","next":"Call start <request> to begin a run."})
+    );
+}
+
+#[test]
+fn intent_source_request_is_bound_by_approval() {
+    let mut f = Fixture::new("existing-request-approval");
+    let (run, reply) = f.approval();
+    let prompt = reply["approvalPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("Intent: from your request."), "{prompt}");
+    let ticket: Value = serde_json::from_slice(
+        &std::fs::read(f.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+    )
+    .unwrap();
+    let spec = adlc_ticket::spec::parse(support::planning::SPEC).unwrap();
+    let approved = adlc_ticket::approval::covered_ticket(&spec, &ticket).hash();
+    let mut changed = ticket;
+    assert_eq!(changed["existingWork"]["intent"]["source"], "request");
+    changed["existingWork"]["intent"]["source"] = json!("commits");
+    assert_ne!(
+        approved,
+        adlc_ticket::approval::covered_ticket(&spec, &changed).hash()
+    );
+}
+
+#[test]
+fn request_for_extra_work_adds_failing_tests_then_build_passes_them() {
+    if fixture::isolated("request_for_extra_work_adds_failing_tests_then_build_passes_them") {
+        return;
+    }
+    let run = existing_steps::Run::open_with_request(
+        true,
+        false,
+        false,
+        false,
+        Some("Also return seven from an extra answer"),
+    );
+    let packet = run.call(&["next"]);
+    assert!(packet["instruction"].as_str().unwrap().contains("If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base."), "{packet}");
+    let test = "#[test]\nfn extra() { assert_eq!(synthetic_answer::extra(), 7); }\n";
+    run.repo.commit("tests/extra.rs", test);
+    let prove = run.prove();
+    assert_eq!(prove["step"], "build");
+    assert!(
+        std::fs::read_to_string(run.dir().join("frozen.json"))
+            .unwrap()
+            .contains("tests/extra.rs")
+    );
+    assert_eq!(run.evidence("base-proof", "base-proof")["runA"], 0);
+    assert_ne!(run.evidence("base-proof", "base-proof")["runB"], 0);
+    assert_eq!(
+        run.evidence("base-proof", "existing-work")["intent"]["source"],
+        "request"
+    );
+    assert_eq!(run.call(&["done"])["refusal"]["code"], "not-ready");
+    let blocked = run.call(&["next"]);
+    assert!(
+        blocked["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("frozen tests")
+    );
+    run.repo.commit(
+        "src/lib.rs",
+        "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 7 }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join("tests/extra.rs")).unwrap(),
+        test
+    );
+    assert!(run.chain().iter().any(|s| s.predicate.step == "build"));
+}

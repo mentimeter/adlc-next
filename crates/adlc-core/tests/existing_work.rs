@@ -212,8 +212,12 @@ fn existing_work_start_registers_its_repo_and_appears_in_the_dashboard() {
 }
 
 #[test]
-fn start_with_request_stays_a_normal_run() {
+fn start_with_request_without_unchecked_commits_stays_a_normal_run() {
     let mut f = Fixture::new("existing-normal", "Add CSV export for invoices");
+    git(
+        &f.repo,
+        &["update-ref", "refs/remotes/origin/main", &f.head],
+    );
     let reply = f.ask("start", json!({"request":"Change the documentation"}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(f.state(reply["run"].as_str().unwrap())["existingWork"].is_null());
