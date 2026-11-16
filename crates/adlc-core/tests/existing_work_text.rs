@@ -352,7 +352,13 @@ fn unborn_head_is_no_existing_work_with_normal_text_start() {
         if request.is_some() {
             assert_eq!(reply["ok"], true, "{reply}");
             assert!(f.state(reply["run"].as_str().unwrap())["existingWork"].is_null());
-            assert_eq!(reply["step"], "minimal", "{reply}");
+            let mut normal = Fixture::new("unborn-normal-start");
+            git(&normal.repo, &["switch", "--orphan", "fresh"]);
+            git(&normal.repo, &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+            let baseline = normal.ask("start", json!({"request":request}));
+            assert_eq!(baseline["ok"], true, "{baseline}");
+            assert_eq!(reply["step"], baseline["step"], "{reply}");
+            assert_eq!(reply["position"], baseline["position"]);
         } else {
             assert_eq!(reply["refusal"]["code"], "no-existing-work", "{reply}");
         }

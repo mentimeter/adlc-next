@@ -142,12 +142,7 @@ pub fn first_done(repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     std::fs::write(
         dir.join("intent.txt"),
-        intent::file_with_request(
-            (source == "request").then_some(st.request.as_str()),
-            &title,
-            &body,
-            &commits,
-        ),
+        intent::file(&title, &body, &commits),
     )
     .map_err(io_error)?;
     let work = st.existing_work.as_mut().unwrap();
