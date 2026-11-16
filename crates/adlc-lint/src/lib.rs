@@ -381,15 +381,17 @@ impl Linter {
                     ));
                 }
                 if oversized_error || oversized_advice {
-                    hits.push(incomplete_hit(
-                        input,
-                        if oversized_error {
-                            Severity::Error
-                        } else {
-                            Severity::Advice
-                        },
-                        "Text checks exceeded the file-size limit; split the file and retry.",
-                    ));
+                    if !input.unchanged_rename {
+                        hits.push(incomplete_hit(
+                            input,
+                            if oversized_error {
+                                Severity::Error
+                            } else {
+                                Severity::Advice
+                            },
+                            "Text checks exceeded the file-size limit; split the file and retry.",
+                        ));
+                    }
                     report.skipped.push(Skipped {
                         path: input.path.clone(),
                         reason:

@@ -126,8 +126,15 @@ Patch-id checks:
 The patch-id vectors' optional `headGitlink` adds an unchanged gitlink at that
 path in both compared heads. `exempt` still describes the path's pure name/mode
 rule; a head gitlink overrides it for both patch-id modes and gate verification.
-Lint vectors do not accept size limits. The small-limit checks live in
-[`size_limits.rs`](../crates/adlc-lint/tests/engine/size_limits.rs).
+Lint vectors do not accept size limits. Small-limit and runtime-built 5 MiB
+checks live in [`size_limits.rs`](../crates/adlc-lint/tests/engine/size_limits.rs).
+They pin excluded lockfile, binary and generated types, selected source and JSON
+types, and the pure-rename exception. [Real-git lint-step tests](../crates/adlc-packs/tests/support/lint_step.rs)
+check the lockfile bump and distinguish a pure rename from an edit, mode change,
+copy or source that grew past the limit. Pure renames keep a skipped-text entry.
+The [common vectors](vectors/lint/common.jsonl) pin the run-data rule's type
+excludes and still-selected YAML and plain text. JSON, minified files and maps
+are blind spots for that rule, whatever their content (contract §9.2).
 
 ## How the runner calls the binary
 

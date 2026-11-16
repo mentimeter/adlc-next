@@ -168,6 +168,12 @@ advice text rules select it, it produces advice instead. Both add a `skipped`
 entry. No selected text rule means no size finding. A file at exactly the limit
 is scanned. The fix names splitting the file. These engine findings count
 when any line changed, not just line 1.
+The common rules exclude lockfile, binary and generated names from text-size
+findings. Other JSON files still select error text rules. `Input.unchanged_rename`
+skips only the text-size finding, not the `skipped` entry or other rules. The packs
+set it only after comparing content and mode with the renamed source on the base,
+using changed-line normalization and refusing clean-filter paths. A rename plus
+an edit or mode change, and a copy, do not qualify.
 
 [`adlc.lint-report/1`](schema/adlc.lint-report-1.schema.json) holds `findings`,
 `ignores`, `listed` and `skipped`, sorted by path and location, then rule.
@@ -222,8 +228,14 @@ File-name findings count only when line 1 changes (or the file is new). Edits to
 other lines in an existing secret-named file do not produce a file-name finding.
 Blanket disable comments are skipped in generated files only when a generated-file marker appears in the first five lines.
 Markdown and MDX are not checked for disable comments, so `<!-- eslint-disable -->` in Markdown is not reported.
+Disable-comment and URL-password rules also exclude the token-format rule's
+lockfile, binary and generated names. Other JSON files stay selected.
 The common `run-data-reference` rule checks changed lines outside `.adlc/`, tests included,
 for text naming `.adlc/changes`, including paths split at path separators on one line.
+It uses the union of both secret rules' excludes, including all `.json` files.
+It cannot see references in `package.json` scripts, `tsconfig.json`, lockfiles,
+images, `.wasm`, `.min.js`, `.min.css` or `.map` files. The name alone excludes a
+file, whatever its content; see the exact globs in the [common rules](rules/common.json).
 Text that only names the folder can use a reasoned ignore. When listed, these ignores
 come first with their reason; the packet's entry cap never cuts them. They raise no signal.
 The rule cannot see runtime assembly, escaped or encoded text,

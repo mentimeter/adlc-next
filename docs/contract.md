@@ -1171,6 +1171,12 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   A change with nothing left after this exclusion has no patch id, so `verify` fails for every step that requires one.
 - Run data is a record, not checked code. The common rule `run-data-reference` refuses a changed line outside
   `.adlc/` that names `.adlc/changes`, including paths split at path separators on one line (§11.3).
+  It excludes lockfile, binary and generated names selected by the secret rules' excludes, plus all `.json` files.
+  This includes `package.json` scripts, `tsconfig.json`, `.min.js`, `.min.css` and `.map` files. The name alone
+  excludes a file, whatever its content. The exact globs are in the [common rules](../crates/adlc-lint/rules/common.json).
+  An oversized file is refused only when an error text rule selects its type; non-lockfile JSON still qualifies
+  through `secret-token-format`. A pure rename of an oversized file is not scanned by text rules. Its content
+  already on the base is a base problem. These limits do not change the patch-id checks.
   It cannot see a path assembled at run time or escaped or encoded text.
   It cannot see a name split inside a component, such as `"c", "hanges"`.
   It cannot see link spellings that only some filesystems fold, such as short names, stream suffixes or ignorable
@@ -1499,7 +1505,7 @@ A named set of checks and prose that a directory can turn on, such as accessibil
 
 ### 11.3 Lint rules
 
-The always-on common rule `run-data-reference` refuses changed lines outside `.adlc/` that name `.adlc/changes`, including paths split at path separators on one line. It allows the usual reasoned ignore and has the limits in §9.2.
+The always-on common rule `run-data-reference` refuses changed text lines outside `.adlc/` that name `.adlc/changes`, including paths split at path separators on one line. It excludes the secret rules' lockfile, binary and generated types, plus `.json`. It allows the usual reasoned ignore and has the limits in §9.2.
 
 The `adlc.lint/1` format is data, never executable code. The
 [schema](../crates/adlc-lint/schema/adlc.lint-1.schema.json) defines rule ids, severities, messages, fixes, file globs,
@@ -1529,7 +1535,7 @@ never suppress a finding. An unused ignore produces advice. Usage is computed be
 
 Checks inspect the whole file but count findings only on the run's trusted changed lines. A query or nesting
 finding counts if any line of its node changed; a text or file-name finding counts only on its own line. New files
-count every line. A renamed file counts as a new file, as for every changed-line read.
+count every line. A renamed file counts as a new file, as for every changed-line read, except for the text-size finding below.
 Ignore problems count only on changed comment lines. Ignores, valid or not, are listed when their comment
 or target changed, or when a file ignore covers a changed file. Errors refuse static checks; advice never fails them.
 Symbolic links are not linted.
@@ -1539,7 +1545,8 @@ as commands and are recorded under §9.2. Common rules run on every changed file
 no pack owns and run documents. They cannot be replaced. Known ids include every built-in pack, even when replaced,
 and the engine ids. Other tools' disable comments never suppress adlc-lint. Blanket disable comments are refused
 by `lint-off-blanket`; rule-specific disables are advice. Both are listed for review. Generated-file and Markdown
-exceptions are documented in the lint guide and pinned by rule vectors.
+exceptions are documented in the lint guide and pinned by rule vectors. Disable-comment and URL-password rules
+also exclude the token-format rule's lockfile, binary and generated names. They still select other JSON files.
 
 The [report schema](../crates/adlc-lint/schema/adlc.lint-report-1.schema.json), `adlc.lint-report/1`, holds sorted
 `findings`, `ignores`, `listed` and `skipped` lists. Static checks remove `<run dir>/lint.json` before checking and
@@ -1548,6 +1555,10 @@ skip checks. One `adlc-lint` failure entry lists up to fifty errors with path, l
 then counts the rest. Parse and query limits produce `lint-incomplete` errors. A changed file above the text-size
 limit produces one `lint-incomplete` error if any error-severity text rule selects it. If only advice text rules
 select it, it produces advice instead. No selected text rule means no size finding. Split the file and retry.
+The common rules do not select lockfile, binary or generated types for text-size findings. A pure rename also gets
+no text-size finding: its mode and content must match its source on the base, after the same line-ending
+normalization as changed-line reads. Neither path may have a clean filter. The skipped-text entry stays.
+Rename status alone is not enough. An edit, a mode change or a copy does not qualify. Other rules still run.
 A file at exactly the limit is scanned.
 
 The review packet's optional `lint` field is recomputed from the reviewed tree and the packet's changed lines, never

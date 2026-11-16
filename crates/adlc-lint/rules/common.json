@@ -6,7 +6,7 @@
       "severity": "error",
       "message": "This file names the run data folder; run data is a record, not checked code.",
       "fix": "Do not read files under .adlc/changes from code, or add a reasoned ignore when the text only names the folder.",
-      "exclude": [".adlc/**"],
+      "exclude": [".adlc/**", "**/*.json", "**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"],
       "pattern": [
         "(?i)\\.adlc[. ]*(?:[\\\\/]+[^\\\\/\\s\"'`]*)*?[\\\\/]+changes",
         "(?i)\\.adlc[. ]*[\\\\/]*[\"'`][^\\r\\n]{0,80}?[\"'`][\\\\/]*(?:[^\\\\/\\s\"'`]*[\\\\/]+)*?changes"
@@ -45,7 +45,7 @@
       "tests": "skip",
       "pattern": "https?://[^\\s/:@]+:(?P<value>[^\\s/@]+)@[^\\s/]+",
       "value": {"capture": "value", "notMatch": "(?i)^(password|passwd|pass|pwd|secret|token|x+|\\*+|<[^>]*>|\\.\\.\\.)$|(?-i:^\\$[A-Z_][A-Z0-9_]*$)|^\\$\\{[^}]+\\}$|\\{\\{|^#?\\{[^}]*\\}$|^%[a-z]$"},
-      "exclude": ["**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb"]
+      "exclude": ["**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"]
     },
     {
       "id": "secret-named-file",
@@ -176,7 +176,7 @@
         "(?:^|[ \\t{])(?://|/\\*|<!--)[ \\t]*(?P<value>(?:eslint|oxlint)-disable(?:-next-line|-line)?(?:[ \\t]*(?:\\*/|-->|$)|[ \\t]+--[ \\t])|@ts-nocheck\\b)",
         "(?P<value>#!\\s*\\[\\s*allow\\s*\\(\\s*(?:warnings|clippy\\s*::\\s*all)\\s*(?:,(?:[^)\"]|\"(?:[^\"\\\\]|\\\\.)*\")*)?\\)\\s*\\])"
       ],
-      "exclude": ["**/*.md", "**/*.mdx"],
+      "exclude": ["**/*.md", "**/*.mdx", "**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"],
       "unlessFile": "\\A(?:[^\\n]*\\n){0,4}[^\\n]*(?:@generated\\b|DO NOT EDIT|[Aa]uto-generated|[Cc]ode generated)"
     },
     {
@@ -193,7 +193,7 @@
         "#[ \\t]*(?P<value>noqa[ \\t]*:[ \\t]*[A-Za-z0-9, ]+|type:[ \\t]*ignore\\[[^]\\r\\n]+\\])"
       ],
       "value": {"capture": "value", "notMatch": "(?s)^#!?\\s*\\[\\s*allow\\s*\\([^)]*\\breason\\s*=|^#!\\s*\\[\\s*allow\\s*\\(\\s*(?:warnings|clippy\\s*::\\s*all)\\s*(?:,|\\))"},
-      "exclude": ["**/*.md", "**/*.mdx"]
+      "exclude": ["**/*.md", "**/*.mdx", "**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"]
     }
   ]
 }

@@ -116,7 +116,10 @@ pub(crate) fn run(
                 "Make the changed file readable, then call done.",
             )
         })?;
-        inputs.push(input(path, bytes, changed, packs));
+        let unchanged_rename = snapshot.unchanged_rename(&path, &bytes)?;
+        let mut input = input(path, bytes, changed, packs);
+        input.unchanged_rename = unchanged_rename;
+        inputs.push(input);
     }
     let (mut linter, known) = load(docs, &inputs)?;
     Ok(linter.lint(&inputs, &known, &Limits::default()))
