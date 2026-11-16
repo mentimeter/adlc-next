@@ -1,0 +1,95 @@
+//! A best-effort index of canonical shared git folders, not a second run store.
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+#[derive(Default, Deserialize, Serialize)]
+struct List {
+    repos: Vec<PathBuf>,
+}
+
+pub fn configured_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("ADLC_NEXT_REPOS") {
+        return (!path.is_empty()).then(|| PathBuf::from(path));
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|s| !s.is_empty())
+            .map(|p| PathBuf::from(p).join("adlc/repos.json"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_STATE_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|s| !s.is_empty())
+                    .map(|p| PathBuf::from(p).join(".local/state"))
+            })
+            .map(|p| p.join("adlc/repos.json"))
+    }
+}
+
+pub fn read(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e),
+    };
+    let mut list: List = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    list.repos.sort();
+    list.repos.dedup();
+    Ok(list.repos)
+}
+
+/// Registration must never turn a successfully persisted start into a refusal.
+pub fn add(common_dir: &Path) {
+    if let Some(path) = configured_path() {
+        let _ = add_at(&path, common_dir);
+    }
+}
+
+pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
+    let common_dir = common_dir.canonicalize()?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut repos = read(path)?;
+    if repos.contains(&common_dir) {
+        return Ok(());
+    }
+    repos.push(common_dir);
+    repos.sort();
+    repos.dedup();
+    let tmp = path.with_extension("json.tmp");
+    let result = (|| {
+        let mut file = File::create(&tmp)?;
+        serde_json::to_writer(&mut file, &List { repos }).map_err(io::Error::other)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}

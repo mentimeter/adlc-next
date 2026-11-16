@@ -394,6 +394,7 @@ impl Engine {
         };
         let request = Value::Object(obj.clone());
         persist(&dir, &st, &request, &reply, None)?;
+        crate::dashboard::repos::add(&repo.common_dir);
         Ok(reply)
     }
 

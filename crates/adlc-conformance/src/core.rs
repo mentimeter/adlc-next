@@ -24,6 +24,7 @@ pub const BIN_ENV: &str = "ADLC_NEXT_BIN";
 pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.env("ADLC_NEXT_SETTINGS", "");
+    command.env("ADLC_NEXT_REPOS", "");
     for name in [
         "AI_GATEWAY_API_KEY",
         "ADLC_AI_GATEWAY_URL",

@@ -1,0 +1,94 @@
+//! Pure state and clock derivation. Polling is not progress.
+use super::{ABANDON_AFTER, IDLE_AFTER, STALL_AFTER, State};
+use crate::state::{RunState, RunStatus, WaitingFor};
+use serde_json::Value;
+
+#[derive(Debug, Default, Clone)]
+pub struct LogFacts {
+    pub started: u64,
+    pub last_event: u64,
+    pub step_since: u64,
+    pub waiting_since: Option<u64>,
+}
+
+impl LogFacts {
+    pub fn from_entries(st: &RunState, entries: &[Value]) -> Self {
+        let mut facts = Self::default();
+        let mut last_step = None;
+        let mut saw_event = false;
+        let mut saw_step = false;
+        for entry in entries {
+            let Some(ts) = entry["ts"].as_u64() else {
+                continue;
+            };
+            let op = entry["request"]["op"].as_str().unwrap_or_default();
+            if !matches!(
+                op,
+                "start" | "next" | "done" | "answer" | "turn-ended" | "stop"
+            ) && entry.get("event").is_none()
+                && entry["type"] != "certificate"
+            {
+                continue;
+            }
+            if !saw_event {
+                facts.started = ts;
+                facts.step_since = ts;
+                saw_event = true;
+            }
+            facts.last_event = facts.last_event.max(ts);
+            let reply = &entry["reply"];
+            if op == "answer" && reply["ok"] == true {
+                facts.waiting_since = None;
+            }
+            if facts.waiting_since.is_none()
+                && reply["questions"].as_array().is_some_and(|qs| {
+                    qs.iter()
+                        .any(|q| st.questions.iter().any(|open| q["id"] == open.id))
+                })
+            {
+                facts.waiting_since = Some(ts);
+            }
+            // Only accepted packets describe the step entered; a refused call
+            // must not reset the clock merely by naming the requested step.
+            if reply["ok"] == true
+                && let Some(step) = reply["step"].as_str()
+            {
+                if !saw_step || last_step.as_deref() != Some(step) {
+                    facts.step_since = ts;
+                }
+                saw_step = true;
+                last_step = Some(step.to_owned());
+            }
+        }
+        if matches!(st.waiting_for, WaitingFor::Owner | WaitingFor::Engineer) {
+            facts.waiting_since = Some(facts.waiting_since.unwrap_or(facts.last_event));
+        } else {
+            facts.waiting_since = None;
+        }
+        facts
+    }
+}
+
+pub fn classify(st: &RunState, facts: &LogFacts, now: u64) -> Option<State> {
+    match st.status {
+        RunStatus::Stopped => return None,
+        RunStatus::Finished => return Some(State::Done),
+        RunStatus::Open => {}
+    }
+    if st.questions.iter().any(|q| q.id.starts_with("handover-")) {
+        return Some(State::Failed);
+    }
+    if matches!(st.waiting_for, WaitingFor::Owner | WaitingFor::Engineer) {
+        return Some(State::Waiting);
+    }
+    let age = now.saturating_sub(facts.last_event);
+    Some(if age >= ABANDON_AFTER {
+        State::Abandoned
+    } else if age >= STALL_AFTER {
+        State::Stalled
+    } else if age >= IDLE_AFTER {
+        State::Idle
+    } else {
+        State::Working
+    })
+}

@@ -6,7 +6,6 @@ use crate::{
     state::{self, RunState, RunStatus},
 };
 use serde_json::{Value, json};
-use std::path::Path;
 
 pub trait Confirm {
     /// Show the run summary; return true only when the person types `stop`.
@@ -41,7 +40,7 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
     };
     require_open(&st)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let step = open_step(&dir, &st);
+    let step = state::step_ids(&dir).and_then(|steps| steps.get(st.open).cloned());
     let waiting = serde_json::to_value(st.waiting_for).expect("serializable waitingFor");
     let summary = format!(
         "Run: {}\nBranch: {}\nRequest: {}\nStep: {}\nwaitingFor: {}",
@@ -70,7 +69,7 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
     };
     let mut st = state::load(&repo.common_dir, &st.run)?;
     require_open(&st)?;
-    let step = open_step(&dir, &st);
+    let step = state::step_ids(&dir).and_then(|steps| steps.get(st.open).cloned());
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     st.status = RunStatus::Stopped;
     st.questions.clear();
@@ -94,16 +93,4 @@ fn require_open(st: &RunState) -> Result<(), Refusal> {
         message,
         "Call start <request> to begin a new run.",
     ))
-}
-
-// The schedule is display-only. Missing or unreadable metadata must not keep an
-// abandoned run guarded. Never guess a step from the caller's environment.
-fn open_step(dir: &Path, st: &RunState) -> Option<String> {
-    if let Some(signals) = crate::signals::load(dir).ok()? {
-        return signals.derived.steps.get(st.open).cloned();
-    }
-    let table: Value = std::fs::read(dir.join("step-table.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
-    table["steps"][st.open].as_str().map(str::to_owned)
 }

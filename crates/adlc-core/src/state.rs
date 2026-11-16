@@ -149,6 +149,22 @@ pub fn run_dir(common_dir: &Path, run: &str) -> PathBuf {
 const STATE_FILE: &str = "state.json";
 const LOG_FILE: &str = "log.jsonl";
 
+/// Display-only schedule metadata. Never use this reader to authorize progress.
+/// An unreadable signals file does not fall back to a different schedule.
+pub fn step_ids(dir: &Path) -> Option<Vec<String>> {
+    if let Some(signals) = crate::signals::load(dir).ok()? {
+        return Some(signals.derived.steps);
+    }
+    let table: Value = std::fs::read(dir.join("step-table.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
+    table["steps"]
+        .as_array()?
+        .iter()
+        .map(|step| step.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// Holds a run's exclusive state lock. Closing the file on drop releases it.
 pub struct RunLock {
     _file: File,
