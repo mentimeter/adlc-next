@@ -1,0 +1,131 @@
+mod support;
+use adlc_packs::{base_proof::{self, RunResult}, changes, freeze, steps::{self, Ctx}};
+use serde_json::{Value, json};
+use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
+const RUN: &str = "T-00000000000000000000000000";
+const CARGO: &str = "cargo test --offline --quiet";
+struct Scenario { top: PathBuf, state: PathBuf, base: String }
+fn write(top: &Path, path: &str, text: &str) {
+    let path = top.join(path); std::fs::create_dir_all(path.parent().unwrap()).unwrap(); std::fs::write(path, text).unwrap();
+}
+impl Scenario {
+    fn new(command: &str, required: bool) -> Self {
+        let top = support::scratch("base-proof");
+        for (path, text) in [
+            ("Cargo.toml", "[package]\nname = \"synthetic-proof\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+            ("src/lib.rs", "pub fn answer() -> u32 { 1 }\n"),
+            ("tests/old.rs", "#[test]\nfn old() { assert_eq!(synthetic_proof::answer(), 1); }\n"),
+            (".gitignore", "/target\n"),
+        ] { write(&top, path, text); }
+        write(&top, ".adlc/config.json", &json!({"test":{"command":command}}).to_string());
+        support::commit(&top);
+        let base = support::git(&top, &["rev-parse", "HEAD"]);
+        let state = top.join(".git/run"); std::fs::create_dir_all(&state).unwrap();
+        changes::record_base_at(&top, &state, &base).unwrap();
+        let mut ticket: Value = serde_json::from_str(include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json")).unwrap();
+        ticket["id"] = json!(RUN); ticket["steps"] = json!(["plan", "base-proof", "build", "static-checks"]);
+        ticket["tests"] = json!({"required":required,"skipReason":"Synthetic metadata change"});
+        write(&top, &format!(".adlc/changes/{RUN}/ticket.json"), &ticket.to_string());
+        freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
+        Self { top, state, base }
+    }
+    fn ctx(&self) -> Ctx<'_> { Ctx { top: &self.top, run: RUN, run_dir: &self.state, deadline: Instant::now() + steps::STEP_BUDGET, tests_required: false, frozen_at: None, frozen_base: Some(self.base.clone()), built_tree: None } }
+    fn change(&self) {
+        write(&self.top, "tests/new.rs", "#[test]\nfn added() { assert_eq!(synthetic_proof::answer(), 2); }\n");
+        write(&self.top, "src/lib.rs", "pub fn answer() -> u32 { 2 }\n"); support::commit(&self.top);
+    }
+    fn proof(&self) -> base_proof::Proof { base_proof::check(&self.ctx(), &self.base).unwrap() }
+    fn refused(&self, text: &str) -> String {
+        let error = base_proof::check(&self.ctx(), &self.base).unwrap_err(); assert!(error.message.contains(text), "{error}"); assert!(!error.next.is_empty()); error.next
+    }
+}
+#[test]
+fn tests_that_fail_on_base_prove_the_change() {
+    let s = Scenario::new(CARGO, true); s.change(); let e = s.proof().evidence();
+    assert_eq!(e["kind"], "test-report"); assert_eq!(e["runA"], 0); assert_ne!(e["runB"], 0); assert_eq!(e["base"], s.base);
+}
+#[test]
+fn test_files_come_from_pack_globs_not_names() {
+    let s = Scenario::new(CARGO, true); write(&s.top, "src/test_named.rs", "// Not a pack test.\n"); support::commit(&s.top);
+    assert_eq!(s.refused("No test file"), "Add a test that fails without the change, commit it, then call done.");
+}
+#[test]
+fn checkout_is_untouched_and_temp_tree_removed() {
+    let s = Scenario::new(CARGO, true); s.change();
+    let before = support::git(&s.top, &["status", "--porcelain", "--untracked-files=all"]); s.proof();
+    assert_eq!(support::git(&s.top, &["status", "--porcelain", "--untracked-files=all"]), before); assert!(!s.top.join("target").exists());
+}
+#[test]
+fn proved_tests_are_frozen_and_later_edits_refused() {
+    let s = Scenario::new(CARGO, true); s.change(); s.proof(); let paths = freeze::frozen_paths(&s.state).unwrap();
+    for path in ["tests/new.rs", ".adlc/config.json", &format!(".adlc/changes/{RUN}/ticket.json")] { assert!(paths.iter().any(|p| p == path)); }
+    write(&s.top, "tests/new.rs", "// Weakened\n"); s.refused("changed after base-proof");
+}
+#[test]
+fn tests_that_pass_on_base_are_refused_with_next_action() {
+    let s = Scenario::new(CARGO, true); write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n"); support::commit(&s.top);
+    assert_eq!(s.refused("The tests pass on the base, so they prove nothing."), "Add or strengthen a test that fails without the change, commit it, then call done.");
+    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
+}
+#[test]
+fn red_base_is_refused_not_counted_as_proof() {
+    let s = Scenario::new("cargo test --offline --missing-option", true); s.change();
+    s.refused("The base commit's own tests fail, so failures cannot be told from the change's.");
+    assert!(!s.state.join("output/base-proof/run-b.log").exists()); assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
+}
+#[test]
+fn load_failure_is_recorded_as_no_test_report() {
+    let s = Scenario::new(CARGO, true); write(&s.top, "tests/new.rs", "not valid rust\n"); support::commit(&s.top);
+    assert_eq!(s.proof().evidence()["kind"], "no-test-report");
+}
+#[test]
+fn timeout_on_base_is_not_proof() {
+    let s = Scenario::new(CARGO, true); s.change(); let mut ctx = s.ctx(); ctx.deadline = Instant::now() + Duration::from_millis(1);
+    assert!(base_proof::check(&ctx, &s.base).is_err()); assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
+}
+#[cfg(unix)]
+#[test]
+fn overlay_refuses_symlink_test_files_and_symlinked_parents() {
+    let s = Scenario::new(CARGO, true); std::os::unix::fs::symlink("../src/lib.rs", s.top.join("tests/link.rs")).unwrap(); support::commit(&s.top); s.refused("symlink");
+    let s = Scenario::new(CARGO, true); std::os::unix::fs::symlink("src", s.top.join("nested")).unwrap(); support::commit(&s.top);
+    let base = support::git(&s.top, &["rev-parse", "HEAD"]); std::fs::remove_file(s.top.join("nested")).unwrap();
+    write(&s.top, "nested/tests/new.rs", "#[test] fn new() {}\n"); support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &base).unwrap_err(); assert!(error.message.contains("symlink"), "{error}");
+}
+#[cfg(unix)]
+#[test]
+fn base_tree_runs_no_hooks_or_filters() {
+    let s = Scenario::new(CARGO, true); write(&s.top, ".gitattributes", "*.rs filter=sentinel\n"); support::commit(&s.top);
+    let base = support::git(&s.top, &["rev-parse", "HEAD"]); s.change(); let marker = s.state.join("executed"); let command = format!("touch {}", marker.display());
+    for key in ["filter.sentinel.clean", "filter.sentinel.smudge", "filter.sentinel.process"] { support::git(&s.top, &["config", key, &command]); }
+    write(&s.top, ".git/hooks/post-checkout", &format!("#!/bin/sh\n{command}\n"));
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(s.top.join(".git/hooks/post-checkout"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    base_proof::check(&s.ctx(), &base).unwrap(); assert!(!marker.exists());
+}
+#[test]
+fn base_proof_evidence_is_scrubbed() {
+    let s = Scenario::new(CARGO, true); s.change(); let e = s.proof().evidence();
+    assert_eq!(e["schema"], "adlc.base-proof/1"); assert!(!e.to_string().contains("test result:"));
+    assert!(e.get("output").is_none()); assert!(e.get("tail").is_none()); assert_eq!(e["testPathCount"], 1);
+}
+#[test]
+fn test_edited_after_base_proof_is_refused() {
+    let s = Scenario::new(CARGO, true); s.change(); s.proof(); let proved = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n"); support::commit(&s.top);
+    let mut ctx = s.ctx(); ctx.frozen_at = Some(proved); support::refusal(steps::build(&ctx), "changed after base-proof");
+}
+#[test]
+fn metadata_only_proof_freezes_without_tests_or_command() {
+    let s = Scenario::new("unavailable-synthetic-command", false); support::commit(&s.top);
+    assert_eq!(s.proof().evidence()["kind"], "no-tests-required"); let mut ctx = s.ctx(); ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+    support::refusal(steps::build(&ctx), "spec.md"); assert!(!s.state.join("output/base-proof").exists());
+}
+#[test]
+fn base_proof_vectors_run_in_process() {
+    for line in include_str!("../../../conformance/vectors/existing-work/base-proof.jsonl").lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let run = |key: &str| RunResult { exit: if v[key]["timeout"] == true { adlc_packs::command::Exit::TimedOut } else { v[key]["exit"].as_i64().map_or(adlc_packs::command::Exit::Signal, |n| adlc_packs::command::Exit::Code(n as i32)) }, reported_test_failure: v[key]["reportedTestFailure"] == true };
+        assert_eq!(base_proof::decide(v["testsRequired"].as_bool().unwrap(), v["testFileCount"].as_u64().unwrap() as usize, run("runA"), run("runB")).to_json(), v["expect"], "{}", v["id"]);
+    }
+}
