@@ -517,7 +517,16 @@ fn worktrees_share_one_repo_and_open_the_recorded_root() {
     let row = &view.runs[0];
     let folder = row.folder.as_ref().unwrap();
     assert!(folder.is_absolute());
+    // This prefix check only adds coverage on Windows; on Unix such a path is not absolute.
     assert!(!folder.as_os_str().as_encoded_bytes().starts_with(br"\\?\"));
+    let top = std::process::Command::new("git")
+        .current_dir(&worktree)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .unwrap();
+    assert!(top.status.success(), "{top:?}");
+    let top = String::from_utf8(top.stdout).unwrap();
+    assert_eq!(folder.as_os_str(), top.trim_end_matches(['\r', '\n']));
     assert_eq!(folder.canonicalize().unwrap(), worktree);
     let open = row.open.as_ref().unwrap();
     assert_eq!(open.command, ["opencode", "--session", "root"]);
