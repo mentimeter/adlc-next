@@ -108,6 +108,14 @@ fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
         }
         Err(_) => return Err(invalid(path, "pullRequest.hold, worktree.mode")),
     };
+    let object: Ordered = serde_json::from_str(&text)
+        .map_err(|error| invalid(path, &format!("pullRequest.hold, worktree.mode: {error}")))?;
+    for (key, raw) in &object.0 {
+        if matches!(key.as_str(), "pullRequest" | "worktree" | "lock") {
+            let _: Ordered = serde_json::from_str(raw.get())
+                .map_err(|error| invalid(path, &format!("{key}: {error}")))?;
+        }
+    }
     let value: Value = serde_json::from_str(&text)
         .map_err(|_| invalid(path, "pullRequest.hold, worktree.mode"))?;
     if !value.is_object() {
@@ -157,17 +165,7 @@ fn configured_path() -> Option<PathBuf> {
 }
 impl Settings {
     pub fn load() -> Result<Self, Refusal> {
-        let cwd =
-            std::env::current_dir().map_err(|_| invalid(Path::new("."), "working directory"))?;
-        let context = Context::load(&cwd)?;
-        Ok(Self {
-            pull_request_hold: context.values[0]
-                .current
-                .as_bool()
-                .expect("validated boolean"),
-            worktree_mode: serde_json::from_value(context.values[1].current.clone())
-                .expect("validated mode"),
-        })
+        configured_path().map_or(Ok(Self::default()), |path| Self::read(&path))
     }
     pub fn from_paths(
         override_path: Option<OsString>,
@@ -471,9 +469,12 @@ impl<'de> Deserialize<'de> for Ordered {
                 self,
                 mut map: M,
             ) -> Result<Ordered, M::Error> {
-                let mut fields = Vec::new();
-                while let Some(entry) = map.next_entry()? {
-                    fields.push(entry);
+                let mut fields: Vec<(String, Box<RawValue>)> = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, Box<RawValue>>()? {
+                    if fields.iter().any(|(name, _)| name == &key) {
+                        return Err(serde::de::Error::custom(format!("duplicate key {key}")));
+                    }
+                    fields.push((key, value));
                 }
                 Ok(Ordered(fields))
             }
