@@ -75,7 +75,11 @@ impl Run {
         );
         git(&repo.0, &["checkout", "-q", "-b", "change"]);
         if behavior {
-            repo.commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+            repo.commit("src/lib.rs", if request.is_some() {
+                "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 0 }\n"
+            } else {
+                "pub fn answer() -> u32 { 42 }\n"
+            });
             repo.commit(
                 "tests/expected.rs",
                 if hollow {

@@ -302,7 +302,7 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
     );
     let packet = run.call(&["next"]);
     assert!(packet["instruction"].as_str().unwrap().contains("If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base."), "{packet}");
-    let test = "#[test]\nfn extra() { assert_eq!(std::fs::read_to_string(\"src/extra.txt\").unwrap_or_default(), \"7\\n\"); }\n";
+    let test = "#[test]\nfn extra() { assert_eq!(synthetic_answer::extra(), 7); }\n";
     assert_eq!(run.call(&["next"])["step"], "base-proof");
     run.repo.commit("tests/extra.rs", test);
     let prove = run.prove();
@@ -320,6 +320,8 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
             .as_i64()
             .is_some_and(|n| n != 0)
     );
+    let log = std::fs::read_to_string(run.dir().join("output/base-proof/run-c2.log")).unwrap();
+    assert!(log.contains("test extra ... FAILED"), "{log}");
     assert_eq!(
         run.evidence("base-proof", "existing-work")["intent"]["source"],
         "request"
@@ -332,7 +334,10 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
             .unwrap()
             .contains("frozen tests")
     );
-    run.repo.commit("src/extra.txt", "7\n");
+    run.repo.commit(
+        "src/lib.rs",
+        "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 7 }\n",
+    );
     assert_eq!(run.call(&["done"])["step"], "static-checks");
     assert_eq!(
         std::fs::read_to_string(run.repo.0.join("tests/extra.rs")).unwrap(),
