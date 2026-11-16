@@ -500,13 +500,8 @@ fn person_approval_opens_base_proof() {
     assert_eq!(reply["step"], "base-proof", "{reply}");
     let reply = f.ask("done", json!({}));
     refused(&reply, "not-ready");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("not built yet"),
-        "{reply}"
-    );
+    assert_eq!(reply["refusal"]["message"], "No test file changed since the base commit.");
+    assert_eq!(reply["refusal"]["next"], "Add a test that fails without the change, commit it, then call done.");
 }
 
 #[test]
