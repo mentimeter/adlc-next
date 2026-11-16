@@ -1,6 +1,6 @@
 //! Conservative evidence from this command's output, never saved result files.
 
-pub(super) fn reports_failed_test(output: &str) -> bool {
+pub(crate) fn reports_failed_test(output: &str) -> bool {
     let lines = output.lines().collect::<Vec<_>>();
     // libtest reports assertion failures separately from compiler diagnostics.
     if lines.iter().any(|line| {

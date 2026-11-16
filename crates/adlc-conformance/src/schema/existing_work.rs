@@ -187,7 +187,10 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                     "base-proof-no-tests",
                 ]),
             ),
-            opt("kind", Ty::OneOf(&["test-report", "no-test-report"])),
+            opt(
+                "kind",
+                Ty::OneOf(&["test-report", "no-test-report", "no-tests-required"]),
+            ),
         ],
         "expect",
     )?;

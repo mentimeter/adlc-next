@@ -165,6 +165,16 @@ fn run_command(
     files: Option<&[String]>,
     limits: &Limits,
 ) -> Result<Ran, PackError> {
+    run_with_env(top, command, files, limits, &[])
+}
+
+pub(crate) fn run_with_env(
+    top: &Path,
+    command: &str,
+    files: Option<&[String]>,
+    limits: &Limits,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<Ran, PackError> {
     if let Some(character) = command
         .chars()
         .find(|c| "|&;<>()$`'\"\\*?~\n\r".contains(*c))
@@ -192,6 +202,8 @@ fn run_command(
         words.next();
     }
     words.next(); // The resolved program, not an argument.
+    // Caller-owned isolation settings override leading command assignments.
+    child.envs(env.iter().copied());
     for word in words {
         if word == "{files}"
             && let Some(files) = files
