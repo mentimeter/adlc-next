@@ -92,13 +92,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 || run_id.is_some()
                 || rest
                     .iter()
-                    .any(|arg| !matches!(arg.as_str(), "--once" | "--json" | "--all"))
+                    .any(|arg| !matches!(arg.as_str(), "--once" | "--json" | "--all" | "--ascii"))
             {
                 return Err(usage(
-                    "Use adlc-next dashboard [--once] [--json] [--all], without --session or --run.",
+                    "Use adlc-next dashboard [--once] [--json] [--all] [--ascii], without --session or --run.",
                 ));
             }
-            let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists. Use adlc-next dashboard [--once] [--json] [--all]."))?;
+            let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists. Use adlc-next dashboard [--once] [--json] [--all] [--ascii]."))?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |time| time.as_millis() as u64);
@@ -127,7 +127,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             crate::dashboard::render::table(
                                 &view,
                                 crate::dashboard::render::terminal_columns(terminal),
-                                crate::dashboard::render::Style::from_env(terminal, false),
+                                crate::dashboard::render::Style::from_env(
+                                    terminal,
+                                    rest.iter().any(|arg| arg == "--ascii"),
+                                ),
                             )
                         );
                     }
