@@ -152,17 +152,33 @@ const LOG_FILE: &str = "log.jsonl";
 /// Display-only schedule metadata. Never use this reader to authorize progress.
 /// An unreadable signals file does not fall back to a different schedule.
 pub fn step_ids(dir: &Path) -> Option<Vec<String>> {
+    display_steps(dir)?
+        .iter()
+        .map(|step| step.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Read just the displayed step. A malformed different entry must not hide it
+/// from a person's stop summary. This grants no permission to advance a run.
+pub fn step_id(dir: &Path, index: usize) -> Option<String> {
+    display_steps(dir)?.get(index)?.as_str().map(str::to_owned)
+}
+
+fn display_steps(dir: &Path) -> Option<Vec<Value>> {
     if let Some(signals) = crate::signals::load(dir).ok()? {
-        return Some(signals.derived.steps);
+        return Some(
+            signals
+                .derived
+                .steps
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        );
     }
     let table: Value = std::fs::read(dir.join("step-table.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
-    table["steps"]
-        .as_array()?
-        .iter()
-        .map(|step| step.as_str().map(str::to_owned))
-        .collect()
+    table["steps"].as_array().cloned()
 }
 
 /// Holds a run's exclusive state lock. Closing the file on drop releases it.

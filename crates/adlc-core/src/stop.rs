@@ -40,7 +40,7 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
     };
     require_open(&st)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let step = state::step_ids(&dir).and_then(|steps| steps.get(st.open).cloned());
+    let step = state::step_id(&dir, st.open);
     let waiting = serde_json::to_value(st.waiting_for).expect("serializable waitingFor");
     let summary = format!(
         "Run: {}\nBranch: {}\nRequest: {}\nStep: {}\nwaitingFor: {}",
@@ -69,7 +69,7 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
     };
     let mut st = state::load(&repo.common_dir, &st.run)?;
     require_open(&st)?;
-    let step = state::step_ids(&dir).and_then(|steps| steps.get(st.open).cloned());
+    let step = state::step_id(&dir, st.open);
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     st.status = RunStatus::Stopped;
     st.questions.clear();

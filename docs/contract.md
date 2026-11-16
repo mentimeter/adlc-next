@@ -561,7 +561,8 @@ the person to type `stop`. Both stdin and stdout must be terminals. After confir
 `status: stopped` and clearing open questions; it keeps progress, answers and `waitingFor`. It prints
 `{"ok":true,"run":"T-…","status":"stopped","step":"…","sessions":[…]}`; `sessions` lists the recorded holders
 and ancestors this run no longer guards. Another open run can still guard them. An unreadable schedule shows
-`Step: (unknown)` and replies with `"step":null`; it does not prevent stopping. A refusal prints JSON and exits one.
+`Step: (unknown)` and replies with `"step":null`; it does not prevent stopping. A malformed different schedule entry
+does not hide a readable open step. A refusal prints JSON and exits one.
 Finished or stopped runs, including ones closed while stop waits, refuse `run-finished` or `run-stopped`;
 absent branch runs, cancelled confirmation and non-terminal calls refuse `no-run`, `stop-cancelled` and `person-stop-required`. Stopping writes no
 certificate. A late answer is `unknown-question`; `start` begins a new run from its first step.
