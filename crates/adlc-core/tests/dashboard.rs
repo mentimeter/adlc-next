@@ -478,3 +478,116 @@ fn unreadable_schedule_and_partial_log_are_display_only() {
     assert_eq!(view.runs[0].times.last_event, NOW);
     assert_eq!(view.runs[0].state, State::Working);
 }
+
+#[test]
+fn default_test_starts_do_not_register_repositories() {
+    const CHILD: &str = "ADLC_TEST_REGISTRY_HOME";
+    if let Some(home) = std::env::var_os(CHILD) {
+        let home = PathBuf::from(home);
+        let path = support::scratch_repo("dashboard-default-process");
+        let out = support::command()
+            .current_dir(&path)
+            .args(["start", "Synthetic subprocess request"])
+            .env("ADLC_NEXT_STEP_TABLE", "stubs")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+
+        let path = support::scratch_repo("dashboard-default-engine");
+        let engine = adlc_core::engine::Engine::new(path, adlc_core::steps::stubs());
+        let reply = support::handle(
+            &engine,
+            &json!({"session":"fixture","op":"start","request":"Synthetic in-process request"}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        for dir in [
+            ".local/state/adlc",
+            "state/adlc",
+            "windows/adlc",
+            "override",
+        ] {
+            assert!(
+                !home.join(dir).exists(),
+                "default test start wrote {}",
+                home.join(dir).display()
+            );
+        }
+        return;
+    }
+
+    // A child test process permits real environment lookup without unsafe global
+    // mutation or a chance of reaching the developer's state folder, even red.
+    for mode in ["xdg", "home", "override"] {
+        let path = support::scratch_repo("dashboard-isolated-home");
+        let home = path.join("personal");
+        std::fs::create_dir(&home).unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "default_test_starts_do_not_register_repositories",
+                "--nocapture",
+            ])
+            .env(CHILD, &home)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("LOCALAPPDATA", home.join("windows"))
+            .env_remove("ADLC_NEXT_REPOS")
+            .env_remove("XDG_STATE_HOME");
+        if mode == "xdg" {
+            command.env("XDG_STATE_HOME", home.join("state"));
+        }
+        if mode == "override" {
+            command.env("ADLC_NEXT_REPOS", home.join("override/repos.json"));
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{mode}: {out:?}");
+    }
+}
+
+#[test]
+fn adapter_driver_disables_repository_registration_without_the_rust_harness() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let path = support::scratch_repo("dashboard-driver-home");
+    let home = path.join("personal");
+    std::fs::create_dir(&home).unwrap();
+    let driver =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/drive.mjs");
+    let mut child = Command::new("node")
+        .arg(driver)
+        .current_dir(&path)
+        .env("ADLC_NEXT_BIN", support::BIN)
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env("ADLC_NEXT_SETTINGS", "")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", home.join("windows"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env_remove("ADLC_NEXT_REPOS")
+        .env_remove("AI_GATEWAY_API_KEY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({"id":1,"args":{"action":"start","request":"Synthetic adapter request"}})
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["value"]["result"]["ok"], true, "{reply}");
+    for dir in [".local/state/adlc", "state/adlc", "windows/adlc"] {
+        assert!(
+            !home.join(dir).exists(),
+            "adapter driver wrote {}",
+            home.join(dir).display()
+        );
+    }
+}
