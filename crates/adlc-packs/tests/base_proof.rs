@@ -306,17 +306,26 @@ fn scripted(body: &str) -> Scenario {
 #[test]
 fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
     for (body, budget) in [
-        ("if test -f tests/new.rs; then exit 1; fi", steps::STEP_BUDGET),
+        (
+            "if test -f tests/new.rs; then exit 1; fi",
+            steps::STEP_BUDGET,
+        ),
         ("exit 1", steps::STEP_BUDGET),
         ("sleep 2", Duration::from_secs(1)),
         ("kill -TERM $$", steps::STEP_BUDGET),
     ] {
-        let s = scripted(&format!("printf 'tree=%s\\n' \"$PWD\"\ntest ! -e .git || exit 9\ntest \"$CARGO_TARGET_DIR\" = \"$PWD/target\" || exit 9\n{body}"));
+        let s = scripted(&format!(
+            "printf 'tree=%s\\n' \"$PWD\"\ntest ! -e .git || exit 9\ntest \"$CARGO_TARGET_DIR\" = \"$PWD/target\" || exit 9\n{body}"
+        ));
         s.change();
-        let mut ctx = s.ctx(); ctx.deadline = Instant::now() + budget;
+        let mut ctx = s.ctx();
+        ctx.deadline = Instant::now() + budget;
         let result = base_proof::check(&ctx, &s.base);
         let log = std::fs::read_to_string(s.state.join("output/base-proof/run-a.log")).unwrap();
-        let path = log.lines().find_map(|line| line.strip_prefix("tree=")).unwrap();
+        let path = log
+            .lines()
+            .find_map(|line| line.strip_prefix("tree="))
+            .unwrap();
         assert!(!Path::new(path).exists(), "{path}");
         assert!(!Path::new(path).parent().unwrap().exists());
         assert_eq!(result.is_ok(), body.starts_with("if test"), "{result:?}");
@@ -331,22 +340,28 @@ fn scopes_cover_the_merge_base_diff_and_are_recorded() {
         "command":"unavailable-synthetic-command", "scopes":[{"paths":["src/**","tests/**"],"command":"./check"}]
     }}).to_string());
     // Keep the checked configuration at the base so the scope may be selected.
-    support::commit(&s.top); s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
     changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
     s.change();
     let e = s.proof().evidence();
     assert_eq!(e["command"], "./check");
-    assert_eq!(e["scope"], json!({"command":"./check","paths":["src/**","tests/**"]}));
+    assert_eq!(
+        e["scope"],
+        json!({"command":"./check","paths":["src/**","tests/**"]})
+    );
 }
 
 #[cfg(unix)]
 #[test]
 fn deleted_and_renamed_tests_are_overlaid_and_frozen() {
     let s = scripted("if test -f tests/old.rs; then exit 0; fi\nexit 1");
-    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]); support::commit(&s.top);
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    support::commit(&s.top);
     let e = s.proof().evidence();
     assert_eq!(e["testPaths"], json!(["tests/moved.rs", "tests/old.rs"]));
-    let mut ctx = s.ctx(); ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
     support::refusal(steps::build(&ctx), "spec.md");
     write(&s.top, "tests/old.rs", "// Restored after proof\n");
     support::refusal(steps::build(&ctx), "changed after base-proof");
@@ -355,7 +370,8 @@ fn deleted_and_renamed_tests_are_overlaid_and_frozen() {
 #[cfg(unix)]
 #[test]
 fn uncommitted_test_content_cannot_be_frozen_as_the_proved_commit() {
-    let s = scripted("if test -f tests/new.rs; then exit 1; fi"); s.change();
+    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
+    s.change();
     write(&s.top, "tests/new.rs", "// Not the proved test\n");
     s.refused("committed");
 }
@@ -363,18 +379,56 @@ fn uncommitted_test_content_cannot_be_frozen_as_the_proved_commit() {
 #[cfg(unix)]
 #[test]
 fn command_cannot_change_base_sources_between_runs() {
-    let s = scripted("printf 'changed\\n' > src/lib.rs\nif test -f tests/new.rs; then exit 1; fi"); s.change();
+    let s = scripted("printf 'changed\\n' > src/lib.rs\nif test -f tests/new.rs; then exit 1; fi");
+    s.change();
     s.refused("changed");
 }
 
 #[cfg(unix)]
 #[test]
 fn evidence_caps_paths_and_never_includes_raw_output() {
-    let s = scripted("echo synthetic-private-output\nif test -f tests/new.rs; then exit 1; fi"); s.change();
-    for index in 0..205 { write(&s.top, &format!("tests/many-{index:03}.rs"), "// Synthetic test\n"); }
+    let s = scripted("echo synthetic-private-output\nif test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    for index in 0..205 {
+        write(
+            &s.top,
+            &format!("tests/many-{index:03}.rs"),
+            "// Synthetic test\n",
+        );
+    }
     support::commit(&s.top);
     let e = s.proof().evidence();
-    assert_eq!(e["testPaths"].as_array().unwrap().len(), 200); assert_eq!(e["testPathCount"], 206);
+    assert_eq!(e["testPaths"].as_array().unwrap().len(), 200);
+    assert_eq!(e["testPathCount"], 206);
     assert!(!e.to_string().contains("synthetic-private-output"));
-    assert!(std::fs::read_to_string(s.state.join("output/base-proof/run-b.log")).unwrap().contains("synthetic-private-output"));
+    assert!(
+        std::fs::read_to_string(s.state.join("output/base-proof/run-b.log"))
+            .unwrap()
+            .contains("synthetic-private-output")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_frozen_test_with_an_equal_symlink_is_refused() {
+    let s = scripted("if test -f tests/new.rs; then exit 1; fi"); s.change(); s.proof();
+    let proved = support::git(&s.top, &["rev-parse", "HEAD"]);
+    std::fs::rename(s.top.join("tests/new.rs"), s.top.join("tests/copy.rs")).unwrap();
+    std::os::unix::fs::symlink("copy.rs", s.top.join("tests/new.rs")).unwrap();
+    let mut ctx = s.ctx(); ctx.frozen_at = Some(proved);
+    support::refusal(steps::build(&ctx), "changed after base-proof");
+}
+
+#[cfg(unix)]
+#[test]
+fn lfs_stays_a_pointer_and_submodules_stay_empty() {
+    let mut s = scripted("test -d modules/child || exit 9\ntest ! -e modules/child/.git || exit 9\ntest -z \"$(ls -A modules/child)\" || exit 9\ngrep -q '^version https://git-lfs.github.com/spec/v1$' asset.bin || exit 9\nif test -f tests/new.rs; then exit 1; fi");
+    write(&s.top, ".gitattributes", "asset.bin filter=lfs diff=lfs merge=lfs -text\n");
+    write(&s.top, "asset.bin", &format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n", "0".repeat(64)));
+    support::commit(&s.top);
+    std::fs::create_dir_all(s.top.join("modules/child")).unwrap();
+    support::git(&s.top, &["update-index", "--add", "--cacheinfo", &format!("160000,{},modules/child", s.base)]);
+    support::commit(&s.top); s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change(); assert_eq!(s.proof().evidence()["kind"], "no-test-report");
 }
