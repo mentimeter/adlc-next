@@ -43,10 +43,18 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     if let Some(branch) = &repo.branch {
         let out = output(
             &repo.top,
-            &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
         )?;
         if out.status.code() == Some(1) {
-            entry::decide(&Facts { unborn_head: true, ..Facts::default() })?;
+            entry::decide(&Facts {
+                unborn_head: true,
+                ..Facts::default()
+            })?;
         }
     }
     let origin_head = output(
