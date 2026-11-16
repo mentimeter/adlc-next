@@ -173,6 +173,44 @@ fn start_without_request_asks_nothing() {
         "Check the 1 commits on this branch that no run has checked."
     );
 }
+
+#[test]
+fn existing_work_start_registers_its_repo_and_appears_in_the_dashboard() {
+    let mut f = Fixture::new(
+        "existing-dashboard-registration",
+        "Document synthetic behavior",
+    );
+    let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
+    // Keep personal-state fixtures inside git so existing-work's clean-tree
+    // check does not see them as uncommitted source files.
+    let list = common.join("dashboard-repos.json");
+    f.serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &f.repo,
+        &[("ADLC_NEXT_REPOS", list.to_str().unwrap())],
+    )
+    .unwrap();
+    let run = f.start();
+    assert!(f.state(&run)["existingWork"].is_object());
+    assert_eq!(
+        adlc_core::dashboard::repos::read(&list).unwrap(),
+        vec![common]
+    );
+    let before = std::fs::read(&list).unwrap();
+    refused(&f.ask("start", json!({})), "run-open");
+    assert_eq!(std::fs::read(&list).unwrap(), before);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let view = adlc_core::dashboard::collect(&f.repo, Some(&list), false, now).unwrap();
+    assert_eq!(view.repos.len(), 1);
+    assert_eq!(view.runs.len(), 1);
+    assert_eq!(view.runs[0].run, run);
+    assert!(view.warnings.is_empty());
+}
+
 #[test]
 fn start_with_request_stays_a_normal_run() {
     let mut f = Fixture::new("existing-normal", "Add CSV export for invoices");

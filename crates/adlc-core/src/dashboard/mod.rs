@@ -1,0 +1,612 @@
+//! Read-only snapshots of local runs across registered repositories.
+pub mod derive;
+pub mod repos;
+
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    refusal::Refusal,
+    state::{self, RunState, RunStatus, WaitingFor},
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+/// All dashboard clock values and thresholds are Unix milliseconds.
+pub const IDLE_AFTER: u64 = 5 * 60 * 1000;
+pub const STALL_AFTER: u64 = 30 * 60 * 1000;
+pub const ABANDON_AFTER: u64 = 7 * 24 * 60 * 60 * 1000;
+pub const DONE_AFTER: u64 = 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Waiting,
+    Stalled,
+    Failed,
+    Working,
+    Idle,
+    Done,
+    Abandoned,
+}
+impl State {
+    pub fn group(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Stalled | Self::Failed => "stalled-failed",
+            Self::Working | Self::Idle => "active",
+            Self::Done => "done",
+            Self::Abandoned => "abandoned",
+        }
+    }
+    fn rank(self) -> usize {
+        GROUPS
+            .iter()
+            .position(|g| *g == self.group())
+            .expect("known group")
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Stalled => "stalled",
+            Self::Failed => "failed",
+            Self::Working => "working",
+            Self::Idle => "idle",
+            Self::Done => "done",
+            Self::Abandoned => "abandoned",
+        }
+    }
+}
+const GROUPS: [&str; 5] = ["waiting", "stalled-failed", "active", "done", "abandoned"];
+
+#[derive(Debug, Serialize)]
+pub struct Dashboard {
+    pub ok: bool,
+    pub version: u32,
+    pub now: u64,
+    pub warnings: Vec<Warning>,
+    pub repos: Vec<Repository>,
+    pub groups: Vec<Group>,
+    pub hidden: Hidden,
+    pub runs: Vec<Row>,
+}
+#[derive(Debug, Serialize)]
+pub struct Warning {
+    pub code: &'static str,
+    pub message: String,
+    pub next: String,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repository {
+    #[serde(serialize_with = "lossy_path")]
+    pub common_dir: PathBuf,
+    pub name: String,
+    pub found: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct Group {
+    pub id: &'static str,
+    pub count: usize,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Hidden {
+    pub done: usize,
+    pub abandoned: usize,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    pub n: usize,
+    pub group: &'static str,
+    pub state: State,
+    pub repo: String,
+    #[serde(serialize_with = "lossy_path")]
+    pub common_dir: PathBuf,
+    pub run: String,
+    pub branch: Option<String>,
+    pub request: String,
+    pub status: RunStatus,
+    pub waiting_for: WaitingFor,
+    pub steps: Vec<String>,
+    pub step: Option<Step>,
+    pub progress: Progress,
+    pub times: Times,
+    pub questions: Vec<Question>,
+    pub handover: Option<String>,
+    pub session: Session,
+    #[serde(serialize_with = "lossy_optional_path")]
+    pub folder: Option<PathBuf>,
+    pub open: Option<Open>,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Step {
+    pub index: usize,
+    pub label: String,
+    pub id: String,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Times {
+    pub started: u64,
+    pub last_event: u64,
+    pub step_since: u64,
+    pub waiting_since: Option<u64>,
+    pub finished: Option<u64>,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Question {
+    pub id: String,
+    pub text: String,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Session {
+    pub holder: String,
+    pub open: String,
+    pub gone: Option<bool>,
+    pub busy: Option<bool>,
+    pub cost: Option<f64>,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Open {
+    pub command: Vec<String>,
+    #[serde(serialize_with = "lossy_path")]
+    pub cwd: PathBuf,
+}
+impl Row {
+    /// Keep these state-qualified keys between refreshes. A state change invalidates
+    /// the old position, including working -> idle within the same group.
+    pub fn key(&self) -> String {
+        let path: String = self
+            .common_dir
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("{path}:{}:{}", self.run, self.state.name())
+    }
+    fn time_key(&self) -> u64 {
+        match self.state {
+            State::Waiting => self.times.waiting_since.unwrap_or(self.times.last_event),
+            State::Done => self.times.finished.unwrap_or(self.times.last_event),
+            _ => self.times.last_event,
+        }
+    }
+}
+
+fn lossy_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
+fn lossy_optional_path<S: serde::Serializer>(
+    path: &Option<PathBuf>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    path.as_ref()
+        .map(|p| p.to_string_lossy())
+        .serialize(serializer)
+}
+
+/// Preserve survivors in their previous order, inserting new or changed rows at
+/// their time key without reordering survivors. Groups always take precedence.
+pub fn order(prev: &[String], mut rows: Vec<Row>) -> Vec<Row> {
+    let compare = |a: &Row, b: &Row| {
+        let times = if matches!(a.state, State::Working | State::Idle | State::Done) {
+            b.time_key().cmp(&a.time_key())
+        } else {
+            a.time_key().cmp(&b.time_key())
+        };
+        times
+            .then_with(|| a.run.cmp(&b.run))
+            .then_with(|| a.common_dir.cmp(&b.common_dir))
+    };
+    let mut result = Vec::new();
+    for (rank, group) in GROUPS.iter().enumerate() {
+        let mut pending = Vec::new();
+        let mut stable = Vec::new();
+        for row in rows.drain(..) {
+            if row.state.rank() == rank {
+                pending.push(row);
+            } else {
+                stable.push(row);
+            }
+        }
+        rows = stable;
+        let mut retained = Vec::new();
+        for key in prev {
+            if let Some(i) = pending.iter().position(|r| r.key() == *key) {
+                retained.push(pending.remove(i));
+            }
+        }
+        pending.sort_by(compare);
+        for row in pending {
+            let at = retained
+                .iter()
+                .position(|r| compare(&row, r).is_lt())
+                .unwrap_or(retained.len());
+            retained.insert(at, row);
+        }
+        for row in &mut retained {
+            row.group = group;
+        }
+        result.extend(retained);
+    }
+    for (i, row) in result.iter_mut().enumerate() {
+        row.n = i + 1;
+    }
+    result
+}
+
+/// `list` is explicit so callers and tests can disable all personal-state reads.
+/// An absent current repository is fine: registered repositories still work.
+pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<Dashboard, Refusal> {
+    let mut warnings = Vec::new();
+    let mut paths = match list {
+        None => vec![],
+        Some(path) => repos::read(path).unwrap_or_else(|e| {
+            let next = if e.kind() == std::io::ErrorKind::InvalidData {
+                format!("Fix {} as a JSON object with a repos array of paths, or start a run to archive invalid JSON and create a fresh list.", path.display())
+            } else {
+                format!("Fix the file type, permissions or I/O problem at {} ({e}), then retry adlc-next dashboard.", path.display())
+            };
+            warnings.push(Warning {
+                code: "repos-unreadable",
+                message: format!("Cannot read the repository list at {}: {e}.", path.display()),
+                next,
+            });
+            vec![]
+        }),
+    };
+    if let Ok(repo) = crate::git::discover(cwd) {
+        paths.push(repo.common_dir);
+    }
+    // Resolve existing aliases in memory; keep missing paths in the index.
+    for path in &mut paths {
+        if let Ok(real) = path.canonicalize() {
+            *path = crate::git::plain_path(real);
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let mut repositories = Vec::new();
+    let mut rows = Vec::new();
+    let mut newest = BTreeMap::new();
+    let mut hidden = Hidden::default();
+    for common in paths {
+        let worktrees = worktrees(&common);
+        let name = worktrees
+            .first()
+            .map(|(p, _)| p.as_path())
+            .or_else(|| common.parent())
+            .and_then(|p| p.file_name())
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let repo = Repository {
+            found: common.is_dir(),
+            name,
+            common_dir: common,
+        };
+        if repo.found
+            && let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir))
+        {
+            for entry in entries.flatten() {
+                let run = entry.file_name().to_string_lossy().into_owned();
+                if !crate::ids::is_ticket_id(&run) || !entry.path().is_dir() {
+                    continue;
+                }
+                let dir = state::run_dir(&repo.common_dir, &run);
+                match state::load(&repo.common_dir, &run) {
+                    Ok(st) => {
+                        if let Some(branch) = &st.branch {
+                            newest
+                                .entry((repo.common_dir.clone(), branch.clone()))
+                                .and_modify(|r: &mut String| {
+                                    if *r < run {
+                                        *r = run.clone();
+                                    }
+                                })
+                                .or_insert(run);
+                        }
+                        if st.status == RunStatus::Stopped {
+                            continue;
+                        }
+                        if !all && st.status == RunStatus::Finished && state_file_is_old(&dir, now)
+                        {
+                            hidden.done += 1;
+                            continue;
+                        }
+                        if let Some(row) = row(&repo, &dir, &st, &worktrees, now) {
+                            rows.push(row);
+                        }
+                    }
+                    Err(_) if dir.join("state.json").exists() => rows.push(unreadable(&repo, run)),
+                    Err(_) => {} // A start may not yet have persisted its state.
+                }
+            }
+        }
+        repositories.push(repo);
+    }
+    // A newer run clears failure even when that newer run has already stopped.
+    rows.retain(|row| {
+        if row.state == State::Failed
+            && row.branch.as_ref().is_some_and(|b| {
+                newest
+                    .get(&(row.common_dir.clone(), b.clone()))
+                    .is_some_and(|run| run > &row.run)
+            })
+        {
+            return false;
+        }
+        if !all
+            && row.state == State::Done
+            && now.saturating_sub(row.times.finished.unwrap_or(row.times.last_event)) >= DONE_AFTER
+        {
+            hidden.done += 1;
+            return false;
+        }
+        if !all && row.state == State::Abandoned {
+            hidden.abandoned += 1;
+            return false;
+        }
+        true
+    });
+    let runs = order(&[], rows);
+    let groups = GROUPS
+        .iter()
+        .map(|id| Group {
+            id,
+            count: runs.iter().filter(|r| r.group == *id).count(),
+        })
+        .collect();
+    Ok(Dashboard {
+        ok: true,
+        version: 1,
+        now,
+        warnings,
+        repos: repositories,
+        groups,
+        hidden,
+        runs,
+    })
+}
+
+fn state_file_is_old(dir: &Path, now: u64) -> bool {
+    std::fs::metadata(dir.join("state.json"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|time| {
+            u128::from(now).saturating_sub(time.as_millis()) >= u128::from(DONE_AFTER)
+        })
+}
+
+fn row(
+    repo: &Repository,
+    dir: &Path,
+    st: &RunState,
+    worktrees: &[(PathBuf, Option<String>)],
+    now: u64,
+) -> Option<Row> {
+    let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let facts = derive::LogFacts::from_entries(st, &entries);
+    let state = derive::classify(st, &facts, now)?;
+    let steps = state::step_ids(dir).unwrap_or_default();
+    let index = if state == State::Done {
+        steps.len().checked_sub(1)
+    } else {
+        Some(st.open)
+    };
+    let step = index.and_then(|index| {
+        steps.get(index).map(|id| Step {
+            index,
+            label: format!("P{index}"),
+            id: id.clone(),
+        })
+    });
+    let total = steps.len();
+    let done = if state == State::Done {
+        total
+    } else {
+        st.open.min(total)
+    };
+    let folder = st
+        .branch
+        .as_ref()
+        .and_then(|b| {
+            worktrees
+                .iter()
+                .find(|(_, branch)| branch.as_ref() == Some(b))
+        })
+        .map(|(p, _)| p.clone());
+    let mut open_session = st.session.clone();
+    let mut seen = BTreeSet::from([open_session.clone()]);
+    for _ in 0..adlc_paths::decide::MAX_SESSION_DEPTH {
+        let Some(parent) = state::parent_of(&repo.common_dir, &open_session) else {
+            break;
+        };
+        if !seen.insert(parent.clone()) {
+            break;
+        }
+        open_session = parent;
+    }
+    let open = folder
+        .as_ref()
+        .filter(|_| !open_session.is_empty())
+        .map(|cwd| Open {
+            command: vec!["opencode".into(), "--session".into(), open_session.clone()],
+            cwd: cwd.clone(),
+        });
+    Some(Row {
+        n: 0,
+        group: state.group(),
+        state,
+        repo: repo.name.clone(),
+        common_dir: repo.common_dir.clone(),
+        run: st.run.clone(),
+        branch: st.branch.clone(),
+        request: st.request.clone(),
+        status: st.status,
+        waiting_for: st.waiting_for,
+        steps,
+        step,
+        progress: Progress { done, total },
+        times: Times {
+            started: facts.started,
+            last_event: facts.last_event,
+            step_since: facts.step_since,
+            waiting_since: (state == State::Waiting)
+                .then_some(facts.waiting_since)
+                .flatten(),
+            finished: (state == State::Done).then_some(facts.finished.unwrap_or(facts.started)),
+        },
+        questions: st
+            .questions
+            .iter()
+            .map(|q| Question {
+                id: q.id.clone(),
+                text: q.text.clone(),
+            })
+            .collect(),
+        handover: st
+            .questions
+            .iter()
+            .find(|q| q.id.starts_with("handover-"))
+            .map(|q| q.text.clone()),
+        session: Session {
+            holder: st.session.clone(),
+            open: open_session,
+            gone: None,
+            busy: None,
+            cost: None,
+        },
+        folder,
+        open,
+    })
+}
+
+fn unreadable(repo: &Repository, run: String) -> Row {
+    Row {
+        n: 0,
+        group: "stalled-failed",
+        state: State::Failed,
+        repo: repo.name.clone(),
+        common_dir: repo.common_dir.clone(),
+        run,
+        branch: None,
+        request: "(state unreadable)".into(),
+        status: RunStatus::Open,
+        waiting_for: WaitingFor::Agent,
+        steps: vec![],
+        step: None,
+        progress: Progress { done: 0, total: 0 },
+        times: Times {
+            started: 0,
+            last_event: 0,
+            step_since: 0,
+            waiting_since: None,
+            finished: None,
+        },
+        questions: vec![],
+        handover: None,
+        session: Session {
+            holder: String::new(),
+            open: String::new(),
+            gone: None,
+            busy: None,
+            cost: None,
+        },
+        folder: None,
+        open: None,
+    }
+}
+
+fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
+    let Ok(out) = Command::new("git")
+        .arg("--git-dir")
+        .arg(common)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()
+    else {
+        return vec![];
+    };
+    if !out.status.success() {
+        return vec![];
+    }
+    let mut result = Vec::new();
+    for field in out.stdout.split(|b| *b == 0) {
+        let field = String::from_utf8_lossy(field);
+        if let Some(path) = field.strip_prefix("worktree ") {
+            result.push((crate::git::plain_path(PathBuf::from(path)), None));
+        }
+        if let Some(branch) = field.strip_prefix("branch refs/heads/")
+            && let Some((_, b)) = result.last_mut()
+        {
+            *b = Some(branch.to_owned());
+        }
+    }
+    result
+}
+
+/// Slice 1 output: one plain line per row, never terminal control characters.
+pub fn plain(view: &Dashboard) -> String {
+    fn clean(s: &str) -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect()
+    }
+    let mut output: String = view
+        .warnings
+        .iter()
+        .map(|w| {
+            format!(
+                "warning: {}: {} {}\n",
+                w.code,
+                clean(&w.message),
+                clean(&w.next)
+            )
+        })
+        .collect();
+    let rows: String = view
+        .runs
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {} {} {} {} {} {}\n",
+                r.n,
+                r.state.name(),
+                clean(&r.repo),
+                clean(r.branch.as_deref().unwrap_or("(detached)")),
+                r.run,
+                r.step
+                    .as_ref()
+                    .map(|s| format!("{} {}", s.label, clean(&s.id)))
+                    .unwrap_or_else(|| "(unknown step)".into()),
+                clean(&r.request)
+            )
+        })
+        .collect();
+    output.push_str(&rows);
+    output
+}

@@ -18,6 +18,7 @@ here says why. A newer record replaces an older one where they disagree.
 - [Add missing repository settings](0235-init.md)
 - [Stop an open run](0240-stop-a-run.md)
 - [Personal settings](0330-personal-settings.md)
+- [Dashboard snapshots](0332-dashboard.md)
 - [M1: early adopters](m1-early-adopters.md)
 - [Honest mutation outcomes](0078-honest-mutation-outcomes.md)
 - [Lint rules inside the core](0182-adlc-lint.md)

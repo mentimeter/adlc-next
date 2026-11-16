@@ -4,6 +4,7 @@ pub mod approve;
 mod build_steps;
 pub mod cli;
 pub mod conformance;
+pub mod dashboard;
 pub mod debug;
 pub mod doctor;
 pub mod engine;

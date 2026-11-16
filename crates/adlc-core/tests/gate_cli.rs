@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     net::TcpListener,
-    process::{Command, Output},
+    process::Output,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -122,7 +122,7 @@ fn verify(repo: &Repo, server: &Server, base: &str, mode: &str) -> Output {
     let models = adlc_models::stub::Stub::start(vec![]);
     let start = Instant::now();
     let out =
-        Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
             .current_dir(&repo.0)
             .env("GITHUB_API_URL", &server.url)
             .env("GITHUB_TOKEN", &token)
@@ -317,7 +317,7 @@ fn cli_off_needs_no_token_and_enforce_fails_missing_ticket() {
     let base = git(&repo.0, &["rev-parse", "HEAD"]);
     repo.commit("source.rs", "fn changed() {}\n");
     let server = Server::new();
-    let off = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+    let off = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
         .current_dir(&repo.0)
         .env_remove("GITHUB_TOKEN")
         .env_remove("GH_TOKEN")
@@ -346,7 +346,7 @@ fn cli_gate_usage_exits_two() {
             "verify", "--base", "HEAD", "--head", "HEAD", "--pr", "1", "--mode", "unknown",
         ],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        let out = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
             .args(args)
             .output()
             .unwrap();
@@ -356,7 +356,7 @@ fn cli_gate_usage_exits_two() {
 
 #[test]
 fn unknown_verify_option_names_next_action() {
-    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+    let out = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
         .args(["verify", "--unknown", "value"])
         .output()
         .unwrap();

@@ -513,6 +513,47 @@ signed `plan-approval` statement. Both work only while `plan-approval` is open.
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
+**Dashboard (#332, slice 1).** `adlc-next dashboard` (short `dash`) lists local runs across registered repositories
+and the current repository. `--once` prints one plain line per visible row and exits. These lines are for people;
+scripts should use `--json`. With no flags it does the same:
+the live view comes later. `--json` prints the versioned snapshot below. `--all` also includes old done and abandoned
+runs. These flags can be combined; JSON takes precedence over plain output. Other arguments, including `--session`,
+`--run` and `--open`, are usage errors that name the accepted command. `status` keeps its existing meaning.
+The dashboard writes nothing, needs no terminal, and emits no colour or terminal escape bytes. Repository-list read
+failures do not hide the current repository: `warnings` contains `{code:"repos-unreadable",message,next}`, and plain
+output prints one warning line before its rows. A successful snapshot without warnings has `warnings:[]`.
+
+```json
+{"ok":true,"version":1,"now":2000000000000,"warnings":[],
+ "repos":[{"commonDir":"/sample/.git","name":"sample","found":true}],
+ "groups":[{"id":"waiting","count":0},{"id":"stalled-failed","count":0},
+           {"id":"active","count":1},{"id":"done","count":0},{"id":"abandoned","count":0}],
+ "hidden":{"done":0,"abandoned":0},
+ "runs":[{"n":1,"group":"active","state":"working","repo":"sample","commonDir":"/sample/.git",
+   "run":"T-00000000000000000000000001","branch":"topic","request":"Add a note",
+   "status":"open","waitingFor":"agent","steps":["plan","build","review"],
+   "step":{"index":1,"label":"P1","id":"build"},"progress":{"done":1,"total":3},
+   "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
+            "waitingSince":null,"finished":null},
+   "questions":[],"handover":null,
+   "session":{"holder":"child","open":"root","gone":null,"busy":null,"cost":null},
+   "folder":"/sample","open":{"command":["opencode","--session","root"],"cwd":"/sample"}}]}
+```
+
+All times and thresholds are milliseconds since the Unix epoch or elapsed milliseconds. `IDLE_AFTER` is 5 minutes,
+`STALL_AFTER` is 30 minutes, `ABANDON_AFTER` is 7 days and `DONE_AFTER` is 24 hours. Thresholds are inclusive.
+States are `waiting`, `stalled`, `failed`, `working`, `idle`, `done` and `abandoned`; see §13 for derivation and clearing.
+Groups always appear in the JSON, including empty groups. `n` is the visible row's one-based number.
+Display JSON paths use lossy Unicode conversion rather than refusing or panicking on non-UTF-8 file names.
+The stored repository list remains strict: registration skips a shared git folder that is not representable as Unicode.
+On Windows, canonical drive and UNC paths lose the verbatim `\\?\` prefix before storage or git calls.
+`step` is null when the saved schedule is unreadable or has no matching step. Its index is zero-based and its label is
+`P<index>` in this run's own step list. Done uses the last step and full progress; other states keep the saved open
+step and completed-step count. Questions contain only `id` and `text`; `handover` is the open handover question's text
+or null. `session.open` follows the holder's recorded parents, stopping at 32 links or a repeated session.
+`folder` is the worktree whose branch matches the run; `open` is null without that folder or a holder session.
+Server-only `gone`, `busy` and `cost` remain null in slice 1. Opening, stopping, aligned bars and live refresh come later.
+
 **Proposed (#240). A person stops a run.** `adlc-next stop` selects this branch's run; `--run ID` selects a run
 from any branch or worktree in the clone. It takes no `--session`; use `--run ID` to select a run.
 It shows the id, branch, request, open step and `waitingFor`, then asks
@@ -521,7 +562,8 @@ the person to type `stop`. Both stdin and stdout must be terminals. After confir
 `status: stopped` and clearing open questions; it keeps progress, answers and `waitingFor`. It prints
 `{"ok":true,"run":"T-…","status":"stopped","step":"…","sessions":[…]}`; `sessions` lists the recorded holders
 and ancestors this run no longer guards. Another open run can still guard them. An unreadable schedule shows
-`Step: (unknown)` and replies with `"step":null`; it does not prevent stopping. A refusal prints JSON and exits one.
+`Step: (unknown)` and replies with `"step":null`; it does not prevent stopping. A malformed different schedule entry
+does not hide a readable open step. A refusal prints JSON and exits one.
 Finished or stopped runs, including ones closed while stop waits, refuse `run-finished` or `run-stopped`;
 absent branch runs, cancelled confirmation and non-terminal calls refuse `no-run`, `stop-cancelled` and `person-stop-required`. Stopping writes no
 certificate. A late answer is `unknown-question`; `start` begins a new run from its first step.
@@ -1817,6 +1859,25 @@ Security and correctness reviewers audit every ignore for a false reason or a hi
 
 ## 12. Settings and policy
 
+**Dashboard repository list (#332).** `$XDG_STATE_HOME/adlc/repos.json`, or `~/.local/state/adlc/repos.json` when
+`XDG_STATE_HOME` is absent or empty, stores `{"repos":["<canonical git common dir>"]}`. On Windows the path is
+`%LOCALAPPDATA%\adlc\repos.json`. `ADLC_NEXT_REPOS` overrides it; an empty override disables the list. Relative
+paths resolve against the current directory when the environment is read, before constructing the engine.
+After persisting a successful `start`, the core adds its canonical shared git folder. It locks `<path>.lock`
+(append `.lock` to the full configured list path, without replacing an extension), reads,
+adds only a new entry, sorts and deduplicates, writes a same-folder temporary file, syncs and renames it. A registration
+failure never fails `start`. Lock acquisition uses at most ten nonblocking attempts, with nine 50 ms waits between
+attempts (450 ms of scheduled delay, no wait after the last attempt);
+after that it skips registration, so a busy list cannot indefinitely block `start` or `serve`.
+The dashboard reads only: it adds the current repository in memory, deduplicates linked
+worktrees, keeps missing entries with `found:false` and skips their runs. Repo names come from the main worktree's
+folder name. An unreadable list produces a `repos-unreadable` warning (§7.1), not a refusal; current-repository runs
+still appear. Under the writer lock, `add_at` moves an unparsable list to `<path>.bad-<unix-ms>-<n>` and writes a fresh
+list. It reserves a unique name without replacing older backups, including legacy `.bad` files. Other read errors
+skip registration without changing the list; their warning names the file and the I/O problem to fix rather than
+suggesting JSON recovery. Stored paths must round-trip exactly, so `add_at` skips non-Unicode shared git folders
+without creating or modifying the index. Lossy path conversion is for dashboard display JSON only.
+
 **Proposed (#235).** `init` owns only top-level `test`, `signing` and `models`. A present key is kept and never changed.
 It never writes gate, policy, static checks, review or signals. It appends missing sections as text, preserving existing
 members' bytes, order, indentation and line endings; a second run with nothing to add performs no write. It validates
@@ -1913,6 +1974,42 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
   `base-proof.json` holds structured proof evidence, not output. Before returning a packet the core refuses
   `signals-state` if `state.json` and saved signals disagree on existing work, or if the checked chain claims it
   but state does not. A new run need not have statements yet. Full `done` checks also verify signal digests and base.
+
+**Dashboard derivation (#332).** The snapshot is a view of `state.json` and counted `log.jsonl` timestamps, not stored
+state. Count requests `start`, `next`, `done`, `answer`, `turn-ended` and `stop`, plus event and certificate lines.
+Do not count `status`, `why` or tool polling. Refused calls of the counted verbs still count as events.
+Ignore incomplete or malformed log lines. `started` is the first counted timestamp, `lastEvent` the latest, and
+`stepSince` the first accepted packet naming the current step after a change. Repeated packets do not reset it.
+Unknown timestamps use zero; future events have age zero. A missing or unreadable saved schedule displays no steps
+and never changes whether a run is guarded or may advance.
+
+Derive states in this order:
+
+1. Stopped runs have no row. Finished runs are `done`; `finished` is the first counted entry whose reply says
+   `finished:true` or `status:finished`, or is an accepted packet with `step:null` and a completed `position:[n,n]`.
+   Older logs without that marker use their first counted timestamp (zero when
+   unknown). Later requests never move the finish time.
+2. An open run with a `handover-*` question is `failed`; there is no failed run status. Unreadable `state.json` also
+   yields a failed row with request `(state unreadable)`, no branch, no session and unknown timestamps.
+3. Open runs waiting for `owner` or `engineer` are `waiting`. `waitingSince` is the first counted entry after the last
+   accepted answer whose reply lists a still-open question. Without such a reply, use that accepted answer's timestamp,
+   or the first counted timestamp if there is no accepted answer. This fixed fallback also covers questions saved by
+   a refused call that returned no question packet. Later refusals never move it. An unanswered wait never ages into
+   stalled or abandoned. Only derived `waiting` rows have a non-null `waitingSince`.
+4. Runs waiting for `agent` or `ci` become `stalled` after 30 minutes without an event and `abandoned` after 7 days.
+5. Otherwise, runs are `working` before 5 minutes and `idle` from 5 minutes without an event. Server data comes later.
+
+Hide done rows 24 hours after their fixed finish time and hide abandoned rows unless `--all`. Count these in
+`hidden.done` and `hidden.abandoned`. Hide failed rows when stopped or when any newer run id exists on the same
+repository and branch, even if that newer run has since stopped. A new event clears stalled; answering clears waiting.
+Skip stopped runs before opening their logs. Without `--all`, also skip the log of a finished run whose `state.json`
+modification time is at least 24 hours old, counting it directly in `hidden.done`. `--all` reads those finished logs.
+
+Order groups as waiting, stalled+failed, working+idle, done, abandoned. Waiting sorts by `waitingSince` ascending;
+stalled+failed and abandoned by `lastEvent` ascending; active by `lastEvent` descending; done by finish descending.
+Break ties by run id, then shared git folder. Snapshots have no previous order. For later refreshes the pure ordering
+function accepts state-qualified row keys: unchanged rows retain their relative order; new or changed rows enter by
+their sort key. A state change invalidates a saved position even within the same group.
 
 - **Proposed (#200).** `review.json` adds phase `answering`, with no new fields. The first reviewer without a passed
   result is current. Each `<state dir>/review-packet-<id>.txt` holds the full prepared instructions, response schema

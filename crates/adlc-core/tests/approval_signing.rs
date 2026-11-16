@@ -705,7 +705,7 @@ fn run_marked_approval_does_not_pass_planning_or_host_judgment() {
 #[test]
 fn approve_refuses_piped_stdin() {
     let (_, repo, _, _) = setup();
-    let output = Command::new(support::BIN)
+    let output = support::command()
         .current_dir(repo)
         .arg("approve")
         .stdin(Stdio::piped())
