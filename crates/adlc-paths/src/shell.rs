@@ -204,9 +204,27 @@ fn reply_markers(text: &str) -> bool {
         || text.contains("permission.reply")
 }
 
+// Unlike signing text, `stop` is an ordinary argument of many other commands.
+// Only plain command text with the stop verb is a reserved stop marker.
+fn stop_markers(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    lower.match_indices("adlc-next").any(|(at, name)| {
+        if lower[..at].chars().next_back().is_some_and(part) {
+            return false;
+        }
+        let tail = &lower[at + name.len()..];
+        tail.starts_with(char::is_whitespace)
+            && tail
+                .trim_start()
+                .strip_prefix("stop")
+                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !part(c)))
+    })
+}
+
 fn signing_markers(text: &str) -> bool {
     fn contains(text: &str) -> bool {
-        (text.contains("adlc-next") && (text.contains("approve") || text.contains("stop")))
+        (text.contains("adlc-next") && text.contains("approve"))
             || reply_markers(text)
             || [
                 "refs/adlc",
@@ -219,7 +237,8 @@ fn signing_markers(text: &str) -> bool {
             .any(|marker| text.contains(marker))
     }
     let lower = text.to_ascii_lowercase();
-    contains(&lower)
+    stop_markers(text)
+        || contains(&lower)
         || contains(
             &lower
                 .chars()
@@ -1303,14 +1322,13 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 return false;
             }
             let signal = args.iter().any(|word| {
-                matches!(word.text.to_ascii_lowercase().as_str(), "approve" | "stop")
+                word.text.eq_ignore_ascii_case("approve")
                     || simple_variable(word)
                         .and_then(|name| facts.values.get(name))
                         .and_then(Option::as_ref)
                         .is_some_and(|values| {
                             values.iter().any(|value| {
-                                matches!(value.to_ascii_lowercase().as_str(), "approve" | "stop")
-                                    || signing_markers(value)
+                                value.eq_ignore_ascii_case("approve") || signing_markers(value)
                             })
                         })
             }) || args.first().is_some_and(|word| word.literal().is_ok())
