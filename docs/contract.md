@@ -81,7 +81,7 @@ published JSON Schema.
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
 **Proposed (#324).** A run for existing work uses `request.source.kind: "existing-work"`. The core writes the request:
-"Check the <N> commits on this branch that no run has checked." `D1` is reserved for the intent answer in these
+"Check the `<N>` commits on this branch that no run has checked." `D1` is reserved for the intent answer in these
 runs, with `specSection: "Intent"`; planner questions start at `D2`.
 
 The optional, core-owned `existingWork` object in `adlc.ticket/1` holds:
