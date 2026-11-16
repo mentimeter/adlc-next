@@ -406,11 +406,10 @@ pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
                 clock,
             ];
             let mut codes = [None; 9];
-            if style.color {
-                codes[8] = if gone || (!done && row.times.step_since != 0 && age >= TIME_RED_AFTER)
-                {
+            if style.color && !done {
+                codes[8] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
                     Some("31")
-                } else if !done && row.times.step_since != 0 && age >= TIME_YELLOW_AFTER {
+                } else if row.times.step_since != 0 && age >= TIME_YELLOW_AFTER {
                     Some("33")
                 } else {
                     None
