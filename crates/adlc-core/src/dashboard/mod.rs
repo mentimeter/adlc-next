@@ -84,6 +84,7 @@ pub struct Warning {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Repository {
+    #[serde(serialize_with = "lossy_path")]
     pub common_dir: PathBuf,
     pub name: String,
     pub found: bool,
@@ -105,6 +106,7 @@ pub struct Row {
     pub group: &'static str,
     pub state: State,
     pub repo: String,
+    #[serde(serialize_with = "lossy_path")]
     pub common_dir: PathBuf,
     pub run: String,
     pub branch: Option<String>,
@@ -118,6 +120,7 @@ pub struct Row {
     pub questions: Vec<Question>,
     pub handover: Option<String>,
     pub session: Session,
+    #[serde(serialize_with = "lossy_optional_path")]
     pub folder: Option<PathBuf>,
     pub open: Option<Open>,
 }
@@ -157,13 +160,21 @@ pub struct Session {
 #[derive(Debug, Clone, Serialize)]
 pub struct Open {
     pub command: Vec<String>,
+    #[serde(serialize_with = "lossy_path")]
     pub cwd: PathBuf,
 }
 impl Row {
     /// Keep these state-qualified keys between refreshes. A state change invalidates
     /// the old position, including working -> idle within the same group.
     pub fn key(&self) -> String {
-        serde_json::to_string(&(&self.common_dir, &self.run, self.state)).expect("serializable key")
+        let path: String = self
+            .common_dir
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("{path}:{}:{}", self.run, self.state.name())
     }
     fn time_key(&self) -> u64 {
         match self.state {
@@ -172,6 +183,27 @@ impl Row {
             _ => self.times.last_event,
         }
     }
+}
+
+fn lossy_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
+fn lossy_optional_path<S: serde::Serializer>(
+    path: &Option<PathBuf>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    path.as_ref()
+        .map(|p| p.to_string_lossy())
+        .serialize(serializer)
+}
+
+fn lossy_paths<S: serde::Serializer>(paths: &[PathBuf], serializer: S) -> Result<S::Ok, S::Error> {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy())
+        .collect::<Vec<_>>()
+        .serialize(serializer)
 }
 
 /// Preserve survivors in their previous order, inserting new or changed rows at

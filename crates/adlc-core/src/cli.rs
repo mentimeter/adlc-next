@@ -111,10 +111,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             ) {
                 Ok(view) => {
                     if rest.iter().any(|arg| arg == "--json") {
-                        println!(
-                            "{}",
-                            serde_json::to_string(&view).expect("serializable dashboard")
-                        );
+                        match serde_json::to_string(&view) {
+                            Ok(json) => println!("{json}"),
+                            Err(error) => {
+                                eprintln!(
+                                    "Cannot encode the dashboard: {error}. Retry adlc-next dashboard --once, then report this error."
+                                );
+                                return Ok(1);
+                            }
+                        }
                     } else {
                         print!("{}", crate::dashboard::plain(&view));
                     }

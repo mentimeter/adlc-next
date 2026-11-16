@@ -8,6 +8,7 @@ use std::{
 
 #[derive(Default, Deserialize, Serialize)]
 struct List {
+    #[serde(serialize_with = "super::lossy_paths")]
     repos: Vec<PathBuf>,
 }
 

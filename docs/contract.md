@@ -543,6 +543,7 @@ All times and thresholds are milliseconds since the Unix epoch or elapsed millis
 `STALL_AFTER` is 30 minutes, `ABANDON_AFTER` is 7 days and `DONE_AFTER` is 24 hours. Thresholds are inclusive.
 States are `waiting`, `stalled`, `failed`, `working`, `idle`, `done` and `abandoned`; see §13 for derivation and clearing.
 Groups always appear in the JSON, including empty groups. `n` is the visible row's one-based number.
+JSON paths use lossy Unicode conversion rather than refusing or panicking on non-UTF-8 file names.
 `step` is null when the saved schedule is unreadable or has no matching step. Its index is zero-based and its label is
 `P<index>` in this run's own step list. Done uses the last step and full progress; other states keep the saved open
 step and completed-step count. Questions contain only `id` and `text`; `handover` is the open handover question's text
