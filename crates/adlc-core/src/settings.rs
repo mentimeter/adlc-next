@@ -431,15 +431,23 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
     }
     let file = context.file.ok_or_else(|| Refusal::new("settings-invalid", "No writable personal settings path.",
         "Unset ADLC_NEXT_SETTINGS if it is empty, or set it to a file path; otherwise set your home folder, then retry."))?;
-    if resolved.current == value {
-        return Ok(json!({"ok":true,"key":key,"from":value,"to":value,"unchanged":true}));
-    }
+    let file = match fs::symlink_metadata(&file) {
+        Ok(metadata) if metadata.is_symlink() => file.canonicalize()
+            .ok().filter(|target| target.is_file()).ok_or_else(|| Refusal::new(
+                "settings-invalid", format!("Cannot write personal settings through {}.", file.display()),
+                "Point the settings symlink at an existing regular file, or replace it with a regular file, then retry."))?,
+        _ => file,
+    };
     let original = match fs::read_to_string(&file) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err(invalid(&file, key)),
     };
     let (section, field) = key.split_once('.').expect("setting has section");
+    let personal = read_object(&file, true)?;
+    if selected(&personal, &definition, &file)?.as_ref() == Some(&value) {
+        return Ok(json!({"ok":true,"key":key,"from":value,"to":value,"unchanged":true}));
+    }
     let mut object: Ordered = serde_json::from_str(original.as_deref().unwrap_or("{}"))
         .map_err(|_| invalid(&file, key))?;
     let mut fields: Ordered = object
@@ -560,7 +568,12 @@ fn atomic_write(path: &Path, original: Option<&str>, bytes: &[u8]) -> std::io::R
         if current.as_deref() != original {
             return Err(std::io::Error::other("settings changed during write"));
         }
-        fs::rename(&temporary, path)
+        fs::rename(&temporary, path)?;
+        #[cfg(unix)]
+        if let Ok(folder) = fs::File::open(folder) {
+            let _ = folder.sync_all();
+        }
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);

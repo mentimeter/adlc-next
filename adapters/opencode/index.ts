@@ -79,15 +79,15 @@ export default { id: "adlc-next", async setup(ctx) {
       return { content: JSON.stringify(await ask(context.sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) })) };
     },
   }));
-  for (const name of ["adlc-next", "adlc-next-settings"]) await ctx.command.transform(editor => editor.add({ name, description: "Change workflow or settings.",
+  for (const [name, description] of [["adlc-next", "Start or resume a change."], ["adlc-next-settings", "Change personal settings."]])
+    await ctx.command.transform(editor => editor.add({ name, description,
     execute: async ({ sessionID, prompt, delivery }) => {
       const r = await ask(sessionID, "command", { arguments: name === "adlc-next-settings" ? "settings" : prompt.text });
       if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
       await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
     },
   }));
-  void (async () => {
-    for await (const event of ctx.event.subscribe({ types: ["session.execution.succeeded"], signal: abort.signal })) {
+  void (async () => { for await (const event of ctx.event.subscribe({ types: ["session.execution.succeeded"], signal: abort.signal })) {
       try {
         const sessionID = event.data.sessionID, r = await ask(sessionID, "turn-ended"); if (r.nudge) {
           try { await ctx.session.synthetic({ sessionID, text: r.nudge, resume: true }); }
