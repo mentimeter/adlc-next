@@ -5,8 +5,7 @@ use std::{os::unix::fs::PermissionsExt, path::Path, process::Command};
 use support::*;
 
 fn script(path: &Path, text: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(path, &format!("#!/bin/sh\n{text}\n"), 0o755);
 }
 
 fn child(name: &str) -> Option<std::path::PathBuf> {

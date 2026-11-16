@@ -1,3 +1,5 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod evidence_repo;
 #[path = "support/lint_step.rs"]
 mod lint_step;
 mod support;
@@ -80,10 +82,8 @@ impl Scenario {
     }
     #[cfg(unix)]
     fn script(&self, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let path = self.top.join("check");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        evidence_repo::write_executable(&path, &format!("#!/bin/sh\n{body}\n"), 0o755);
     }
 }
 fn scoped_scenario() -> Scenario {

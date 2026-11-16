@@ -1402,15 +1402,14 @@ mod planted_tests {
         let bin = repo.0.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let git = bin.join("git");
-        std::fs::write(
+        fixture::write_executable(
             &git,
-            format!(
+            &format!(
                 "#!/bin/sh\n: > '{}'\nprintf '{{}}'\n",
                 repo.0.join("planted-used").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         let path = std::env::join_paths(
             std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )

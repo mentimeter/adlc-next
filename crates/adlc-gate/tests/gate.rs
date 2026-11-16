@@ -866,16 +866,7 @@ fn verify_executes_no_pr_file() {
     f.chain(None, None, true);
     let marker = f.repo.0.join("executed");
     let script = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
-    std::fs::write(f.repo.0.join("shim"), script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            f.repo.0.join("shim"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
+    repo::write_executable(&f.repo.0.join("shim"), &script, 0o755);
     std::fs::write(
         f.repo.0.join(".gitattributes"),
         "* diff=hostile filter=hostile\n",
