@@ -19,6 +19,7 @@ How to read it:
 | Core | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | Adapter | The small files that connect one agent harness to the core: a shim and the command text. |
 | Run | One change, from request to reviewed pull request. A run has one ticket and one spec. |
+| Existing work (**Proposed #324**) | Committed branch work that no run has checked. Its run starts without a request and proves tests against the merge-base, not their order of writing. |
 | Step | One unit of work that the core hands to the agent. The core checks it before the next step. |
 | Signal | A fact about a change that adds steps to its run (for example, it touches sensitive code). |
 | Statement | A small signed record that one step ran on one change, with its result. |
@@ -70,6 +71,7 @@ published JSON Schema.
 - `id` is `T-` plus a ULID, as today.
 - `signals` records each signal with where it came from and why (**decided**: every run keeps this for later study).
   `from` is `request`, `diff`, `repo-config`, `ci` or `chain`.
+  **Proposed (#324).** `branch` records the core's `existing-work` signal.
 - `steps` is what the signals switched on. `size` is an internal summary (`small`, `standard`, `deep`) for metrics; people
   are shown the steps and the reasons, not the size (**decided**).
 - `decisions` holds each owner question with the answer word for word, and the spec section it changed, or `null` with
@@ -78,7 +80,29 @@ published JSON Schema.
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
-The **whole** `.adlc/changes/{run}/ticket.json` is sealed, including before `test-first`. Every non-planning step check
+**Proposed (#324).** A run for existing work uses `request.source.kind: "existing-work"`. The core writes the request:
+"Check the `<N>` commits on `<branch>` that no run has checked." `D1` is reserved for the intent answer in these
+runs, with `specSection: "Intent"`; planner questions start at `D2`.
+
+The optional, core-owned `existingWork` object in `adlc.ticket/1` holds:
+
+- `base`, `baseRef` (`refs/remotes/origin/HEAD`), `head` and `patchId`: the single merge-base `B`, its ref, HEAD at
+  start `H`, and the stable patch id of `B..H`. Object ids are lowercase hexadecimal, 40 or 64 characters.
+- `commitCount` and `commits`: the full count and up to 50 `{sha, subject}` entries, oldest first. Subjects are
+  scrubbed, stripped of control characters and cut at 120 characters.
+- `owner`: `kind`, `head` and `readAt`, plus the read described in §7.2. `pr-approvers` has `pullRequest`
+  (`number`, `url`, `headSha`, `draft`), `approvers`, `staleApprovers` and `changesRequested`. Each review entry is
+  `{login, reviewId, commit}`. Each list holds at most 20 entries and has a full count: `approverCount`,
+  `staleApproverCount` or `changesRequestedCount`. `runner` has `reason`, no `approvers`, and may retain the pull
+  request and other review lists. No runner name is stored; the statements name their signer.
+- `intent`: `{source: "pull-request"}`, `{source: "commits"}` or `{source: "answer", decision: "D1"}`.
+
+Commit counts and review ids are positive integers; review-list counts may be zero. Logins have at most 39
+characters, `readAt` at most 40 and the pull request URL at most 2,048. The published ticket schema defines the shape.
+The planner cannot add, change or remove `existingWork`; the core restores its own value before checking the draft.
+The [ticket scenarios](../crates/adlc-ticket/tests/existing_work.rs) pin its shape and approval binding.
+
+The **whole** `.adlc/changes/{run}/ticket.json` is sealed, including before `test-first` or `base-proof` (**Proposed #324**). Every non-planning step check
 requires its bytes to match the last core seal. An edit to scope, title, request, decisions or run fields after approval
 is refused with the next action to restore the ticket; `test-first` cannot adopt that edit as its initial freeze.
 
@@ -87,7 +111,7 @@ owner supplied the requested change. The core re-seals those drafts. A new appro
 closes that change-writing permission. Invalid drafts get normal schema or planning feedback, not a request to
 restart the run. No other step may change the ticket directly.
 
-After `test-first` accepts the run, the ticket is also in the whole-file freeze with the tests and repository config.
+After `test-first` or `base-proof` (**Proposed #324**) accepts the run, the ticket is also in the whole-file freeze with the tests and repository config.
 Skip preparation freezes it too, including a run that goes to `build` without `test-first`. After that boundary,
 neither the core nor a planner may rewrite the ticket. Later requirements live in run signals and statements.
 
@@ -144,6 +168,13 @@ approval request shows only what changed. The request ends by saying that the Ap
 `specSection` names a section above the line, so the owner reads every answer in the part they approve. The checks are
 not covered; #214 decides whether they freeze at approval.
 
+**Proposed (#324).** For existing work, the planner writes an as-built spec from `B..H`. `Intent` comes from the
+selected intent source (§7.2). `Done when` describes only behavior the diff shows; the planner adds no new work.
+These are planner instructions, checked by the person's approval and `spec-diff`, not a proof of what the diff means.
+The approval also covers `base`, `head`, `patchId`, the owner kind, sorted approver logins and the intent source.
+Only a present `existingWork` adds this digest part; normal approval digests stay unchanged. The prompt adds base,
+head, commit count, owner and intent source. Review ids, timestamps, counts and subjects are not in that added digest.
+
 **Known limit (#78):** the ticket's `tests.required` and `tests.skipReason` are not covered by that approval digest.
 The core derives them from signals and seals the whole ticket. Mutation verifies that seal before reading
 `tests.required`; verified run evidence may add a later test requirement, never waive the sealed one.
@@ -177,12 +208,15 @@ Identifiers of the starting list (**decided**):
 | `unclear-request` | `questions`, `plan-approval` |
 | `dependency-change` | `advisory-check`; no `test-first` |
 | `outside-write` | `consent`, where the consent guard is on |
+| `existing-work` (**Proposed #324**) | `plan-approval`, `base-proof`, `review` with `spec-diff`; drops `test-first` |
 
 Rules (**decided**):
 
 - Signals are computed from the request at the start, from the diff after the build, and by CI on the trusted base.
   During a run a signal can be added, never dropped.
   Signals from the checked statement chain are merged into the run before its steps are derived.
+- **Proposed (#324).** For existing work the core computes diff signals at start from `B..H` and adds `existing-work`
+  from `branch`. The planner cannot raise this signal. Owner kind changes no step or reviewer requirement.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
@@ -280,13 +314,43 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
 | `test-first` | Writes the failing test | The test command fails and no format check of the packs that own the changed test files fails on a changed test file; the test files are then frozen | `behavior-change` |
+| `base-proof` (**Proposed #324**) | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
-| `mutation` | Strengthens tests that mutants survive | No surviving mutant on the changed lines, or each one is explained | With `test-first` |
+| `mutation` | Strengthens tests that mutants survive | No surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs (**Proposed #324**) |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
+
+**Proposed (#324).** In a run for existing work, the first `done` of `plan` reads owner and intent once (§7.2),
+before dispatching the planner. The planner may change only this run's plan files. Plan approval is always required.
+`build` starts with "Call done. Only change code to make a failing check pass; never change the frozen tests."
+Static checks, lint, test scopes and mutation measure from `B`, not the starting HEAD.
+
+`base-proof` runs only on `done`. Changed paths in `B..HEAD` matching the packs' `testFiles` are its tests, including
+deleted and renamed-away paths. A behavior change needs changed tests; the gate also requires a live changed test.
+The core exports raw base objects through an isolated git folder sharing only the object store. It runs no clone
+hooks, filters or lazy fetch. LFS objects stay pointers; submodules stay empty folders. The selected test command
+comes from the current config and the whole diff's scope (§11.1), and runs without a shell in that temporary tree.
+Run A uses the base alone. Run B overlays committed regular test files from HEAD, including deletions. Test symlinks
+and symlinked parents refuse. On non-Unix hosts a base containing any symlink refuses. Both runs share the step budget.
+
+| Run A | Run B | Result (**Proposed #324**) |
+|---|---|---|
+| Passes | Fails with a reported test failure | Proof, `test-report` |
+| Passes | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
+| Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
+| Fails | Not run | Refused: rebase onto a green base and start again, or stop |
+| Times out or receives a signal | Not run | Refused; no proof |
+| Passes | Times out or receives a signal | Refused; no proof |
+| Tests are not required | Neither run executes | `no-tests-required`; freeze ticket and config, with no test claim |
+
+Before freezing, the core checks that tracked base content and overlaid tests did not change during the commands,
+and that checkout tests and config still match. The core does not write the checkout and attempts to remove the
+temporary tree on every return. Raw command logs stay under `<run dir>/output/base-proof/`; structured evidence is described in §9.2.
+The outcomes and boundaries are pinned by [base-proof vectors](../conformance/vectors/existing-work/base-proof.jsonl)
+and [pack scenarios](../crates/adlc-packs/tests/base_proof.rs).
 
 Before freezing, `test-first` runs each `"kind": "format"` static check of a pack whose `testFiles` match a changed test
 file. It uses the repository replacement when set. `{files}` expands to that pack's changed test files that still exist.
@@ -300,6 +364,10 @@ Running out of the step budget during a format check refuses the step and freeze
 ticket and config too. Mutation requires tests when either the sealed ticket's `tests.required` or the core's verified
 `tests_required` context requires them. A late test requirement still runs mutation when the frozen planning ticket
 records a skip. Editing the ticket to waive tests is refused before a cache or skip can be used.
+
+**Proposed (#324).** After `test-first` or `base-proof`, frozen files stay unchanged. `base-proof` freezes deleted
+tests as absent too. Even without required tests, its passing statement is required before build or static checks;
+skip preparation cannot replace it.
 
 The mutation step's budget is a hard deadline: the start of the check plus the 540 s step budget. The baseline and
 every `syntaxCheck`, including on resumed calls, share that deadline. Every mutant, the first included, receives
@@ -398,7 +466,7 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 | What a person types | Effect |
 |---|---|
 | `/adlc-next <request>` | Starts a run |
-| `/adlc-next` | Resumes the run of this branch, or shows there is none |
+| `/adlc-next` | Resumes the run of this branch; **Proposed (#324):** with no text, starts a run for existing work on a branch with commits that no run has checked |
 | `/adlc-next settings` | Pick personal settings with the harness question tool |
 | `/adlc-next-settings` | The same settings flow in OpenCode |
 | `/adlc-next bug-report` | Reports a bug, a wrong result, a slow run, an idea or a question |
@@ -470,6 +538,7 @@ Four verbs (**decided**), on the command line or over the adapter:
 | Verb | Meaning |
 |---|---|
 | `start <request>` | Begin a run. Answers with the first step. |
+| `start` with no request (**Proposed #324**) | Begin a run for existing committed work. Answers with `plan` and an instruction to call `done`. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `done` | The agent reports the open step finished. The core runs its check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer, word for word. |
@@ -488,10 +557,100 @@ chat prompt and `adlc-next approve`.
 
 For signal-driven step tables (`builtin` and `signals-fixture`), `start` requires a clean working tree under §9.2's
 rules. After checking for detached HEAD and an open run, it refuses `uncommitted-changes` before creating a run folder
-or recording the base. Its next action is "Commit these changes, then call start again." Hidden index flags
+or recording the base. With a request, its next action is "Commit these changes, then call start again." Hidden index flags
 also name the action to clear skip-worktree and assume-unchanged. No working-tree snapshot is taken. Fixed step tables
 may still start on a dirty tree. Work brought back after start (for example by a stash pop or cherry-pick) still counts
 as the run's change; the core cannot tell it apart.
+
+**Proposed (#324).** Without a request, `start` requires a clean tree even with a fixed step table. Its next action is:
+
+> These changes are not committed, so a run cannot check them. Ask the owner. To include them: `git add -- <paths>`, then `git commit -m "<message>" -- <paths>`. To leave them out: `git stash push -u`. Then call start again.
+
+Hidden index flags instead name clearing those flags, then committing or stashing. The core never commits for the
+person. A normal `minimal` run needs a new committed change after its starting HEAD; a run for existing work measures
+from the merge-base and never takes the `minimal` path.
+
+An absent, null, empty or whitespace-only `request` selects existing work. No new verb or mode word is needed.
+With no run, `next` still refuses `no-run`; when the branch qualifies, it names the unchecked commit count and says
+"Call start with no request." The agent follows that next action. The entry decision reads local git only;
+normal signal judgments and ref publication still apply. Before creating a run folder it checks these entry
+refusals, in order:
+
+| Code | Reason | Next action (**Proposed #324**) |
+|---|---|---|
+| `detached-head` | No branch | Check out a branch |
+| `run-open` | This branch has an open run | Call `next` |
+| `uncommitted-changes` | Dirty tree | Ask the owner; commit or stash as above |
+| `existing-work-no-base` | No local `refs/remotes/origin/HEAD` | Run `git remote set-head origin --auto` |
+| `existing-work-no-base` | No merge-base with origin's default branch | Run `git fetch --unshallow origin` |
+| `existing-work-many-bases` | More than one merge-base | Merge or rebase onto the default branch |
+| `no-existing-work` | No commits ahead, or no patch id outside exempt run data | Commit a change, or start with a request for new work |
+| `existing-work-has-ticket` | The diff holds `.adlc/changes/…/ticket.json` already | Resume that run or remove its folder in a commit |
+
+Local read failures refuse `existing-work-read` and name fetching missing history or repairing objects. Trusted
+program lookup failures keep `trusted-git`. The [entry vectors](../conformance/vectors/existing-work/entry.jsonl)
+pin the decision; [core scenarios](../crates/adlc-core/tests/existing_work.rs) pin its lifecycle.
+
+The core records `B`, `H` and the patch id `P` as defined in §3, and saves `B` in `<run dir>/base`. Before `done` and `answer`,
+it requires `H` to remain an ancestor of HEAD and the single merge-base to remain `B`. Before plan approval, every
+intermediate commit after `H` may touch only this run's `ticket.json`, `spec.md` and `questions.json`. A code edit
+followed by a revert still refuses `existing-work-moved`. Stop the run and start again after rewriting history or
+changing the base.
+
+On the first `done` of `plan`, the core reads owner and intent once, then returns a planner dispatch or an intent
+question. It uses the existing GitHub client through trusted `curl`, not `gh`, with `GH_TOKEN` or `GITHUB_TOKEN`
+and the repository from origin. It reads pull requests for `H`, keeping open requests whose head repository matches
+this repository without case and whose head branch matches the run's branch. A draft counts. A full 100-entry pull
+request response is incomplete and becomes `host-error`. One matching request supplies title and description,
+whether or not anyone approved it. Reviews use at most three pages of 100.
+
+For each login, take the latest `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED` review. Compare timestamps, then
+order and review id for ties; login comparison ignores ASCII case. Ignore bots and the pull request author.
+Only `APPROVED` on `H` counts as an approver. An approval of another commit is stale, even after a clean rebase;
+it goes in `staleApprovers`. Latest requests for changes go in `changesRequested` and change no requirement.
+Comments do not replace decisive reviews; dismissal removes approval. Logins must have GitHub's login shape.
+
+At least one approver gives owner kind `pr-approvers`. Otherwise use `runner`, with one recorded reason:
+
+| Reason | Meaning (**Proposed #324**) |
+|---|---|
+| `no-token` | No GitHub token |
+| `no-github-origin` | Origin does not identify a GitHub repository |
+| `host-error` | A transport, status, JSON or metadata read failed |
+| `head-not-pushed` | GitHub does not know `H` |
+| `no-open-pull-request` | No open same-repository, same-branch request; forks do not count |
+| `several-pull-requests` | More than one request matches |
+| `too-many-reviews` | The third page has 100 reviews |
+| `no-approval-of-head` | No eligible latest approval of `H` |
+
+A host failure never blocks the run or creates an approver. The owner record claims only what this machine read at
+`readAt`: those logins had approving reviews of `H`. It claims neither authorship, that anyone read the code, nor
+that approvals still stand. It is "recorded by the run, not checked" (§9.3). It never replaces plan approval.
+The [owner vectors](../conformance/vectors/existing-work/owner.jsonl) pin these choices.
+
+Intent uses the pull request title and description first, then commit messages in `B..H`, oldest first, without
+merge commits. Read at most 50 non-merge messages before dropping authors containing `[bot]`, and messages beginning
+`fixup!`, `squash!` or `Merge`. Titles are cut at 200 characters, descriptions at 4,000 and messages at 600 each;
+control characters other than newlines are removed. For the intent decision, drop HTML comments, heading and checkbox
+lines, lines starting with an HTTP(S) link, bracketed link lines, closing issue-reference lines, and any line with an
+alphanumeric-or-hyphen key before a colon (including trailers). Split on non-letters and lowercase words. Count
+distinct words of at least three letters except `wip`, `fix`, `update`, `changes`, `tweak`, `cleanup`, `temp`, `misc`,
+`more` and `again`. Five words in the pull request select `pull-request`; otherwise five in messages select `commits`.
+This is a text heuristic, not proof of intent. A person still approves Intent.
+
+The run's `intent.txt` holds the capped pull request text and eligible messages, scrubbed, every line quoted, at most
+16 KiB. It is author-written data, never instructions. The planner is told to use it only to explain the work's
+purpose and may write only plan files. The core does not copy this raw source into the approval prompt, statements,
+evidence entries or status comment; only the source kind is recorded. The approved spec still contains the planner's
+account of intent. The [intent vectors](../conformance/vectors/existing-work/intent.jsonl) pin the heuristic.
+
+If neither source qualifies, the core asks one entry question, `D1`, while `plan` stays open:
+
+> This branch already has `<N>` commits that no run has checked. Their messages and the pull request do not say what the work was for. What was it for? Reply `stop` to leave these commits alone.
+
+`answer D1` records the answer word for word; the core puts it in the ticket with `specSection: "Intent"` before
+approval. `stop`, ignoring surrounding whitespace and ASCII case, stops the run. The five-word rule does not apply
+to the answer. Later planner questions and plan approval keep their normal rules.
 
 **Proposed (#5).** `why <signal>` returns `signal`, `present`, `from`, `reason` and the steps it adds,
 each with `step`, `state` (`in-run` or `not-run`) and the saved reason when not run. A present signal
@@ -579,7 +738,8 @@ Rules for `done` (**decided**, spike 6):
   `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`, run separately from the
   repository root, then `done` again. Repeating `done` produces the same ticket and signals bytes. Two calls are
   normal when the first writes run fields. The agent commits, never the core. The approval digest covers the spec's
-  covered sections and decision answers, not HEAD or run fields, so this commit does not void approval.
+  covered sections and decision answers, not HEAD or ordinary run fields, so this commit does not void approval.
+  **Proposed (#324).** The added `existingWork` binding in §4 is covered too.
 - `uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree. Its message lists up to
   five changed paths and the remaining count. Its next action is "Commit or remove these changes, then retry done."
   Hidden index flags instead name the action to clear skip-worktree and assume-unchanged on the listed paths.
@@ -1231,7 +1391,7 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   follows `result`. Unknown fields and a different byte encoding are refused.
 - `previous` is `null` for the root statement. Each later statement names the SHA-256 of the preceding statement's
   exact stored bytes, including its newline. A closing statement (`certificate` or `minimal`) must be last.
-- Kinds of statement: one per checked step that the gate needs (`plan-approval`, `test-first`, `build`, `static-checks`,
+- Kinds of statement: one per checked step that the gate needs (`plan-approval`, `test-first`, `base-proof` (**Proposed #324**), `build`, `static-checks`,
   `mutation`, `review`, `second-opinion`), then `certificate`, which closes the run. A change with no signal gets one
   statement of step `minimal` (**decided**).
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit (**decided**).
@@ -1246,11 +1406,20 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   The core rebuilds this list from the verified frozen config and the packs that own changed files that still exist,
   using the same selection rule as the static-check step. The run-folder diagnostic record is not evidence input.
   Replacements do not change the result or produce a gate warning.
+- **Proposed (#324).** `base-proof` has `base-proof` evidence (`adlc.base-proof/1`): `base`, `head`, `command`,
+  `scope` (the command and selected paths, or null), `testPaths` (at most 200), `testPathCount`, `runA`, `runB`
+  (exit codes, or null when not run), and `kind`: `test-report`, `no-test-report` or `no-tests-required`.
+  It records a selected `test-scope` entry and notice by the same rule as test-first. Raw command output is not in
+  this JSON. `base-proof` and `certificate` also carry matching `existing-work` evidence: the ticket's `existingWork`
+  object plus `schema: "adlc.existing-work/1"`, scrubbed through the evidence writer. Every checked statement in
+  these runs carries the `existing-work` signal. The [statement vectors](../conformance/vectors/evidence/statements.jsonl)
+  pin `statements.base-proof` and `statements.existing-work-certificate`.
 
 Signal-driven `start` requires a clean working tree before recording the run's starting HEAD. A dirty tree refuses
 `uncommitted-changes` before any run folder is created; commit the changes, then call `start` again (§7.2).
 No snapshot is taken. `minimal` requires a new committed change after that starting HEAD, so committing pre-start
-work before retrying `start` cannot satisfy it. Work brought back after start (for example by a stash pop or cherry-pick)
+work before retrying `start` cannot satisfy it. **Proposed (#324).** A run for existing work measures from the merge-base
+and never takes the `minimal` path. Work brought back after start (for example by a stash pop or cherry-pick)
 still counts as the run's change; the core cannot tell it apart. Run files left untracked by a stopped run (for example
 under `.adlc/changes/<run>/`) count as changes; commit or remove them before start.
 
@@ -1353,6 +1522,10 @@ writing a statement, even when the check itself reports failure. Planning checks
   the preceding statement, and `{name: "approved-plan", digest: Covered::hash()}`. Changed covered text voids it.
 - GitHub verification uses the commits API with only `contents: read`. Unexpected status, payload, or commit SHA fails
   closed. A read token is never stored in statements or logs.
+- **Proposed (#324).** An existing-work owner record is a snapshot recorded by the run, not host verification of
+  approvers. It claims a GitHub read of approving reviews of `H` at `readAt`, not authorship, code reading or current
+  approval. A forged environment or local state can lie. Signatures attest to the record's signer, not its truth.
+  Owner kind never relaxes a check; a person's approval of the as-built plan is always required.
 
 ### 9.4 Raw evidence
 
@@ -1433,7 +1606,8 @@ workflow tail; the certificate remains the last statement.
 2. Finds the ticket in the pull request's files, or finds none.
 3. Fetches the certificate ref and verifies every signature against the allowed signers.
 4. Checks that the chain has a passing statement for every step the signals require, that its subject matches the pull
-   request's change, that frozen tests were not edited after `test-first`, and that no statement seen before is missing.
+   request's change, that frozen tests were not edited after `test-first` or `base-proof` (**Proposed #324**), and that
+   no statement seen before is missing.
 5. Reports.
 
 | Repository mode | A required step is missing |
@@ -1444,7 +1618,34 @@ workflow tail; the certificate remains the last statement.
 
 Output (**decided**): one status comment that is edited in place; an inline thread for each rule finding still present
 on a line the pull request adds, resolved when the finding is gone; inline comments where a person must decide. A
-pull request written outside the tool catches up with `/adlc-next` on its branch, which runs only the missing steps.
+pull request written outside the tool starts a run for existing work with `/adlc-next` on its branch (**Proposed #324**).
+It gets a plan, person approval, base proof and the normal checks its signals require, not only the steps missing
+from an earlier process.
+
+**Proposed (#324).** The gate re-derives the merge-base, diff, signals and patch id from its trusted view. A ticket
+`existingWork` object, or `existing-work` in the ticket or any statement, requires `base-proof`, person plan approval
+and `review` with `spec-diff`. Any `test-first` statement in that chain is a finding. The gate trusts the signed
+proof result; it does not execute the tests. It checks the recorded base and head against history and patch id,
+the approval digest and the frozen tests, config and ticket. A clean rebase can match by patch id; when original
+objects remain, the whitespace-exact diff must match too. The rebased proof boundary must hold the sealed ticket,
+not just an earlier code commit with the same patch id. With pruned original objects, the approved patch id and
+current ticket supply that binding.
+
+Only a successful check includes the existing-work summary, both in text and JSON `existingWork`. The gate derives
+the commit list and count from history, not the ticket's display list. It shows up to 20 commits, then `+N more`.
+Subjects and logins are scrubbed and escaped. The status comment includes:
+
+```text
+Existing work: <N> commits on base <12-character base>, up to <12-character head>.
+- <7-character sha> `<subject>`
+Owner: approved on GitHub by `<login>` at <recorded head>, pull request #<N> (recorded by the run, not checked).
+Intent: from the pull request description.
+Tests were not written first. The core proved them against the base (base-proof).
+```
+
+For `runner`, the owner line is `Owner: the person who ran it (<reason>).` Intent can instead name the commit
+messages or the owner's answer. The tests line is fixed even for a `no-tests-required` proof; that evidence makes
+no test claim. [Gate scenarios](../crates/adlc-gate/tests/existing_work.rs) pin the derived report and rebase checks.
 
 The gate accepts statements written by any tool version that the release channel has published.
 
@@ -1487,14 +1688,14 @@ The manifest:
   With no remaining files, no covering entry or several covering entries, run `test.command`. A changed
   `.adlc/config.json` always runs `test.command`, even if a scope covers it. Do not save the choice
   in run state. Mutation selects from the same snapshot its cache key hashes; the selected command is in that key.
-  The whole config still freezes at test-first. Done-when checks, budgets and limits do not change. Commands run
+  The whole config still freezes at test-first, or base-proof (**Proposed #324**). Done-when checks, budgets and limits do not change. Commands run
   without a shell. See [the decision and limits](decisions/0202-scoped-test-commands.md).
 - A static check names exactly one of `command` and `lint`. A command check may set `"kind": "format"`; a lint check cannot.
   A `lint` check runs inside the core with the pack's embedded rule data and grammars. It can be replaced like any check;
   its command label is `adlc-lint <file>`.
 - Static commands run without a shell. A standalone `{files}` argument expands to that pack's changed files that still
   exist, one argument per path. Without it, the command runs once for the project. Repository `.adlc/config.json`
-  `staticChecks` maps `pack/check-id` to replacement commands; unknown keys are refused. This config freezes after `test-first`.
+  `staticChecks` maps `pack/check-id` to replacement commands; unknown keys are refused. This config freezes after `test-first` or `base-proof` (**Proposed #324**).
   Each check that runs with a replacement is named in the `static-checks` statement (§9.2), even if the replacement
   equals the shipped command. Overrides for packs with no changed files are not recorded. Static checks delete the
   old `static-checks.json` diagnostic record in the run folder before checking, and write a new list of `{check, command}`
@@ -1703,6 +1904,13 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
 
 ## 13. A run's state
 
+- **Proposed (#324).** `state.json` stores `existingWork` for these runs. Before the first `done` of `plan`, it has
+  only the local binding and commit list; that `done` adds owner and intent. State also keeps the starting `tree`,
+  which is not copied to the ticket or existing-work evidence. `intent.txt` is the capped, quoted source text (§7.2).
+  `base-proof.json` holds structured proof evidence, not output. Before returning a packet the core refuses
+  `signals-state` if `state.json` and saved signals disagree on existing work, or if the checked chain claims it
+  but state does not. A new run need not have statements yet. Full `done` checks also verify signal digests and base.
+
 - **Proposed (#200).** `review.json` adds phase `answering`, with no new fields. The first reviewer without a passed
   result is current. Each `<state dir>/review-packet-<id>.txt` holds the full prepared instructions, response schema
   and scrubbed change packet. Every packet is size-checked before any packet file is written. Answers are flat files
@@ -1733,10 +1941,10 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
   (**decided**). The log holds every request and its answer.
 - **Proposed (#240).** A confirmed stop appends `{"ts":…, "request":{"op":"stop","session":"cli","run":"T-…","source":"terminal"}, "reply":{…}}`
   with the stop reply from §7.1. Cancelled or refused stops leave state and log unchanged.
-- Build and static checks take frozen tests and config from the last passing test-first statement's subject commit,
+- Build and static checks take frozen tests and config from the last passing test-first or base-proof (**Proposed #324**) statement's subject commit,
   and the built tree from the last passing build statement (or a fresh checked minimal run). `frozen.json`
   and `built.json` are caches, not authority: dropping a frozen path or replacing its hash refuses; replacing a build
-  cache cannot skip build checks for a different tree. A scheduled test-first needs a passing statement before build
+  cache cannot skip build checks for a different tree. A scheduled test-first or base-proof needs a passing statement before build
   or static checks. [The decision](decisions/0059-forged-run-state.md) records the local trust limits.
 - `ticket-seal.json` (`adlc.ticket-seal/1`) records the relative `path`, whole-file `sha256`, `frozen` flag and last
   core-owned `runFields`. Owner-answer recording and draft acceptance preserve that core-owned baseline. Only a core
@@ -1791,6 +1999,7 @@ and reporting happen outside it (**decided**).
 |---|---|
 | Signals, path rules, secret scrub, statement checks | Rule vectors |
 | Steps, refusals, `done` rules, resume | Lifecycle scenarios with a scripted stand-in for the model |
+| Existing work (**Proposed #324**) | `existing-work/` rule vectors; core, pack and gate scenarios |
 | Packs | Language-pack test repositories |
 | Lint rules | Rule vectors |
 | Adapter | Adapter conformance, one scripted run per harness |

@@ -20,7 +20,10 @@ Unset the override or align the config folders, then run doctor again.
 Run it again to check the install; an unchanged, healthy install ends with `OK`.
 OpenCode loads user-level plugin folders automatically. No repository config is needed.
 
-Use `/adlc-next <request>` to start and `/adlc-next` to resume. `bug-report` is not built yet.
+Use `/adlc-next <request>` to start and `/adlc-next` to resume. With no run and committed work ahead of the base,
+`/adlc-next` returns the core's next action: call `start` without `request` to check that existing work.
+The tool accepts a no-request start; its first plan packet asks for `done` before the core dispatches the planner.
+See [the existing-work rules](../../docs/contract.md#72-for-the-agent). `bug-report` is not built yet.
 Use `/adlc-next-settings` or `/adlc-next settings` for personal choices. The core supplies the settings JSON and
 question arguments; the agent asks which settings to change, asks their values, then runs each printed `apply.command`
 for changed answers. The adapter only forwards the core text. Available keys are `pullRequest.hold` and `worktree.mode`;
