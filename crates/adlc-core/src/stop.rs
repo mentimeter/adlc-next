@@ -44,14 +44,14 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
     };
     require_open(&st)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let step = open_step(&dir, &st)?;
+    let step = open_step(&dir, &st);
     let waiting = serde_json::to_value(st.waiting_for).expect("serializable waitingFor");
     let summary = format!(
         "Run: {}\nBranch: {}\nRequest: {}\nStep: {}\nwaitingFor: {}",
         st.run,
         st.branch.as_deref().unwrap_or("(detached)"),
         st.request,
-        step,
+        step.as_deref().unwrap_or("(unknown)"),
         waiting.as_str().unwrap_or_default()
     );
     if !confirm.confirm(&summary) {
@@ -85,7 +85,7 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
     };
     let mut st = state::load(&repo.common_dir, &st.run)?;
     require_open(&st)?;
-    let step = open_step(&dir, &st)?;
+    let step = open_step(&dir, &st);
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     st.status = RunStatus::Stopped;
     st.questions.clear();
@@ -111,33 +111,14 @@ fn require_open(st: &RunState) -> Result<(), Refusal> {
     ))
 }
 
-// Read the run's recorded schedule, not the caller's step-table environment.
-fn open_step(dir: &Path, st: &RunState) -> Result<String, Refusal> {
-    if let Some(signals) = crate::signals::load(dir)? {
-        return signals
-            .derived
-            .steps
-            .get(st.open)
-            .cloned()
-            .ok_or_else(|| unreadable_step(dir));
+// The schedule is display-only. Missing or unreadable metadata must not keep an
+// abandoned run guarded. Never guess a step from the caller's environment.
+fn open_step(dir: &Path, st: &RunState) -> Option<String> {
+    if let Some(signals) = crate::signals::load(dir).ok()? {
+        return signals.derived.steps.get(st.open).cloned();
     }
     let table: Value = std::fs::read(dir.join("step-table.json"))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .ok_or_else(|| unreadable_step(dir))?;
-    table["steps"][st.open]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| unreadable_step(dir))
-}
-
-fn unreadable_step(dir: &Path) -> Refusal {
-    Refusal::new(
-        "state-unreadable",
-        "Cannot read the run's open step.",
-        format!(
-            "Restore the recorded schedule in {}, then run adlc-next stop again.",
-            dir.display()
-        ),
-    )
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
+    table["steps"][st.open].as_str().map(str::to_owned)
 }
