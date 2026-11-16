@@ -23,7 +23,7 @@ pub use chain::{
     append, append_local, append_person, append_person_from, chain_signals, check_chain,
     check_statements, read_chain,
 };
-pub use close::close_run;
+pub use close::{close_run, close_run_with_evidence};
 pub use evidence::{local_refs, publish, push, put_evidence, set_reviewed};
 pub use flagged::crlf_checkout;
 pub use git::{subject, untracked};

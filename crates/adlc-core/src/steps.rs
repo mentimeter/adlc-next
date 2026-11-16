@@ -243,14 +243,7 @@ fn fixture_table_next(name: &str, run_dir: &Path) -> String {
 /// The table the binary uses. Planning precedes later build steps.
 pub fn builtin() -> StepTable {
     let mut table = crate::planning::table();
-    table.steps.push(Step {
-        id: "base-proof",
-        instruction: "Call done to prove the existing tests against the base.",
-        may_write: &[],
-        why: "Existing work needs proof against its merge-base, not a claim that tests were written first.",
-        check: |_| Outcome::NotReady { message: "base-proof is not built yet.".into(), next: "Wait for the base-proof step wiring before continuing this run.".into() },
-        dispatch: None,
-    });
+    table.steps.push(crate::build_steps::base_proof_step());
     table.steps.extend(crate::build_steps::table().steps);
     table.steps.push(crate::review_step::step());
     table.steps.push(crate::second_opinion_step::step());

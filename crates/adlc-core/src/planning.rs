@@ -377,7 +377,11 @@ pub fn approval_statement(
             ticket: run.into(),
             step: "plan-approval".into(),
             result: StepResult::Pass,
-            signals: vec![],
+            signals: if covered.existing_work.is_some() {
+                vec!["existing-work".into()]
+            } else {
+                vec![]
+            },
             reviewers: vec![],
             missing_capabilities: vec![],
             evidence: vec![EvidenceRef {

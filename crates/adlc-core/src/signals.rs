@@ -108,6 +108,25 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
     Ok(checks)
 }
 
+/// Read-only verbs preserve their normal behavior, while still refusing a
+/// dropped existing-work claim before constructing any packet.
+pub(crate) fn check_existing_work(top: &Path, dir: &Path, st: &RunState) -> Result<(), Refusal> {
+    let Some(run) = load(dir)? else {
+        return Ok(());
+    };
+    let chain = chain_checks(top, &st.run)?;
+    if run.signals.contains(SignalId::ExistingWork) != st.existing_work.is_some()
+        || (chain.existing_work && st.existing_work.is_none())
+    {
+        return Err(Refusal::new(
+            "signals-state",
+            "The existing-work claim disagrees between state, signals or the checked chain.",
+            restart_next(dir),
+        ));
+    }
+    Ok(())
+}
+
 fn verified(
     top: &Path,
     dir: &Path,
@@ -775,7 +794,7 @@ pub fn after(
             .steps
             .iter()
             .take(st.open + 1)
-            .any(|step| step == "test-first")
+            .any(|step| matches!(step.as_str(), "test-first" | "base-proof"))
         && run
             .derived
             .steps

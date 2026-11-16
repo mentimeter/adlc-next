@@ -6,6 +6,11 @@ use crate::{
 
 /// Closes a run and reports a log event. Publication failures leave local refs intact.
 pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
+    close_run_with_evidence(req, &[])
+}
+
+/// Close a run with the core's structured evidence. Ordinary runs pass no entries.
+pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRef]) -> CloseReport {
     let reference = req.branch.map_or_else(
         || "HEAD^{commit}".into(),
         |branch| format!("refs/heads/{branch}^{{commit}}"),
@@ -23,7 +28,7 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
         }
         Err(e) => return failed(e),
     };
-    let commit = match close(req, &head) {
+    let commit = match close(req, &head, evidence) {
         Ok(commit) => commit,
         Err(e) => return failed(e),
     };
@@ -106,7 +111,7 @@ fn retry(specs: &[String]) -> String {
     )
 }
 
-fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
+fn close(req: &CloseRun<'_>, head: &str, evidence: &[crate::EvidenceRef]) -> Result<String, Error> {
     let kept = chain_signals(req.repo, req.ticket)?;
     let entries = read_chain(req.repo, req.ticket)?;
     if let Some((commit, bytes)) = entries.last() {
@@ -126,6 +131,11 @@ fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
     }
     let base = git::resolve(req.repo, "refs/remotes/origin/HEAD")?
         .filter(|base| git::run(req.repo, &["merge-base", base, head], &[]).is_ok());
+    let evidence = if signals.iter().any(|signal| signal == "existing-work") {
+        evidence.to_vec()
+    } else {
+        vec![]
+    };
     let st = Statement {
         _type: STATEMENT_TYPE.into(),
         subject: vec![Subject {
@@ -152,7 +162,7 @@ fn close(req: &CloseRun<'_>, head: &str) -> Result<String, Error> {
             signals,
             reviewers: vec![],
             missing_capabilities: vec![],
-            evidence: vec![],
+            evidence,
             tool: Tool {
                 version: env!("CARGO_PKG_VERSION").into(),
                 policy: None,

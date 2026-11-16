@@ -122,7 +122,7 @@ impl Engine {
         let mut st = state::load(&repo.common_dir, &st.run)?;
         self.table.check_binding(&dir)?;
         crate::signals::ids(&dir, &self.table)?;
-        crate::signals::check_state(&repo.top, &dir, &st, &self.table)?;
+        crate::signals::check_existing_work(&repo.top, &dir, &st)?;
         if matches!(op, "done" | "answer") {
             crate::existing_work::local::check_moved(&repo, &st)?;
         }
@@ -645,13 +645,17 @@ impl Engine {
                     if self.table.signal_driven() {
                         crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
-                    let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
-                        repo: &repo.top,
-                        ticket: &st.run,
-                        branch: st.branch.as_deref(),
-                        signals: &crate::signals::signal_ids(&dir, &self.table)?,
-                        signer: &crate::signing::load_for_approval(&repo.top)?.signer,
-                    });
+                    let evidence = crate::statements::existing_work_evidence(repo, st)?;
+                    let report = adlc_evidence::close_run_with_evidence(
+                        &adlc_evidence::CloseRun {
+                            repo: &repo.top,
+                            ticket: &st.run,
+                            branch: st.branch.as_deref(),
+                            signals: &crate::signals::signal_ids(&dir, &self.table)?,
+                            signer: &crate::signing::load_for_approval(&repo.top)?.signer,
+                        },
+                        &evidence,
+                    );
                     let mut certificate = json!(report);
                     certificate["ts"] = json!(now_millis());
                     state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
@@ -965,12 +969,20 @@ impl Engine {
             instruction =
                 "Call done: the core reads the pull request and the commit messages first.".into();
         }
+        if step == "build" && st.existing_work.is_some() {
+            instruction = crate::build_steps::EXISTING_BUILD_BRIEF.into();
+        }
         let dispatch = self
             .open_step(st, repo)
             .filter(|_| !pending_existing_read)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
-        let dispatch = if matches!(step.as_str(), Some("plan" | "questions"))
+        let dispatch = if step == "build" && st.existing_work.is_some() {
+            dispatch.map(|mut dispatch| {
+                dispatch.brief = crate::build_steps::EXISTING_BUILD_BRIEF;
+                dispatch
+            })
+        } else if matches!(step.as_str(), Some("plan" | "questions"))
             && let Some(work) = &st.existing_work
         {
             crate::existing_work::planner::for_work(&ctx, work, &st.request)
