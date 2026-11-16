@@ -103,6 +103,9 @@ fn working_tree_settings_policy_never_blocks_or_changes_a_run() {
     let (repo, e) = engine();
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(repo.join(".adlc/config.json"), r#"{"policy":".adlc/absent.json","worktree":{"mode":"invalid"}}"#).unwrap();
+    for args in [&["add", ".adlc/config.json"][..], &["commit", "-qm", "Synthetic settings"]] {
+        assert!(std::process::Command::new("git").current_dir(&repo).args(args).status().unwrap().success());
+    }
     started(&e);
 }
 
