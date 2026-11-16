@@ -24,10 +24,11 @@ pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
     };
     // The shared git folder may be relative to where git ran.
     // Capture a stable path before a step can move the caller's directory.
-    let common_dir = cwd
-        .join(common)
-        .canonicalize()
-        .map_err(|e| no_repo(cwd, &format!("cannot resolve the shared git folder: {e}")))?;
+    let common_dir = plain_path(
+        cwd.join(common)
+            .canonicalize()
+            .map_err(|e| no_repo(cwd, &format!("cannot resolve the shared git folder: {e}")))?,
+    );
     // `symbolic-ref` works before the first commit; it fails on a detached HEAD.
     let branch = git(cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
         .ok()
@@ -38,6 +39,36 @@ pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
         common_dir,
         branch,
     })
+}
+
+/// Git accepts normal Windows drive and UNC paths, not canonicalize's verbatim
+/// spellings. Preserve native path bytes and leave device/volume paths alone.
+pub(crate) fn plain_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        let Some(Component::Prefix(prefix)) = components.next() else {
+            return path;
+        };
+        let mut plain = match prefix.kind() {
+            Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:", char::from(drive))),
+            Prefix::VerbatimUNC(server, share) => {
+                let mut root = std::ffi::OsString::from(r"\\");
+                root.push(server);
+                root.push(r"\");
+                root.push(share);
+                PathBuf::from(root)
+            }
+            _ => return path,
+        };
+        plain.push(components.as_path());
+        plain
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
 }
 
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {

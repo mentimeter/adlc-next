@@ -44,13 +44,16 @@ pub fn read(path: &Path) -> io::Result<Vec<PathBuf>> {
     };
     let mut list: List = serde_json::from_slice(&bytes)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    for path in &mut list.repos {
+        *path = crate::git::plain_path(std::mem::take(path));
+    }
     list.repos.sort();
     list.repos.dedup();
     Ok(list.repos)
 }
 
 pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
-    let common_dir = common_dir.canonicalize()?;
+    let common_dir = crate::git::plain_path(common_dir.canonicalize()?);
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

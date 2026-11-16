@@ -544,6 +544,7 @@ All times and thresholds are milliseconds since the Unix epoch or elapsed millis
 States are `waiting`, `stalled`, `failed`, `working`, `idle`, `done` and `abandoned`; see §13 for derivation and clearing.
 Groups always appear in the JSON, including empty groups. `n` is the visible row's one-based number.
 JSON paths use lossy Unicode conversion rather than refusing or panicking on non-UTF-8 file names.
+On Windows, canonical drive and UNC paths lose the verbatim `\\?\` prefix before storage or git calls.
 `step` is null when the saved schedule is unreadable or has no matching step. Its index is zero-based and its label is
 `P<index>` in this run's own step list. Done uses the last step and full progress; other states keep the saved open
 step and completed-step count. Questions contain only `id` and `text`; `handover` is the open handover question's text

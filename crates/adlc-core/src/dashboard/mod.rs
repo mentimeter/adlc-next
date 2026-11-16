@@ -277,7 +277,7 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
     // Resolve existing aliases in memory; keep missing paths in the index.
     for path in &mut paths {
         if let Ok(real) = path.canonicalize() {
-            *path = real;
+            *path = crate::git::plain_path(real);
         }
     }
     paths.sort();
@@ -555,7 +555,7 @@ fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
     for field in out.stdout.split(|b| *b == 0) {
         let field = String::from_utf8_lossy(field);
         if let Some(path) = field.strip_prefix("worktree ") {
-            result.push((PathBuf::from(path), None));
+            result.push((crate::git::plain_path(PathBuf::from(path)), None));
         }
         if let Some(branch) = field.strip_prefix("branch refs/heads/")
             && let Some((_, b)) = result.last_mut()
