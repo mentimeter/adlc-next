@@ -520,6 +520,38 @@ fn run_b_does_not_see_files_run_a_left_behind() {
 
 #[cfg(unix)]
 #[test]
+fn unremovable_run_a_folder_does_not_refuse_the_proof() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = scripted(
+        "printf 'tree=%s\\n' \"$PWD\"\nif test -f tests/new.rs; then exit 1; fi; mkdir -p fixture/inner; touch fixture/inner/f; chmod 555 fixture/inner",
+    );
+    s.change();
+    let result = base_proof::check(&s.ctx(), &s.base);
+    let log = std::fs::read_to_string(s.state.join("output/base-proof/run-a.log")).unwrap();
+    let tree = Path::new(
+        log.lines()
+            .find_map(|line| line.strip_prefix("tree="))
+            .unwrap(),
+    );
+    // Clean up before asserting, including when the regression refuses Run B.
+    let inner = tree.join("fixture/inner");
+    if inner.exists() {
+        std::fs::set_permissions(inner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let temp = tree.parent().unwrap();
+    if temp.exists() {
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+    let proof = result.expect("Run A cleanup must not refuse a valid proof");
+    assert_eq!(proof.evidence()["runA"], 0);
+    assert_eq!(proof.evidence()["runB"], 1);
+    assert_eq!(proof.evidence()["kind"], "no-test-report");
+    assert!(!temp.exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn deleting_the_only_changed_test_is_refused_before_running() {
     let s = scripted("test -f tests/old.rs");
     support::git(&s.top, &["rm", "tests/old.rs"]);
