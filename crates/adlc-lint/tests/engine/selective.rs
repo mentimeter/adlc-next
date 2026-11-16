@@ -24,6 +24,7 @@ fn typescript(rules: Vec<serde_json::Value>) -> Doc {
 
 fn ts_input() -> Input {
     Input {
+        renamed_from: None,
         path: "src/sample.ts".into(),
         ..input("const sample = 1;")
     }
@@ -113,6 +114,7 @@ fn selective_load_honors_all_rule_filters() {
     let linter = Linter::load_for(
         vec![d],
         &[Input {
+            renamed_from: None,
             test: true,
             ..ts_input()
         }],
@@ -129,6 +131,7 @@ fn selective_load_refuses_unprepared_test_flags() {
     let d = typescript(vec![rule(json!({"query":"(identifier) @finding"}))]);
     let mut linter = Linter::load_for(vec![d], &[ts_input()]).unwrap();
     let test = Input {
+        renamed_from: None,
         test: true,
         ..ts_input()
     };
@@ -142,11 +145,13 @@ fn selective_load_refuses_unprepared_test_flags() {
 fn selective_load_refuses_unprepared_paths() {
     let d = typescript(vec![rule(json!({"query":"(identifier) @finding"}))]);
     let prepared = Input {
+        renamed_from: None,
         path: "src/a.ts".into(),
         ..ts_input()
     };
     let mut linter = Linter::load_for(vec![d], &[prepared]).unwrap();
     let other = Input {
+        renamed_from: None,
         path: "src/b.ts".into(),
         ..ts_input()
     };
@@ -223,6 +228,7 @@ fn selective_report_matches_full_load() {
             }
             for path in paths {
                 let input = Input {
+                    renamed_from: None,
                     test: path.contains(".test.")
                         || path.contains(".spec.")
                         || path.starts_with("tests/")
@@ -284,11 +290,13 @@ fn selective_report_matches_full_load_for_mixed_inputs() {
     let docs = vec![ts, rust, common];
     let inputs = [
         Input {
+            renamed_from: None,
             path: "src/sample.test.ts".into(),
             test: true,
             ..input("test('sample', () => { document.querySelector('#sample'); });")
         },
         Input {
+            renamed_from: None,
             path: "app/page.tsx".into(),
             ..input(
                 "export const Page = () => <div dangerouslySetInnerHTML={{__html: content}} />;",
@@ -296,6 +304,7 @@ fn selective_report_matches_full_load_for_mixed_inputs() {
         },
         input("fn sample() { let _ = std::process::Command::new(command); }"),
         Input {
+            renamed_from: None,
             path: "docs/sample.md".into(),
             ..input("# Sample\n\nA synthetic document.\n")
         },

@@ -9,6 +9,75 @@ fn limits() -> Limits {
     }
 }
 
+fn common_doc() -> Doc {
+    Doc {
+        source: "common".into(),
+        text: COMMON_RULES.into(),
+        files: vec!["**".into()],
+        grammars: vec![],
+    }
+}
+
+#[test]
+fn oversized_common_excluded_types_pass() {
+    let text = "x".repeat(5 * 1024 * 1024);
+    for path in [
+        "package-lock.json",
+        "nested/package-lock.json",
+        ".adlc/package-lock.json",
+        "pnpm-lock.yaml",
+        "Cargo.lock",
+        "yarn.lock",
+        "nested/Cargo.lock",
+        "logo.png",
+        "module.wasm",
+        "bundle.js.map",
+        "bundle.min.js",
+    ] {
+        let mut i = input(&text);
+        i.path = path.into();
+        i.changed = Some([1].into());
+        let report = lint(vec![common_doc()], i, &Limits::default());
+        assert!(report.passes(), "{path}: {report:?}");
+        assert!(report.skipped.is_empty(), "{path}: {report:?}");
+    }
+}
+
+#[test]
+fn oversized_common_text_types_fail_and_cannot_be_ignored() {
+    let text = format!(
+        "// adlc-lint-ignore-file lint-incomplete -- This fixture exercises trusted generated expressions\n{}",
+        "x".repeat(5 * 1024 * 1024)
+    );
+    for path in ["src/big.rs", "config/data.json"] {
+        let mut i = input(&text);
+        i.path = path.into();
+        let report = lint(vec![common_doc()], i, &Limits::default());
+        assert!(!report.passes(), "{path}: {report:?}");
+        let findings: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == "lint-incomplete")
+            .collect();
+        assert_eq!(findings.len(), 1, "{report:?}");
+        assert_eq!(findings[0].severity, Severity::Error);
+        assert_eq!(report.skipped.len(), 1);
+    }
+}
+
+#[test]
+fn oversized_unchanged_rename_skips_text_without_a_finding() {
+    let text = "x".repeat(5 * 1024 * 1024);
+    for unchanged_rename in [true, false] {
+        let mut i = input(&text);
+        i.renamed_from = unchanged_rename.then(|| ("src/previous.rs".into(), false));
+        let report = lint(vec![common_doc()], i, &Limits::default());
+        assert_eq!(report.passes(), unchanged_rename, "{report:?}");
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.findings.is_empty(), unchanged_rename, "{report:?}");
+    }
+}
+
 #[test]
 fn oversized_error_text_rules_fail_once_and_cannot_be_ignored() {
     let rules = vec![
@@ -33,6 +102,95 @@ fn oversized_error_text_rules_fail_once_and_cannot_be_ignored() {
         assert_eq!(findings[0].severity, Severity::Error);
         assert!(findings[0].message.contains("split"));
         assert!(findings[0].fix.contains("Split"));
+        assert_eq!(report.skipped.len(), 1);
+    }
+}
+
+#[test]
+fn oversized_rename_requires_old_path_coverage_in_every_document() {
+    let text = "x".repeat(5 * 1024 * 1024);
+    for (from, test, passes) in [
+        ("vendor/input.lock", false, false),
+        ("src/previous.rs", false, true),
+        ("src/previous.rs", true, false),
+    ] {
+        let mut i = input(&text);
+        i.renamed_from = Some((from.into(), test));
+        let report = lint(vec![common_doc()], i, &Limits::default());
+        assert_eq!(report.passes(), passes, "{from}, test={test}: {report:?}");
+        assert_eq!(report.skipped.len(), 1);
+    }
+    for (files, rule_files, exclude, tests, old_test, severity, expected) in [
+        (
+            "src/**",
+            "**",
+            "never/**",
+            "include",
+            false,
+            "error",
+            Some(Severity::Error),
+        ),
+        (
+            "**",
+            "src/**",
+            "never/**",
+            "include",
+            false,
+            "error",
+            Some(Severity::Error),
+        ),
+        (
+            "**",
+            "**",
+            "old/**",
+            "include",
+            false,
+            "error",
+            Some(Severity::Error),
+        ),
+        (
+            "**",
+            "**",
+            "never/**",
+            "skip",
+            true,
+            "error",
+            Some(Severity::Error),
+        ),
+        ("**", "**", "never/**", "include", false, "error", None),
+        (
+            "src/**",
+            "**",
+            "never/**",
+            "include",
+            false,
+            "advice",
+            Some(Severity::Advice),
+        ),
+    ] {
+        let mut i = input(&text);
+        i.renamed_from = Some(("old/source.rs".into(), old_test));
+        let mut scoped = doc(
+            vec![rule(json!({
+                "pattern":"hit", "files":[rule_files], "exclude":[exclude],
+                "tests":tests, "severity":severity
+            }))],
+            false,
+        );
+        scoped.files = vec![files.into()];
+        // A covered common error rule must not hide an uncovered rule in another document.
+        let report = lint(vec![common_doc(), scoped], i, &Limits::default());
+        let findings: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == "lint-incomplete")
+            .collect();
+        assert_eq!(
+            findings.first().map(|f| f.severity),
+            expected,
+            "{files}, {rule_files}, {exclude}, {tests}: {report:?}"
+        );
+        assert_eq!(findings.len(), usize::from(expected.is_some()));
         assert_eq!(report.skipped.len(), 1);
     }
 }

@@ -158,6 +158,7 @@ pub fn check(doc: Doc, source: &str, ids: &[&str], advice: &[&str]) {
         let text = case.text.joined(&case.id);
         let report = linter.lint(
             &[Input {
+                renamed_from: None,
                 test: case.file.contains(".test.") || case.file.starts_with("tests/"),
                 path: case.file,
                 bytes: text.into_bytes(),
@@ -201,6 +202,7 @@ fn ignore_vectors_match_engine_behavior() {
         assert_eq!(case.issue, 182);
         let report = linter.lint(
             &[Input {
+                renamed_from: None,
                 path: case.file,
                 bytes: case.text.joined(&case.id).into_bytes(),
                 changed: case.changed,

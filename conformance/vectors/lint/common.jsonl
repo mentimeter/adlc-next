@@ -215,3 +215,11 @@
 {"section":"11.3","issue":182,"id":"common.run-data.concat-parent-segment","for":"run-data-reference","file":"src/data.rs","text":["concat!(\"../.adlc\", \"/x/../","changes/T\")"],"changed":null,"expect":[{"rule":"run-data-reference","line":1}]}
 {"section":"11.3","issue":182,"id":"common.run-data.concat-trailing-separator","for":"run-data-reference","file":"src/data.rs","text":["concat!(\"../.adlc/\", \"x/../","changes\")"],"changed":null,"expect":[{"rule":"run-data-reference","line":1}]}
 {"section":"11.3","issue":182,"id":"common.run-data.unrelated-prose-paths","for":"run-data-reference","file":"docs/guide.md","text":["`.adlc/config.json` or ","src/changes"],"changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.331.run-data.excluded-lockfile","for":"run-data-reference","file":"package-lock.json","text":".adlc/changes/T/spec.md","changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.331.run-data.excluded-image","for":"run-data-reference","file":"assets/logo.png","text":".adlc/changes/T/spec.md","changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.331.run-data.excluded-json","for":"run-data-reference","file":"config/data.json","text":".adlc/changes/T/spec.md","changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.331.run-data.excluded-minified","for":"run-data-reference","file":"bundle.min.js","text":".adlc/changes/T/spec.md","changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.331.run-data.selected-yaml","for":"run-data-reference","file":"config.yaml","text":".adlc/changes/T/spec.md","changed":null,"expect":[{"rule":"run-data-reference","line":1}]}
+{"section":"11.3","issue":182,"id":"common.331.run-data.selected-text","for":"run-data-reference","file":"notes.txt","text":".adlc/changes/T/spec.md","changed":null,"expect":[{"rule":"run-data-reference","line":1}]}
+{"section":"11.3","issue":182,"id":"common.331.blanket.excluded-lockfile","for":"lint-off-blanket","file":"Cargo.lock","text":"// eslint-disable","changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.331.blanket.excluded-image","for":"lint-off-blanket","file":"assets/logo.png","text":"// eslint-disable","changed":null,"expect":[]}

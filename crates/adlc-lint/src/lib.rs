@@ -30,6 +30,8 @@ pub struct Doc {
 
 #[derive(Clone)]
 pub struct Input {
+    /// A pure rename's source path and that source's test-file flag.
+    pub renamed_from: Option<(String, bool)>,
     pub path: String,
     pub bytes: Vec<u8>,
     /// One-based changed lines. `None` means every line.
@@ -303,15 +305,26 @@ impl Linter {
             .collect();
         let mut report = Report::default();
         for input in inputs {
+            let renamed_from = input.renamed_from.as_ref().map(|(path, test)| Input {
+                path: path.clone(),
+                bytes: Vec::new(),
+                changed: None,
+                test: *test,
+                renamed_from: None,
+            });
             let mut hits = Vec::new();
             let mut budget = limits.query;
             let mut incomplete = false;
             let mut oversized_error = false;
             let mut oversized_advice = false;
+            let mut oversized_text = false;
             for doc in &mut self.docs {
                 if !adlc_paths::glob::any_match(&doc.files, &input.path) {
                     continue;
                 }
+                let source = renamed_from
+                    .as_ref()
+                    .filter(|source| adlc_paths::glob::any_match(&doc.files, &source.path));
                 let grammar_index = doc
                     .grammars
                     .iter()
@@ -361,9 +374,12 @@ impl Linter {
                             Err(()) => incomplete = true,
                         }
                     } else if input.bytes.len() > limits.text_bytes && rule.data.pattern.is_some() {
-                        match rule.data.severity {
-                            Severity::Error => oversized_error = true,
-                            Severity::Advice => oversized_advice = true,
+                        oversized_text = true;
+                        if !source.is_some_and(|source| rule.data.applies(source)) {
+                            match rule.data.severity {
+                                Severity::Error => oversized_error = true,
+                                Severity::Advice => oversized_advice = true,
+                            }
                         }
                     } else {
                         hits.extend(rule.text.run(&rule.data, input));
@@ -388,6 +404,8 @@ impl Linter {
                         },
                         "Text checks exceeded the file-size limit; split the file and retry.",
                     ));
+                }
+                if oversized_text {
                     report.skipped.push(Skipped {
                         path: input.path.clone(),
                         reason:
@@ -422,6 +440,7 @@ fn incomplete_hit(input: &Input, severity: Severity, message: &str) -> report::H
 /// Own ignores and `listed` common findings, without loading a grammar.
 pub fn listing(path: &str, text: &str, changed: &BTreeSet<usize>) -> Vec<Listed> {
     let input = Input {
+        renamed_from: None,
         path: path.into(),
         bytes: text.as_bytes().to_vec(),
         changed: Some(changed.clone()),

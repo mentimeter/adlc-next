@@ -262,6 +262,8 @@ fn active(value: &[u8]) -> bool {
 /// One attribute/config context for all paths and packs in a change snapshot.
 pub(crate) struct ChangeSnapshot<'a> {
     top: &'a Path,
+    base: String,
+    renames: BTreeMap<String, String>,
     pub(crate) paths: Vec<String>,
     blobs: BTreeMap<Vec<u8>, Vec<u8>>,
     attrs: BTreeMap<Vec<u8>, Attributes>,
@@ -277,10 +279,21 @@ impl<'a> ChangeSnapshot<'a> {
         #[cfg(test)]
         SNAPSHOT_READS.set(SNAPSHOT_READS.get() + 1);
         let snapshot = signal_snapshot(top, base)?;
+        let renames = snapshot
+            .diff
+            .files
+            .iter()
+            .filter_map(|file| match &file.status {
+                adlc_signals::Status::Renamed { from } => Some((file.path.clone(), from.clone())),
+                _ => None,
+            })
+            .collect();
         let mut changed = signal_paths(snapshot.diff);
         if let Some(plain) = snapshot.plain {
             return Ok(Self {
                 top,
+                base: base.into(),
+                renames,
                 paths: changed.into_iter().collect(),
                 blobs: plain.blobs,
                 contents: plain.contents,
@@ -311,6 +324,7 @@ impl<'a> ChangeSnapshot<'a> {
         filtered_changes(top, &context.contents, &context.filtered, &mut changed)?;
         Ok(Self {
             paths: changed.into_iter().collect(),
+            renames,
             ..context
         })
     }
@@ -370,6 +384,8 @@ impl<'a> ChangeSnapshot<'a> {
         }
         Ok(Self {
             top,
+            base: base.into(),
+            renames: BTreeMap::new(),
             paths: Vec::new(),
             blobs,
             attrs,
@@ -536,6 +552,78 @@ fn autocrlf(top: &Path) -> Result<bool, PackError> {
 }
 
 impl ChangeSnapshot<'_> {
+    pub(crate) fn renamed_from(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<Option<String>, PackError> {
+        let Some(from) = self.renames.get(path).cloned() else {
+            return Ok(None);
+        };
+        if self.blobs.contains_key(path.as_bytes())
+            || self.filtered.contains(path.as_bytes())
+            || self.filtered.contains(from.as_bytes())
+        {
+            return Ok(None);
+        }
+        let entry = success(git(
+            self.top,
+            &[
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                &self.base,
+                "--",
+                &from,
+            ],
+        )?)?;
+        let mode = entry.split(|b| *b == b' ').next().unwrap_or_default();
+        if !matches!(mode, b"100644" | b"100755") {
+            return Ok(None);
+        }
+        let metadata = std::fs::symlink_metadata(self.top.join(path))
+            .map_err(|e| error(format!("Cannot inspect renamed file `{path}`: {e}.")))?;
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if (metadata.permissions().mode() & 0o111 != 0) != (mode == b"100755") {
+                return Ok(None);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            // Git keeps the executable bit in the index on filesystems without it.
+            let index = success(git(
+                self.top,
+                &[
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--stage",
+                    "-z",
+                    "--",
+                    path,
+                ],
+            )?)?;
+            if index.split(|b| *b == b' ').next() != Some(mode) {
+                return Ok(None);
+            }
+        }
+        let mut before = blob_contents(
+            self.top,
+            &self.blobs,
+            &BTreeSet::from([from.as_bytes().to_vec()]),
+        )?;
+        let Some(mut before) = before.remove(from.as_bytes()) else {
+            return Ok(None);
+        };
+        let mut after = bytes.to_vec();
+        self.normalize_line_endings(path, &mut before, &mut after)?;
+        Ok((before == after).then_some(from))
+    }
+
     fn normalize_line_endings(
         &mut self,
         path: &str,

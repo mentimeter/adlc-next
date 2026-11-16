@@ -72,6 +72,7 @@ fn load(mut docs: Vec<Doc>, inputs: &[Input]) -> Result<(Linter, BTreeSet<String
 fn input(path: String, bytes: Vec<u8>, changed: Option<BTreeSet<usize>>, packs: &[Pack]) -> Input {
     let test = packs.iter().any(|p| p.is_test(&path));
     Input {
+        renamed_from: None,
         path,
         bytes,
         changed,
@@ -115,7 +116,13 @@ pub(crate) fn run(
                 "Make the changed file readable, then call done.",
             )
         })?;
-        inputs.push(input(path, bytes, changed, packs));
+        let renamed_from = snapshot.renamed_from(&path, &bytes)?;
+        let mut input = input(path, bytes, changed, packs);
+        input.renamed_from = renamed_from.map(|from| {
+            let test = packs.iter().any(|pack| pack.is_test(&from));
+            (from, test)
+        });
+        inputs.push(input);
     }
     let (mut linter, known) = load(docs, &inputs)?;
     Ok(linter.lint(&inputs, &known, &Limits::default()))
