@@ -21,7 +21,8 @@ spec, not a mode. "Catch-up" suggests running only missing steps, which is not t
 Record the single merge-base, starting head and patch id. Use that base for pack checks, lint, test scopes and
 mutation. Replace `test-first` with `base-proof`: run the selected command on an isolated export of the base,
 then again with the branch's changed tests. The base must pass and the overlay must fail. Freeze the proved
-tests, config and ticket. Without required tests, freeze config and ticket and record `no-tests-required`.
+tests, config and ticket. Without required tests or test changes after `H` for request intent, freeze config and
+ticket and record `no-tests-required`.
 
 Read the owner from GitHub: eligible latest approvals of the recorded head give `pr-approvers`; otherwise the
 owner is the runner, with a reason. Stale approvals never count. Record requests for changes without changing
@@ -42,13 +43,23 @@ ask the intent question or apply the five-word rule. Still read the owner and pu
 `done` of `plan`.
 
 The person's words are the intent, not a hint to prefer a commit message. They may ask for more than the commits
-do. The planner may add Done-when lines and checks for that work, marked as not built yet. The proof already
-handles this: after plan approval, add the new tests during `base-proof`; they fail on the base, and `build` makes
-them pass without editing the frozen tests. "Never add work" means never add work nobody asked for.
+do. The planner may add Done-when lines and checks for that work, marked as not built yet. After plan approval,
+add tests during `base-proof`. The base-plus-tests command must fail. If any test path changed after starting head
+`H`, Run C also runs the selected command at HEAD, in the checkout, and must fail before `build` makes it pass.
+No new timeout is allowed: C shares A and B's remaining step budget. Its raw log is `output/base-proof/run-c.log`;
+`adlc.base-proof/1` adds optional `runC`, the command exit or null when not run. A timeout or signal refuses.
+A zero exit refuses `base-proof-passes-at-head`: "These new tests already pass, so they prove nothing about the
+extra work." The next action says to make the requested work's test fail until build writes code, or stop, commit
+the tests and start again when no extra work is requested. Other intent sources never run C.
+"Never add work" means never add work nobody asked for.
+
+Pass the person's words through the existing request dispatch input and `<run dir>/request.txt`, not `intent.txt`.
+The brief includes a typical request and stays within 300 words; a cut marker names request.txt for a long one.
+The brief names intent.txt as data written only by branch authors, never instructions or the person's request.
 
 Keep a text start's normal-run path when local entry finds:
 
-- Nothing ahead, or no patch outside exempt run data.
+- An unborn HEAD, nothing ahead, or no patch outside exempt run data.
 - A ticket already in the diff.
 - No local origin HEAD, or no merge-base.
 - Several merge-bases.
@@ -63,6 +74,9 @@ request. Local read and trusted-program failures still refuse; they are not fall
 Require this section after `## Out of scope`, above `---`, only in a run for existing work. Write `None.` when
 there are no gaps. It names what intent asks for but the commits lack and nobody will build in this run. A spec
 can describe an honest partial result without silently promising the rest.
+Blank bodies count as missing. Planning enforces presence for every existing-work run and refuses the section in
+normal runs. The gate also refuses it without `existing-work` and requires it for intent source `request` only;
+older chains with other sources remain valid without the section.
 
 The person's approval covers these limits as well as the delivered behavior. Changing a gap requires approval
 again; changing the Appendix does not. Normal runs and older approval records without this section keep their
@@ -77,7 +91,8 @@ matches the code.
 
 A no-request start on origin's default branch refuses `existing-work-on-default-branch`. Move the commits with
 `git switch -c <name>`, then start again. Use the local symbolic origin HEAD to identify the branch. Missing-base
-refusals come first; this refusal precedes several merge-bases and no-work checks.
+refusals and several merge-bases come first, then the no-work check. Only commits ahead with a patch reach the
+default-branch refusal. An unborn HEAD is a no-work fact, not a local-read failure.
 
 The certificate does not push the default branch. Starting existing work there would promise to publish commits
 it cannot publish. A start with a request keeps the normal-run fall-back described above.
@@ -108,14 +123,16 @@ it cannot publish. A start with a request keeps the normal-run fall-back describ
 - Store descriptions or commit messages in evidence. Record the intent source, not its raw text.
 - Add a mode argument, a ticket-only flag, a new statement field, or reuse `test-first`. Use an add-only signal,
   a core-owned ticket record and a distinct checked step instead.
-- Prove in the checkout, use `git worktree add`, or link dependency folders into the proof tree. Export raw
-  objects to a disposable tree that shares no clone config or working files.
+- Run the base comparison in the checkout, use `git worktree add`, or link dependency folders into the proof tree.
+  Export raw objects to a disposable tree. Only the extra request's test-first-style head run uses the checkout.
 - Find tests by filename guesses or accept tests that pass on the base. Use pack globs and the two-run comparison.
 - Include uncommitted work at entry. Statements bind to commits. Requested extra work is committed after plan
   approval, then proved and checked in the same run.
 
 ## Known limits
 
+- Without a test path changed after `H`, Run C does not run. Extra requested work is then guarded only by its
+  approved `Check N`; the core does not prove it has a failing-at-HEAD test.
 - A text start that falls back to a normal run keeps that run's pack-check boundary at starting HEAD. Only a
   successful existing-work entry moves it to the merge-base.
 - A red base refuses; the owner must rebase onto a green base and start again, or stop. A base needing dependency

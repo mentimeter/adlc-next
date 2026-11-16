@@ -16,10 +16,10 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/signals/steps.jsonl`](vectors/signals/steps.jsonl) | Optional pull-request tail order and silent absence (contract 6, issue #15) |
 | [`vectors/existing-work/`](vectors/existing-work) | Entry, owner, intent and base-proof decisions; schema checks here, pure runners in core and packs (contract 6 and 7.2, issue #324) |
 | [`vectors/existing-work/entry.jsonl`](vectors/existing-work/entry.jsonl) | Local entry facts and ordered refusals (contract 7.2, issue #324) |
-| [`vectors/existing-work/entry.jsonl`](vectors/existing-work/entry.jsonl) | `entry.default-branch`, `entry.default-before-many-bases` and `entry.no-base-before-default` pin the default-branch refusal, its text and its order (contract 7.2, issue #324) |
+| [`vectors/existing-work/entry.jsonl`](vectors/existing-work/entry.jsonl) | Default-branch refusal follows base and no-work checks; zero commits or no patch means `no-existing-work`. An unborn HEAD means no existing work, even without origin HEAD (contract 7.2, issue #324) |
 | [`vectors/existing-work/owner.jsonl`](vectors/existing-work/owner.jsonl) | Synthetic host replies, latest reviews of the head and runner reasons (contract 7.2, issue #324) |
 | [`vectors/existing-work/intent.jsonl`](vectors/existing-work/intent.jsonl) | Cleaned distinct words and the five-word intent threshold (contract 7.2, issue #324) |
-| [`vectors/existing-work/base-proof.jsonl`](vectors/existing-work/base-proof.jsonl) | Base and base-plus-tests outcomes (contract 6, issue #324) |
+| [`vectors/existing-work/base-proof.jsonl`](vectors/existing-work/base-proof.jsonl) | Base, base-plus-tests and optional request-intent head-run outcomes, including `base-proof-passes-at-head`, timeout and signal (contract 6, issue #324) |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions (contract 8, issue #3) |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and runs on the Rust test repository (contract 11.1 and 6, issue #8) |
 | [`vectors/mutator/rust-test-repo.jsonl`](vectors/mutator/rust-test-repo.jsonl) | A type-error mutant is `unviable`, not killed; `unviableMin` is a lower bound on that separate outcome (contract 6 and 11.1, issue #78) |
@@ -31,12 +31,12 @@ written before the core, so a core change can be checked against it from the fir
 | [`vectors/signing/local-signature.jsonl`](vectors/signing/local-signature.jsonl) | Local approval signature shape, not signature verification (contract 9.3, issue #49) |
 | [`vectors/evidence/statements.jsonl`](vectors/evidence/statements.jsonl) | Statement shape, exact bytes, subject binding, chain links and replaced static-check evidence names (contract 9.2, issues #38 and #71) |
 | [`adlc-core/tests/existing_work_vectors.rs`](../crates/adlc-core/tests/existing_work_vectors.rs), [`existing_work.rs`](../crates/adlc-core/tests/existing_work.rs) | Pure entry, owner and intent vectors; no-request start, one-time host read, intent question, history boundaries and required person approval (contract 3 and 7.2, issue #324) |
-| [`adlc-core/tests/existing_work_text.rs`](../crates/adlc-core/tests/existing_work_text.rs) | Request intent, no intent question, quoted request before host context, unchanged normal-run fall-backs, default-branch refusal and approval binding; `request_for_extra_work_adds_failing_tests_then_build_passes_them` checks new tests at base-proof, freeze and build (contract 3, 4, 6 and 7.2, issue #324) |
+| [`adlc-core/tests/existing_work_text.rs`](../crates/adlc-core/tests/existing_work_text.rs), [`existing_work_regressions.rs`](../crates/adlc-core/tests/existing_work_regressions.rs) | Request intent, request.txt dispatch separate from author-only intent.txt, bounded briefs and request cut markers, unborn-HEAD normal fallback, default-branch order, approval binding, hollow-extra-test refusal, failing extra tests through build, and optional `runC` evidence (contract 3, 4, 6 and 7.2, issue #324) |
 | [`adlc-core/tests/existing_work.rs`](../crates/adlc-core/tests/existing_work.rs), [`adlc-ticket/tests/spec.rs`](../crates/adlc-ticket/tests/spec.rs) | Known gaps in planner instructions and chat approval; required for existing work, `None.` accepted, refused in normal runs or out of order, with repair text (contract 4 and 7.2, issue #324) |
 | [`adlc-ticket/tests/approval.rs`](../crates/adlc-ticket/tests/approval.rs), [`existing_work.rs`](../crates/adlc-ticket/tests/existing_work.rs), [`adlc-gate/tests/existing_work.rs`](../crates/adlc-gate/tests/existing_work.rs) | Known gaps covered by approval and shown in changed-text requests; Appendix edits and absent-section digest compatibility; request intent schema and approval binding; `status_comment_says_intent_from_the_request` pins the gate line (contract 3, 4 and 10, issue #324) |
 | [`adlc-signals/tests/existing_work.rs`](../crates/adlc-signals/tests/existing_work.rs), [`adlc-review/tests/reviewer_fallback.rs`](../crates/adlc-review/tests/reviewer_fallback.rs) | Existing-work signal parsing and spec-diff selection without adding that reviewer to normal fallback runs (contract 5, issue #324) |
 | [`adlc-ticket/tests/existing_work.rs`](../crates/adlc-ticket/tests/existing_work.rs), [`approval.rs`](../crates/adlc-ticket/tests/approval.rs) | Capped record shape, core-owned fields, added approval binding and unchanged normal approval digests (contract 3 and 4, issue #324) |
-| [`adlc-packs/tests/base_proof.rs`](../crates/adlc-packs/tests/base_proof.rs) | Two-run proof vectors, raw base export, test globs, symlink refusal, scopes, cleanup, frozen deletions and structured evidence (contract 6 and 9.2, issue #324) |
+| [`adlc-packs/tests/base_proof.rs`](../crates/adlc-packs/tests/base_proof.rs) | Base comparison and conditional head-run vectors, raw base export, test globs, symlink refusal, scopes, cleanup, frozen deletions and structured evidence (contract 6 and 9.2, issue #324) |
 | [`adlc-core/tests/existing_work_steps.rs`](../crates/adlc-core/tests/existing_work_steps.rs), [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs) | Normal-check comparison, proof freeze, statement and certificate evidence, and `existing_work_run_passes_gate` (contract 6, 9.2 and 10, issue #324) |
 | [`adlc-gate/tests/existing_work.rs`](../crates/adlc-gate/tests/existing_work.rs), [`adlc-core/tests/verify.rs`](../crates/adlc-core/tests/verify.rs) | Trusted-base bindings, required proof and spec-diff, frozen files, clean rebases, bounded status/JSON reports and CLI chain verification (contract 9.2 and 10, issue #324) |
 | [`adlc-ticket/tests/spec.rs`](../crates/adlc-ticket/tests/spec.rs), [`approval.rs`](../crates/adlc-ticket/tests/approval.rs), [`adlc-core/tests/approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs) | The spec's two parts around the `---` line, the Appendix parts with `### Checks` last, the refusals and their fixes, wrapped Done-when items, and the text an approval covers and shows (contract 3 and 4, issues #293 and #371) |
@@ -101,6 +101,15 @@ holds commit words if nonempty, otherwise pull request words. Its fixed filler l
 `changes`, `tweak`, `cleanup`, `temp`, `misc`, `more`, `again`. Words are lowercased; `add` and `for` are not filler.
 In proof vectors, a null exit without a timeout means a signal, except when tests are not required:
 then neither run is needed and `no-tests-required` records a freeze without a test claim.
+Optional `runC` models the selected command at HEAD when intent source is `request` and a test path changed after
+recorded head `H`. A/B must prove the base comparison first; C must fail, never time out or receive a signal.
+Its zero exit is `base-proof-passes-at-head`. All three use the same step budget. Structured `adlc.base-proof/1`
+evidence adds optional `runC`, a command exit or null. Other intent sources and no tests changed after H skip C.
+Known limit: with no test changed after H, extra requested work is guarded only by the approved `Check N`.
+
+Known gaps presence is enforced at planning for all existing-work runs; blank is missing and `None.` is valid.
+The gate refuses the section in chains without `existing-work` and requires it for intent source `request` only.
+Older existing-work chains with other intent sources may omit it; the gate tests pin that compatibility.
 
 TypeScript pack scenarios run with `cargo test -p adlc-packs`. Install Node 24 and run
 `npm ci --ignore-scripts --no-audit --no-fund` in `packs/typescript/test-repo` (relative to this folder).

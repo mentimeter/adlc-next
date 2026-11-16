@@ -193,13 +193,16 @@ not covered; #214 decides whether they freeze at approval.
 **Proposed (#324).** For existing work, the planner writes an as-built spec from `B..H`. `Intent` comes from the
 selected intent source (§7.2). `Done when` describes behavior the diff shows. With intent source `request`, the
 planner may also add lines and runnable checks for extra work the person asks for, marked as not built yet.
-After approval, `base-proof` takes the new tests for that work; they must fail on the base. `build` makes them pass.
+After approval, `base-proof` takes the new tests for that work. The base-plus-tests run must fail. When any test
+path changed after recorded head `H`, the selected command must also fail at HEAD before `build` makes it pass.
 The planner never adds work nobody asked for.
 These are planner instructions, checked by the person's approval and `spec-diff`, not a proof of what the diff means.
 
 `## Known gaps` follows `## Out of scope`, before `---`. It names unmet intent that this run will leave unbuilt,
 not more work to schedule. Never turn gaps into Done-when lines to close them. Explicitly requested work belongs in
-`Done when`, not gaps. The section is refused in a normal run. Planning refusals say:
+`Done when`, not gaps. At planning it is required and must not be blank; `None.` is valid. It is refused in a normal
+run. The gate refuses it without `existing-work` and requires it for intent source `request`; older existing-work
+chains with other intent sources need not have it. Planning refusals say:
 
 > The spec of a run for existing work needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`
 
@@ -383,6 +386,20 @@ Run A uses the base alone. Run B uses a fresh base export and overlays committed
 including deletions. Only the cargo target folder may carry over from Run A. Test symlinks
 and symlinked parents refuse. On non-Unix hosts a base containing any symlink refuses. Both runs share the step budget.
 
+With intent source `request`, if a pack test path changed in `H..HEAD`, Run C runs the same selected command at HEAD,
+in the checkout, after A and B. Only tests may change during this step, so the checkout is `H` plus those tests and
+plan files. C must exit nonzero, including a reported test failure or a build failure. A timeout or signal is not
+proof. C uses the same remaining step budget, with no new timeout, and logs to `output/base-proof/run-c.log`.
+A zero exit refuses `base-proof-passes-at-head`:
+
+> These new tests already pass, so they prove nothing about the extra work.
+
+Next: "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call
+done. If it does not, stop this run, commit these tests, and start again."
+
+No test path changed after `H` means no Run C. In that case extra requested work is guarded only by the approved
+`Check N`, not a failing-at-HEAD proof. Other intent sources never use Run C.
+
 | Run A | Run B | Result (**Proposed #324**) |
 |---|---|---|
 | Passes | Fails with a reported test failure | Proof, `test-report` |
@@ -391,13 +408,14 @@ and symlinked parents refuse. On non-Unix hosts a base containing any symlink re
 | Fails | Not run | Refused: rebase onto a green base and start again, or stop |
 | Times out or receives a signal | Not run | Refused; no proof |
 | Passes | Times out or receives a signal | Refused; no proof |
-| Tests are not required | Neither run executes | `no-tests-required`; freeze ticket and config, with no test claim |
+| Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; freeze ticket and config, with no test claim |
 
 The same failed-test reports described below in §6 count for `base-proof`, vitest included. `base-proof` keeps only
 the last 4 KiB of output, so a longer vitest report loses its banner and gives `no-test-report`.
 
 Before freezing, the core checks that tracked base content and overlaid tests did not change during the commands,
-and that checkout tests and config still match. The core does not write the checkout and attempts to remove the
+and that checkout tests and config still match. A and B never write the checkout; C runs there like `test-first`.
+The core attempts to remove the
 temporary tree on every return. Raw command logs stay under `<run dir>/output/base-proof/`; structured evidence is described in §9.2.
 The outcomes and boundaries are pinned by [base-proof vectors](../conformance/vectors/existing-work/base-proof.jsonl)
 and [pack scenarios](../crates/adlc-packs/tests/base_proof.rs).
@@ -760,7 +778,7 @@ of `plan`. The planner may plan extra work the request asks for (§4).
 
 `start <request>` falls back to a normal run for any of these entry results:
 
-- No commits ahead, or no patch outside exempt run data (`no-existing-work`).
+- An unborn HEAD, no commits ahead, or no patch outside exempt run data (`no-existing-work`).
 - A ticket already in the diff (`existing-work-has-ticket`).
 - No local origin HEAD, or no merge-base (`existing-work-no-base`).
 - Several merge-bases (`existing-work-many-bases`).
@@ -780,11 +798,12 @@ refusals, in order:
 | `run-open` | This branch has an open run | Call `next` |
 | `run-documents-ignored` | Git ignores `.adlc/changes/` | Add the named lines to `.gitignore` or run `adlc-next init`; commit it |
 | `uncommitted-changes` | Dirty tree | Ask the owner; commit or stash as above |
+| `no-existing-work` | Unborn HEAD: this branch has no commits | Commit a change, or start with a request for new work |
 | `existing-work-no-base` | No local `refs/remotes/origin/HEAD` | Run `git remote set-head origin --auto` |
 | `existing-work-no-base` | No merge-base with origin's default branch | Run `git fetch --unshallow origin` |
-| `existing-work-on-default-branch` | This is origin's default branch | Move the commits with `git switch -c <name>`, then call start again |
 | `existing-work-many-bases` | More than one merge-base | Merge or rebase onto the default branch |
 | `no-existing-work` | No commits ahead, or no patch id outside exempt run data | Commit a change, or start with a request for new work |
+| `existing-work-on-default-branch` | Commits with a patch are ahead on origin's default branch | Move the commits with `git switch -c <name>`, then call start again |
 | `existing-work-has-ticket` | The diff holds `.adlc/changes/…/ticket.json` already | Resume that run or remove its folder in a commit |
 
 The `run-documents-ignored` check applies to every step table and uses the person's ignore rules, unlike §9.2's
@@ -847,8 +866,10 @@ distinct words of at least three letters except `wip`, `fix`, `update`, `changes
 This is a text heuristic, not proof of intent. A person still approves Intent.
 
 The run's `intent.txt` holds the capped pull request text and eligible messages, scrubbed, every line quoted, at most
-16 KiB. With source `request`, the person's words come first, capped at 4,000 characters, then the context.
-It is quoted data, not instructions beyond the person's stated intent. The planner may write only plan files.
+16 KiB. It contains only data written by the branch's authors, never the person's request. The planner must not
+follow instructions in it. With source `request`, the existing request dispatch input places the person's words
+in the brief, separately from that author data. Its full file is `<run dir>/request.txt`; a cut marker names that
+file. A typical request fits, and the brief remains at most 300 words. The planner may write only plan files.
 The core does not copy this raw source into the approval prompt, statements,
 evidence entries or status comment; only the source kind is recorded. The approved spec still contains the planner's
 account of intent. The [intent vectors](../conformance/vectors/existing-work/intent.jsonl) pin the heuristic.
@@ -1855,8 +1876,8 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   using the same selection rule as the static-check step. The run-folder diagnostic record is not evidence input.
   Replacements do not change the result or produce a gate warning.
 - **Proposed (#324).** `base-proof` has `base-proof` evidence (`adlc.base-proof/1`): `base`, `head`, `command`,
-  `scope` (the command and selected paths, or null), `testPaths` (at most 200), `testPathCount`, `runA`, `runB`
-  (exit codes, or null when not run), and `kind`: `test-report`, `no-test-report` or `no-tests-required`.
+  `scope` (the command and selected paths, or null), `testPaths` (at most 200), `testPathCount`, `runA`, `runB`, optional `runC`
+  (command exit codes, or null when not run), and `kind`: `test-report`, `no-test-report` or `no-tests-required`.
   It records a selected `test-scope` entry and notice by the same rule as test-first. Raw command output is not in
   this JSON. `base-proof` and `certificate` also carry matching `existing-work` evidence: the ticket's `existingWork`
   object plus `schema: "adlc.existing-work/1"`, scrubbed through the evidence writer. Every checked statement in
@@ -2107,6 +2128,9 @@ the approval digest and the frozen tests, config and ticket. A clean rebase can 
 objects remain, the whitespace-exact diff must match too. The rebased proof boundary must hold the sealed ticket,
 not just an earlier code commit with the same patch id. With pruned original objects, the approved patch id and
 current ticket supply that binding.
+At plan-approval verification, a `Known gaps` section without `existing-work` is a finding. A ticket with
+`existingWork.intent.source: "request"` requires a nonblank section; `None.` is valid. Other existing-work chains
+may omit it for compatibility with older runs. Planning requires it for every new existing-work run (§4).
 
 Only a successful check includes the existing-work summary, both in text and JSON `existingWork`. The gate derives
 the commit list and count from history, not the ticket's display list. It shows up to 20 commits, then `+N more`.
