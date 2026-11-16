@@ -790,4 +790,9 @@ fn finished_time_is_not_urgent_and_output_has_no_trailing_padding() {
     assert!(visible(done).0.ends_with("1h 5m"));
     assert!(!done.contains("\x1b[31m"));
     assert!(!done.contains("\x1b[33m"));
+    view.runs[5].session.gone = Some(true);
+    let text = render::table(&view, 100, STYLED);
+    let done = text.lines().find(|line| line.contains('✅')).unwrap();
+    assert!(done.contains("session gone"));
+    assert!(!done.contains("\x1b[31m"));
 }
