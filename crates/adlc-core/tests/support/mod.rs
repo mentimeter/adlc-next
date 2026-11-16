@@ -1,4 +1,5 @@
 //! Shared helpers for the integration tests.
+//! Each new test file links another binary on Linux. See [disk measurements](README.md).
 #![allow(dead_code)]
 
 pub mod model;

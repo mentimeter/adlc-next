@@ -130,6 +130,7 @@ the OpenCode 2.2.7 executable, and the server plugin documentation. No model cal
 ```sh
 cargo test -p adlc-core --test adapter_ops --test opencode_adapter --test doctor
 cargo test -p adlc-core --test adapter_ops dispatch_vectors
+cargo test -p adlc-core --test dispatch_vectors # Same vectors over Serve; no model call.
 cargo test -p adlc-conformance adapter_binary_missing
 ```
 
