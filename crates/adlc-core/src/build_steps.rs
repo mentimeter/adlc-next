@@ -342,6 +342,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn base_proof_wait_for_the_lock_counts_against_the_step_budget() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let deadline = start + steps::STEP_BUDGET;
+        let wait = Duration::from_secs(1);
+        assert_eq!(
+            step_budget_remaining(deadline, start + wait),
+            Some(steps::STEP_BUDGET - wait)
+        );
+        assert_eq!(step_budget_remaining(deadline, deadline), None);
+        assert_eq!(step_budget_remaining(deadline, deadline + wait), None);
+    }
+
+    #[test]
     fn mutation_brief_and_instruction_name_the_notes_shape() {
         let steps = table();
         let instruction = steps

@@ -5,6 +5,42 @@ use serde_json::{Value, json};
 use support::model::assert_refusal;
 use support::scenario::Scenario;
 
+#[cfg(unix)]
+#[test]
+fn test_first_takes_no_machine_lock() {
+    use adlc_conformance::core::Serve;
+    use std::{path::Path, time::Duration};
+
+    let s = Scenario::new("test-first-no-machine-lock", true, "");
+    let temp = std::env::temp_dir().join(s.top.file_name().unwrap());
+    std::fs::create_dir(&temp).unwrap();
+    let lock = std::fs::File::create(temp.join("adlc-next-heavy-step.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &s.top,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "build-steps"),
+            ("TMPDIR", temp.to_str().unwrap()),
+        ],
+    )
+    .unwrap();
+    // No changed test: this refuses without running a build, even while locked.
+    let reply = serve.ask(
+        &json!({"op":"done","session":"builder-scenario","id":"held-lock"}).to_string(),
+        Duration::from_secs(2),
+    );
+    drop(lock);
+    drop(serve);
+    std::fs::remove_dir_all(temp).unwrap();
+    let reply = reply.expect("test-first must answer while the machine lock is held");
+    assert_refusal(&reply, "not-ready");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "No test file changed since the run started."
+    );
+}
+
 #[test]
 fn commit_packets_name_the_scoped_commit_forms() {
     let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
