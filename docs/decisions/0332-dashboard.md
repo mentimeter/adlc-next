@@ -40,26 +40,40 @@ For other read errors, name the I/O problem to fix; starting a run cannot repair
 
 Use a std-only [cell-width function](../../crates/adlc-core/src/dashboard/width.rs), rather than a terminal or Unicode
 dependency. It treats combining marks, ZWJ and variation selectors as zero cells, East Asian wide/fullwidth ranges
-and emoji as two, and other characters as one. VS16 promotes its base to two cells. Cuts keep marks with their base.
-ZWJ sequences count each base separately; this is a deterministic cell model, not a complete grapheme segmenter or
-a promise that every terminal agrees. Keep the ranges local so a width correction needs no dependency change.
+and emoji as two, and other characters as one. VS16 promotes only emoji-capable bases, not ordinary letters.
+Flag pairs and joined emoji stay in one two-cell unit. Skin-tone modifiers, Hangul medial/final jamo and the
+byte-order mark add no cells. Cuts never separate a modifier or a ZWJ from the following base. Wide ranges were
+checked against [Unicode 17 EastAsianWidth](https://www.unicode.org/Public/17.0.0/ucd/EastAsianWidth.txt); uncertain
+gaps within wide blocks count wider. This is a conservative terminal-cell model, not a complete grapheme segmenter
+or a promise that every terminal agrees. Keep the ranges local so a width correction needs no dependency change.
 
 On a capable terminal, start every column after the state cell with `CSI <column> G`. Even terminals that draw ⚙️
 or ⏸️ at different widths then agree on the bar, P label and step-name positions. Pipes use computed padding and no
-escapes. Read `COLUMNS`, else query `tput cols` only on a terminal, else use 80; no unsafe ioctl is needed. Below 60
-cells, shorten columns; below eight, show only a bounded run count. The three-cell P label column stays fixed in
-the normal table, including P10 next to P0. Done keeps the last label and a full bar; failed keeps the stopped label,
-step name and bar position. Neither uses a redundant count. Round bar fill to the nearest cell.
+escapes. Read `COLUMNS`, else query `tput cols` only on a terminal, else use 80; no unsafe ioctl is needed. Clamp both
+the read width and renderer input to 1000 before arithmetic or allocation. The CLI spawns `tput` at most once per
+render when `COLUMNS` is absent; slice 3 will cache the width instead of spawning it on each refresh. The query keeps
+a read-only terminal descriptor on stderr so captured stdout does not force tput's default width.
+Below 60 cells, shorten columns; below eight, show only a bounded run count. Size the P column from the widest label
+(at least three cells) and the number column from the row count and row numbers. Neither cuts an identifier.
+Preserve at least four step-text cells before dropping label or number columns. Skip zero-width separators and
+empty rows; trim trailing padding and do not emit empty bold spans. Done keeps the last label and a full bar; failed keeps the stopped label,
+step name and bar position. An unknown schedule has an unfilled bar and blank label; keep only its state word for
+done or failed. Neither uses a redundant count. Round bar fill to the nearest cell.
 
-ASCII states are `? ~ ! * - + z` for waiting, stalled, failed, working, idle, done and abandoned. ASCII bars use `#`/`-`.
+ASCII states are `? ~ ! * - + z` for waiting, stalled, failed, working, idle, done and abandoned. ASCII bars use `#`/`-`
+and ASCII cuts use `~`, so the renderer adds no non-ASCII bytes to ASCII source text.
 Choose ASCII for `--ascii`, `TERM=dumb`, or a non-UTF-8 locale. No terminal means no colour, bold, dim or cursor moves;
-`NO_COLOR` removes colour on a terminal. Elapsed step time turns yellow at 20 minutes and red at 60 minutes, inclusive.
-Unknown time shows `--`. `session.gone:true` replaces elapsed time with red `session gone`; collection still leaves
+Only a nonempty `NO_COLOR` removes colour on a terminal. Windows output has no ANSI styling or cursor moves until
+VT processing is explicitly enabled; this command does not enable it. Open-run step time turns yellow at 20 minutes
+and red at 60 minutes, inclusive. Done time uses only its finish timestamp, shows `--` without one and is never urgent.
+Unknown time shows `--`. `session.gone:true` replaces elapsed time with `session gone`, red only on open runs; collection still leaves
 that optional field null. Group titles show counts and are dimmed; abandoned rows are dimmed too. Keep styling in
 explicit [Style](../../crates/adlc-core/src/dashboard/render.rs) inputs so tests can force it without a pty.
 
 The [rendering conformance tests](../../crates/adlc-core/tests/dashboard_render.rs) cover plain, styled and cursor-move
-output at 60, 80, 120 and 200 cells, including CJK, emoji, done, failed and P10/P11 labels. Smaller widths stay bounded.
+output at 60, 80, 120 and 200 cells, including CJK, emoji, ASCII bars, missing labels, empty and one-step schedules,
+done, failed and P100 labels. Every row's bar, label, step and clock columns align. Smaller widths stay bounded.
+On Unix, `script` supplies a real pty for the CLI colour check; it skips with a note only if `script` is absent.
 Existing snapshot JSON is unchanged. Its consumers do not need to parse the table.
 
 ## Limits
