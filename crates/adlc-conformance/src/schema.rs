@@ -119,6 +119,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("runA", Ty::Obj),
             req("runB", Ty::Obj),
+            opt("runC", Ty::Obj),
             req("testsRequired", Ty::Bool),
             req("testFileCount", Ty::Count),
             req("expect", Ty::Obj),

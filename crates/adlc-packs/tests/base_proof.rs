@@ -73,6 +73,7 @@ impl Scenario {
             frozen_at: None,
             frozen_base: Some(self.base.clone()),
             built_tree: None,
+            existing_work: None,
         }
     }
     fn change(&self) {
@@ -276,11 +277,12 @@ fn base_proof_vectors_run_in_process() {
             reported_test_failure: v[key]["reportedTestFailure"] == true,
         };
         assert_eq!(
-            base_proof::decide(
+            base_proof::decide_with_head(
                 v["testsRequired"].as_bool().unwrap(),
                 v["testFileCount"].as_u64().unwrap() as usize,
                 run("runA"),
-                run("runB")
+                run("runB"),
+                v.get("runC").map(|_| run("runC"))
             )
             .to_json(),
             v["expect"],
@@ -578,7 +580,8 @@ fn base_tree_folder_is_private() {
 fn head_context<'a>(s: &'a Scenario, head: &str, source: &str) -> Ctx<'a> {
     let mut ctx = s.ctx();
     ctx.existing_work = Some(steps::ExistingWork {
-        head: head.into(), intent_source: source.into(),
+        head: head.into(),
+        intent_source: source.into(),
     });
     ctx
 }
@@ -625,7 +628,9 @@ fn no_new_tests_after_head_skips_the_head_run() {
 #[cfg(unix)]
 #[test]
 fn head_run_timeout_is_not_proof() {
-    let s = scripted("if test -d .git; then sleep 2; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi");
+    let s = scripted(
+        "if test -d .git; then sleep 2; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi",
+    );
     s.change();
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
@@ -641,7 +646,9 @@ fn head_run_timeout_is_not_proof() {
 #[cfg(unix)]
 #[test]
 fn head_run_signal_is_not_proof() {
-    let s = scripted("if test -d .git; then kill -TERM $$; fi\nif test -f tests/new.rs; then exit 1; fi");
+    let s = scripted(
+        "if test -d .git; then kill -TERM $$; fi\nif test -f tests/new.rs; then exit 1; fi",
+    );
     s.change();
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
@@ -655,7 +662,8 @@ fn head_run_signal_is_not_proof() {
 #[test]
 fn head_run_is_not_used_for_other_intent_sources() {
     for source in ["commits", "pull-request", "answer"] {
-        let s = scripted("if test -d .git; then exit 0; fi\nif test -f tests/new.rs; then exit 1; fi");
+        let s =
+            scripted("if test -d .git; then exit 0; fi\nif test -f tests/new.rs; then exit 1; fi");
         s.change();
         let head = support::git(&s.top, &["rev-parse", "HEAD"]);
         write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");

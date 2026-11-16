@@ -142,6 +142,7 @@ fn ctx<'a>(top: &'a Path, state: &'a Path) -> Ctx<'a> {
         frozen_at: None,
         frozen_base: None,
         built_tree: None,
+        existing_work: None,
     }
 }
 fn result(state: &Path) -> Value {

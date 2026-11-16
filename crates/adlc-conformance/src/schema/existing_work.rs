@@ -8,6 +8,7 @@ pub(super) fn entry(v: &Value) -> Result<(), String> {
             req("detached", Ty::Bool),
             req("openRun", Ty::Bool),
             req("dirty", Ty::Bool),
+            opt("unbornHead", Ty::Bool),
             req("originHead", Ty::Bool),
             opt("defaultBranch", Ty::NonEmptyStr),
             req("mergeBaseCount", Ty::Count),
@@ -157,7 +158,10 @@ pub(super) fn intent(v: &Value) -> Result<(), String> {
 }
 
 pub(super) fn proof(v: &Value) -> Result<(), String> {
-    for run in ["runA", "runB"] {
+    for run in ["runA", "runB"]
+        .into_iter()
+        .chain(v.get("runC").map(|_| "runC"))
+    {
         check_fields(
             &v[run],
             &[
@@ -183,6 +187,7 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                 Ty::OneOf(&[
                     "proof",
                     "base-proof-passes-on-base",
+                    "base-proof-passes-at-head",
                     "base-proof-base-red",
                     "base-proof-timeout",
                     "base-proof-signal",

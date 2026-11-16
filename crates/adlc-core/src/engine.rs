@@ -742,6 +742,9 @@ impl Engine {
         };
         let review_notice = review_record.notice;
         match outcome {
+            Outcome::Refused(refusal) => {
+                Err(self.flail(st, open.id, refusal.code, refusal.message, refusal.next))
+            }
             Outcome::Continue => {
                 if crate::second_opinion_step::review_like(open.id) {
                     timing::phase("publish", || crate::publication::publish(repo, st))?;
@@ -1333,7 +1336,7 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|work| work["intent"]["source"] == "request")
         {
-            instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base.");
+            instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. The selected test command must also fail at HEAD when tests changed after the run's recorded head, until build writes the extra code.");
         }
         let dispatch = self
             .open_step(st, repo)

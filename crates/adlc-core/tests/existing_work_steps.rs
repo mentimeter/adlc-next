@@ -167,6 +167,7 @@ fn no_tests_required_base_proof_only_freezes() {
     assert_eq!(proof["kind"], "no-tests-required");
     assert!(proof["runA"].is_null());
     assert!(proof["runB"].is_null());
+    assert!(proof["runC"].is_null());
     assert!(!run.dir().join("output/base-proof/run-a.log").exists());
     let frozen = std::fs::read_to_string(run.dir().join("frozen.json")).unwrap();
     assert!(frozen.contains(".adlc/config.json"));
@@ -228,6 +229,7 @@ fn base_proof_statement_has_base_proof_evidence_and_existing_work_evidence() {
     assert_eq!(proof["base"], run.base);
     assert_eq!(proof["runA"], 0);
     assert_ne!(proof["runB"], 0);
+    assert!(proof["runC"].is_null());
     assert_eq!(proof["testPaths"], json!(["tests/expected.rs"]));
     assert_eq!(
         run.evidence("base-proof", "test-scope"),

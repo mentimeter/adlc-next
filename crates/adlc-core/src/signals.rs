@@ -950,6 +950,7 @@ pub(crate) fn after_with_eval(
         };
         match crate::build_steps::prepare_without_test_first(&ctx) {
             Outcome::Pass => {}
+            Outcome::Refused(refusal) => return Err(refusal),
             Outcome::NotReady { message, next } | Outcome::Progressed { message, next } => {
                 return Err(Refusal::new("not-ready", message, next));
             }

@@ -118,7 +118,7 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
                 if let Some(cause) = e.cause {
                     adlc_packs::trace::cause(cause);
                 }
-                Refusal::new("not-ready", e.message, e.next)
+                Refusal::new(e.code(), e.message, e.next)
             })?;
             let bytes = serde_json::to_vec(&proof.evidence()).map_err(|e| {
                 Refusal::new(
@@ -138,6 +138,11 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
         })();
         match result {
             Ok(()) => Verdict::Pass,
+            Err(error) if error.code != "not-ready" => Verdict::Refused {
+                code: error.code,
+                message: error.message,
+                next: error.next,
+            },
             Err(error) => Verdict::NotReady {
                 message: error.message,
                 next: error.next,
@@ -197,6 +202,11 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
                 Verdict::Pass => Outcome::Pass,
                 Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
                 Verdict::Progressed { message, next } => Outcome::Progressed { message, next },
+                Verdict::Refused {
+                    code,
+                    message,
+                    next,
+                } => Outcome::Refused(crate::refusal::Refusal::new(code, message, next)),
             };
         }
     }
@@ -302,10 +312,43 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
             };
         }
     }
+    if step == "base-proof" {
+        let path = ctx
+            .top
+            .join(format!(".adlc/changes/{}/ticket.json", ctx.run));
+        if let Err(error) = adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir) {
+            return Outcome::NotReady {
+                message: error.message,
+                next: error.next,
+            };
+        }
+        let ticket = match adlc_ticket::ticket::load(&path, ctx.run) {
+            Ok(ticket) => ticket,
+            Err(problems) => {
+                return Outcome::NotReady {
+                    message: problems
+                        .iter()
+                        .map(|p| p.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    next: "Restore the sealed ticket, then call done.".into(),
+                };
+            }
+        };
+        pack.existing_work = ticket.get("existingWork").map(|work| steps::ExistingWork {
+            head: work["head"].as_str().unwrap_or_default().into(),
+            intent_source: work["intent"]["source"].as_str().unwrap_or_default().into(),
+        });
+    }
     match run(&pack) {
         Verdict::Pass => Outcome::Pass,
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
         Verdict::Progressed { message, next } => Outcome::Progressed { message, next },
+        Verdict::Refused {
+            code,
+            message,
+            next,
+        } => Outcome::Refused(crate::refusal::Refusal::new(code, message, next)),
     }
 }
 
@@ -358,6 +401,7 @@ fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         frozen_at: None,
         frozen_base: None,
         built_tree: None,
+        existing_work: None,
     }
 }
 fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {

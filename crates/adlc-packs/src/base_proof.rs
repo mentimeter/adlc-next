@@ -1,4 +1,4 @@
-//! Prove committed tests need the change, without writing to the checkout.
+//! Prove committed tests need the change and requested extra work needs code.
 use crate::{
     PackError,
     command::{self, Exit},
@@ -45,11 +45,39 @@ impl Decision {
                 "The base commit's own tests fail, so failures cannot be told from the change's.",
                 "Rebase onto a green base and start a new run, or stop this run.",
             )),
+            Self::Refuse("base-proof-passes-at-head") => {
+                let mut error = PackError::new(
+                    "These new tests already pass, so they prove nothing about the extra work.",
+                    "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call done. If it does not, stop this run, commit these tests, and start again.",
+                );
+                error.kind = crate::ErrorKind::Refusal("base-proof-passes-at-head");
+                Err(error)
+            }
             Self::Refuse(_) => Err(PackError::new(
                 "The base proof timed out or was stopped by a signal; this is not proof.",
                 "Fix the test command or reduce its runtime, then call done.",
             )),
         }
+    }
+}
+
+/// Run C is present only for request intent with tests changed after the saved head.
+pub fn decide_with_head(
+    tests_required: bool,
+    test_count: usize,
+    a: RunResult,
+    b: RunResult,
+    c: Option<RunResult>,
+) -> Decision {
+    let decision = decide(tests_required, test_count, a, b);
+    if !matches!(decision, Decision::Proof(_)) {
+        return decision;
+    }
+    match c.map(|run| run.exit) {
+        Some(Exit::Code(0)) => Decision::Refuse("base-proof-passes-at-head"),
+        Some(Exit::TimedOut) => Decision::Refuse("base-proof-timeout"),
+        Some(Exit::Signal) => Decision::Refuse("base-proof-signal"),
+        _ => decision,
     }
 }
 
@@ -93,6 +121,7 @@ pub struct Proof {
     tests: Vec<String>,
     run_a: Option<i32>,
     run_b: Option<i32>,
+    run_c: Option<i32>,
     kind: &'static str,
 }
 impl Proof {
@@ -102,7 +131,7 @@ impl Proof {
             "command":self.command.as_deref().map(scrub),
             "scope":self.scope.as_ref().map(|paths| json!({"command":self.command.as_deref().map(scrub), "paths":paths.iter().map(|p| scrub(p)).collect::<Vec<_>>()})),
             "testPaths":self.tests.iter().take(200).map(|p| scrub(p)).collect::<Vec<_>>(),
-            "testPathCount":self.tests.len(), "runA":self.run_a, "runB":self.run_b, "kind":self.kind})
+            "testPathCount":self.tests.len(), "runA":self.run_a, "runB":self.run_b, "runC":self.run_c, "kind":self.kind})
     }
 }
 
@@ -127,9 +156,25 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         tests: Vec::new(),
         run_a: None,
         run_b: None,
+        run_c: None,
         kind: "no-tests-required",
     };
-    if !ctx.tests_required && ticket["tests"]["required"] == false {
+    let head_run = if let Some(work) = &ctx.existing_work {
+        if work.intent_source == "request" {
+            let diff = adlc_signals::diff_between(ctx.top, &work.head, &proof.head)
+                .map_err(|e| error(format!("Cannot read new request test paths: {e}.")))?;
+            diff.files.iter().any(|file| {
+                packs.iter().any(|pack| pack.is_test(&file.path))
+                    || matches!(&file.status, adlc_signals::Status::Renamed { from }
+                        if packs.iter().any(|pack| pack.is_test(from)))
+            })
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if !head_run && !ctx.tests_required && ticket["tests"]["required"] == false {
         steps::freeze_without_tests(ctx, &ticket)?;
         return Ok(proof);
     }
@@ -204,6 +249,21 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         reported_test_failure: crate::mutation::test_report::reports_failed_test(&b.tail),
     };
     proof.kind = decide(true, proof.tests.len(), a, b).accepted()?;
+    if head_run {
+        let c = command::run(
+            ctx.top,
+            &selected.command,
+            &steps::limits(ctx, "base-proof", "run-c")?,
+        )?;
+        let c = RunResult {
+            exit: c.exit,
+            reported_test_failure: crate::mutation::test_report::reports_failed_test(&c.tail),
+        };
+        decide_with_head(true, proof.tests.len(), a, b, Some(c)).accepted()?;
+        if let Exit::Code(code) = c.exit {
+            proof.run_c = Some(code);
+        }
+    }
     tree.validate_tests(&proof.tests)?;
     if !freeze::drift(ctx.top, &frozen).is_empty() {
         return Err(
