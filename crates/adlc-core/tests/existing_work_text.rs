@@ -2,12 +2,10 @@
 mod existing_steps;
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod fixture;
-#[path = "support/pull_server.rs"]
-#[allow(dead_code)]
-mod pull_server;
 mod support;
 
 use adlc_conformance::core::Serve;
+use existing_steps::pull_server;
 use fixture::git;
 use serde_json::{Value, json};
 use std::{
@@ -225,6 +223,28 @@ fn text_start_on_default_branch_is_a_normal_run() {
 }
 
 #[test]
+fn text_start_without_a_recorded_base_or_a_patch_is_a_normal_run() {
+    for no_base in [false, true] {
+        let mut f = Fixture::new("request-no-base-or-patch");
+        if no_base {
+            git(
+                &f.repo,
+                &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+            );
+        } else {
+            // A commit ahead that changes no files still has no existing patch.
+            git(
+                &f.repo,
+                &["update-ref", "refs/remotes/origin/main", &f.head],
+            );
+            git(&f.repo, &["commit", "--allow-empty", "-m", "Empty"]);
+            f.head = git(&f.repo, &["rev-parse", "HEAD"]);
+        }
+        f.normal();
+    }
+}
+
+#[test]
 fn start_without_request_on_default_branch_is_refused_with_switch_command() {
     let mut f = Fixture::new("existing-default");
     git(&f.repo, &["branch", "-m", "main"]);
@@ -279,6 +299,7 @@ fn request_for_extra_work_adds_failing_tests_then_build_passes_them() {
     let packet = run.call(&["next"]);
     assert!(packet["instruction"].as_str().unwrap().contains("If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base."), "{packet}");
     let test = "#[test]\nfn extra() { assert_eq!(synthetic_answer::extra(), 7); }\n";
+    assert_eq!(run.call(&["next"])["step"], "base-proof");
     run.repo.commit("tests/extra.rs", test);
     let prove = run.prove();
     assert_eq!(prove["step"], "build");

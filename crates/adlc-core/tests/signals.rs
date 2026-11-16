@@ -1275,6 +1275,8 @@ fn committed_branch_changes_before_start_are_classified_from_merge_base() {
         "-m",
         "Workflow fixture",
     ]);
+    // Text on the default branch remains a normal run, even with commits ahead.
+    git(&["branch", "-M", "main"]);
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap();
     assert_eq!(p["step"], "minimal");
@@ -1683,6 +1685,14 @@ fn minimal_rejects_pre_start_commits_without_a_run_change() {
     }
     let r = Run::new("signals-pre-start-only");
     branch_before_start(&r, "refs/remotes/origin/main");
+    assert!(
+        Command::new("git")
+            .args(["branch", "-M", "main"])
+            .current_dir(&r.repo)
+            .status()
+            .unwrap()
+            .success()
+    );
     assert!(
         Command::new("git")
             .args([

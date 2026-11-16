@@ -217,21 +217,7 @@ fn certificate_binds_patch_id_to_origin_default_branch() {
         "refs/remotes/origin/main"
     );
     git(&clone, &["checkout", "-q", "-b", "change"]);
-    std::fs::write(clone.join("change.txt"), "synthetic change\n").unwrap();
-    git(&clone, &["add", "change.txt"]);
-    git(
-        &clone,
-        &["commit", "--quiet", "--no-gpg-sign", "-m", "change"],
-    );
-    let diff = fixtures::git_bytes(&clone, &["diff", "origin/HEAD...HEAD"], &[]);
-    let expected = String::from_utf8(fixtures::git_bytes(
-        &clone,
-        &["patch-id", "--stable"],
-        &diff,
-    ))
-    .unwrap();
-    let expected = expected.split_whitespace().next().unwrap();
-    // The outer fixture owns and cleans up the clone as well.
+    // Start before adding work: this scenario checks a normal certificate.
     unsigned(&clone);
     let engine = Engine::new(
         clone.clone(),
@@ -246,6 +232,20 @@ fn certificate_binds_patch_id_to_origin_default_branch() {
         .unwrap(),
     );
     let run = ask(&engine, "start")["run"].as_str().unwrap().to_string();
+    std::fs::write(clone.join("change.txt"), "synthetic change\n").unwrap();
+    git(&clone, &["add", "change.txt"]);
+    git(
+        &clone,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "change"],
+    );
+    let diff = fixtures::git_bytes(&clone, &["diff", "origin/HEAD...HEAD"], &[]);
+    let expected = String::from_utf8(fixtures::git_bytes(
+        &clone,
+        &["patch-id", "--stable"],
+        &diff,
+    ))
+    .unwrap();
+    let expected = expected.split_whitespace().next().unwrap();
     assert_eq!(ask(&engine, "done")["ok"], true);
     let st: Value = serde_json::from_str(&git(
         &clone,
@@ -558,9 +558,9 @@ fn stale_origin_head_still_excludes_destinations_default_branch() {
         ],
     );
     let main = git(&remote, &["rev-parse", "main"]);
-    repo.commit("change.txt", "synthetic change\n");
     let engine = tail_engine(&repo);
     ask(&engine, "start");
+    repo.commit("change.txt", "synthetic change\n");
     let reply = ask(&engine, "done");
     assert_eq!(reply["step"], "pull-request", "{reply}");
     assert_eq!(git(&remote, &["rev-parse", "main"]), main);
@@ -581,9 +581,9 @@ fn rejected_push_retry(branch: &str) {
     if branch != "main" {
         git(&repo.0, &["checkout", "-q", "-b", branch]);
     }
-    repo.commit("change.txt", "synthetic change\n");
     let engine = tail_engine(&repo);
     let start = ask(&engine, "start");
+    repo.commit("change.txt", "synthetic change\n");
     git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
     let reply = ask(&engine, "done");
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");

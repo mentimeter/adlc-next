@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 #[path = "pull_server.rs"]
-mod pull_server;
+pub mod pull_server;
 
 pub const TEST: &str = "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n";
 pub struct Run {
@@ -143,7 +143,11 @@ impl Run {
         std::fs::write(path, ticket.to_string()).unwrap();
         std::fs::write(
             folder.join("spec.md"),
-            support::planning::SPEC.replace("cargo test", "git version"),
+            if request.is_some() {
+                "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\nAn extra answer returns seven; this is not built yet.\n\n## Out of scope\nOther answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\nCheck 2: `cargo test --offline --test extra`\n".into()
+            } else {
+                support::planning::SPEC.replace("cargo test", "git version")
+            },
         )
         .unwrap();
         run.commit_all();
