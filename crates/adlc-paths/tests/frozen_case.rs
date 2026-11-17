@@ -1,9 +1,11 @@
+// Every test here needs a macOS or Linux disk, so the file builds only there.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+
 use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
 use std::path::Path;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn repo(label: &str) -> (Scratch, StepContext) {
     let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), label).unwrap();
     let root = scratch.path.canonicalize().unwrap();
@@ -21,7 +23,6 @@ fn repo(label: &str) -> (Scratch, StepContext) {
     (scratch, ctx)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn check(ctx: &StepContext, tool: &str, path: &str) -> Decision {
     let args = if tool == "write" {
         json!({"filePath":path,"content":"changed\n"})
