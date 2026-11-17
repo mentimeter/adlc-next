@@ -131,7 +131,9 @@ fn close(req: &CloseRun<'_>, head: &str, evidence: &[crate::EvidenceRef]) -> Res
     }
     let base = git::resolve(req.repo, "refs/remotes/origin/HEAD")?
         .filter(|base| git::run(req.repo, &["merge-base", base, head], &[]).is_ok());
-    let evidence = if signals.iter().any(|signal| signal == "existing-work") {
+    let evidence = if signals.iter().any(|signal| signal == "existing-work")
+        || matches!(req.signer, crate::Signer::Eval { .. })
+    {
         evidence.to_vec()
     } else {
         vec![]

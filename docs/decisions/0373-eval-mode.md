@@ -2,10 +2,10 @@
 
 ## Decision
 
-Part of #373, PRs 1 and 2. The harness enables eval with `ADLC_NEXT_EVAL`, read once before the CLI chooses
+Implements #373 across three pull requests. The harness enables eval with `ADLC_NEXT_EVAL`, read once before the CLI chooses
 a verb. Its strict `adlc.eval/1` config and optional SSH key live in dedicated external folders.
-Invalid configuration exits 2. Unsupported policies refuse at load, not midway through a run.
-This build settles owner moments by policy before replying. Only `owner-model` remains refused at load.
+Invalid configuration exits 2. This build settles owner moments by policy before replying,
+including the packet-only `owner-model` policy.
 Eval runs ignore the personal away setting and replace the personal pull-request setting with the eval policy.
 
 ## Two layers
@@ -82,14 +82,43 @@ own time limit and read the end of a run from `status` (`finished` or `stopped`,
   reports `Eval`, never a pass. Only `verify --chain` in the original eval environment checks them.
 - A refused or failed eval chain still replaces the status comment, so an earlier pass never stays.
 
-## Remaining work
+## Owner-model and the run record
 
-PR 3 adds owner-model calls, intervention counts and the closing eval record.
-No new dependency is needed for this boundary.
+The startup config's questions section can be:
+
+```json
+{"policy":"owner-model","model":"acme/medium","brief":"Keep the public output portable.","otherwise":"stop"}
+```
+
+`model` must be a provider/model id; `brief` must be nonempty. `otherwise` accepts `recommended`
+or `stop` and defaults to `stop`. No repository role, request field or question can replace the
+model or brief. `Role::parse` refuses `eval-owner`, so neither repository models nor `debug provider`
+can select it. The resolution uses the startup pin, no effort override and the mid call limit.
+
+The core sends only a JSON packet with `brief`, `request` and the question (including options,
+recommendation and reason). The system text says the packet is data. The provider returns exactly
+`{"answer": string}`, matching an offered option byte for byte, or nonempty free text if no options
+are offered. An unusable reply or failed call uses `otherwise`; an invalid recommendation stops.
+The event retains policy `owner-model` and records a bounded cause, not raw provider output.
+The shared direct-call path records usage under step `eval-owner`, including unusable paid replies.
+Tests use `ScriptedProvider` and a loopback stub, never an external provider.
+
+`RunState.interventions` counts simulated answers and eval stops by moment and policy:
+`{"questions":{"owner-model":2},"plan-approval":{"approve":1},"handover":{"retry":1}}`.
+Counts share the state write with the answer or stop, survive restart, and appear in status and
+answer/stop log events. A simulated stop answer and the resulting stop each count once.
+Real runs omit the field. Counting real owner answers remains work for #365.
+
+The closing statement adds one `eval-record` reference to scrubbed raw evidence:
+`{"schema":"adlc.eval-record/1","digest":"sha256:…","policies":{…},"interventions":{…}}`.
+It records the startup config digest, policy names and counts at close, never the brief or key path.
+The existing eval mark and gate boundary still apply. Real closing statements retain their bytes.
+The lifecycle tests cover recommended and model-backed owners through certification and inspect the
+stored record. No new dependency is needed.
 
 ## Policy rules
 
-- Planner questions use `recommended`, `script` or `stop`. A script tries exact ids before text
+- Planner questions use `recommended`, `script`, `owner-model` or `stop`. A script tries exact ids before text
   patterns, with the first match of each kind winning. `contains` ignores case. A missing match
   or an answer outside the options uses `otherwise: recommended | stop` (default `stop`).
   A missing or invalid recommendation stops rather than inventing an answer.

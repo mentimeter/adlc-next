@@ -68,6 +68,9 @@ pub struct SignalBase {
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub eval: bool,
+    /// Eval answers and stops, by moment and policy. Absent on real runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interventions: Option<BTreeMap<String, BTreeMap<String, u64>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<Value>,
     /// Core-owned snapshot. Absent on normal runs and older states.
@@ -130,6 +133,18 @@ pub struct RunState {
 }
 
 impl RunState {
+    pub(crate) fn count_intervention(&mut self, moment: &str, policy: &str) {
+        if self.eval {
+            *self
+                .interventions
+                .get_or_insert_default()
+                .entry(moment.into())
+                .or_default()
+                .entry(policy.into())
+                .or_default() += 1;
+        }
+    }
+
     /// Keeps a holder and its known ancestors guarded after the next adoption.
     pub fn include_session(&mut self, common_dir: &Path, session: &str) {
         self.sessions.extend(session_chain(common_dir, session));
@@ -447,6 +462,7 @@ mod tests {
     fn sample() -> RunState {
         RunState {
             eval: false,
+            interventions: None,
             stopped: None,
             existing_work: None,
             run: "T-0000000000000000000000000A".into(),

@@ -615,7 +615,9 @@ fn eval_script_preserves_intent_provenance_and_can_stop() {
             assert_eq!(reply["status"], "stopped", "{reply}");
             assert_eq!(reply["stopped"]["by"], "eval");
             assert_eq!(reply["stopped"]["policy"], "script");
+            assert_eq!(reply["interventions"], json!({"questions":{"script":2}}));
         } else {
+            assert_eq!(reply["interventions"], json!({"questions":{"script":1}}));
             f.write_plan(&run);
             let reply = f.done_plan();
             assert_eq!(reply["step"], "questions", "{reply}");

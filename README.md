@@ -23,6 +23,12 @@ Use `/adlc-next-settings` (or `/adlc-next settings`) to pick personal settings i
 `adlc-next settings` lists choices and their sources; `adlc-next settings set pullRequest.hold true` changes one.
 Available keys are `pullRequest.hold`, `worktree.mode` and `owner.away`. The core reads the worktree choice; its behaviour is pending #325.
 
+Eval policies are not settings. A harness sets `ADLC_NEXT_EVAL` before starting the core, pointing to
+an external `adlc.eval/1` config. Its `questions` section can use
+`{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable.","otherwise":"stop"}`.
+The model-backed owner is packet-only, not a repository model role. See [eval mode](docs/contract.md#75-eval-mode)
+for the full config, fallback rules, intervention counts and marked evidence.
+
 `adlc-next settings set owner.away 10m` takes an unanswered planning question's recommended answer after ten minutes.
 Choices are `off` (the default), `5m`, `10m`, `30m` and `1h`. The personal file stores `{"owner":{"away":"10m"}}`.
 The core checks the deadline on the next run request; an adapter with end-of-turn support also wakes the waiting chat.

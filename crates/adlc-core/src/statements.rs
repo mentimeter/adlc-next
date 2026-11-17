@@ -69,6 +69,31 @@ pub(crate) fn existing_work_evidence(
     )?])
 }
 
+pub(crate) fn eval_record_evidence(
+    repo: &Repo,
+    st: &RunState,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<Vec<adlc_evidence::EvidenceRef>, Refusal> {
+    if !st.eval {
+        return Ok(vec![]);
+    }
+    crate::eval::check_process(mode, repo, st)?;
+    let record = mode.expect("checked eval process").record();
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "schema": "adlc.eval-record/1",
+        "digest": record.digest,
+        "policies": record.policies,
+        "interventions": st.interventions.as_ref().cloned().unwrap_or_default()
+    }))
+    .expect("eval record");
+    Ok(vec![structured_evidence(
+        &repo.top,
+        &st.run,
+        "eval-record",
+        &bytes,
+    )?])
+}
+
 fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
     git_with_input(top, args, None)
 }

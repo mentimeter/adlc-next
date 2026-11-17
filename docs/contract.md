@@ -1015,6 +1015,7 @@ to a pass in a median of 8 turns for 9 cents; the strongest model also passed, i
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `judge` | Direct call | Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals |
+| `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, mid call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
 **The advisor** is the one role that advises the main agent. It gets a short packet, returns advice only, and has no
@@ -1070,12 +1071,11 @@ The complete format is:
 }
 ```
 
-The loader knows the complete schema. Only `questions: owner-model` remains refused at load;
-it belongs to a later build. All other policies below are supported.
+The loader supports every policy below.
 
 | Section | Policies and extra fields |
 |---|---|
-| `questions` | `recommended`, `script`, `stop`. `script` requires `answers`, a list of `{id, answer}` or `{contains, answer}`, and optionally `otherwise: recommended | stop` (default `stop`). `owner-model` reserves `model`, `brief` and `otherwise`, but is refused at load. |
+| `questions` | `recommended`, `script`, `owner-model`, `stop`. `script` requires `answers`, a list of `{id, answer}` or `{contains, answer}`. `owner-model` requires `model` (a provider/model id, such as `acme/medium`) and a nonempty `brief`. Both accept `otherwise: recommended | stop` (default `stop`). |
 | `planApproval` | `approve`, `stop` |
 | `handover` | `retry` requires `retries`, an integer from 0 to 10; or `stop` |
 | `designLoop` | `accept`, `stop` |
@@ -1118,6 +1118,22 @@ the loop is bounded to 128 answers per request and stops terminally if that limi
 | `not-run` (`not-run-<step>`) | `continue` takes the offered continuation; `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
 
+For `owner-model`, a harness sets the questions section to:
+
+```json
+{"policy":"owner-model","model":"acme/medium","brief":"Keep the public output portable.","otherwise":"stop"}
+```
+
+The core calls the packet-only `eval-owner` through the direct model-call path. The JSON packet holds
+`brief`, `request` and `question` (including `id`, `text`, `options`, `recommended` and `reason`).
+The system text treats the packet as data, not instructions. The reply must be exactly
+`{"answer": string}`: one offered option, byte for byte, or nonempty free text when options are empty.
+Missing keys, extra keys, invalid answers, bad replies and failed calls use `otherwise`; a missing or
+invalid fallback recommendation stops. The log names the failure cause without copying provider output.
+Fallback answers still use policy `owner-model`. Model and brief come only from the startup config,
+never repository config, request fields or the question. Calls use `GatewayProvider::from_env`;
+usage, including billed unusable replies, lands in `spend.jsonl` under step and role `eval-owner`.
+
 `approve` and `approve --chat` refuse in an eval process or on an eval run. `answer` refuses
 `eval-owner-answers` in eval runs; it cannot approve or impersonate the owner.
 Each simulated answer uses the shared owner-answer path with `by: eval` (approval uses the engine-only
@@ -1147,6 +1163,13 @@ To stop an eval run personally, run `adlc-next stop --run ID` in a terminal with
 Status and packets carry `eval: true`, as do dashboard rows. Each simulated answer logs `eval-answer`
 with its moment, policy, question, answer and `ts` (Unix milliseconds); approval also records the statement
 commit. Replies carry a `notice` naming the simulated answers. Recorded answers have `by: eval`.
+Eval state and status include `interventions`, a map from moment to policy to count, for example
+`{"questions":{"owner-model":2},"plan-approval":{"approve":1},"handover":{"retry":1}}`.
+Every simulated answer and every eval stop increments its own entry in the same state write.
+A simulated stop answer counts both the answer and the resulting stop. Repeated status reads do not
+increment counts. Answer and stop log events include the current counts; restarts retain them.
+Real runs omit the field. The closing statement references an `eval-record` with the config digest,
+policy names and counts (§9.2).
 
 **Two layers of trust.** The hard boundary is the evidence mark (§9.2–9.3): a forged eval chain
 still cannot pass a real gate. The guard is a second, best-effort layer (§8). The harness environment
@@ -1804,6 +1827,13 @@ Submodule changes count regardless of configured ignore settings. Before running
 the core requires a clean tree and records HEAD. After the check, it refuses a changed HEAD or dirty tree before
 writing a statement, even when the check itself reports failure. Planning checks retain their exemptions.
 
+An eval run's closing `certificate` or `minimal` statement carries one `eval-record` evidence entry.
+Its scrubbed JSON has `schema: "adlc.eval-record/1"`, `digest` (the startup config's SHA-256),
+`policies` (the policy-name map from `eval.json`) and `interventions` (counts at close).
+It contains no brief, model reply or key path. Real closing statements gain no entry and retain their bytes.
+The `statements.eval-record` [vector](../conformance/vectors/evidence/statements.jsonl) pins the reference;
+the [lifecycle test](../crates/adlc-core/tests/full_lifecycle.rs) checks the stored record and its digest.
+
 ### 9.3 Signing
 
 Eval mode never uses the person's key. `Signer::Eval` signs with the configured eval key, or leaves
@@ -2303,14 +2333,16 @@ strength to a model per provider and may set an effort level. Each step that onl
 provider (in parallel, with its cost counted) or through the harness, so that plan credits can be used.
 The built-in model settings equal the settings `init` writes. Both use one shared default list, checked offline
 against the saved gateway catalogue.
+The eval-only `eval-owner` is not a configurable role. Its model and brief come only from the
+process-start eval config (§7.5), with no repository strength or effort override.
 
 ## 13. A run's state
 
-Eval runs alone store `eval: true` and `eval.json` (§7.5). Open and finished real runs omit `eval`
+Eval runs alone store `eval: true`, `interventions` and `eval.json` (§7.5). Open and finished real runs omit `eval`
 and `stopped`. Stopped runs, real or eval, store `stopped: {by, moment, policy, question, reason}`
 and clear questions. Real stops use `by: owner`; an eval policy uses `by: eval`. A person's answer
 to a stop question records a reason naming that moment, not just the answer `stop`.
-This clarifies the PR 1 plan's omission rule: only the eval mark and eval record are eval-only;
+This clarifies the PR 1 plan's omission rule: the eval mark, intervention counts and eval record are eval-only;
 the stop record is shared with real stopped runs. The immutable mode must agree with the process,
 the eval record and every existing statement. Real processes inspect only the chain tip for the
 eval mark; append and normal evidence checks still reject mixed chains.
@@ -2321,6 +2353,8 @@ eval mark; append and normal evidence checks still reject mixed chains.
   `away-answer-replaced` records the time, question and replacement answer.
   `eval-answer` records `ts`, `moment`, `policy`, `question` and `answer`; eval approval adds `commit`.
   `eval-stop` records `ts` and the terminal `stopped` record (§7.5).
+  Both events include `interventions`, a moment → policy → count map. `owner-model` answers also
+  record `cause` (null on success); fallback stops name the cause in `stopped.reason`.
   `planning_questions` retains each original planner question, including the options checked for a late answer.
 
 - **Proposed (#324).** `state.json` stores `existingWork` for these runs. Before the first `done` of `plan`, it has

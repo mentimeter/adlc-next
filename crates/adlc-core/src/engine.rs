@@ -489,6 +489,7 @@ impl Engine {
             self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
             let mut st = RunState {
                 eval: self.eval.is_some(),
+                interventions: self.eval.as_ref().map(|_| BTreeMap::new()),
                 stopped: None,
                 existing_work,
                 run,
@@ -850,7 +851,12 @@ impl Engine {
                     if self.table.signal_driven() {
                         crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
-                    let evidence = crate::statements::existing_work_evidence(repo, st)?;
+                    let mut evidence = crate::statements::existing_work_evidence(repo, st)?;
+                    evidence.extend(crate::statements::eval_record_evidence(
+                        repo,
+                        st,
+                        self.eval.as_ref(),
+                    )?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     let report = timing::phase("certificate", || {
@@ -1169,6 +1175,7 @@ impl Engine {
         });
         if st.eval {
             reply["eval"] = json!(true);
+            reply["interventions"] = json!(st.interventions.as_ref().cloned().unwrap_or_default());
             reply["notice"] = json!(crate::eval::notice(st));
         }
         if let Some(stop) = &st.stopped {
