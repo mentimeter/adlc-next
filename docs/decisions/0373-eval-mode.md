@@ -2,12 +2,11 @@
 
 ## Decision
 
-Part of #373, PR 1. The harness enables eval with `ADLC_NEXT_EVAL`, read once before the CLI chooses
+Part of #373, PRs 1 and 2. The harness enables eval with `ADLC_NEXT_EVAL`, read once before the CLI chooses
 a verb. Its strict `adlc.eval/1` config and optional SSH key live in dedicated external folders.
 Invalid configuration exits 2. Unsupported policies refuse at load, not midway through a run.
-This build approves plans by policy and stops at every other owner question.
-It honors `pullRequest: hold` regardless of the personal setting. This small override moved forward
-from PR 2 so that every policy accepted by the loader is effective.
+This build settles owner moments by policy before replying. Only `owner-model` remains refused at load.
+Eval runs ignore the personal away setting and replace the personal pull-request setting with the eval policy.
 
 ## Two layers
 
@@ -83,5 +82,29 @@ a sandbox or a separate operating-system user, outside this change.
 
 ## Remaining work
 
-Later PRs add the remaining parsed policies, the lifecycle test, owner-model calls, intervention counts
-and the closing eval record. No new dependency is needed for this boundary.
+PR 3 adds owner-model calls, intervention counts and the closing eval record.
+No new dependency is needed for this boundary.
+
+## Policy rules
+
+- Planner questions use `recommended`, `script` or `stop`. A script tries exact ids before text
+  patterns, with the first match of each kind winning. `contains` ignores case. A missing match
+  or an answer outside the options uses `otherwise: recommended | stop` (default `stop`).
+  A missing or invalid recommendation stops rather than inventing an answer.
+- Handover `retry` grants at most `retries` (0–10) answers per step, counted from saved eval
+  answers across restarts. It selects `retry`, or `another round` at a review rounds limit.
+  Stop-only handovers and exhausted budgets stop terminally.
+- `notRun` supports `continue | stop`. `designLoop` parses and maps `accept | stop`, but there is
+  no design-loop step yet. Unknown owner questions and `pull-request-merged` always stop with `no-policy`.
+- `pullRequest: hold` ends after the certificate; `open` keeps the pull-request step.
+  Both override the personal setting. Neither merges.
+- Simulated answers use the shared answer path with `by: eval`, including sealed ticket decisions.
+  Each logs `eval-answer` with time, moment, policy, question and answer. Replies name the answers
+  in `notice`. Approval retains its engine-only signing path.
+- Settlement follows newly exposed questions, up to 128 answers per request. Hitting that bound
+  stops the run; it never leaves a question waiting for a person.
+
+The [policy tests](../../crates/adlc-core/tests/eval.rs) cover each policy and terminal stops.
+The [serve lifecycle](../../crates/adlc-core/tests/full_lifecycle.rs) raises `unclear-request`, asks
+a planner question, approves the plan and retries a handover before reaching the certificate
+without a person. Chain verification refuses it unless the caller opts in with `--allow-eval`.

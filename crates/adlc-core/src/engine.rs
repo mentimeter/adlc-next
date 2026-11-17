@@ -1011,7 +1011,7 @@ impl Engine {
         // At plan approval, the probe's change file is rewritten on retry and used only
         // when its contents match the recorded answer.
         self.packet(st, repo)?;
-        if by == AnswerBy::Away
+        if matches!(by, AnswerBy::Away | AnswerBy::Eval)
             && question.recommended.is_some()
             && self
                 .open_step(st, repo)
@@ -1149,6 +1149,7 @@ impl Engine {
         });
         if st.eval {
             reply["eval"] = json!(true);
+            reply["notice"] = json!(crate::eval::notice(st));
         }
         if let Some(stop) = &st.stopped {
             reply["stopped"] = stop.clone();
@@ -1370,6 +1371,7 @@ impl Engine {
         });
         if st.eval {
             packet["eval"] = json!(true);
+            packet["notice"] = json!(crate::eval::notice(st));
         }
         if let Some(stop) = &st.stopped {
             packet["status"] = json!("stopped");
