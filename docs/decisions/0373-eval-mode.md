@@ -106,10 +106,14 @@ No new dependency is needed for this boundary.
   in `notice`. Approval retains its engine-only signing path.
 - Settlement follows newly exposed questions, up to 128 answers per request. Hitting that bound
   stops the run; it never leaves a question waiting for a person.
-- Settlement keeps the operation's result and merges its eval notice with any existing notice.
-  A refused `done` stays refused, and the log holds that true reply with updated eval fields.
-  A settlement error becomes a terminal eval stop with the refusal as its reason, so partial
-  progress is saved rather than retried forever.
+- After settlement, successful operations rebuild their packet or status from the settled state.
+  Their own notices survive, merged with the current eval notice, not the pre-settlement eval notice.
+  A refused `done` keeps its code, message and next action, gaining eval fields and the eval-stopped
+  instruction on a stop. The log holds that final reply.
+  A settlement error becomes a terminal eval stop with `by: eval`, `policy: error` and the refusal
+  as its reason, so partial progress is saved rather than retried forever.
+  A `config` refusal accompanied by settlement saves the settled state too; it does not roll back
+  an answered or stopped owner moment.
 
 The [policy tests](../../crates/adlc-core/tests/eval.rs) cover each policy and terminal stops.
 The [serve lifecycle](../../crates/adlc-core/tests/full_lifecycle.rs) raises `unclear-request`, asks

@@ -216,6 +216,7 @@ impl Engine {
             self.probe(&mut st, &repo);
         }
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
+        let previous_eval_notice = self.eval.as_ref().map(|_| crate::eval::notice(&st));
         let result = match op {
             "next" => self.packet(&st, &repo),
             "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
@@ -252,8 +253,28 @@ impl Engine {
             }
             adopted = None;
         }
-        let mut reply = result.unwrap_or_else(|refusal| refusal.to_json());
+        let original_notice = result
+            .as_ref()
+            .ok()
+            .and_then(|reply| reply["notice"].as_str())
+            .filter(|notice| Some(*notice) != previous_eval_notice.as_deref())
+            .map(str::to_owned);
+        let mut reply = match result {
+            Ok(_) if settled => {
+                if op == "status" {
+                    self.status(&st, &repo)
+                } else {
+                    self.packet(&st, &repo)
+                        .unwrap_or_else(|refusal| refusal.to_json())
+                }
+            }
+            Ok(reply) => reply,
+            Err(refusal) => refusal.to_json(),
+        };
         if settled {
+            if let Some(notice) = original_notice {
+                reply["notice"] = json!(notice);
+            }
             crate::eval::update_reply(&mut reply, &st);
         }
         persist(&dir, &st, req, &reply, adopted)?;

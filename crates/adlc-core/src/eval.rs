@@ -504,7 +504,7 @@ pub(crate) fn notice(st: &RunState) -> String {
     }
 }
 
-/// Settlement augments the operation's result; it never turns a refusal into success.
+/// Add eval metadata to a rebuilt packet or the original refusal.
 pub(crate) fn update_reply(reply: &mut serde_json::Value, st: &RunState) {
     let eval_notice = notice(st);
     let previous = reply["notice"].as_str().unwrap_or_default();
@@ -519,6 +519,13 @@ pub(crate) fn update_reply(reply: &mut serde_json::Value, st: &RunState) {
     if let Some(stopped) = &st.stopped {
         reply["status"] = serde_json::json!("stopped");
         reply["stopped"] = stopped.clone();
+        if stopped["by"] == "eval" {
+            reply["instruction"] = serde_json::json!(format!(
+                "The eval policy stopped this run at `{}`: `{}`.",
+                stopped["moment"].as_str().unwrap_or("unknown"),
+                stopped["reason"].as_str().unwrap_or("stop")
+            ));
+        }
     }
 }
 
@@ -602,7 +609,7 @@ impl crate::engine::Engine {
                     repo,
                     st,
                     &q,
-                    policy,
+                    "error",
                     &format!("{}: {} {}", refusal.code, refusal.message, refusal.next),
                 );
                 break;

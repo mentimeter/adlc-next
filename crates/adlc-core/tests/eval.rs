@@ -915,7 +915,27 @@ fn recommended_policy_answers_planning_questions() {
     assert_eq!(reply["waitingFor"], "agent", "{reply}");
     assert!(reply["questions"].is_null(), "{reply}");
     assert!(reply["notice"].as_str().unwrap().contains("D1: CSV"));
+    assert!(
+        !reply["notice"]
+            .as_str()
+            .unwrap()
+            .contains("no simulated answers yet")
+    );
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(!instruction.contains("End your turn"), "{reply}");
+    assert!(!instruction.contains("until the owner replies"), "{reply}");
+    assert!(reply["approvalPrompt"].is_null(), "{reply}");
     let st = saved(&repo, run);
+    let expected = e.packet(&st, &git::discover(&repo).unwrap()).unwrap();
+    for field in [
+        "step",
+        "position",
+        "dispatch",
+        "instruction",
+        "approvalPrompt",
+    ] {
+        assert_eq!(reply[field], expected[field], "{field}: {reply}");
+    }
     assert_eq!(st.answers[0].by, state::AnswerBy::Eval);
     assert_eq!(st.answers[0].text, "CSV");
     let ticket: Value =
@@ -1364,7 +1384,7 @@ fn a_failed_ticket_write_stops_and_persists_settlement_progress() {
     let reply = ask(&e, "done", json!({}));
     assert_eq!(reply["status"], "stopped", "{reply}");
     assert_eq!(reply["stopped"]["by"], "eval");
-    assert_eq!(reply["stopped"]["policy"], "recommended");
+    assert_eq!(reply["stopped"]["policy"], "error");
     assert!(
         reply["stopped"]["reason"]
             .as_str()
@@ -1502,4 +1522,252 @@ fn eval_run_ignores_owner_away() {
     assert_eq!(st.answers.len(), 1);
     assert_eq!(st.answers[0].by, state::AnswerBy::Eval);
     assert_eq!(st.answers[0].text, "TSV");
+}
+
+#[test]
+fn done_answers_rebuild_dispatch_and_drop_owner_wait() {
+    let repo = support::scratch_repo("eval-settled-packet");
+    let (mode, _) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
+    );
+    let e = Engine::new(
+        repo.clone(),
+        StepTable::new(vec![Step {
+            id: "questions",
+            instruction: "Continue with the builder.",
+            may_write: &[],
+            why: "Exercise settled packets.",
+            check: |ctx| {
+                if ctx.on_done {
+                    question(ctx)
+                } else {
+                    Outcome::Continue
+                }
+            },
+            dispatch: Some(|ctx| {
+                Some(steps::Dispatch {
+                    role: if ctx.answers.is_empty() {
+                        "planner"
+                    } else {
+                        "builder"
+                    }
+                    .into(),
+                    model: None,
+                    effort: None,
+                    brief: "Synthetic dispatch.",
+                    input: None,
+                })
+            }),
+        }])
+        .unwrap(),
+    )
+    .with_eval(Some(mode));
+    let started = start(&e);
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_plan(&repo, run);
+    let discovered = git::discover(&repo).unwrap();
+    adlc_packs::freeze::accept_planner_ticket(
+        &repo,
+        run,
+        &state::run_dir(&discovered.common_dir, run),
+    )
+    .unwrap();
+    let reply = ask(&e, "done", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["instruction"], "Continue with the builder.");
+    assert_eq!(reply["dispatch"]["role"], "builder");
+    assert_eq!(reply["step"], "questions");
+    assert_eq!(reply["position"], json!([1, 1]));
+    assert!(reply["questions"].is_null());
+    assert!(reply["approvalPrompt"].is_null());
+    assert_eq!(reply["waitingFor"], "agent");
+    assert_eq!(reply["notice"], "Eval policy answered: D1: CSV.");
+    let expected = e.packet(&saved(&repo, run), &discovered).unwrap();
+    for field in [
+        "instruction",
+        "dispatch",
+        "step",
+        "position",
+        "approvalPrompt",
+    ] {
+        assert_eq!(reply[field], expected[field], "{field}: {reply}");
+    }
+}
+
+#[test]
+fn settled_plan_approval_drops_the_open_approval_prompt() {
+    let repo = support::scratch_repo("eval-settled-approval");
+    let (mode, _) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
+    );
+    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let started = ask(
+        &e,
+        "start",
+        json!({"request":"Synthetic change","capabilities":{"approvalPrompt":true}}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_plan(&repo, run);
+    let mut approved = false;
+    for _ in 0..8 {
+        let reply = ask(&e, "done", json!({}));
+        if support::planning::commit_after_refusal(&repo, &reply) {
+            continue;
+        }
+        assert_eq!(reply["ok"], true, "{reply}");
+        let st = saved(&repo, run);
+        if st
+            .answers
+            .iter()
+            .any(|a| a.question.starts_with("approval-"))
+        {
+            assert!(reply["approvalPrompt"].is_null(), "{reply}");
+            assert!(reply["questions"].is_null());
+            assert_eq!(reply["waitingFor"], "agent");
+            let expected = e.packet(&st, &git::discover(&repo).unwrap()).unwrap();
+            for field in [
+                "instruction",
+                "dispatch",
+                "step",
+                "position",
+                "approvalPrompt",
+            ] {
+                assert_eq!(reply[field], expected[field], "{field}: {reply}");
+            }
+            approved = true;
+            break;
+        }
+    }
+    assert!(approved, "the test must reach eval approval");
+}
+
+#[test]
+fn status_rebuilds_settled_handover_flail_and_stop_fields() {
+    for retries in [0, 1] {
+        let repo = support::scratch_repo("eval-settled-status");
+        let (e, _) = engine(
+            &repo,
+            json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":retries}}),
+        );
+        let started = start(&e);
+        let run = started["run"].as_str().unwrap();
+        inject(&repo, run, "handover-stub-one", &["retry", "stop"], None);
+        let discovered = git::discover(&repo).unwrap();
+        let dir = state::run_dir(&discovered.common_dir, run);
+        let mut st = saved(&repo, run);
+        st.flail
+            .insert("stub-one".into(), adlc_core::engine::FLAIL_LIMIT);
+        state::save_atomic(&dir, &st).unwrap();
+        let reply = ask(&e, "status", json!({}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["handover"].is_null(), "{reply}");
+        assert_eq!(reply["flail"]["count"], 0);
+        assert_eq!(reply["finished"], false);
+        assert_eq!(reply["waitingFor"], "agent");
+        if retries == 0 {
+            assert_eq!(reply["status"], "stopped");
+            assert!(reply["step"].is_null());
+            assert!(
+                reply["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("The eval policy stopped this run at `handover`:"),
+                "{reply}"
+            );
+        } else {
+            assert_eq!(reply["status"], "open");
+            assert_eq!(reply["step"], "stub-one");
+        }
+        let next_status = ask(&e, "status", json!({}));
+        for field in [
+            "step",
+            "position",
+            "finished",
+            "handover",
+            "flail",
+            "status",
+            "stopped",
+            "waitingFor",
+        ] {
+            assert_eq!(reply[field], next_status[field], "{field}: {reply}");
+        }
+    }
+}
+
+#[test]
+fn config_refusal_with_settlement_saves_the_terminal_state() {
+    let repo = support::scratch_repo("eval-settled-config-refusal");
+    let (mode, _) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
+    );
+    let e = Engine::new(
+        repo.clone(),
+        StepTable::new(vec![Step {
+            id: "custom",
+            instruction: "Synthetic dispatch.",
+            may_write: &[],
+            why: "Exercise config refusals.",
+            check: |ctx| {
+                if ctx.on_done {
+                    question(ctx)
+                } else {
+                    Outcome::Continue
+                }
+            },
+            dispatch: Some(|_| {
+                Some(steps::Dispatch {
+                    role: "planner".into(),
+                    model: None,
+                    effort: None,
+                    brief: "Synthetic dispatch.",
+                    input: None,
+                })
+            }),
+        }])
+        .unwrap(),
+    )
+    .with_eval(Some(mode));
+    let started = ask(
+        &e,
+        "start",
+        json!({"request":"Synthetic change","capabilities":{"modelPerDispatch":true}}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(repo.join(".adlc/config.json"), "{").unwrap();
+    let reply = ask(&e, "done", json!({}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "config");
+    assert_eq!(reply["status"], "stopped");
+    assert_eq!(reply["stopped"]["by"], "eval");
+    assert_eq!(reply["stopped"]["policy"], "error");
+    assert!(
+        reply["stopped"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("config")
+    );
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("The eval policy stopped this run at `questions`:"),
+        "{reply}"
+    );
+    assert!(reply["questions"].is_null());
+    let st = saved(&repo, run);
+    assert_eq!(st.status, state::RunStatus::Stopped);
+    assert!(st.questions.is_empty());
+    assert_eq!(st.answers.len(), 1);
+    let log = std::fs::read_to_string(
+        state::run_dir(&git::discover(&repo).unwrap().common_dir, run).join("log.jsonl"),
+    )
+    .unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["reply"], reply);
 }
