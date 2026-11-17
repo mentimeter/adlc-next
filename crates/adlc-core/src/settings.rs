@@ -425,7 +425,7 @@ fn current_core() -> Option<String> {
 
 /// Only literal settings calls bypass the open step's repository-write scope.
 /// Do not parse arbitrary shell text here: assignments, wrappers and chains stay guarded.
-pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<&'static str> {
+pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static str, Value)> {
     if !matches!(tool, "bash" | "shell") {
         return None;
     }
@@ -456,7 +456,12 @@ pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<&'static s
     definitions()
         .into_iter()
         .find(|definition| definition.key == key && match_answer(definition, answer).is_some())
-        .map(|definition| definition.key)
+        .map(|definition| {
+            (
+                definition.key,
+                match_answer(&definition, answer).expect("matched value"),
+            )
+        })
 }
 
 fn shell_quote(text: &str) -> String {

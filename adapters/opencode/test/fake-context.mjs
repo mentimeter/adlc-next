@@ -67,6 +67,21 @@ export function fakeContext(directory, options = {}) {
       await turn(action.session ?? "s-1"); await prompted; onPrompt = undefined;
       return prompts.splice(0);
     }
+    if (action.kind === "relay-questions") {
+      const packet = (await call({ args: { action: "next" } })).result;
+      if (!packet.instruction?.includes("Do not use a blocking question tool") || !packet.instruction.includes("End your turn")) {
+        throw new Error("The question relay would block instead of ending its turn.");
+      }
+      const prompted = new Promise(resolve => { onPrompt = resolve; });
+      // Show the packet's questions in chat, then end the turn, as instructed.
+      await turn(action.session ?? "s-1");
+      const { readFile, writeFile } = await import("node:fs/promises");
+      const state = JSON.parse(await readFile(action.statePath, "utf8"));
+      for (const id of Object.keys(state.asked)) state.asked[id] = 1;
+      await writeFile(action.statePath, JSON.stringify(state));
+      await prompted; onPrompt = undefined;
+      return { shown: packet.questions, prompts: prompts.splice(0) };
+    }
     if (action.kind === "pause") { await turn("unrelated-barrier-session"); return null; }
     if (action.kind === "non-head-replies") {
       const start = Date.now();

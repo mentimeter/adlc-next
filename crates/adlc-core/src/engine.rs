@@ -144,7 +144,11 @@ impl Engine {
             let except = (op == "answer")
                 .then(|| obj.get("question").and_then(Value::as_str))
                 .flatten();
-            self.take_away_answers(&mut st, &repo, except)?;
+            if let Err(error) = self.take_away_answers(&mut st, &repo, except)
+                && !(op == "answer" && error.code == "settings-invalid")
+            {
+                return Err(error);
+            }
         }
         let original = st.clone();
         if let Some(harness) = harness {
@@ -243,19 +247,32 @@ impl Engine {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
-        let mut reply = if let Some(key) = crate::settings::literal_set_command(tool, args) {
-            if parent.is_some() || state::parent_of(&repo.common_dir, session).is_some() {
-                json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":"Run the printed command in a terminal instead."})
-            } else {
-                match runs.runs_for_session(session) {
-                    Err(denial) => denial.to_json(),
-                    Ok(open)
-                        if matches!(key, "pullRequest.hold" | "owner.away") && !open.is_empty() =>
-                    {
-                        json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":"Run the printed command in a terminal, or retry when no run is open."})
-                    }
-                    Ok(_) => json!({"decision":"allow"}),
+        let setting = crate::settings::literal_set_command(tool, args);
+        let away_command = (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+            || !adlc_paths::tools::known_tool(tool))
+            && adlc_paths::tools::command_texts(args)
+                .unwrap_or_default()
+                .iter()
+                .any(|command| command.to_ascii_lowercase().contains("owner.away"));
+        let mut reply = if (setting.is_some() || away_command)
+            && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
+        {
+            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":"Run the printed command in a terminal instead."})
+        } else if away_command
+            && setting
+                .as_ref()
+                .is_none_or(|(key, value)| *key != "owner.away" || value != "off")
+        {
+            json!({"decision":"deny", "reason":"Only the person in a terminal can turn owner.away on.", "next":"Ask the owner to run the printed settings command in their terminal. An agent may only set owner.away to off."})
+        } else if let Some((key, _)) = setting {
+            match runs.runs_for_session(session) {
+                Err(denial) => denial.to_json(),
+                Ok(open)
+                    if matches!(key, "pullRequest.hold" | "owner.away") && !open.is_empty() =>
+                {
+                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":"Run the printed command in a terminal, or retry when no run is open."})
                 }
+                Ok(_) => json!({"decision":"allow"}),
             }
         } else {
             decide_for_session(&runs, session, tool, args).to_json()
@@ -391,6 +408,7 @@ impl Engine {
             questions: Vec::new(),
             answers: Vec::new(),
             asked: BTreeMap::new(),
+            planning_questions: BTreeMap::new(),
             capabilities,
             harness,
             nudges: BTreeMap::new(),
@@ -785,7 +803,12 @@ impl Engine {
                 "Call next to see the open questions.",
             ));
         };
-        let options = &st.questions[index].options;
+        Self::check_answer_options(&st.questions[index], text)?;
+        self.record_owner_answer(st, repo, index, text, AnswerBy::Owner)
+    }
+
+    pub(crate) fn check_answer_options(question: &Question, text: &str) -> Result<(), Refusal> {
+        let options = &question.options;
         let choice = text.trim().to_lowercase();
         if !options.is_empty() && !options.iter().any(|o| o.to_lowercase() == choice) {
             return Err(Refusal::new(
@@ -797,7 +820,7 @@ impl Engine {
                 ),
             ));
         }
-        self.record_owner_answer(st, repo, index, text, AnswerBy::Owner)
+        Ok(())
     }
 
     /// All answers for the owner, including the away policy, use this path.
@@ -889,6 +912,9 @@ impl Engine {
     fn apply_questions(&self, st: &mut RunState, questions: Vec<Question>) {
         for question in questions {
             if question.recommended.is_some() {
+                st.planning_questions
+                    .entry(question.id.clone())
+                    .or_insert_with(|| question.clone());
                 st.asked
                     .entry(question.id.clone())
                     .or_insert_with(now_millis);
@@ -1048,6 +1074,9 @@ impl Engine {
         }
         if step == "build" && st.existing_work.is_some() {
             instruction = crate::build_steps::EXISTING_BUILD_BRIEF.into();
+        }
+        if step == "questions" && !st.questions.is_empty() {
+            instruction = "Show the questions, recommended answer and reason in chat. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. Submit the owner's reply word for word with answer, then follow the next packet.".into();
         }
         let dispatch = self
             .open_step(st, repo)

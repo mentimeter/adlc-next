@@ -95,20 +95,59 @@ pub(crate) fn write_answer(
 }
 
 impl Engine {
-    pub(crate) fn away_wake(&self, st: &RunState, repo: &Repo) -> Result<Option<u64>, Refusal> {
+    fn eligible_away_questions(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        except: Option<&str>,
+    ) -> Vec<Question> {
         if st.status != RunStatus::Open
             || self.open_step(st, repo).is_none_or(|s| s.id != "questions")
+            || !st
+                .questions
+                .iter()
+                .any(|q| Some(q.id.as_str()) != except && q.recommended.is_some())
         {
+            return vec![];
+        }
+        // Only validated planner ids from questions.json qualify, never a core-owned question.
+        let Ok(plan) = adlc_ticket::plan::check_plan(
+            &repo.top,
+            &st.run,
+            &adlc_ticket::program::Lookup::from_env(&repo.top),
+        ) else {
+            return vec![];
+        };
+        let Ok(planned) = adlc_ticket::plan::questions(&plan) else {
+            return vec![];
+        };
+        st.questions
+            .iter()
+            .filter(|q| {
+                Some(q.id.as_str()) != except
+                    && planned.iter().any(|p| {
+                        p.id == q.id
+                            && p.text == q.text
+                            && p.options == q.options
+                            && p.recommended == q.recommended
+                            && p.reason == q.reason
+                    })
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn away_wake(&self, st: &RunState, repo: &Repo) -> Result<Option<u64>, Refusal> {
+        let questions = self.eligible_away_questions(st, repo, None);
+        if questions.is_empty() {
             return Ok(None);
         }
         let Some(delay) = delay(&Settings::load()?.owner_away) else {
             return Ok(None);
         };
         let now = now_millis();
-        Ok(st
-            .questions
+        Ok(questions
             .iter()
-            .filter(|q| q.recommended.is_some())
             .filter_map(|q| st.asked.get(&q.id))
             .map(|asked| asked.saturating_add(delay).saturating_sub(now))
             .min())
@@ -120,9 +159,8 @@ impl Engine {
         repo: &Repo,
         except: Option<&str>,
     ) -> Result<Vec<Answer>, Refusal> {
-        if st.status != RunStatus::Open
-            || self.open_step(st, repo).is_none_or(|s| s.id != "questions")
-        {
+        let questions = self.eligible_away_questions(st, repo, except);
+        if questions.is_empty() {
             return Ok(vec![]);
         }
         let setting = Settings::load()?.owner_away;
@@ -130,8 +168,7 @@ impl Engine {
             return Ok(vec![]);
         };
         let now = now_millis();
-        let due: Vec<_> = st
-            .questions
+        let due: Vec<_> = questions
             .iter()
             .filter(|q| {
                 Some(q.id.as_str()) != except
@@ -180,6 +217,60 @@ impl Engine {
         text: &str,
     ) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+        let paths = [
+            repo.top
+                .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+            dir.join("ticket-seal.json"),
+            dir.join("ticket-sealed.json"),
+            dir.join("decisions.json"),
+            dir.join("current-approval.json"),
+            dir.join(format!(
+                "{}.txt",
+                adlc_ticket::approval::change_id(&covered)
+            )),
+            dir.join("log.jsonl"),
+        ];
+        let saved = paths
+            .iter()
+            .map(|path| match std::fs::read(path) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(io(error)),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut pending = st.clone();
+        let packet = match self.replace_away_answer_pending(&mut pending, repo, id, text) {
+            Ok(packet) => packet,
+            Err(error) => {
+                // Restore only files this request changed, under the run lock.
+                for (path, before) in paths.iter().zip(saved) {
+                    if std::fs::read(path).ok() == before {
+                        continue;
+                    }
+                    let restored = match before {
+                        Some(bytes) => std::fs::write(path, bytes),
+                        None => std::fs::remove_file(path),
+                    };
+                    restored.map_err(|restore| Refusal::new("state-io",
+                        format!("Replacement failed: {} Recovery failed at {}: {restore}.", error.message, path.display()),
+                        "Restore the run's ticket and state files from backup before retrying the answer."))?;
+                }
+                return Err(error);
+            }
+        };
+        *st = pending;
+        Ok(packet)
+    }
+
+    fn replace_away_answer_pending(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        id: &str,
+        text: &str,
+    ) -> Result<Value, Refusal> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
         let step = self.open_step(st, repo).map(|s| s.id);
         if !matches!(step, Some("questions" | "plan-approval"))
             || crate::planning::has_approval(&repo.top, &st.run)?
@@ -190,19 +281,17 @@ impl Engine {
                 "Start a new run for the changed requirement.",
             ));
         }
-        let ticket = adlc_ticket::ticket::load(
-            &repo
-                .top
-                .join(format!(".adlc/changes/{}/ticket.json", st.run)),
-            &st.run,
-        )
-        .map_err(crate::planning::problems)?;
-        let decision = adlc_ticket::ticket::decisions(&ticket)
-            .into_iter()
-            .find(|d| d.id == id)
-            .ok_or_else(|| io("the away decision is missing from ticket.json"))?;
+        let question = st.planning_questions.get(id).cloned().ok_or_else(|| {
+            io("the original planning question is missing; restore the run state")
+        })?;
+        Self::check_answer_options(&question, text)?;
         adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+        self.packet(st, repo)?;
+        if st.capabilities.get("modelPerDispatch") == Some(&true) {
+            crate::models::load(&repo.top)?;
+        }
+        crate::engine::adapter::parse_harness(st.harness.as_ref())?;
         if step == Some("plan-approval") {
             let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
             let approval = format!("approval-{}", &covered.hash()[7..19]);
@@ -220,13 +309,6 @@ impl Engine {
             }
             st.questions.clear();
         }
-        let question = Question {
-            id: id.into(),
-            text: decision.question,
-            options: vec![],
-            recommended: None,
-            reason: None,
-        };
         let answer = st
             .answers
             .iter_mut()

@@ -91,6 +91,9 @@ pub struct RunState {
     /// First presentation time, in Unix milliseconds, by planning question id.
     #[serde(default)]
     pub asked: BTreeMap<String, u64>,
+    /// Original planner questions, including the options of answers taken while away.
+    #[serde(default)]
+    pub planning_questions: BTreeMap<String, Question>,
     #[serde(default)]
     pub capabilities: BTreeMap<String, bool>,
     #[serde(default)]
@@ -453,6 +456,7 @@ mod tests {
                 at: 0,
             }],
             asked: BTreeMap::new(),
+            planning_questions: BTreeMap::new(),
             capabilities: BTreeMap::new(),
             harness: None,
             nudges: BTreeMap::new(),

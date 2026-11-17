@@ -194,7 +194,7 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
     problems
 }
 
-fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
+pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let path = plan.change_dir.join("questions.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,

@@ -65,22 +65,23 @@ fn question_without_recommended_is_refused() {
 
 #[test]
 fn recommended_must_match_exactly_one_option() {
-    for (options, recommended) in [
-        (json!(["CSV", "TSV"]), "csv"),
-        (json!(["CSV", "CSV"]), "CSV"),
-        (json!(["CSV", "TSV", "TSV"]), "CSV"),
+    for (options, recommended, reason) in [
+        (
+            json!(["CSV", "TSV"]),
+            "csv",
+            "recommended must match exactly one option, byte for byte.",
+        ),
+        (
+            json!(["CSV", "CSV"]),
+            "CSV",
+            "recommended must match exactly one option, byte for byte.",
+        ),
+        (json!(["CSV", "TSV", "TSV"]), "CSV", "options repeat."),
     ] {
         let mut q = question();
         q["options"] = options;
         q["recommended"] = json!(recommended);
-        refused(
-            q,
-            if recommended == "CSV" {
-                ""
-            } else {
-                "exactly one"
-            },
-        );
+        refused(q, reason);
     }
     assert!(matches!(check(question()), Ok(plan::Progress::Ask(_))));
 }

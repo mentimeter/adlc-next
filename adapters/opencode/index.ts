@@ -85,10 +85,10 @@ export default { id: "adlc-next", async setup(ctx) {
       await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
     },
   }));
-  const wake = async sessionID => {
+  const wake = async (sessionID, scheduled = false) => {
       try { clearTimeout(wakes.get(sessionID)); wakes.delete(sessionID);
-        const r = await ask(sessionID, "turn-ended");
-        if (Number.isFinite(r.wakeAfterMs) && r.wakeAfterMs >= 0) wakes.set(sessionID, setTimeout(() => void wake(sessionID), r.wakeAfterMs)); if (r.nudge) {
+        const r = await ask(sessionID, "turn-ended", { wake: scheduled }), ms = r.wakeAfterMs;
+        if (Number.isFinite(ms) && ms >= 0) wakes.set(sessionID, setTimeout(() => void wake(sessionID, true), ms)); if (r.nudge) {
           try { await ctx.session.synthetic({ sessionID, text: r.nudge, resume: true }); }
           catch { await ctx.session.prompt({ sessionID, text: r.nudge, delivery: "queue" }); }
         }

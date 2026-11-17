@@ -65,7 +65,7 @@ impl Engine {
                 None => Ok(json!({"ok":true,"text":command_text("")})),
                 Some(Value::String(args)) if matches!(args.trim(), "settings" | "/adlc-next settings") => {
                     crate::settings::list(&self.cwd).map(|settings| json!({"ok":true,"text":format!(
-                        "Use the core settings JSON below, not remembered settings. Call the harness question tool once with questions.select exactly as printed. If none are picked, say nothing changed and stop. Call the question tool once more with the questions from the questions.ask entries of the picked settings, in picked order, exactly as printed. For each answer, run the matching option's printed apply.command word for word in the shell. It uses the absolute path of this running core for settings set; do not substitute a binary from PATH. This records the personal choice even when it equals current. End with one line per setting asked: '<title>: <old> -> <new>' or '<title>: unchanged'. On a refusal, show its message and next word for word and stop.\n\n{settings}" )}))
+                        "Use the core settings JSON below, not remembered settings. Call the harness question tool once with questions.select exactly as printed. If none are picked, say nothing changed and stop. Call the question tool once more with the questions from the questions.ask entries of the picked settings, in picked order, exactly as printed. For owner.away, only off may be run by the agent: for any other value, show the printed apply.command and ask the person to run it in their terminal; never run it yourself or claim it changed. For other answers, run the matching option's printed apply.command word for word in the shell. It uses the absolute path of this running core for settings set; do not substitute a binary from PATH. This records the personal choice even when it equals current. End with one line per setting asked: '<title>: <old> -> <new>', '<title>: unchanged', or '<title>: waiting for terminal command'. On a refusal, show its message and next word for word and stop.\n\n{settings}" )}))
                 }
                 Some(Value::String(args)) => Ok(json!({"ok":true,"text":command_text(args)})),
                 _ => Err(bad_request(
@@ -93,10 +93,21 @@ impl Engine {
         if st.session != session {
             return Ok(silent);
         }
-        self.table.check_binding(&dir)?;
-        crate::signals::check_existing_work(&repo.top, &dir, &st)?;
-        let taken = self.take_away_answers(&mut st, &repo, None)?;
-        let wake = self.away_wake(&st, &repo)?;
+        let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
+        let before = st.clone();
+        let away = (|| {
+            let Some(_) = self.away_wake(&st, &repo)? else {
+                return Ok((vec![], None));
+            };
+            self.table.check_binding(&dir)?;
+            crate::signals::check_existing_work(&repo.top, &dir, &st)?;
+            let taken = self.take_away_answers(&mut st, &repo, None)?;
+            Ok::<_, Refusal>((taken, self.away_wake(&st, &repo)?))
+        })();
+        let (taken, wake) = away.unwrap_or_else(|_| {
+            st = before;
+            (vec![], None)
+        });
         if !taken.is_empty() || wake.is_some() {
             let mut reply = json!({"ok":true,"nudge":if taken.is_empty() { Value::Null } else {
                 json!(format!("Answered while you were away: {}. Call adlc_next with action next.",
@@ -108,7 +119,7 @@ impl Engine {
             persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
             return Ok(reply);
         }
-        if st.waiting_for != WaitingFor::Agent {
+        if scheduled || st.waiting_for != WaitingFor::Agent {
             return Ok(silent);
         }
         let Some(step) = self.open_step(&st, &repo) else {

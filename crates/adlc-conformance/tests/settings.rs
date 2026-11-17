@@ -201,6 +201,8 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
         ("owner", None, quoted.as_str(), "worktree.mode NEW", "allow"),
         ("owner", None, wrong.as_str(), "worktree.mode NEW", "deny"),
         ("owner", None, exe, "pullRequest.hold true", "deny"),
+        ("free", None, exe, "owner.away 10m", "deny"),
+        ("free", None, exe, "owner.away off", "allow"),
         (
             "free",
             None,

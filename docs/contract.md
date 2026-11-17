@@ -483,7 +483,9 @@ Each option supplies `apply.args` (`["settings","set","<key>","<value>"]`) and `
 absolute path of the running core. The flow tells the agent to run that command word for word, not a binary from PATH.
 The shell guard's allowance requires that exact core path (quoted or unquoted), a known key, and a case-insensitive
 value or label matching the CLI; multiword labels require quotes. `worktree.mode` is allowed with or without an open
-run. `pullRequest.hold` and `owner.away` are allowed only when neither the session nor any ancestor holds an open run. A session with a
+run. `pullRequest.hold` and `owner.away off` are allowed only when neither the session nor any ancestor holds an open run.
+An agent may never turn `owner.away` on, including without an open run; the denial names the person's terminal command.
+The same check covers shell wrappers and command-like arguments of unmapped tools. A session with a
 parent cannot change any personal setting, including when no run is open. These denials tell the person to run the command
 in a terminal, or retry without an open run. Bare binary names, assignments, wrappers and chained commands keep the usual guard.
 
@@ -647,14 +649,21 @@ chat prompt and `adlc-next approve`.
 
 **Away answers (#372).** Personal `owner.away` is `off` by default, or `5m`, `10m`, `30m`, `1h`.
 Only unanswered planner questions in `questions` qualify. The core records the first asked time by id;
-a question is due at that time plus the wait. At the start of `next`, `done`, `answer`, `status` and `turn-ended`,
+a question is due at that time plus the wait, even if away is enabled later. An already elapsed wait is due on the
+next request. Only a person in a terminal can enable away; an agent may only turn it off.
+At the start of `next`, `done`, `answer`, `status` and `turn-ended`,
 the core takes due recommendations through the same answer path as the owner, with `by: away`.
 An `answer` for a due question wins in that request. There is no core timer; without `turnEnded`, another
 run request must arrive. Plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
+Eligibility requires a matching planner question from validated `questions.json`, not just a recommendation in state.
+While questions are open, the packet tells the agent to show them in chat and end its turn, not call a blocking
+question tool. That turn end arms the wake. Irrelevant questions do not load settings; a broken settings file never
+blocks the owner's own answer.
 `status` exposes current `awayAnswers`, including each answer's time.
 
 Before a person approves the plan, a late `answer <id> <text>` replaces an away answer, sets `by: owner`
-and resets its spec link. In `questions`, the planner links it again. In `plan-approval`, it opens the normal
+and resets its spec link. It must match the original options, using the normal answer check. A failed replacement
+keeps the state, ticket and approval files unchanged. In `questions`, the planner links it again. In `plan-approval`, it opens the normal
 change path with `The owner answered ` followed by the quoted id and answer; the planner revises, and the next
 approval request shows the difference. After approval, replacement is refused.
 
@@ -1379,7 +1388,10 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 - "A turn ended" is a capability, not an event name. The adapter maps it per harness version (**decided**, spike 4:
   OpenCode lists an idle event and never emits it).
   A `turn-ended` reply may include `wakeAfterMs`, the remaining wait for the earliest eligible planning question.
-  The adapter calls `turn-ended` again after that interval, with no policy of its own. When the core takes an away
+  The adapter calls `turn-ended` with `wake: true` after that interval, with no policy of its own.
+  A scheduled wake never falls through to ordinary step nudges or uses their budget, including after an owner answer.
+  Away-off or irrelevant requests keep the normal silent or step-nudge behaviour, including with unreadable settings.
+  When the core takes an away
   answer, `nudge` lists the answers and asks the agent to call `next`. This nudge does not use the three-nudge budget.
 - **When the binary is missing, reads pass and writes are blocked**, with a message that says how to install it
   (**decided**).
@@ -1996,6 +2008,7 @@ omitted from both `questions.select` and `questions.ask`. These working-tree def
 `settings` output and `settings set` refusals. The lock advises and never changes a run. Engine, signals and pull-request
 steps load only the personal file, validate `worktree.mode`, and read `pullRequest.hold` and `owner.away` only there.
 `owner.away` uses `{"owner":{"away":"10m"}}`, not an object with an `after` field.
+Only a person in a terminal enables it. The wait counts from the first asked time, even when enabled later.
 No gate enforces a worktree mode. Outside git, only personal choices and defaults apply.
 
 An unreadable file, invalid JSON, duplicate key at the top level or in a touched section, non-object,
@@ -2039,6 +2052,7 @@ provider (in parallel, with its cost counted) or through the harness, so that pl
   (`owner` or `away`, defaulting to `owner` for older state) and `at` (Unix milliseconds).
   `away-answer` log events record `ts`, `question`, `answer` and `setting`.
   `away-answer-replaced` records the time, question and replacement answer.
+  `planning_questions` retains each original planner question, including the options checked for a late answer.
 
 - **Proposed (#324).** `state.json` stores `existingWork` for these runs. Before the first `done` of `plan`, it has
   only the local binding and commit list; that `done` adds owner and intent. State also keeps the starting `tree`,

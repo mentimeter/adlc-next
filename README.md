@@ -26,6 +26,8 @@ Available keys are `pullRequest.hold`, `worktree.mode` and `owner.away`. The cor
 `adlc-next settings set owner.away 10m` takes an unanswered planning question's recommended answer after ten minutes.
 Choices are `off` (the default), `5m`, `10m`, `30m` and `1h`. The personal file stores `{"owner":{"away":"10m"}}`.
 The core checks the deadline on the next run request; an adapter with end-of-turn support also wakes the waiting chat.
+Only a person in a terminal can turn away on. An agent may only turn it off.
+The wait starts when the question was first asked, even if you turn away on later.
 Status, the dashboard and the approval request show away answers and their times. Before plan approval, submit a late
 `answer <id> <text>` to replace one. Plan approval, handovers and stop always wait for you.
 See [settings and policy](docs/contract.md#12-settings-and-policy) for defaults and advisory locks.
