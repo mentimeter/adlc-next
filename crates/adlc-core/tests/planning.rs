@@ -7,6 +7,43 @@ use support::model::{Call, Model, assert_packet, assert_refusal};
 const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
 const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
+#[path = "support/run_documents.rs"]
+mod run_documents_fixture;
+
+#[test]
+fn plan_files_commit_after_init_unignores_them() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("plan-committable-documents");
+    repo.init();
+    repo.git(&["add", ".gitignore", ".adlc/config.json"]);
+    repo.git(&[
+        "commit",
+        "--no-gpg-sign",
+        "-m",
+        "Keep run documents committable",
+    ]);
+    let mut serve = repo.serve("planning");
+    let reply = ask(&mut serve, "start");
+    assert_packet(&reply, "plan", [1, 7]);
+    let run = reply["run"].as_str().unwrap();
+    let relative = format!(".adlc/changes/{run}");
+    let folder = repo.0.join(&relative);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("spec.md"), SPEC).unwrap();
+    std::fs::write(folder.join("ticket.json"), TICKET).unwrap();
+    repo.git(&["add", "--", &relative]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Record plan documents"]);
+    assert_eq!(
+        repo.git(&["show", &format!("HEAD:{relative}/spec.md")]),
+        SPEC
+    );
+    assert_eq!(
+        repo.git(&["show", &format!("HEAD:{relative}/ticket.json")]),
+        TICKET
+    );
+    drop(serve);
+}
+
 #[test]
 fn planner_brief_asks_for_one_recommended_option() {
     let (mut model, _) = start("planning-recommended-brief");

@@ -214,6 +214,20 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
         .ok_or_else(|| refused(".adlc/config.json must be an object."))?;
     validate(original.as_deref().unwrap_or("{}"))?;
     let found = detect(&repo.top)?;
+    let ignore_path = repo.top.join(".gitignore");
+    let ignored = crate::run_documents::check(&repo.top)?;
+    let ignore_original =
+        if ignored
+            .as_ref()
+            .is_some_and(|ignored| ignored.lines.is_some())
+            && check_type(&ignore_path, false)?
+        {
+            Some(fs::read_to_string(&ignore_path).map_err(|e| {
+                manifest_error(".gitignore", format!("Cannot read .gitignore: {e}."))
+            })?)
+        } else {
+            None
+        };
     let mut lines = vec![format!(
         "packs: {}",
         if found.packs.is_empty() {
@@ -281,7 +295,13 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
             &additions,
         );
         validate(&merged)?;
-        write_config(&folder, &path, original.as_deref(), &merged)?;
+        write_file(
+            &folder,
+            &path,
+            ".adlc/config.json",
+            original.as_deref(),
+            &merged,
+        )?;
     }
     let other_keys = object
         .keys()
@@ -302,10 +322,64 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
     lines.push(format!(
         ".adlc/config.json: {action}; kept {other_keys} other keys"
     ));
-    lines.push(
-        "next: review .adlc/config.json, commit it, then type /adlc-next <request> in OpenCode"
-            .into(),
-    );
+    let ignore_changed = match ignored {
+        Some(ignored) => match ignored.lines {
+            Some(additions) => {
+                let new_lines = additions
+                    .iter()
+                    .filter(|line| {
+                        !ignore_original
+                            .as_deref()
+                            .unwrap_or("")
+                            .lines()
+                            .any(|old| old == **line)
+                    })
+                    .copied()
+                    .collect::<Vec<_>>();
+                let text = crate::run_documents::append(
+                    ignore_original.as_deref().unwrap_or(""),
+                    additions,
+                );
+                write_file(
+                    &repo.top,
+                    &ignore_path,
+                    ".gitignore",
+                    ignore_original.as_deref(),
+                    &text,
+                )?;
+                let action = if new_lines.is_empty() {
+                    "reordered run-document lines".into()
+                } else {
+                    format!("added {}", new_lines.join(", "))
+                };
+                lines.push(format!(
+                    ".gitignore: {action} (run documents were ignored by {})",
+                    ignored.source
+                ));
+                true
+            }
+            None => {
+                lines.push(format!(
+                    ".gitignore: warning: {} ignores run documents. Fix: {}",
+                    ignored.source,
+                    crate::run_documents::fix_text(&ignored)
+                ));
+                false
+            }
+        },
+        None => {
+            lines.push(".gitignore: unchanged (.adlc/changes/ is not ignored)".into());
+            false
+        }
+    };
+    let review = if ignore_changed {
+        ".adlc/config.json and .gitignore, commit them"
+    } else {
+        ".adlc/config.json, commit it"
+    };
+    lines.push(format!(
+        "next: review {review}, then type /adlc-next <request> in OpenCode"
+    ));
     Ok(lines)
 }
 
@@ -359,16 +433,18 @@ fn append(original: &str, has_members: bool, additions: &[(&str, Value)]) -> Str
     result
 }
 
-fn write_config(
+fn write_file(
     folder: &Path,
     path: &Path,
+    label: &str,
     original: Option<&str>,
     text: &str,
 ) -> Result<(), Refusal> {
     let io_error = |e| {
-        refused(format!(
-            "Cannot write .adlc/config.json: {e}. Check folder permissions and retry."
-        ))
+        manifest_error(
+            label,
+            format!("Cannot write {label}: {e}. Check folder permissions and retry."),
+        )
     };
     fs::create_dir_all(folder).map_err(io_error)?;
     check_type(folder, true)?;
@@ -393,7 +469,8 @@ fn write_config(
         .unwrap_or_default()
         .as_nanos();
     let tmp = folder.join(format!(
-        ".config.{}.{nonce:x}.{}.tmp",
+        ".{}.{}.{nonce:x}.{}.tmp",
+        path.file_name().unwrap().to_string_lossy(),
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
@@ -412,8 +489,9 @@ fn write_config(
         check_type(folder, true)?;
         check_type(path, false)?;
         if fs::read(path).map_err(io_error)? != original.as_bytes() {
-            return Err(refused(
-                ".adlc/config.json changed during init. Review the change before retrying.",
+            return Err(manifest_error(
+                label,
+                format!("{label} changed during init. Review the change before retrying."),
             ));
         }
         fs::rename(&tmp, path).map_err(io_error)

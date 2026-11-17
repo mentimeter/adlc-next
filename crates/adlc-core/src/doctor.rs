@@ -335,6 +335,25 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     for line in prerequisite_checks(|name| std::env::var(name).ok(), prerequisite_command) {
         writeln!(out, "{line}")?;
     }
+    if let Some(repo) = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::git::discover(&cwd).ok())
+    {
+        match crate::run_documents::check(&repo.top) {
+            Ok(None) => writeln!(out, "run-documents: ok")?,
+            Ok(Some(ignored)) => writeln!(
+                out,
+                "run-documents: missing: .adlc/changes/ is ignored by {}. Fix: {}",
+                ignored.source,
+                crate::run_documents::fix_text(&ignored)
+            )?,
+            Err(error) => writeln!(
+                out,
+                "run-documents: missing: {} Fix: {}",
+                error.message, error.next
+            )?,
+        }
+    }
     model_checks(out)?;
     writeln!(out, "{SIGNING_KEY_NOTE}")?;
     if state == PluginState::UpToDate {
