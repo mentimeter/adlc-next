@@ -139,6 +139,7 @@ impl StoreLookup<'_> {
         }
         let state_dir = state::run_dir(&self.repo.common_dir, &run.run);
         let ctx = crate::steps::CheckCtx {
+            eval: run.eval,
             top: &self.repo.top,
             run: &run.run,
             state_dir: &state_dir,

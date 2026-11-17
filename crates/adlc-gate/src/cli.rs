@@ -46,6 +46,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let mut head = None;
     let mut pr = None;
     let mut mode = None;
+    let mut allow_eval = false;
     let mut repo = std::env::var("GITHUB_REPOSITORY").ok();
     let mut remote = "origin".to_string();
     let usage = "verify needs --base REF --head REF --pr N [--repo owner/name] [--mode off|warn|enforce] [--remote origin].";
@@ -54,6 +55,10 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     while let Some(flag) = rest.next() {
         if !seen.insert(flag) {
             return Err("Give each verify option only once.".into());
+        }
+        if flag == "--allow-eval" {
+            allow_eval = true;
+            continue;
         }
         let value = rest
             .next()
@@ -107,7 +112,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         }
     };
     let git = FetchingGit { top, remote, token };
-    let report = crate::verify(
+    let report = crate::verify_with_eval(
         Input {
             base,
             head,
@@ -118,6 +123,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         &git,
         &client,
         &client,
+        allow_eval,
     );
     println!("{}", secret.scrub(&report.text));
     Ok(report.exit_code())

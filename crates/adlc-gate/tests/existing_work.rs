@@ -104,6 +104,7 @@ impl Fixture {
                 }],
                 predicate_type: PREDICATE_TYPE.into(),
                 predicate: Predicate {
+                    eval: false,
                     ticket: ID.into(),
                     step: (*step).into(),
                     result: StepResult::Pass,

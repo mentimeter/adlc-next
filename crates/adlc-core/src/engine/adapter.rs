@@ -90,6 +90,17 @@ impl Engine {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let _lock = state::lock(&dir)?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
+        crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
+        if let Some(mode) = &self.eval {
+            if self.settle_eval(&repo, &mut st, mode)? {
+                let reply = json!({"ok":true,"nudge":"The eval policy settled the owner moment. Call next to see the result."});
+                persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+                return Ok(reply);
+            }
+            if st.status != RunStatus::Open {
+                return Ok(silent);
+            }
+        }
         if st.session != session {
             return Ok(silent);
         }

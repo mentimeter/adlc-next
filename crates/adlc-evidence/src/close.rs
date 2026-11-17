@@ -151,6 +151,7 @@ fn close(req: &CloseRun<'_>, head: &str, evidence: &[crate::EvidenceRef]) -> Res
         }],
         predicate_type: PREDICATE_TYPE.into(),
         predicate: Predicate {
+            eval: false,
             ticket: req.ticket.into(),
             step: if signals.is_empty() {
                 "minimal"

@@ -644,7 +644,7 @@ fn missing(
             step: &not_run.step,
             reason: &not_run.reason,
             signals: &run.signals.ids(),
-            signer: &crate::signing::load_for_approval(&repo.top)?.signer,
+            signer: &crate::signing::for_run(&repo.top, st)?.signer,
         })
         .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
         // Let planning finish before asking about unavailable execution checks.
@@ -685,6 +685,7 @@ pub fn after(
     }
     let base = checked_base(&dir, st, &run)?.base.clone();
     let ctx = CheckCtx {
+        eval: st.eval,
         top: &repo.top,
         run: &st.run,
         state_dir: &dir,
@@ -863,6 +864,7 @@ pub fn after(
             .is_some_and(|next| next == "build")
     {
         let ctx = CheckCtx {
+            eval: st.eval,
             top: &repo.top,
             run: &st.run,
             state_dir: &dir,

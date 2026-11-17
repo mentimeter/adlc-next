@@ -104,6 +104,8 @@ pub struct Hidden {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub eval: bool,
     pub n: usize,
     pub group: &'static str,
     pub state: State,
@@ -456,6 +458,7 @@ fn row(
             cwd: cwd.clone(),
         });
     Some(Row {
+        eval: st.eval,
         n: 0,
         group: state.group(),
         state,
@@ -506,6 +509,7 @@ fn row(
 
 fn unreadable(repo: &Repository, run: String) -> Row {
     Row {
+        eval: false,
         n: 0,
         group: "stalled-failed",
         state: State::Failed,

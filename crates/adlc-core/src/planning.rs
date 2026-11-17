@@ -158,7 +158,7 @@ fn check_with_ticket_write(
     let current;
     if matches!(stage, Stage::Approval) {
         match covered_plan(ctx.top, ctx.run)
-            .and_then(|covered| Ok((covered, has_approval(ctx.top, ctx.run)?)))
+            .and_then(|covered| Ok((covered, has_approval_for(ctx.top, ctx.run, ctx.eval)?)))
         {
             Ok((covered, valid)) => {
                 current = format!("approval-{}", &covered.hash()[7..19]);
@@ -370,6 +370,7 @@ pub(crate) fn check_answer_sources(
             let by = match answer.by {
                 crate::state::AnswerBy::Owner => "owner",
                 crate::state::AnswerBy::Away => "away",
+                crate::state::AnswerBy::Eval => "eval",
             };
             if decision.by != by {
                 return Err(crate::refusal::Refusal::new(
@@ -417,6 +418,7 @@ pub fn approval_statement(
             digest: subject(top, "HEAD", None).map_err(crate::signing::evidence_error)?,
         }],
         predicate: Predicate {
+            eval: false,
             ticket: run.into(),
             step: "plan-approval".into(),
             result: StepResult::Pass,
@@ -442,22 +444,36 @@ pub fn approval_statement(
 }
 
 pub fn has_approval(top: &std::path::Path, run: &str) -> Result<bool, crate::refusal::Refusal> {
+    has_approval_for(top, run, false)
+}
+
+pub(crate) fn has_approval_for(
+    top: &std::path::Path,
+    run: &str,
+    eval: bool,
+) -> Result<bool, crate::refusal::Refusal> {
     use adlc_evidence::*;
     let digest = covered_plan(top, run)?.hash();
-    let signer = crate::signing::load_for_approval(top)?.signer;
+    let signer = if eval {
+        Signer::Eval { key: None }
+    } else {
+        crate::signing::load_for_approval(top)?.signer
+    };
     check_chain(top, run, &Verify::Unsigned).map_err(crate::signing::evidence_error)?;
     for (commit, bytes) in read_chain(top, run).map_err(crate::signing::evidence_error)? {
         let st: Statement =
             serde_json::from_slice(&bytes).expect("check_chain decoded canonical statements");
         if st.predicate.step == "plan-approval"
+            && st.predicate.eval == eval
             && st.predicate.result == StepResult::Pass
             && st.predicate.evidence
                 == [EvidenceRef {
                     name: "approved-plan".into(),
                     digest: digest.clone(),
                 }]
-            && actor(top, &commit).map_err(crate::signing::evidence_error)? == "person"
-            && (matches!(signer, Signer::Unsigned)
+            && actor(top, &commit).map_err(crate::signing::evidence_error)?
+                == if eval { "eval" } else { "person" }
+            && (matches!(signer, Signer::Unsigned | Signer::Eval { .. })
                 || signature_shaped(top, &commit).map_err(crate::signing::evidence_error)?)
         {
             return Ok(true);
@@ -560,6 +576,7 @@ mod tests {
             at: 0,
         }];
         let ctx = CheckCtx {
+            eval: false,
             top: &top,
             run: RUN,
             state_dir: &state,

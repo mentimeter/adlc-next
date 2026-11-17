@@ -94,6 +94,7 @@ pub(crate) fn commit(
     let mode = match signer {
         Signer::Unsigned => "unsigned",
         Signer::Git => "git",
+        Signer::Eval { .. } => "eval",
     };
     let source = source.map_or(String::new(), |source| {
         format!("Adlc-Approval-Source: {}\n", source.as_str())
@@ -102,9 +103,33 @@ pub(crate) fn commit(
     if let Some(parent) = parent {
         args.extend(["-p", parent]);
     }
+    let key;
+    let ssh;
+    if let Signer::Eval { key: eval_key } = signer {
+        args.splice(
+            0..0,
+            [
+                "-c",
+                "user.name=adlc-next eval",
+                "-c",
+                "user.email=eval@adlc-next.invalid",
+                "-c",
+                "gpg.format=ssh",
+            ],
+        );
+        if let Some(path) = eval_key {
+            let program = crate::program::trusted_program("ssh-keygen", repo)?;
+            ssh = format!("gpg.ssh.program={}", config_path(&program.executable));
+            args.splice(0..0, ["-c", &ssh]);
+            key = format!("user.signingkey={}", config_path(path));
+            args.splice(0..0, ["-c", &key]);
+        }
+    }
     args.push(match signer {
         Signer::Unsigned => "--no-gpg-sign",
         Signer::Git => "-S",
+        Signer::Eval { key: Some(_) } => "-S",
+        Signer::Eval { key: None } => "--no-gpg-sign",
     });
     let message = format!("{message}\n\nAdlc-Actor: {actor}\n{source}Adlc-Signer: {mode}\n");
     args.extend(["-F", "-"]);
@@ -126,9 +151,33 @@ pub(crate) fn commit(
             match signer {
                 Signer::Unsigned => error,
                 Signer::Git => Error::new(error.message, "Set git user.signingkey and gpg.format for your GPG or SSH key, or set signing.mode to unsigned in .adlc/config.json, then retry."),
+                Signer::Eval { .. } => Error::new(error.message, "Use an unencrypted SSH eval key outside the repository, then restart the eval process."),
             }
         }
     })
+}
+
+/// Fail at process startup rather than waiting for an SSH passphrase later.
+pub fn validate_eval_key(repo: &Path, key: &Path) -> Result<(), Error> {
+    let program = crate::program::trusted_program("ssh-keygen", repo)?;
+    let out = std::process::Command::new(program.executable)
+        .args(["-y", "-P", "", "-f"])
+        .arg(key)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|_| {
+            Error::new(
+                "Cannot check the eval SSH key.",
+                "Install ssh-keygen outside the repository and restart the eval process.",
+            )
+        })?;
+    if !out.status.success() {
+        return Err(Error::new(
+            "The eval SSH key is unreadable or encrypted.",
+            "Use an SSH private key with no passphrase in the dedicated eval folder.",
+        ));
+    }
+    Ok(())
 }
 
 /// Reads only commit headers: a trailer or statement field is not a signature.
@@ -183,6 +232,8 @@ pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
         .collect();
     Ok(if values == ["person"] {
         "person"
+    } else if values == ["eval"] {
+        "eval"
     } else {
         "run"
     }

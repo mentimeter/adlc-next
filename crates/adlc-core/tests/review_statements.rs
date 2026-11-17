@@ -263,6 +263,7 @@ impl Run {
         self.prepare_builtin_ticket();
         let dir = self.dir();
         let ctx = CheckCtx {
+            eval: false,
             top: &self.repo.top,
             run: &self.id,
             state_dir: &dir,
@@ -725,6 +726,7 @@ fn changed_head_after_review_records_tree_mismatch_instead_of_pass() {
     let run = Run::new(clean, false);
     let dir = run.dir();
     let ctx = CheckCtx {
+        eval: false,
         top: &run.repo.top,
         run: &run.id,
         state_dir: &dir,
@@ -759,6 +761,7 @@ fn changed_worktree_after_review_is_refused_without_statement() {
     let run = Run::new(clean, false);
     let dir = run.dir();
     let ctx = CheckCtx {
+        eval: false,
         top: &run.repo.top,
         run: &run.id,
         state_dir: &dir,

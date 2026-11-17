@@ -45,6 +45,7 @@ pub(crate) fn check(
                 .map_err(|_| error("Invalid statement; restore the certificate ref."))
         })
         .collect::<Result<_, _>>()?;
+    let eval = statements.first().is_some_and(|st| st.predicate.eval);
     let mut findings = vec![];
     if statements
         .iter()
@@ -132,6 +133,7 @@ pub(crate) fn check(
         }
     }
     let verification = match (&policy.signing.signer, &policy.signing.domain) {
+        _ if eval => Verify::Unsigned,
         (Signer::Git, Some(domain)) => Verify::Host(host, domain),
         (Signer::Git, None)
             if entries
@@ -145,7 +147,7 @@ pub(crate) fn check(
         _ => Verify::Unsigned,
     };
     let report = adlc_evidence::check_chain(top, id, &verification)?;
-    if report.signatures.summary != "certified" {
+    if report.signatures.summary != "certified" && !report.eval {
         findings.push(format!(
             "Signatures: {}. Ask an allowed maintainer to certify every step.",
             report.signatures.summary

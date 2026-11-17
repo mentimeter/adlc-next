@@ -40,10 +40,11 @@ pub use program::{GitReader, git_publish_command, git_read_command, publication_
 pub use run_data::Change;
 pub use scrub::scrub;
 pub use settings::{Settings, signing_settings};
+pub use sha::digest as sha256;
 pub use sha::shard;
 pub use sign::{
     ApprovalSource, actor, approval_source, has_signature, signature_header, signature_shaped,
-    windows_path,
+    validate_eval_key, windows_path,
 };
 pub use statement::*;
 /// Current statement timestamp in UTC.

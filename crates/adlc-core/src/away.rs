@@ -82,6 +82,7 @@ pub(crate) fn write_answer(
         match by {
             AnswerBy::Owner => "owner",
             AnswerBy::Away => "away",
+            AnswerBy::Eval => "eval",
         },
         replace,
         expected.as_deref(),
@@ -101,7 +102,8 @@ impl Engine {
         repo: &Repo,
         except: Option<&str>,
     ) -> Vec<Question> {
-        if st.status != RunStatus::Open
+        if st.eval
+            || st.status != RunStatus::Open
             || self.open_step(st, repo).is_none_or(|s| s.id != "questions")
             || !st
                 .questions

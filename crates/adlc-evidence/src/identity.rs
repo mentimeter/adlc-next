@@ -50,12 +50,16 @@ pub trait HostVerifier {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case")]
 pub enum Outcome {
+    Eval,
     Certified,
     EvidenceOnly { reason: String },
     Unsigned,
 }
 
 pub fn judge(v: &HostVerification, domain: &Domain, step: &str, actor: &str) -> Outcome {
+    if actor == "eval" {
+        return Outcome::Eval;
+    }
     if step == "plan-approval" && actor != "person" {
         return Outcome::EvidenceOnly {
             reason: "approval-by-run".into(),
@@ -90,9 +94,9 @@ pub struct SignatureReport {
 }
 impl SignatureReport {
     pub(crate) fn new(commits: Vec<SignatureEntry>) -> Self {
-        let summary = if !commits.is_empty()
-            && commits.iter().all(|c| c.outcome == Outcome::Certified)
-        {
+        let summary = if !commits.is_empty() && commits.iter().all(|c| c.outcome == Outcome::Eval) {
+            "eval"
+        } else if !commits.is_empty() && commits.iter().all(|c| c.outcome == Outcome::Certified) {
             "certified"
         } else if !commits.is_empty() && commits.iter().all(|c| c.outcome == Outcome::Unsigned) {
             "unsigned"

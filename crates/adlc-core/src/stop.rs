@@ -15,6 +15,15 @@ pub trait Confirm {
 /// Stop by id from any worktree, or stop this branch's run. Confirmation belongs
 /// to the caller, so other person-facing clients can use the same state change.
 pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result<Value, Refusal> {
+    stop_with_eval(repo, run, confirm, None)
+}
+
+pub(crate) fn stop_with_eval(
+    repo: &Repo,
+    run: Option<&str>,
+    confirm: &mut dyn Confirm,
+    eval: Option<&crate::eval::EvalMode>,
+) -> Result<Value, Refusal> {
     let st = match run {
         Some(id) => {
             if !crate::ids::is_ticket_id(id) {
@@ -38,6 +47,7 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
                 )
             })?,
     };
+    crate::eval::check_process(eval, repo, &st)?;
     require_open(&st)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let step = state::step_id(&dir, st.open);
@@ -58,10 +68,10 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
         ));
     }
     // Time only the core's work, not the person's confirmation.
-    crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run))
+    crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run, eval))
 }
 
-fn stop_confirmed(repo: &Repo, dir: &std::path::Path, run: &str) -> Result<Value, Refusal> {
+fn stop_confirmed(repo: &Repo, dir: &std::path::Path, run: &str, eval: Option<&crate::eval::EvalMode>) -> Result<Value, Refusal> {
     // Never hold the lock while the person reads. Reload under the engine's
     // lock so a concurrent operation cannot be overwritten by stale state.
     let _lock = match state::try_lock(dir) {
@@ -73,10 +83,14 @@ fn stop_confirmed(repo: &Repo, dir: &std::path::Path, run: &str) -> Result<Value
         Err(error) => return Err(error),
     };
     let mut st = state::load(&repo.common_dir, run)?;
+    crate::eval::check_process(eval, repo, &st)?;
     require_open(&st)?;
     let step = state::step_id(dir, st.open);
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     st.status = RunStatus::Stopped;
+    st.stopped = Some(
+        json!({"by":"owner","moment":step,"policy":"stop","question":null,"reason":"The owner stopped this run."}),
+    );
     st.questions.clear();
     let reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions});
     let request = json!({"op":"stop","session":"cli","run":st.run,"source":"terminal"});

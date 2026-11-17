@@ -40,6 +40,7 @@ pub struct Engine {
     cwd: PathBuf,
     table: StepTable,
     repo_list: Option<PathBuf>,
+    eval: Option<crate::eval::EvalMode>,
 }
 
 fn closes_before_tail(steps: &[String], open: usize) -> bool {
@@ -55,6 +56,7 @@ impl Engine {
             cwd,
             table,
             repo_list: None,
+            eval: None,
         }
     }
 
@@ -62,6 +64,10 @@ impl Engine {
     /// during a run. `None` disables registration for embedded callers and tests.
     pub fn with_repo_list(mut self, path: Option<PathBuf>) -> Self {
         self.repo_list = path;
+        self
+    }
+    pub fn with_eval(mut self, mode: Option<crate::eval::EvalMode>) -> Self {
+        self.eval = mode;
         self
     }
 
@@ -137,13 +143,21 @@ impl Engine {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let _lock = timing::phase("lock", || state::lock(&dir))?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
+        crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
+        if op == "answer" && st.eval {
+            return Err(Refusal::new(
+                "eval-owner-answers",
+                "Agent answers are refused in eval runs.",
+                "Let the process-owned eval policy settle owner moments.",
+            ));
+        }
         self.table.check_binding(&dir)?;
         crate::signals::ids(&dir, &self.table)?;
         crate::signals::check_existing_work(&repo.top, &dir, &st)?;
         if matches!(op, "done" | "answer") {
             crate::existing_work::local::check_moved(&repo, &st)?;
         }
-        if matches!(op, "next" | "done" | "answer" | "status") {
+        if !st.eval && matches!(op, "next" | "done" | "answer" | "status") {
             let except = (op == "answer")
                 .then(|| obj.get("question").and_then(Value::as_str))
                 .flatten();
@@ -174,7 +188,7 @@ impl Engine {
             self.probe(&mut st, &repo);
         }
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
-        let result = match op {
+        let mut result = match op {
             "next" => self.packet(&st, &repo),
             "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
             "done" => self.done(&mut st, &repo, obj),
@@ -182,6 +196,15 @@ impl Engine {
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
         };
+        if let Some(mode) = &self.eval
+            && self.settle_eval(&repo, &mut st, mode)?
+        {
+            result = if op == "status" {
+                Ok(self.status(&st, &repo))
+            } else {
+                self.packet(&st, &repo)
+            };
+        }
         if result
             .as_ref()
             .is_err_and(|refusal| refusal.code == "config")
@@ -219,6 +242,19 @@ impl Engine {
         obj: &Map<String, Value>,
         session: &str,
     ) -> Result<Value, Refusal> {
+        if let Some(denial) = adlc_paths::decide::eval_boundary_at(
+            &repo.top,
+            tool_name(obj),
+            &obj.get("args").cloned().unwrap_or(Value::Null),
+            &self
+                .eval
+                .as_ref()
+                .map_or_else(Vec::new, |mode| mode.folders()),
+        ) {
+            let mut reply = denial.to_json();
+            reply["ok"] = json!(true);
+            return Ok(reply);
+        }
         let Some(tool) = obj.get("tool").and_then(Value::as_str) else {
             return Err(bad_request(
                 "tool-before needs a `tool`.",
@@ -335,6 +371,9 @@ impl Engine {
         obj: &Map<String, Value>,
         session: &str,
     ) -> Result<Value, Refusal> {
+        if let Some(mode) = &self.eval {
+            mode.check(repo)?;
+        }
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
         let harness = adapter::parse_harness(obj.get("harness"))?.map(|harness| harness.to_value());
         let request = match obj.get("request") {
@@ -400,6 +439,8 @@ impl Engine {
             recorded.map_err(|e| Refusal::new("state-io", e.message, e.next))?;
             self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
             let mut st = RunState {
+                eval: self.eval.is_some(),
+                stopped: None,
                 existing_work,
                 run,
                 request,
@@ -422,6 +463,9 @@ impl Engine {
                 previous_signals_sha256: None,
                 published_refs: vec![],
             };
+            if let Some(mode) = &self.eval {
+                mode.write_record(&dir)?;
+            }
             st.include_session(&repo.common_dir, session);
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
                 let path = dir.join("request.txt");
@@ -429,6 +473,9 @@ impl Engine {
             }
             crate::signals::start(repo, &mut st, &self.table)?;
             self.probe(&mut st, repo);
+            if let Some(mode) = &self.eval {
+                self.settle_eval(repo, &mut st, mode)?;
+            }
             let reply = self.packet(&st, repo)?;
             let request = Value::Object(obj.clone());
             persist(&dir, &st, &request, &reply, None)?;
@@ -550,6 +597,7 @@ impl Engine {
             crate::settings::Settings::load()?;
         }
         let ctx = CheckCtx {
+            eval: st.eval,
             top: &repo.top,
             run: &st.run,
             state_dir: &state::run_dir(&repo.common_dir, &st.run),
@@ -732,7 +780,7 @@ impl Engine {
                     }
                     let evidence = crate::statements::existing_work_evidence(repo, st)?;
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
-                    let signing = crate::signing::load_for_approval(&repo.top)?;
+                    let signing = crate::signing::for_run(&repo.top, st)?;
                     let report = timing::phase("certificate", || {
                         adlc_evidence::close_run_with_evidence(
                             &adlc_evidence::CloseRun {
@@ -898,6 +946,11 @@ impl Engine {
         if (id.starts_with("not-run-") || id == "pull-request-merged") && choice == "stop" {
             st.status = RunStatus::Stopped;
         }
+        if st.status == RunStatus::Stopped {
+            st.stopped =
+                Some(json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":text}));
+            st.questions.clear();
+        }
         if st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
         }
@@ -934,6 +987,7 @@ impl Engine {
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let ctx = CheckCtx {
+            eval: st.eval,
             top: &repo.top,
             run: &st.run,
             state_dir: &state_dir,
@@ -1022,7 +1076,7 @@ impl Engine {
             .iter()
             .find(|q| q.id.starts_with(HANDOVER_PREFIX))
             .map(|q| q.text.clone());
-        json!({
+        let mut reply = json!({
             "ok": true,
             "run": st.run,
             "step": step.map(|s| s.id),
@@ -1039,7 +1093,14 @@ impl Engine {
                     let entries: Vec<Value> = log.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
                     timing::summary(&entries, now_millis())
                 }),
-        })
+        });
+        if st.eval {
+            reply["eval"] = json!(true);
+        }
+        if let Some(stop) = &st.stopped {
+            reply["stopped"] = stop.clone();
+        }
+        reply
     }
 
     /// The open step, or `None` when the run is finished or stopped.
@@ -1106,6 +1167,7 @@ impl Engine {
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let ctx = CheckCtx {
+            eval: st.eval,
             top: &repo.top,
             run: &st.run,
             state_dir: &state_dir,
@@ -1227,6 +1289,20 @@ impl Engine {
             "questions": questions,
             "waitingFor": st.waiting_for,
         });
+        if st.eval {
+            packet["eval"] = json!(true);
+        }
+        if let Some(stop) = &st.stopped {
+            packet["status"] = json!("stopped");
+            packet["stopped"] = stop.clone();
+            if stop["by"] == "eval" {
+                packet["instruction"] = json!(format!(
+                    "The eval policy stopped this run at `{}`: `{}`.",
+                    stop["moment"].as_str().unwrap_or("unknown"),
+                    stop["reason"].as_str().unwrap_or("stop")
+                ));
+            }
+        }
         if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
             packet["approvalPrompt"] = prompt;
         }
@@ -1263,6 +1339,9 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {
     Refusal::new("bad-request", message, next)
+}
+fn tool_name(obj: &Map<String, Value>) -> &str {
+    obj.get("tool").and_then(Value::as_str).unwrap_or("")
 }
 
 /// Makes the folder of a new run. A folder that exists means an id clash, so

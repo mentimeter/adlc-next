@@ -306,6 +306,7 @@ pub const SPECS: &[Spec] = &[
                     "bad-subject",
                     "wrong-subject",
                     "bad-result",
+                    "mixed-eval-chain",
                 ]),
             ),
         ],
@@ -344,7 +345,13 @@ pub const SPECS: &[Spec] = &[
             req("actor", Ty::Str),
             req(
                 "expect",
-                Ty::OneOf(&["certified", "evidence-only", "unsigned", "config-error"]),
+                Ty::OneOf(&[
+                    "certified",
+                    "evidence-only",
+                    "unsigned",
+                    "eval",
+                    "config-error",
+                ]),
             ),
         ],
         check: |v| {

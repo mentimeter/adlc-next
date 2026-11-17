@@ -926,6 +926,7 @@ fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
             3
         ]);
     let ctx = CheckCtx {
+        eval: false,
         top: &repo.top,
         run: support::RUN,
         state_dir: &repo.dir,
@@ -950,6 +951,7 @@ fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
     repo.write("src/a.rs", &"x".repeat(512 * 1024));
     let provider = StandIn::default();
     let ctx = CheckCtx {
+        eval: false,
         top: &repo.top,
         run: support::RUN,
         state_dir: &repo.dir,

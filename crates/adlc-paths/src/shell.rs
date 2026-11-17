@@ -162,6 +162,7 @@ pub fn reserved_signing(command: &str) -> bool {
 }
 
 pub(crate) enum SigningDenial {
+    Eval,
     Command,
     Stop,
     ParseError,
@@ -1217,6 +1218,9 @@ struct SigningRead {
 }
 
 pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
+    if command.to_ascii_uppercase().contains("ADLC_NEXT_EVAL") {
+        return Some(SigningDenial::Eval);
+    }
     fn reserved(
         command: &str,
         depth: usize,

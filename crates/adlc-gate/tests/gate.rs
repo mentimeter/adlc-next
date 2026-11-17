@@ -603,6 +603,7 @@ impl Fixture {
                 }],
                 predicate_type: PREDICATE_TYPE.into(),
                 predicate: Predicate {
+                    eval: false,
                     ticket: ID.into(),
                     step: (*step).into(),
                     result: StepResult::Pass,
@@ -675,6 +676,96 @@ fn complete_chain_passes() {
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(r.text.contains("not-checked"));
+}
+
+fn replace_with_eval(f: &Fixture) {
+    f.chain(None, None, false);
+    convert_to_eval(f);
+}
+
+fn convert_to_eval(f: &Fixture) {
+    let entries = read_chain(&f.repo.0, ID).unwrap();
+    git(
+        &f.repo.0,
+        &["update-ref", "-d", &format!("refs/adlc/cert/{ID}")],
+    );
+    for (_, bytes) in entries {
+        let st: Statement = serde_json::from_slice(&bytes).unwrap();
+        append(&f.repo.0, ID, st, &Signer::Eval { key: None }).unwrap();
+    }
+}
+#[test]
+fn gate_refuses_an_eval_certificate() {
+    let f = Fixture::standard();
+    replace_with_eval(&f);
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let report = f.report(mode);
+        assert_eq!(report.verdict, Verdict::Refused, "{}", report.text);
+        assert_eq!(report.exit_code(), 1);
+        assert!(report.text.contains("--allow-eval"), "{}", report.text);
+    }
+    assert_eq!(f.report(Mode::Off).verdict, Verdict::Off);
+}
+#[test]
+fn gate_allow_eval_reports_eval_and_checks_the_plan() {
+    let mut f = Fixture::standard();
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    f.chain_steps(&steps, false, |_, _| {});
+    convert_to_eval(&f);
+    let report = verify_with_eval(
+        Input {
+            base: &f.base,
+            head: &f.head,
+            pr: 7,
+            mode: Some(Mode::Enforce),
+            secret: &Secret::new(String::new()),
+        },
+        &SafeGit(f.repo.0.clone()),
+        &Host("author@example.org"),
+        &f.comments,
+        true,
+    );
+    // This fixture intentionally has no covered-plan evidence.
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(report.text.contains("Eval evidence:"), "{}", report.text);
+    assert!(
+        report.text.contains("Plan approval does not cover"),
+        "{}",
+        report.text
+    );
+    assert!(!report.text.contains("certified"), "{}", report.text);
+    git(
+        &f.repo.0,
+        &["update-ref", "-d", &format!("refs/adlc/cert/{ID}")],
+    );
+    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    f.chain_steps(&steps, false, |_, st| {
+        if st.predicate.step == "plan-approval" {
+            st.predicate.evidence = vec![EvidenceRef {
+                name: "approved-plan".into(),
+                digest: covered.hash(),
+            }];
+        }
+    });
+    convert_to_eval(&f);
+    let report = verify_with_eval(
+        Input {
+            base: &f.base,
+            head: &f.head,
+            pr: 7,
+            mode: Some(Mode::Enforce),
+            secret: &Secret::new(String::new()),
+        },
+        &SafeGit(f.repo.0.clone()),
+        &Host("author@example.org"),
+        &f.comments,
+        true,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(!report.text.contains("certified"), "{}", report.text);
 }
 
 #[test]

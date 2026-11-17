@@ -15,6 +15,7 @@ pub fn statement(repo: &Path, step: &str) -> Statement {
         }],
         predicate_type: PREDICATE_TYPE.into(),
         predicate: Predicate {
+            eval: false,
             ticket: TICKET.into(),
             step: step.into(),
             result: StepResult::Pass,

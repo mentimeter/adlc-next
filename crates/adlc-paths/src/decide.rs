@@ -61,6 +61,9 @@ pub fn is_narrow(may_write: &[String]) -> bool {
 
 /// Decides one tool call against the open step.
 pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
+    if let Some(denial) = eval_boundary(tool, args, &[]) {
+        return denial;
+    }
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(denial) = args
             .get("command")
@@ -417,6 +420,7 @@ fn git_environment_denial() -> Decision {
 
 fn signing_denial(denial: shell::SigningDenial) -> Decision {
     match denial {
+        shell::SigningDenial::Eval => eval_denial(),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to run `adlc-next stop` in their terminal.".into()),
@@ -1161,6 +1165,9 @@ pub fn decide_for_session(
     tool: &str,
     args: &Value,
 ) -> Decision {
+    if let Some(denial) = eval_boundary(tool, args, &[]) {
+        return denial;
+    }
     let steps = match runs.runs_for_session(session) {
         Ok(steps) => steps,
         Err(denial) => return denial,
@@ -1179,4 +1186,91 @@ pub fn decide_for_session(
         }
     }
     Decision::Allow
+}
+
+fn eval_denial() -> Decision {
+    deny(
+        "Eval mode is set only by the process that starts the core.".into(),
+        "Do not name ADLC_NEXT_EVAL in agent commands or access the dedicated eval folders.".into(),
+    )
+}
+
+/// Global checks apply even without an open run. File contents are not commands.
+pub fn eval_boundary(tool: &str, args: &Value, folders: &[std::path::PathBuf]) -> Option<Decision> {
+    eval_boundary_at(std::path::Path::new("."), tool, args, folders)
+}
+
+pub fn eval_boundary_at(
+    root: &std::path::Path,
+    tool: &str,
+    args: &Value,
+    folders: &[std::path::PathBuf],
+) -> Option<Decision> {
+    let commands = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+        vec![args["command"].as_str().unwrap_or("").to_string()]
+    } else if crate::tools::check_command_arguments(tool) {
+        match crate::tools::command_texts(args) {
+            Ok(commands) => commands,
+            Err(why) => {
+                return Some(deny(
+                    format!("Cannot read this tool call's command text: {why}."),
+                    "Send a smaller, shallower call so the reserved-command guard can read it."
+                        .into(),
+                ));
+            }
+        }
+    } else {
+        vec![]
+    };
+    if commands
+        .iter()
+        .any(|s| s.to_ascii_uppercase().contains("ADLC_NEXT_EVAL"))
+    {
+        return Some(eval_denial());
+    }
+    fn names(
+        value: &Value,
+        root: &std::path::Path,
+        folders: &[std::path::PathBuf],
+        depth: usize,
+    ) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        match value {
+            Value::String(s) => {
+                if folders.iter().any(|folder| {
+                    s.replace('\\', "/")
+                        .to_lowercase()
+                        .contains(&folder.to_string_lossy().replace('\\', "/").to_lowercase())
+                }) {
+                    return true;
+                }
+                // Resolve visible path operands too: relative paths, .. and existing links.
+                std::iter::once(s.as_str())
+                    .chain(s.split_whitespace())
+                    .take(1024)
+                    .any(|word| {
+                        let word = word.trim_matches(['\'', '"', ';', ',', '(', ')']);
+                        if word.is_empty() {
+                            return false;
+                        }
+                        let path = root.join(word);
+                        path.ancestors()
+                            .find_map(|p| p.canonicalize().ok())
+                            .is_some_and(|path| {
+                                folders.iter().any(|folder| path.starts_with(folder))
+                            })
+                    })
+            }
+            Value::Array(values) => values.iter().any(|v| names(v, root, folders, depth + 1)),
+            Value::Object(values) => values.values().any(|v| names(v, root, folders, depth + 1)),
+            _ => false,
+        }
+    }
+    let cwd = args["workdir"]
+        .as_str()
+        .map(|p| root.join(p))
+        .unwrap_or_else(|| root.to_path_buf());
+    (!folders.is_empty() && names(args, &cwd, folders, 0)).then(eval_denial)
 }

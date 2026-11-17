@@ -55,6 +55,7 @@ pub enum AnswerBy {
     #[default]
     Owner,
     Away,
+    Eval,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,6 +66,10 @@ pub struct SignalBase {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub eval: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Value>,
     /// Core-owned snapshot. Absent on normal runs and older states.
     #[serde(
         default,
@@ -432,6 +437,8 @@ mod tests {
 
     fn sample() -> RunState {
         RunState {
+            eval: false,
+            stopped: None,
             existing_work: None,
             run: "T-0000000000000000000000000A".into(),
             request: "do a thing".into(),

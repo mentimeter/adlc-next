@@ -45,6 +45,7 @@ fn snapshot() -> Dashboard {
                 index
             };
             Row {
+                eval: false,
                 n: i + 1,
                 group: state.group(),
                 state,

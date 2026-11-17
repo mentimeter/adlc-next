@@ -14,6 +14,9 @@ How to read it:
 
 ## 1. Words
 
+An **eval run** uses a process-owned simulated owner, not a person's approval (§7.5).
+Its evidence is always marked and never certifies a real change.
+
 | Word | Meaning |
 |---|---|
 | Core | The `adlc-next` binary. It owns the workflow, the rules and every check. |
@@ -884,6 +887,9 @@ Rules for `done` (**decided**, spike 6):
 
 ### 7.3 Modes of the binary
 
+Both `verify --chain` and full `verify` accept the valueless `--allow-eval` flag (§7.5, §10).
+Without it, eval evidence exits 1 in warn as well as enforce mode.
+
 | Mode | Use |
 |---|---|
 | `adlc-next serve` | Long-lived, JSON Lines on stdin and stdout, for harnesses with in-process plugins (OpenCode) |
@@ -998,7 +1004,87 @@ fallback. A pinned judge skips Jev and fallback. The run log and spend records n
 A billed but unusable Jev reply keeps its own spend entry. If spend cannot be saved, stop without another paid call.
 Gateway model discovery has a ten-second limit. Cache its result, including failure, per process and gateway base URL.
 
+### 7.5 Eval mode
+
+Only the process that starts the core enables eval mode:
+`ADLC_NEXT_EVAL=<absolute path of config>`. The CLI reads the variable once before choosing a verb;
+`serve` inherits it. Unset or empty means off. An unusable config exits 2 before accepting a request,
+never falling back to a real run. There is no verb, serve op, request field or setting that enables it.
+A `start` request's `eval` field is ignored.
+
+The config is strict JSON with required `"schema":"adlc.eval/1"`. Unknown keys are refused,
+including inside sections. Missing sections mean `stop`, except `pullRequest`, whose default is `hold`.
+The complete format is:
+
+```json
+{
+  "schema": "adlc.eval/1",
+  "questions": {"policy": "recommended"},
+  "planApproval": {"policy": "approve"},
+  "handover": {"policy": "retry", "retries": 1},
+  "designLoop": {"policy": "accept"},
+  "pullRequest": {"policy": "hold"},
+  "notRun": {"policy": "stop"},
+  "signing": {"key": "/abs/eval/eval_key"}
+}
+```
+
+The loader knows the complete schema but refuses policies this build does not implement, at load time.
+**PR 1 (#373):** only `planApproval: approve | stop`, `pullRequest: hold`, and `stop` in the other
+sections are supported. A runnable PR 1 config is
+`{"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}`.
+
+The complete schema reserves these policies for later builds:
+
+| Section | Policies and extra fields |
+|---|---|
+| `questions` | `recommended`, `script`, `owner-model`, `stop`. `script` requires `answers`, a list of `{id, answer}` or `{contains, answer}`. `owner-model` requires `model` and `brief`. Both optionally take `otherwise: recommended | stop` (default `stop`). |
+| `planApproval` | `approve`, `stop` |
+| `handover` | `retry` requires `retries`, an integer from 0 to 10; or `stop` |
+| `designLoop` | `accept`, `stop` |
+| `pullRequest` | `hold`, `open` |
+| `notRun` | `continue`, `stop` |
+
+`signing.key` is optional. When present it names an unencrypted SSH private key. Without it eval
+statements are unsigned, still marked. Config and key must be absolute regular files, not symlinks,
+in dedicated eval folders outside the repository and its git folders, not in their ancestors.
+Paths must not traverse symlinks. The guard closes the whole config folder and the whole key folder.
+
+At start the core writes `eval: true` in state and `eval.json` beside it, recording the config digest,
+policy names and eval key path. Real runs have neither. The process and run must agree in both directions
+(`eval-mismatch`), and the config's bytes must still match the startup digest (`eval-config-changed`).
+No later operation changes the run's mode. Eval runs ignore `owner.away`.
+
+Before replying, PR 1 approves an open plan only when the process and run are eval and the
+`planApproval` policy is `approve`. It runs the same plan and decision checks as person approval.
+`approve` and `approve --chat` refuse in an eval process or on an eval run. `answer` refuses
+`eval-owner-answers` in eval runs; it cannot approve or impersonate the owner.
+Every other owner question stops the run, including unknown questions and `pull-request-merged`.
+
+A stop is terminal: `status: stopped`, no open questions, and
+`stopped: {by, moment, policy, question, reason}`. `by` is `eval`, or `owner` for a person's stop.
+An eval stop logs `eval-stop`. Its packet says
+“The eval policy stopped this run at `<moment>`: `<reason>`.”
+Status and packets carry `eval: true`, as do dashboard rows. An eval approval logs `eval-answer`
+with its moment, policy, question, answer, time and statement commit. Its recorded answer has `by: eval`.
+
+**Two layers of trust.** The hard boundary is the evidence mark (§9.2–9.3): a forged eval chain
+still cannot pass a real gate. The guard is a second, best-effort layer (§8). The harness environment
+also reaches the agent shell; a CLI started there can act only on eval runs. Agent and core share
+an operating-system user. A pre-existing script or earlier process can read the key and forge an
+eval chain; the guard is not a sandbox. The harness should score its own checks of the final tree,
+not only a certificate. Never put `--allow-eval` in a repository gate workflow.
+See the [trust-boundary decision](decisions/0373-eval-mode.md) and
+[engine trust-path tests](../crates/adlc-core/tests/eval.rs).
+
 ## 8. The adapter
+
+The guard refuses command text naming `ADLC_NEXT_EVAL`, regardless of the open run, including no run:
+assignments, `env`, `export`, nested shells, inline code, PowerShell and `env -u`.
+File contents are not command text. It also refuses tool calls naming either dedicated eval folder,
+for reads as well as writes. The denial says “Eval mode is set only by the process that starts the core.”
+The `tool-before.eval-*` and `tool-before.limit-eval-script-file`
+[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin the rule and its script-file limit.
 
 An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in spike 4). It does four things:
 
@@ -1490,6 +1576,12 @@ An omitted report on `next` keeps the stored one. This mapping does not check th
 
 ### 9.2 A statement
 
+An eval statement carries `"eval": true` immediately after `step` in its predicate, including the
+closing certificate. Real statements omit it, preserving their bytes. Explicit `false` is not canonical.
+A chain must be all eval or all real: append and chain checks refuse mixed chains. Older readers reject
+the new field as noncanonical, failing closed. [Eval evidence tests](../crates/adlc-evidence/tests/eval.rs)
+and `statements.eval-*` vectors cover this boundary.
+
 **Proposed (#23).** The review statement lists one entry for every reviewer that ran in any round, sorted by id.
 All six reviewers give six entries, including reviewers that do not run again after a fix.
 
@@ -1630,6 +1722,13 @@ writing a statement, even when the check itself reports failure. Planning checks
 
 ### 9.3 Signing
 
+Eval mode never uses the person's key. `Signer::Eval` signs with the configured eval key, or leaves
+the statement unsigned when none is configured. Its author and committer are
+`adlc-next eval <eval@adlc-next.invalid>`, with `Adlc-Signer: eval` and `Adlc-Actor: eval`.
+Every eval signature outcome and the chain summary are `eval`, never `certified`.
+A real run accepts only a `person` plan approval and a real chain. The
+`signing.identity.eval-approval-never-certified` vector pins this identity rule.
+
 - A statement is signed by the person who ran the step. It shows who ran it. It does not prove that the step ran
   correctly.
 - **The gate decides by identity, not by a list of keys** (**decided**). A policy names who may certify, for
@@ -1681,7 +1780,7 @@ writing a statement, even when the check itself reports failure. Planning checks
   organisation key is no longer needed as a fallback.
 - A statement from someone the policy does not allow, such as an outside contributor, is evidence only. The change is
   not certified until a maintainer runs the review and signs (**decided**).
-- Outcomes are `certified`, `evidence-only`, and `unsigned`. Unsigned mode is available and always reported. An unsigned
+- Outcomes are `certified`, `evidence-only`, `unsigned`, and `eval` (§7.5). Unsigned mode is available and always reported. An unsigned
   chain needs no host token. A mixed chain is evidence only; every statement must be certified to certify a chain.
 - An allowed email has exactly one `@`, a non-empty local part, and an exact, case-insensitive domain match. Subdomains,
   look-alikes, and trailing dots do not match. Policy domains are lowercase ASCII; `github.com` and its subdomains
@@ -1769,6 +1868,14 @@ statement it has verified to a place only CI can write, and fails when a stateme
 a design; **to verify**: spike 3 could not test it on a private repository of a personal account).
 
 ## 10. The pull request gate
+
+Both `verify --chain` and the pull request gate refuse an eval chain in `warn` and `enforce` modes,
+exiting 1 and naming `--allow-eval` as a harness-only action. `off` performs no check.
+`--allow-eval` is a valueless CLI flag, never repository policy. With it, eval outcomes are reported
+for each statement and in the summary; structural links, required steps and approved-plan coverage
+still have to hold. It changes nothing for real chains. See the
+[verify tests](../crates/adlc-core/tests/verify.rs) and
+[gate tests](../crates/adlc-gate/tests/gate.rs).
 
 **Proposed (#15).** The gate requires no `pull-request` statement. The ticket's planned steps omit this personal
 workflow tail; the certificate remains the last statement.
@@ -1989,6 +2096,9 @@ Security and correctness reviewers audit every ignore for a false reason or a hi
 
 ## 12. Settings and policy
 
+Eval mode is not a setting. An `eval` key in personal settings or repository config does not enable it.
+`settings set eval …` is unknown. Only the process-start switch in §7.5 enables it.
+
 **Dashboard repository list (#332).** `$XDG_STATE_HOME/adlc/repos.json`, or `~/.local/state/adlc/repos.json` when
 `XDG_STATE_HOME` is absent or empty, stores `{"repos":["<canonical git common dir>"]}`. On Windows the path is
 `%LOCALAPPDATA%\adlc\repos.json`. `ADLC_NEXT_REPOS` overrides it; an empty override disables the list. Relative
@@ -2102,8 +2212,11 @@ against the saved gateway catalogue.
 
 ## 13. A run's state
 
+Eval runs alone store `eval: true` and `eval.json` (§7.5). A terminal stop stores `stopped` and clears
+questions. The immutable mode must agree with the process, the eval record and every existing statement.
+
 - `state.json` keeps `asked`, first asked Unix milliseconds by planning question id. Answers hold `by`
-  (`owner` or `away`, defaulting to `owner` for older state) and `at` (Unix milliseconds).
+  (`owner`, `away` or `eval`, defaulting to `owner` for older state) and `at` (Unix milliseconds).
   `away-answer` log events record `ts`, `question`, `answer` and `setting`.
   `away-answer-replaced` records the time, question and replacement answer.
   `planning_questions` retains each original planner question, including the options checked for a late answer.

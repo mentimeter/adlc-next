@@ -764,6 +764,7 @@ pub(crate) fn record(
         }],
         predicate_type: PREDICATE_TYPE.into(),
         predicate: Predicate {
+            eval: st.eval,
             ticket: st.run.clone(),
             step: step.into(),
             result,
@@ -783,7 +784,7 @@ pub(crate) fn record(
         &repo.top,
         &st.run,
         statement,
-        &crate::signing::load_for_approval(&repo.top)?.signer,
+        &crate::signing::for_run(&repo.top, st)?.signer,
     )
     .map_err(failure)?;
     Ok(Recorded {

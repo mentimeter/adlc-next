@@ -36,6 +36,8 @@ pub struct Digest {
 pub struct Predicate {
     pub ticket: String,
     pub step: String,
+    #[serde(default, rename = "eval", skip_serializing_if = "std::ops::Not::not")]
+    pub eval: bool,
     // serde cannot combine deny_unknown_fields with flatten. The chain check
     // rejects unknown fields by comparing the exact bytes after re-encoding.
     #[serde(flatten)]
@@ -94,6 +96,7 @@ pub enum EvidenceKind {
 pub enum Signer {
     Unsigned,
     Git,
+    Eval { key: Option<PathBuf> },
 }
 
 pub enum Verify<'a> {
@@ -104,6 +107,7 @@ pub enum Verify<'a> {
 
 #[derive(Debug)]
 pub struct ChainReport {
+    pub eval: bool,
     pub commits: Vec<String>,
     pub signed: bool,
     pub signatures: crate::SignatureReport,
