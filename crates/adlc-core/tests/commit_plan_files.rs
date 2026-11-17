@@ -4,6 +4,191 @@ use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, time::Duration};
 
+fn start_shape_plan(name: &str, behavior: bool) -> (std::path::PathBuf, Serve, Value) {
+    let repo = support::scratch_repo(name);
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"}}"#,
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "Synthetic base"]);
+    let verdict = json!({"verdicts":[
+        {"signal":"behavior-change","verdict":if behavior { "add" } else { "none" },"reason":"Synthetic {run} {request} {requestFile} {ticketShape} reason\u{2003}words"},
+        {"signal":"unclear-request","verdict":"add","reason":"Owner checks plan"}
+    ]});
+    let stub = Stub::start(vec![Response::json(
+        200,
+        json!({
+            "model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}
+        }),
+    )]);
+    let key = ["synthetic", "key"].join("-");
+    let mut serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (adlc_models::ApiKey::ENV, &key),
+        ],
+    )
+    .unwrap();
+    let started = ask(
+        &mut serve,
+        "start",
+        json!({"request":"Record synthetic planning fields"}),
+    );
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_plan(&repo, run);
+    (repo, serve, started)
+}
+
+fn brief_shape(packet: &Value) -> Value {
+    let brief = packet["dispatch"]["brief"].as_str().unwrap();
+    let start = brief.find("{\"schema\"").expect("inline ticket shape");
+    serde_json::Deserializer::from_str(&brief[start..])
+        .into_iter::<Value>()
+        .next()
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn draft_from_brief_shape_passes_plan_on_first_done() {
+    let (repo, mut serve, started) = start_shape_plan("first-done-brief-shape", true);
+    let run = started["run"].as_str().unwrap();
+    let dir = repo.join(format!(".git/adlc-next/runs/{run}"));
+    let mut draft = brief_shape(&started);
+    let signals: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("signals.json")).unwrap()).unwrap();
+    assert_eq!(draft["signals"], signals["signals"]);
+    let brief = started["dispatch"]["brief"].as_str().unwrap();
+    assert!(
+        brief.contains("Record synthetic planning fields"),
+        "{brief}"
+    );
+    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    draft["title"] = json!("Synthetic plan");
+    draft["request"]["text"] = json!("Record synthetic planning fields");
+    draft["scope"] = json!(["src/**"]);
+    assert!(
+        !draft["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("pull-request"))
+    );
+    let folder = format!(".adlc/changes/{run}");
+    let path = repo.join(&folder).join("ticket.json");
+    let bytes = draft.to_string().into_bytes();
+    std::fs::write(&path, &bytes).unwrap();
+    support::planning::commit(&repo, &folder);
+    let reply = ask(&mut serve, "done", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_ne!(reply["step"], "plan", "{reply}");
+    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        std::fs::read(dir.join("ticket-sealed.json")).unwrap(),
+        bytes
+    );
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    assert!(!log.contains("run-fields-updated"), "{log}");
+}
+
+#[test]
+fn draft_with_other_run_fields_is_refused_once_then_passes() {
+    let (repo, mut serve, started) = start_shape_plan("first-done-other-fields", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    support::planning::commit(&repo, &folder);
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    assert!(
+        first["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("the core has updated the run fields"),
+        "{first}"
+    );
+    let log =
+        std::fs::read_to_string(repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl"))).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["cause"], "run-fields-updated", "{last}");
+    support::planning::commit(&repo, &folder);
+    let reply = ask(&mut serve, "done", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_ne!(reply["step"], "plan", "{reply}");
+    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
+}
+
+#[test]
+fn planner_added_signal_still_rewrites_once() {
+    let (repo, mut serve, started) = start_shape_plan("brief-added-signal", false);
+    let run = started["run"].as_str().unwrap();
+    let mut draft = brief_shape(&started);
+    draft["title"] = json!("Synthetic plan");
+    draft["request"]["text"] = json!("Record synthetic planning fields");
+    draft["scope"] = json!(["src/**"]);
+    draft["signals"].as_array_mut().unwrap().push(json!({
+        "id":"behavior-change","from":"request","reason":"Synthetic behavior change"
+    }));
+    let folder = format!(".adlc/changes/{run}");
+    let path = repo.join(&folder).join("ticket.json");
+    std::fs::write(&path, draft.to_string()).unwrap();
+    support::planning::commit(&repo, &folder);
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    let rewritten: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(
+        rewritten["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "behavior-change")
+    );
+    let next = ask(&mut serve, "next", json!({}));
+    let shape = brief_shape(&next);
+    for field in ["signals", "steps", "size", "tests"] {
+        assert_eq!(shape[field], rewritten[field], "{field}");
+    }
+    support::planning::commit(&repo, &folder);
+    let reply = ask(&mut serve, "done", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_ne!(reply["step"], "plan", "{reply}");
+}
+
+#[test]
+fn inline_shape_is_filled_last_and_counted_before_request_truncation() {
+    use adlc_core::steps::{Dispatch, DispatchInput};
+    let dispatch = Dispatch {
+        role: "planner".into(),
+        model: None,
+        effort: None,
+        brief: "{requestFile} {request} {ticketShape}",
+        input: Some(DispatchInput {
+            label: "change",
+            text: "Synthetic change ".repeat(300),
+            file: Path::new("other/change.txt").into(),
+        }),
+    };
+    let shape = json!({"reason": "{run} {request} {requestFile} {ticketShape} with signal words ".repeat(8)}).to_string();
+    let brief = dispatch.brief_for_with_ticket_shape(
+        "run",
+        "Original request",
+        Path::new("state/request.txt"),
+        &shape,
+    );
+    assert!(brief.ends_with(&shape), "{brief}");
+    assert!(brief.split_whitespace().count() <= 293, "{brief}");
+    assert!(brief.contains("other/change.txt"), "{brief}");
+    assert!(brief.contains("Synthetic change"), "{brief}");
+    assert!(brief.contains("change cut at"), "{brief}");
+}
+
 #[test]
 fn run_field_rewrite_refusal_has_cause_run_fields_updated() {
     let last = first_plan_done("timing-plan-rewrite", true);

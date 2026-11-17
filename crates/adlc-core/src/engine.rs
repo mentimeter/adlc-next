@@ -1327,7 +1327,17 @@ impl Engine {
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {
                 let harness = adapter::parse_harness(st.harness.as_ref())?;
-                let brief = d.brief_for(&st.run, &st.request, &state_dir.join("request.txt"));
+                let shape = if d.brief.contains("{ticketShape}") {
+                    crate::signals::ticket_shape(&state_dir, st)?
+                } else {
+                    String::new()
+                };
+                let brief = d.brief_for_with_ticket_shape(
+                    &st.run,
+                    &st.request,
+                    &state_dir.join("request.txt"),
+                    &shape,
+                );
                 if st.capabilities.get("modelPerDispatch") == Some(&true) {
                     let config = crate::models::load(&repo.top)?;
                     let role = adlc_models::Role::parse(&d.role).map_err(|message| {

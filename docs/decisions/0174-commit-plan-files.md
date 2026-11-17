@@ -19,3 +19,9 @@ The Serve lifecycle runs each instructed planning command through `tool-before` 
 a commit-everything helper for plan files. It checks stable ticket and signals bytes across retries, and a clean run
 folder before `test-first` and `build`. Signal rules still exclude the defined run-data files under
 `.adlc/changes/`. Raw pack and review diff readers include those files; this change leaves those readers unchanged.
+
+## Addendum: one done at plan (#234, S1)
+
+The core writes run fields only when a value differs. The brief's ticket shape holds the core's current run fields.
+A planner that keeps them and adds no signal or question commits once and calls `done` once. Formatting alone never
+triggers a rewrite. The seal covers the planner's bytes. The core still never commits.
