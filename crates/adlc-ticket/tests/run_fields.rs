@@ -29,6 +29,53 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 #[test]
+fn duplicate_keys_are_refused_without_rewriting() {
+    for (key, prefix) in [
+        ("signals", r#""signals":[],"#),
+        (
+            "required",
+            r#""extra":[{"required":false,"required":true}],"#,
+        ),
+        ("signals", r#""sig\u006eals":[],"#),
+    ] {
+        let path = ticket();
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let steps = strings(&value["steps"]);
+        adlc_ticket::set_run_fields(
+            &path,
+            &value["signals"],
+            &steps,
+            "standard",
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        let canonical = std::fs::read_to_string(&path).unwrap();
+        let bytes = format!("{{{prefix}{}", &canonical[1..]).into_bytes();
+        std::fs::write(&path, &bytes).unwrap();
+        let error = adlc_ticket::set_run_fields(
+            &path,
+            &value["signals"],
+            &steps,
+            "standard",
+            true,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains(&format!(
+                "Remove the duplicate `{key}` key from ticket.json, commit, then call done."
+            )),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!path.with_extension("json.tmp").exists());
+    }
+}
+
+#[test]
 fn equal_run_fields_in_other_formatting_are_not_rewritten() {
     let path = ticket();
     let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

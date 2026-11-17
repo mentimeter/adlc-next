@@ -58,6 +58,51 @@ fn brief_shape(packet: &Value) -> Value {
 }
 
 #[test]
+fn committed_duplicate_signal_key_is_refused_before_sealing() {
+    let (repo, mut serve, started) = start_shape_plan("duplicate-signal-draft", false);
+    let run = started["run"].as_str().unwrap();
+    let dir = repo.join(format!(".git/adlc-next/runs/{run}"));
+    let seal_before = std::fs::read(dir.join("ticket-seal.json")).ok();
+    let sealed_before = std::fs::read(dir.join("ticket-sealed.json")).ok();
+    let mut draft = brief_shape(&started);
+    draft["title"] = json!("Synthetic plan");
+    draft["request"]["text"] = json!("Record synthetic planning fields");
+    draft["scope"] = json!(["src/**"]);
+    let canonical = draft.to_string();
+    let bytes = format!(
+        "{{\"signals\":[{{\"id\":\"behavior-change\",\"from\":\"request\",\"reason\":\"Synthetic change\"}}],{}",
+        &canonical[1..]
+    )
+    .into_bytes();
+    let folder = format!(".adlc/changes/{run}");
+    let path = repo.join(&folder).join("ticket.json");
+    std::fs::write(&path, &bytes).unwrap();
+    support::planning::commit(&repo, &folder);
+    let reply = ask(&mut serve, "done", json!({}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(
+        ask(&mut serve, "next", json!({}))["step"],
+        "plan",
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"].as_str().unwrap().contains(
+            "Remove the duplicate `signals` key from ticket.json, commit, then call done."
+        ),
+        "{reply}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        std::fs::read(dir.join("ticket-seal.json")).ok(),
+        seal_before
+    );
+    assert_eq!(
+        std::fs::read(dir.join("ticket-sealed.json")).ok(),
+        sealed_before
+    );
+}
+
+#[test]
 fn draft_from_brief_shape_passes_plan_on_first_done() {
     let (repo, mut serve, started) = start_shape_plan("first-done-brief-shape", true);
     let run = started["run"].as_str().unwrap();

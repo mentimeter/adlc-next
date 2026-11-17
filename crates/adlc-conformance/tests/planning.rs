@@ -125,6 +125,46 @@ pub fn recommendation_rule_and_status(bin: &Path) {
 }
 
 #[test]
+fn duplicate_ticket_keys_are_refused_before_sealing() {
+    let Some(bin) = core::bin_or_skip("duplicate_ticket_keys_are_refused_before_sealing") else {
+        return;
+    };
+    for bytes in [
+        r#"{"signals":[],"signals":[]}"#,
+        r#"{"scope":[{"signals":[],"signals":[]}]}"#,
+    ] {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+        repo.commit(".adlc/config.json", r#"{"signing":{"mode":"unsigned"}}"#);
+        let mut serve =
+            Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+        let mut id = 0;
+        let started = ask(
+            &mut serve,
+            &mut id,
+            "start",
+            json!({"request":"Export synthetic rows"}),
+        );
+        let run = started["run"].as_str().unwrap();
+        let folder = format!(".adlc/changes/{run}");
+        std::fs::create_dir_all(repo.0.join(&folder)).unwrap();
+        repo.commit(&format!("{folder}/ticket.json"), bytes);
+        let state = repo.0.join(format!(".git/adlc-next/runs/{run}"));
+        let seal = std::fs::read(state.join("ticket-seal.json")).ok();
+        let sealed = std::fs::read(state.join("ticket-sealed.json")).ok();
+        let reply = ask(&mut serve, &mut id, "done", json!({}));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(
+            reply["refusal"]["next"],
+            "Remove the duplicate `signals` key from ticket.json, commit, then call done.",
+            "{reply}"
+        );
+        assert_eq!(std::fs::read(state.join("ticket-seal.json")).ok(), seal);
+        assert_eq!(std::fs::read(state.join("ticket-sealed.json")).ok(), sealed);
+    }
+}
+
+#[test]
 fn recommendation_and_away_status_contract() {
     let Some(bin) = core::bin_or_skip("recommendation_and_away_status_contract") else {
         return;

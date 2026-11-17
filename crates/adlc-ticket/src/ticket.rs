@@ -67,6 +67,7 @@ pub fn load(path: &Path, run: &str) -> Result<Value, Vec<Problem>> {
 
 /// Validates ticket data without opening a file from an untrusted tree.
 pub fn from_bytes(bytes: &[u8], run: &str) -> Result<Value, Vec<Problem>> {
+    check_json(bytes).map_err(|p| vec![p])?;
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|e| vec![problem(format!("Invalid ticket.json: {e}."))])?;
     let mut problems: Vec<_> = schema::ticket()
@@ -82,6 +83,11 @@ pub fn from_bytes(bytes: &[u8], run: &str) -> Result<Value, Vec<Problem>> {
     } else {
         Err(problems)
     }
+}
+
+/// Refuses duplicate object keys at any depth before ticket bytes are accepted.
+pub fn check_json(bytes: &[u8]) -> Result<(), Problem> {
+    crate::json::check(bytes)
 }
 
 pub fn decisions(ticket: &Value) -> Vec<Decision> {
@@ -122,6 +128,7 @@ pub fn record_answer_from(
 ) -> io::Result<Option<Write>> {
     let previous = std::fs::read(path)?;
     check_digest(&previous, expected_sha256)?;
+    check_json(&previous).map_err(|p| io::Error::other(format!("{} {}", p.message, p.next)))?;
     let mut value: Value = serde_json::from_slice(&previous).map_err(io::Error::other)?;
     let decisions = value["decisions"]
         .as_array_mut()
@@ -159,6 +166,7 @@ pub fn record_intent_answer_from(
 ) -> io::Result<Write> {
     let previous = std::fs::read(path)?;
     check_digest(&previous, expected_sha256)?;
+    check_json(&previous).map_err(|p| io::Error::other(format!("{} {}", p.message, p.next)))?;
     let mut value: Value = serde_json::from_slice(&previous).map_err(io::Error::other)?;
     let decisions = value["decisions"]
         .as_array_mut()

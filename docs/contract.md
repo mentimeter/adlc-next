@@ -914,6 +914,7 @@ Rules for `done` (**decided**, spike 6):
   repository root, then `done` again. Repeating `done` produces the same ticket and signals bytes. The core rewrites
   `ticket.json` only when a run field differs in value from its own; equal values keep the planner's bytes, and the
   core seals those bytes. The brief's ticket shape holds the core's current run fields.
+  Duplicate object keys at any depth in `ticket.json` are refused before the draft is accepted or sealed.
   A committed draft that keeps them passes on the first `done`. Two calls are normal when the first writes run fields,
   such as after the planner adds a signal or a question. The agent commits, never the core. The approval digest covers
   the spec's covered sections and decision answers, not HEAD or ordinary run fields, so this commit does not void approval.
