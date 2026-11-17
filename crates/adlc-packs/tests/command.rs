@@ -344,3 +344,61 @@ fn missing_node_names_the_program_and_next_action() {
         .unwrap();
     assert!(output.status.success(), "{:?}", output);
 }
+
+#[test]
+fn quoted_arguments_reach_the_program_as_words() {
+    let top = support::scratch("quoted-arguments");
+    evidence_repo::write_executable(
+        &top.join("record"),
+        "#!/bin/sh\nprintf '%s\\000' \"$@\" > arguments\n",
+        0o755,
+    );
+    assert!(
+        run(&top, r#"./record --x="a b" "" "it's""#, &Limits::default())
+            .unwrap()
+            .passed()
+    );
+    assert_eq!(
+        std::fs::read(top.join("arguments")).unwrap(),
+        b"--x=a b\0\0it's\0"
+    );
+}
+
+#[test]
+fn quoted_assignments_and_file_placeholders_remain_literal() {
+    use adlc_packs::command::run_args;
+    let top = support::scratch("quoted-assignments-files");
+    evidence_repo::write_executable(
+        &top.join("record"),
+        "#!/bin/sh\nprintf '%s\\000' \"$FIXTURE_VALUE\" \"$@\" > arguments\n",
+        0o755,
+    );
+    assert!(run_args(
+        &top,
+        r#"FIXTURE_VALUE='a b' ./record 'FIXTURE_VALUE=literal' "{files}" {fi""les} {files}'' {files}"#,
+        &["path with spaces".into(), "literal$*;".into()],
+        &Limits::default(),
+    ).unwrap().passed());
+    assert_eq!(
+        std::fs::read(top.join("arguments")).unwrap(),
+        b"a b\0FIXTURE_VALUE=literal\0{files}\0{files}\0{files}\0path with spaces\0literal$*;\0"
+    );
+    assert!(
+        run(
+            &top,
+            r#"'FIXTURE_VALUE'=literal ./record"#,
+            &Limits::default()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn repeated_check_words_use_the_shared_splitter() {
+    use adlc_packs::command::words;
+    assert_eq!(
+        words(r#"FOO='a b' check --name="two words" "" "#),
+        ["check", "--name=two words", ""]
+    );
+    assert!(words("check | other").is_empty());
+}

@@ -351,15 +351,20 @@ impl Spec {
             }
         }
         for check in checks {
-            if let Err(message) = lookup.find(&check.command) {
-                problems.push(problem(
-                    Some(check.line),
-                    message,
-                    format!(
-                        "Install the program or fix Check {}: `{}`, then call done.",
-                        check.number, check.command
-                    ),
-                ));
+            let split_error = program::words(&check.command).err();
+            let next = if split_error.is_some() {
+                format!(
+                    "Fix Check {}: `{}` so it runs without a shell: quotes are fine; put pipes, redirects, ;, && and $ in a repository script, then call done.",
+                    check.number, check.command
+                )
+            } else {
+                format!(
+                    "Install the program or fix Check {}: `{}`, then call done.",
+                    check.number, check.command
+                )
+            };
+            if let Err(message) = split_error.map_or_else(|| lookup.find(&check.command), Err) {
+                problems.push(problem(Some(check.line), message, next));
             }
         }
         problems

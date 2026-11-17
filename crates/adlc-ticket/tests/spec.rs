@@ -382,3 +382,37 @@ fn items_keep_offsets_and_join_tabs_nested_lists_and_indented_fences() {
     );
     assert!(spec::items("\n \t\n").is_empty());
 }
+
+#[test]
+fn quoted_check_arguments_pass_the_plan_check() {
+    let top = scratch();
+    let checker = fake(&top);
+    let node = top.join(if cfg!(windows) { "node.CMD" } else { "node" });
+    std::fs::rename(checker, node).unwrap();
+    let lookup = Lookup {
+        top: &top,
+        path: Some(top.clone().into()),
+        pathext: Some(".CMD".into()),
+    };
+    let text = format!(
+        "{HUMAN}\n---\n\n## Appendix\n### Checks\nCheck 1: `node --test --test-name-pattern=\"invalid input\" x.test.mjs`\n"
+    );
+    let problems = spec::parse(&text).unwrap().check(&lookup);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn shell_operators_in_a_check_are_refused_at_plan() {
+    let text = format!("{HUMAN}\n---\n\n## Appendix\n### Checks\nCheck 1: `checker | other`\n");
+    let problems = spec::parse(&text).unwrap().check(&lookup(Path::new(".")));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(16));
+    assert!(
+        problems[0].message.contains("shell character '|'"),
+        "{problems:?}"
+    );
+    assert_eq!(
+        problems[0].next,
+        "Fix Check 1: `checker | other` so it runs without a shell: quotes are fine; put pipes, redirects, ;, && and $ in a repository script, then call done."
+    );
+}

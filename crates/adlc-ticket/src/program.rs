@@ -3,6 +3,91 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
+    /// A valid NAME= prefix appeared entirely outside quotes.
+    pub assignment_ok: bool,
+    /// No part of the word was quoted, including empty quoted parts.
+    pub unquoted: bool,
+}
+
+/// Split literal shell words without running a shell or performing expansions.
+pub fn words(command: &str) -> Result<Vec<Word>, String> {
+    let mut words = Vec::new();
+    let mut text = String::new();
+    let mut quote = None;
+    let mut started = false;
+    let mut unquoted = true;
+    let mut assignment_ok = true;
+    let mut saw_equals = false;
+    for character in command.chars() {
+        let refused = matches!(character, '\n' | '\r')
+            || match quote {
+                Some('\'') => false,
+                Some('"') => matches!(character, '$' | '`' | '\\'),
+                _ => "|&;<>()$`\\*?~".contains(character),
+            };
+        if refused {
+            return Err(format!(
+                "Command contains shell character {character:?}; no command was run. Quoted arguments are fine; put pipes, redirects, ;, && and $ in a repository script."
+            ));
+        }
+        if let Some(delimiter) = quote {
+            if character == delimiter {
+                quote = None;
+            } else {
+                text.push(character);
+            }
+            continue;
+        }
+        match character {
+            ' ' | '\t' => {
+                if started {
+                    words.push(Word {
+                        assignment_ok: assignment_ok && assignment(&text),
+                        text: std::mem::take(&mut text),
+                        unquoted,
+                    });
+                    started = false;
+                    unquoted = true;
+                    assignment_ok = true;
+                    saw_equals = false;
+                }
+            }
+            '\'' | '"' => {
+                quote = Some(character);
+                started = true;
+                unquoted = false;
+                if !saw_equals {
+                    assignment_ok = false;
+                }
+            }
+            '#' if !started => {
+                return Err("A command word cannot start with #; no command was run. Quote the argument or put the command in a repository script.".into());
+            }
+            _ => {
+                started = true;
+                saw_equals |= character == '=';
+                text.push(character);
+            }
+        }
+    }
+    if let Some(quote) = quote {
+        return Err(format!(
+            "Command has an unclosed {quote} quote; no command was run."
+        ));
+    }
+    if started {
+        words.push(Word {
+            assignment_ok: assignment_ok && assignment(&text),
+            text,
+            unquoted,
+        });
+    }
+    Ok(words)
+}
+
 pub struct Lookup<'a> {
     pub top: &'a Path,
     pub path: Option<OsString>,
@@ -19,9 +104,11 @@ impl<'a> Lookup<'a> {
 
     /// Only resolves the program. Check commands are never executed during planning.
     pub fn find(&self, command: &str) -> Result<PathBuf, String> {
-        let program = command
-            .split_whitespace()
-            .find(|word| !assignment(word))
+        let words = words(command)?;
+        let program = words
+            .iter()
+            .find(|word| !word.assignment_ok)
+            .map(|word| word.text.as_str())
             .ok_or("The check has no program. Add a program after any NAME=value words.")?;
         if program.contains(['/', '\\']) {
             #[cfg(windows)]

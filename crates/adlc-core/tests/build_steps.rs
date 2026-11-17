@@ -6,6 +6,68 @@ use support::model::assert_refusal;
 use support::scenario::Scenario;
 
 #[cfg(unix)]
+fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
+    let ticket_path = s.top.join(format!(".adlc/changes/{}/ticket.json", s.run));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
+    ticket["decisions"] = json!([]);
+    std::fs::write(ticket_path, ticket.to_string()).unwrap();
+    adlc_packs::freeze::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
+    let state = s.state();
+    let ctx = adlc_core::steps::CheckCtx {
+        eval: None,
+        top: &s.top,
+        run: &s.run,
+        state_dir: &state,
+        answers: &[],
+        on_done: true,
+    };
+    let table = adlc_core::steps::planning();
+    let plan = table.steps().iter().find(|step| step.id == "plan").unwrap();
+    (plan.check)(&ctx)
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_a_check_with_quoted_arguments() {
+    let mut s = Scenario::new("build-quoted-check", false, "Synthetic check-only change");
+    evidence_support::write_executable(
+        &s.top.join("record"),
+        "#!/bin/sh\n[ \"$#\" -eq 3 ] && [ \"$1\" = '--x=a b' ] && [ -z \"$2\" ] && [ \"$3\" = \"it's\" ] || exit 1\nprintf 'ran\\n' >> .git/quoted-check-runs\n",
+        0o755,
+    );
+    s.spec(r#"./record --x="a b" "" "it's""#, "git --version");
+    let planned = check_scenario_plan(&s);
+    assert!(
+        matches!(planned, adlc_core::steps::Outcome::Pass),
+        "{planned:?}"
+    );
+    let count = s.top.join(".git/quoted-check-runs");
+    assert!(!count.exists(), "plan must never execute the check");
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(std::fs::read_to_string(count).unwrap(), "ran\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_piped_check_is_refused_at_plan_not_build() {
+    let s = Scenario::new("plan-piped-check", false, "Synthetic check-only change");
+    s.spec("touch .git/piped-check-ran | cat", "git --version");
+    let planned = check_scenario_plan(&s);
+    let adlc_core::steps::Outcome::NotReady { message, next } = planned else {
+        panic!("plan must refuse a pipe: {planned:?}");
+    };
+    assert!(message.contains("shell character '|'"), "{message}");
+    assert!(
+        next.contains("Fix Check 1") && next.contains("repository script"),
+        "{next}"
+    );
+    assert!(!s.top.join(".git/piped-check-ran").exists());
+    assert!(!s.state().join("output/build").exists());
+}
+
+#[cfg(unix)]
 #[test]
 fn test_first_takes_no_machine_lock() {
     use adlc_conformance::core::Serve;

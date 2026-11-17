@@ -55,6 +55,15 @@ fn planner_brief_asks_for_one_recommended_option() {
 }
 
 #[test]
+fn planner_brief_says_checks_may_quote() {
+    let (mut model, _) = start("planning-quoted-checks-brief");
+    let reply = model.one(Call::send("next"));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains("may quote an argument"), "{brief}");
+    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+}
+
+#[test]
 fn packet_shows_the_recommended_option_and_reason() {
     let (mut model, run) = start("planning-recommended-packet");
     questions(&mut model, &run);
