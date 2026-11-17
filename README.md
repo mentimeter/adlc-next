@@ -44,5 +44,5 @@ a comment only when none can be edited.
 - [`conformance/`](conformance): rule vectors and test repositories.
 - [`release/`](release): distribution tooling.
 
-[Getting started](docs/getting-started.md) · [Contract](docs/contract.md) · [Decisions](docs/decisions/README.md) ·
-[Agent rules](AGENTS.md) · [Notice](NOTICE.md)
+[Getting started](docs/getting-started.md) · [Contributing](CONTRIBUTING.md) · [Contract](docs/contract.md) ·
+[Decisions](docs/decisions/README.md) · [Agent rules](AGENTS.md) · [Notice](NOTICE.md)
