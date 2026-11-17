@@ -1210,3 +1210,22 @@ fn spec_link_brackets_paths_that_need_it() {
         );
     }
 }
+
+#[test]
+fn chat_prompt_joins_an_unmarked_wrapped_outcome() {
+    let covered = adlc_ticket::approval::Covered {
+        existing_work: None,
+        intent: "".into(),
+        done_when: "Rows are exported.\n   Even long ones.\nEmpty input works.".into(),
+        behavior_choices: "Rows keep their order.".into(),
+        out_of_scope: "Remote storage.".into(),
+        decisions: vec![],
+    };
+    assert_eq!(
+        approve::prompt_body(&covered),
+        format!(
+            "#### Done when\n1. Rows are exported. Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n{}",
+            adlc_ticket::approval::APPENDIX_NOTE
+        )
+    );
+}

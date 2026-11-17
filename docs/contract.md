@@ -137,7 +137,7 @@ Markdown prose with no ids in it (**decided**). A spec has two parts, split by a
 |---|---|---|
 | `# <title>` | One line | No |
 | `## Intent` | Why, and the outcome, in a few sentences | **Yes** |
-| `## Done when` | Plain outcomes, one per line | **Yes** |
+| `## Done when` | Plain outcomes, one per item; an indented line continues the item above it | **Yes** |
 | `## Behavior choices` | Optional. One line per choice someone who uses the change can see | **Yes** |
 | `## Out of scope` | What someone might assume this change does, and it does not (may be empty) | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
@@ -156,6 +156,11 @@ refuses that config.
 Only blank lines may sit between the `---` line and `## Appendix`. The core reads `Check N:` lines only under
 `### Checks`. A heading or a `---` line inside a code fence is prose. Any other shape is refused, and the refusal names
 the fix. A spec in the shape before #293, with `## Behavior` and no `---` line, is refused too.
+
+In `## Done when`, a line that starts at the left edge starts an outcome, with or without a list marker. A line that
+starts with a space or a tab belongs to the outcome above it, so a wrapped outcome, a nested list or an indented fence
+is one outcome. Blank lines do not end an outcome. Outcomes are numbered in order, and outcome N needs exactly one
+`Check N:`. A refusal quotes the whole outcome and names the line it starts on.
 
 Sort a choice by what someone who uses the change can see, not by whether the work is product or platform work. A
 **behavior choice** changes what a user, an API caller, another team or a CI job can see, or the owner answered it. An
@@ -861,7 +866,7 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   - the sections above the spec's `---` line in spec order (`Intent`, `Done when`, `Behavior choices`, `Out of
     scope`), then `Decisions`, each only when it holds anything. The Intent stays prose. Every other covered line is a
     list item; a section that already holds list items or a code fence stays as written. Decisions show the answers,
-    without their ids;
+    without their ids. A wrapped Done-when outcome stays one item;
   - one line that says the Appendix is not covered;
   - `Approve this plan?`, then a link to the run's `spec.md` by its absolute path.
 
