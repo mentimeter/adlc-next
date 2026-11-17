@@ -35,7 +35,7 @@ spec.md:
 Check 1: `<command>`
 End of spec.md."#;
 
-const CHANGE_BRIEF: &str = "Revise the plan for run {run}. Read the full owner's change verbatim in `{requestFile}` and the original request in request.txt beside that file. The owner's change: {request}\nUpdate .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. Keep one Check N under ### Checks for each Done-when line. Keep commands, paths and code below the --- line. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done to request approval of the revised covered plan. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.";
+const CHANGE_BRIEF: &str = "Revise the plan for run {run}. Read the full owner's change verbatim in `{requestFile}` and the original request in request.txt beside that file. The owner's change: {request}\nUpdate .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. Keep one Check N under ### Checks for each Done-when line. A check may quote an argument, as in `--name=\"two words\"`; put pipes, redirects, `;`, `&&` and `$` in a repository script. Keep commands, paths and code below the --- line. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done to request approval of the revised covered plan. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.";
 
 pub(crate) fn commit_next(run: &str) -> String {
     format!(

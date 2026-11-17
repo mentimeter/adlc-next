@@ -261,6 +261,22 @@ fn forged_state_without_existing_work_is_refused() {
 }
 
 #[test]
+fn existing_work_planner_brief_says_checks_may_quote() {
+    let mut f = Fixture::new(
+        "existing-quoted-checks",
+        "Add CSV export for synthetic rows",
+    );
+    f.start();
+    let reply = f.ask("done", json!({}));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains("may quote an argument"), "{brief}");
+    assert!(
+        adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
+}
+
+#[test]
 fn first_done_reads_owner_and_intent_once() {
     let mut f = Fixture::new("existing-read-once", "wip");
     let server = pull_server::Server::new();
