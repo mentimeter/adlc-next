@@ -39,7 +39,15 @@ fn probe(
     input: &[u8],
 ) -> Result<Output, Refusal> {
     let work_tree = work_tree.map(|path| format!("--work-tree={}", path.display()));
+    let excludes = if work_tree.is_some() {
+        simulation_excludes(top)?
+    } else {
+        None
+    };
     let mut args = vec!["-c", "core.fsmonitor=false"];
+    if let Some(excludes) = excludes.as_deref() {
+        args.extend(["-c", excludes]);
+    }
     if let Some(work_tree) = work_tree.as_deref() {
         args.push(work_tree);
     }
@@ -48,6 +56,35 @@ fn probe(
         args.push("-v");
     }
     git_input(top, &args, input)
+}
+
+fn simulation_excludes(top: &Path) -> Result<Option<String>, Refusal> {
+    let output = git_input(
+        top,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "config",
+            "--path",
+            "--null",
+            "--get",
+            "core.excludesFile",
+        ],
+        &[],
+    )?;
+    match output.status.code() {
+        Some(0) => {
+            let value = String::from_utf8_lossy(&output.stdout);
+            let path = Path::new(value.trim_end_matches('\0'));
+            Ok((!path.as_os_str().is_empty() && path.is_relative())
+                .then(|| format!("core.excludesFile={}", top.join(path).display())))
+        }
+        Some(1) => Ok(None),
+        _ => Err(refused(format!(
+            "Cannot read core.excludesFile: {}.",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
 }
 
 fn is_ignored(output: &Output) -> Result<bool, Refusal> {
@@ -140,16 +177,41 @@ pub(crate) fn require_committable(repo: &Repo) -> Result<(), Refusal> {
                 ".adlc/changes/ is ignored by `{}`, so this run's plan files cannot be committed.",
                 ignored.source
             ),
-            fix_text(&ignored),
+            start_fix_text(&ignored),
         ));
     }
     Ok(())
 }
 
+fn start_fix_text(ignored: &Ignored) -> String {
+    if ignored.lines.is_some() {
+        return format!(
+            "{} Commit .gitignore, then call start again.",
+            fix_text(ignored)
+        );
+    }
+    let file = Path::new(&ignored.file);
+    let repository_ignore = file.is_relative()
+        && !file
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+        && !file.starts_with(".git")
+        && file.file_name().is_some_and(|name| name == ".gitignore");
+    if repository_ignore {
+        format!(
+            "{} Commit {}, then call start again.",
+            fix_text(ignored),
+            ignored.file
+        )
+    } else {
+        format!("{} Then call start again.", fix_text(ignored))
+    }
+}
+
 pub(crate) fn fix_text(ignored: &Ignored) -> String {
     match ignored.lines {
         Some(lines) => format!(
-            "Add these lines at the end of .gitignore: {}, or run adlc-next init. Commit .gitignore, then call start again.",
+            "Add these lines at the end of .gitignore: {}, or run adlc-next init.",
             lines
                 .iter()
                 .map(|line| format!("`{line}`"))
@@ -157,7 +219,7 @@ pub(crate) fn fix_text(ignored: &Ignored) -> String {
                 .join(" and ")
         ),
         None => format!(
-            "Remove line {} (`{}`) of {}, commit it, then call start again.",
+            "Remove line {} (`{}`) of {}.",
             ignored.line, ignored.pattern, ignored.file
         ),
     }
@@ -169,7 +231,12 @@ pub(crate) fn append(original: &str, lines: &[&str]) -> String {
     } else {
         "\n"
     };
-    let mut text = original.to_owned();
+    // Reuse existing repair lines at the end, where their order takes effect.
+    // This also repairs a short block left by an earlier init without duplicates.
+    let mut text = original
+        .split_inclusive('\n')
+        .filter(|line| !lines.contains(&line.trim_end_matches('\n').trim_end_matches('\r')))
+        .collect::<String>();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push_str(newline);
     }
@@ -296,5 +363,36 @@ mod tests {
     fn outside_repo_is_not_an_error() {
         let top = crate::testutil::temp_dir("run-documents-outside");
         assert!(check(&top).unwrap().is_none());
+    }
+
+    #[test]
+    fn advice_only_requests_committing_repository_ignore_files() {
+        let top = crate::testutil::temp_dir("ignore-advice");
+        for file in [
+            ".git/info/exclude".to_owned(),
+            "../global-ignore".to_owned(),
+            top.parent()
+                .unwrap()
+                .join("global-ignore")
+                .display()
+                .to_string(),
+        ] {
+            let record = format!("{file}\0{}\0*\0ignored-path\0", 1);
+            let mut ignored = deciding_rule(&top, record.as_bytes()).unwrap();
+            assert!(!fix_text(&ignored).contains("commit"));
+            let next = start_fix_text(&ignored);
+            assert!(!next.to_ascii_lowercase().contains("commit"), "{next}");
+            assert!(next.contains("call start again"), "{next}");
+            ignored.lines = Some(SHORT);
+            let next = start_fix_text(&ignored);
+            assert!(next.contains("Commit .gitignore"), "{next}");
+            assert!(!next.contains(&format!("Commit {file}")), "{next}");
+        }
+        let record = format!(".adlc/.gitignore\0{}\0*\0ignored-path\0", 1);
+        let ignored = deciding_rule(&top, record.as_bytes()).unwrap();
+        assert!(!fix_text(&ignored).contains("start"));
+        assert!(
+            start_fix_text(&ignored).contains("Commit .adlc/.gitignore, then call start again.")
+        );
     }
 }

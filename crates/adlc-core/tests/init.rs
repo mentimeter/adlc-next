@@ -240,6 +240,7 @@ fn global_excludes_rule_is_overridden_from_gitignore() {
 #[test]
 fn gitignore_wrong_type_is_refused_before_config_is_written() {
     let r = Repo::new();
+    r.put(".git/info/exclude", ".adlc/*\n");
     fs::create_dir(r.0.join(".gitignore")).unwrap();
     let (code, text) = r.init();
     assert_eq!(code, 1, "{text}");
@@ -254,6 +255,7 @@ fn gitignore_wrong_type_is_refused_before_config_is_written() {
 #[test]
 fn symlinked_gitignore_is_refused_before_config_is_written() {
     let r = Repo::new();
+    r.put(".git/info/exclude", ".adlc/*\n");
     r.put("ignore-target", ".adlc/*\n");
     std::os::unix::fs::symlink("ignore-target", r.0.join(".gitignore")).unwrap();
     let (code, text) = r.init();
@@ -363,6 +365,121 @@ fn simulation_does_not_follow_a_nested_ignore_symlink() {
             .unwrap()
             .file_type()
             .is_symlink()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn healthy_repo_with_symlinked_gitignore_still_inits() {
+    let r = Repo::new();
+    r.put("ignore-target", ".adlc/*\n");
+    std::os::unix::fs::symlink("ignore-target", r.0.join(".gitignore")).unwrap();
+    let text = r.success();
+    assert!(text.contains(".gitignore: unchanged"), "{text}");
+    assert!(
+        fs::symlink_metadata(r.0.join(".gitignore"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(r.0.join("ignore-target")).unwrap(), b".adlc/*\n");
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+}
+
+#[test]
+fn healthy_repo_with_non_utf8_gitignore_still_inits() {
+    let r = Repo::new();
+    let original = b"# \xff\ncache/\n";
+    fs::write(r.0.join(".gitignore"), original).unwrap();
+    let text = r.success();
+    assert!(text.contains(".gitignore: unchanged"), "{text}");
+    assert_eq!(fs::read(r.0.join(".gitignore")).unwrap(), original);
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+}
+
+#[test]
+fn relative_excludes_file_that_ignores_adlc_gets_the_four_line_block() {
+    let r = Repo::new();
+    r.put("relative-ignore", ".adlc/\n");
+    r.git(&["config", "core.excludesFile", "relative-ignore"]);
+    let text = r.success();
+    let expected = "!/.adlc/\n/.adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n";
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        expected
+    );
+    assert!(text.contains("relative-ignore:1:.adlc/"), "{text}");
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/ticket.json"));
+    assert!(r.success().contains(".gitignore: unchanged"));
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn extending_an_existing_short_block_does_not_duplicate_lines() {
+    let r = Repo::new();
+    r.put("relative-ignore", ".adlc/\n");
+    r.git(&["config", "core.excludesFile", "relative-ignore"]);
+    r.put(
+        ".gitignore",
+        "# keep\r\n!/.adlc/changes/\r\n!/.adlc/changes/**\r\n",
+    );
+    let text = r.success();
+    let expected = "# keep\r\n!/.adlc/\r\n/.adlc/*\r\n!/.adlc/changes/\r\n!/.adlc/changes/**\r\n";
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        expected
+    );
+    assert!(
+        text.contains(".gitignore: added !/.adlc/, /.adlc/* (run documents"),
+        "{text}"
+    );
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+    assert!(r.success().contains(".gitignore: unchanged"));
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn an_existing_block_before_a_later_rule_is_reordered_without_duplicates() {
+    let r = Repo::new();
+    r.put(
+        ".gitignore",
+        "!/.adlc/changes/\n!/.adlc/changes/**\n.adlc/*\n",
+    );
+    let text = r.success();
+    assert!(
+        text.contains(".gitignore: reordered run-document lines"),
+        "{text}"
+    );
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        ".adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n"
+    );
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+}
+
+#[test]
+fn init_nested_warning_does_not_refer_to_start_or_committing_a_rule() {
+    let r = Repo::new();
+    r.put(".adlc/.gitignore", "*\n");
+    let text = r.success();
+    let warning = text
+        .lines()
+        .find(|line| line.starts_with(".gitignore: warning:"))
+        .unwrap();
+    assert!(
+        !warning.contains("start") && !warning.contains("commit"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("Remove line 1 (`*`) of .adlc/.gitignore."),
+        "{warning}"
     );
 }
 

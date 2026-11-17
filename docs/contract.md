@@ -478,6 +478,8 @@ Outside a git working tree it refuses `no-repo` and names the next action. Extra
 When git ignores files under `.adlc/changes/`, `init` appends to the root `.gitignore` the fewest lines that un-ignore
 them (`!/.adlc/changes/` and `!/.adlc/changes/**`, preceded by `!/.adlc/` and `/.adlc/*` when `.adlc/` itself is ignored),
 says so, and never stages it. When a nested ignore file decides, it warns and names that file and line.
+It reuses repair lines already present, moving them to the end when needed instead of adding duplicates.
+When run documents are not ignored, it leaves the root ignore file alone.
 `adlc-next doctor` also checks git signing configuration, `AI_GATEWAY_API_KEY` and `gh auth status`, without showing
 the key or authentication output. Each prerequisite prints `<name>: ok` or `<name>: missing: <what>. Fix: <command>`.
 `gh auth status` gets five seconds; a stall prints `gh-auth: missing` (**decided**, #260).

@@ -215,10 +215,13 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
     validate(original.as_deref().unwrap_or("{}"))?;
     let found = detect(&repo.top)?;
     let ignore_path = repo.top.join(".gitignore");
-    let ignore_exists = check_type(&ignore_path, false)?;
     let ignored = crate::run_documents::check(&repo.top)?;
     let ignore_original =
-        if ignore_exists {
+        if ignored
+            .as_ref()
+            .is_some_and(|ignored| ignored.lines.is_some())
+            && check_type(&ignore_path, false)?
+        {
             Some(fs::read_to_string(&ignore_path).map_err(|e| {
                 manifest_error(".gitignore", format!("Cannot read .gitignore: {e}."))
             })?)
@@ -322,6 +325,17 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
     let ignore_changed = match ignored {
         Some(ignored) => match ignored.lines {
             Some(additions) => {
+                let new_lines = additions
+                    .iter()
+                    .filter(|line| {
+                        !ignore_original
+                            .as_deref()
+                            .unwrap_or("")
+                            .lines()
+                            .any(|old| old == **line)
+                    })
+                    .copied()
+                    .collect::<Vec<_>>();
                 let text = crate::run_documents::append(
                     ignore_original.as_deref().unwrap_or(""),
                     additions,
@@ -333,9 +347,13 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
                     ignore_original.as_deref(),
                     &text,
                 )?;
+                let action = if new_lines.is_empty() {
+                    "reordered run-document lines".into()
+                } else {
+                    format!("added {}", new_lines.join(", "))
+                };
                 lines.push(format!(
-                    ".gitignore: added {} (run documents were ignored by {})",
-                    additions.join(", "),
+                    ".gitignore: {action} (run documents were ignored by {})",
                     ignored.source
                 ));
                 true
