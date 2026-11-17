@@ -3,20 +3,77 @@ use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step, StepTable};
 use adlc_packs::steps::{self, Ctx, Verdict};
 
 const TEST_BRIEF: &str = "Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs test.command, or the test.scopes command that covers the whole change, and requires a nonzero exit code. At test-first, it freezes the tests, .adlc/config.json and ticket.json. Do not change the implementation.";
-const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. Change the implementation so the test command and every Check N in the Appendix pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself.";
+pub(crate) const JOINED_TEST_BRIEF: &str = "Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done yourself; the core runs test.command, or the test.scopes command that covers the whole change, and requires a nonzero exit code. At test-first, it freezes the tests, .adlc/config.json and ticket.json. Do not change the implementation before test-first passes. When the reply says \"Continue as the builder\", follow it in this session through build, static-checks and mutation; do not dispatch. When a refusal says to dispatch the builder, you are the builder: do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
+const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. Change the implementation so the test command and every Check N in the Appendix pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
+const STATIC_FIX_BRIEF: &str = "Call done to run the applicable language packs' static checks. If a check fails, fix it without changing the frozen tests, .adlc/config.json and ticket.json. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. If a refusal says to dispatch the builder, do that work yourself. Keep following \"Continue as the builder\" in this session. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
+pub(crate) const JOINED_TEST_INSTRUCTION: &str = "Dispatch the builder once to write the failing test for the approved plan. It calls done itself and continues in its own session through build, static-checks and mutation while told \"Continue as the builder\". It must not change the implementation before test-first passes; the tests, .adlc/config.json and ticket.json are then frozen. The builder follows these rules: Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done. A skip needs tests.skipReason in the ticket. When the builder returns, call next and follow that packet.";
+pub(crate) const HAND_BACK: &str = "Return to the main agent now with a one-line result. Do not dispatch and do not answer questions; the main agent continues the run.";
 pub(crate) const EXISTING_BUILD_BRIEF: &str =
     "Call done. Only change code to make a failing check pass; never change the frozen tests.";
-const MUTATION_BRIEF: &str = "Strengthen tests for run {run}. Keep implementation and frozen tests unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. Survivors or request:\n{request}";
+macro_rules! mutation_brief {
+    () => {
+        "Strengthen tests for run {run}. Keep implementation and frozen tests, .adlc/config.json and ticket.json unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. Survivors or request:\n{request}"
+    };
+}
+const MUTATION_BRIEF: &str = mutation_brief!();
+const CONTINUE_MUTATION_BRIEF: &str = concat!(
+    "Continue as the builder in this session; do not dispatch. If a refusal says to dispatch the builder, do that work yourself. ",
+    mutation_brief!()
+);
+
+pub(crate) fn joined(dir: &std::path::Path, table: &StepTable) -> bool {
+    table.signal_driven()
+        && crate::signals::signal_ids(dir, table).is_ok_and(|ids| ids == ["behavior-change"])
+}
+
+pub(crate) fn builder_packet(
+    ctx: &CheckCtx,
+    step: &str,
+    joined: bool,
+    builder_step: Option<&str>,
+    existing_work: bool,
+    request: &str,
+) -> String {
+    let brief = match step {
+        "test-first" if joined => JOINED_TEST_BRIEF,
+        "test-first" => TEST_BRIEF,
+        "build"
+            if joined || matches!(builder_step, Some("build" | "static-checks" | "mutation")) =>
+        {
+            if existing_work {
+                EXISTING_BUILD_BRIEF
+            } else {
+                BUILD_BRIEF
+            }
+        }
+        "static-checks" => STATIC_FIX_BRIEF,
+        "mutation" => {
+            let mut dispatch = mutation_builder(ctx).expect("mutation has a builder");
+            // Include the prefix in the template so the survivor excerpt's cut
+            // still leaves the whole instruction within the packet word limit.
+            dispatch.brief = CONTINUE_MUTATION_BRIEF;
+            return dispatch.brief_for(ctx.run, request, &ctx.state_dir.join("request.txt"));
+        }
+        _ => return HAND_BACK.into(),
+    };
+    let brief = dispatch(brief).expect("builder brief").brief_for(
+        ctx.run,
+        request,
+        &ctx.state_dir.join("request.txt"),
+    );
+    format!("Continue as the builder in this session; do not dispatch. {brief}")
+}
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "test-first", instruction: "Dispatch the builder to write a failing test for the approved plan. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs test.command, or the test.scopes command that covers the whole change, and freezes the test files. A skip needs tests.skipReason in the ticket.", may_write: steps::may_write_test_first(), why: "The test must fail for the missing behaviour before the implementation changes.", check: test_first, dispatch: Some(test_builder) },
-        Step { id: "build", instruction: "Dispatch the builder to change the implementation, not the frozen tests or test-command config. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs test.command, or the test.scopes command that covers the whole change, and every Appendix check itself.", may_write: &["**"], why: "The core verifies the approved outcomes instead of trusting an agent's report.", check: build, dispatch: Some(builder) },
+        Step { id: "build", instruction: "Dispatch the builder to change the implementation, not the frozen tests or test-command config. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs test.command, or the test.scopes command that covers the whole change, and every Appendix check itself. When the builder returns, call next and follow that packet.", may_write: &["**"], why: "The core verifies the approved outcomes instead of trusting an agent's report.", check: build, dispatch: Some(builder) },
         Step { id: "static-checks", instruction: "Call done to run the applicable language packs' static checks. If a check fails, dispatch the builder to fix it without changing frozen tests. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again.", may_write: &["**"], why: "Every changed language gets its pack's static checks.", check: static_checks, dispatch: None },
         Step { id: "mutation", instruction: "Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them in new test files, or to write a reason for each in `.adlc/changes/{run}/mutation.json`. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again.", may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
     ]).expect("build steps have unique ids and short instructions")
 }
 fn test_builder(_: &CheckCtx) -> Option<Dispatch> {
+    // The engine selects the joined brief with the same table as its instruction.
     dispatch(TEST_BRIEF)
 }
 fn builder(_: &CheckCtx) -> Option<Dispatch> {
@@ -359,6 +416,192 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn joined_texts_fit_and_name_the_rules() {
+        let top = crate::testutil::temp_repo("joined-texts");
+        let ctx = CheckCtx {
+            top: &top,
+            run: "T-00000000000000000000000000",
+            state_dir: &top,
+            answers: &[],
+            on_done: false,
+            eval: None,
+        };
+        let mut texts = vec![
+            JOINED_TEST_BRIEF.to_string(),
+            JOINED_TEST_INSTRUCTION.into(),
+        ];
+        for step in ["test-first", "build", "static-checks", "mutation"] {
+            let text = builder_packet(
+                &ctx,
+                step,
+                true,
+                Some("test-first"),
+                false,
+                "Synthetic request",
+            );
+            assert!(text.starts_with("Continue as the builder in this session; do not dispatch."));
+            texts.push(text);
+        }
+        for text in texts {
+            assert!(crate::steps::word_count(&text) <= 293, "{text}");
+            for required in [
+                "tests, .adlc/config.json and ticket.json",
+                "git add -- <paths>",
+                "git commit -m \"<message>\" -- <paths>",
+                "alone from the repository root",
+                "Commit the change, then call done",
+            ] {
+                assert!(text.contains(required), "missing {required}: {text}");
+            }
+        }
+        for brief in [
+            JOINED_TEST_BRIEF,
+            BUILD_BRIEF,
+            STATIC_FIX_BRIEF,
+            CONTINUE_MUTATION_BRIEF,
+        ] {
+            assert!(brief.contains("refusal says to dispatch the builder"));
+            assert!(brief.contains("do that work yourself"));
+        }
+        for brief in [JOINED_TEST_BRIEF, BUILD_BRIEF, STATIC_FIX_BRIEF] {
+            assert!(brief.contains("waiting-for-…"));
+        }
+        assert!(JOINED_TEST_BRIEF.contains("do not dispatch"));
+        assert!(crate::steps::word_count(HAND_BACK) <= 300);
+        assert!(HAND_BACK.contains("Do not dispatch and do not answer questions"));
+        assert_eq!(
+            builder_packet(&ctx, "build", false, Some("test-first"), false, ""),
+            HAND_BACK
+        );
+        for named in ["build", "static-checks", "mutation"] {
+            assert!(
+                builder_packet(&ctx, "build", false, Some(named), false, "")
+                    .starts_with("Continue as the builder")
+            );
+        }
+        let test = builder_packet(&ctx, "test-first", false, Some("test-first"), false, "");
+        assert!(test.starts_with("Continue as the builder"));
+        assert!(!test.contains("through build, static-checks and mutation"));
+        assert!(JOINED_TEST_INSTRUCTION.contains("A skip needs tests.skipReason in the ticket."));
+        for step in ["review", "second-opinion", "pull-request", ""] {
+            assert_eq!(
+                builder_packet(&ctx, step, true, Some("test-first"), false, ""),
+                HAND_BACK
+            );
+        }
+        let existing = builder_packet(&ctx, "build", false, Some("build"), true, "");
+        assert_eq!(
+            existing,
+            format!(
+                "Continue as the builder in this session; do not dispatch. {EXISTING_BUILD_BRIEF}"
+            )
+        );
+        assert!(crate::steps::word_count(&existing) <= 300);
+    }
+
+    #[test]
+    fn packet_instruction_and_brief_use_the_same_step_table() {
+        let top = crate::testutil::temp_repo("builder-table-packet");
+        let fixed = crate::engine::Engine::new(top.clone(), table());
+        let started =
+            fixed.handle(&json!({"session":"s","op":"start","request":"Synthetic change"}));
+        let repo = crate::git::discover(&top).unwrap();
+        let run = started["run"].as_str().unwrap();
+        let state = crate::state::load(&repo.common_dir, run).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        std::fs::write(dir.join("signals.json"), json!({
+            "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic change"}],
+            "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
+        }).to_string()).unwrap();
+        let builtin = crate::engine::Engine::new(top, crate::steps::builtin());
+        for (engine, joined) in [(&fixed, false), (&builtin, true)] {
+            let packet = engine.packet(&state, &repo).unwrap();
+            assert_eq!(
+                packet["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Dispatch the builder once"),
+                joined
+            );
+            assert_eq!(
+                packet["dispatch"]["brief"]
+                    .as_str()
+                    .unwrap()
+                    .contains("call done yourself"),
+                joined
+            );
+        }
+    }
+
+    #[test]
+    fn joined_reads_only_the_current_behavior_change_signal() {
+        let top = crate::testutil::temp_repo("joined-signals");
+        let builtin = crate::steps::builtin();
+        assert!(!joined(&top, &builtin));
+        let mut signals = json!({
+            "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic change"}],
+            "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
+        });
+        std::fs::write(top.join("signals.json"), signals.to_string()).unwrap();
+        assert!(joined(&top, &builtin));
+        assert!(!joined(&top, &table()));
+        signals["signals"].as_array_mut().unwrap().push(json!({
+            "id":"sensitive-code","from":"diff","reason":"Synthetic sensitive path"
+        }));
+        std::fs::write(top.join("signals.json"), signals.to_string()).unwrap();
+        assert!(!joined(&top, &builtin));
+        signals["signals"] = json!([]);
+        std::fs::write(top.join("signals.json"), signals.to_string()).unwrap();
+        assert!(!joined(&top, &builtin));
+    }
+
+    #[test]
+    fn builder_session_mutation_packet_carries_the_survivors() {
+        let top = crate::testutil::temp_repo("builder-survivors");
+        std::fs::create_dir(top.join("mutation")).unwrap();
+        let mutants: Vec<_> = (0..100)
+            .map(|n| {
+                json!({
+                    "id":format!("synthetic-{n}"),"outcome":"survived","file":"src/lib.rs",
+                    "line":n + 1,"original":"true","replacement":"false"
+                })
+            })
+            .collect();
+        std::fs::write(
+            top.join("mutation/result.json"),
+            json!({"mutants":mutants}).to_string(),
+        )
+        .unwrap();
+        let ctx = CheckCtx {
+            top: &top,
+            run: "T-00000000000000000000000000",
+            state_dir: &top,
+            answers: &[],
+            on_done: false,
+            eval: None,
+        };
+        let text = builder_packet(
+            &ctx,
+            "mutation",
+            true,
+            Some("test-first"),
+            false,
+            "Synthetic request",
+        );
+        for required in [
+            "Continue as the builder",
+            "synthetic-0",
+            "adlc.mutation-notes/1",
+            "{mutant, reason}",
+            "survivors cut at",
+            "mutation/result.json",
+        ] {
+            assert!(text.contains(required), "missing {required}: {text}");
+        }
+        assert!(crate::steps::word_count(&text) <= 300, "{text}");
+    }
 
     #[test]
     fn base_proof_wait_for_the_lock_counts_against_the_step_budget() {

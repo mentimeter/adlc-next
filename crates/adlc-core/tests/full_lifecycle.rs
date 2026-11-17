@@ -1,3 +1,5 @@
+#[path = "support/builder_session.rs"]
+mod builder_session;
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod fixture;
 #[path = "support/pull_server.rs"]

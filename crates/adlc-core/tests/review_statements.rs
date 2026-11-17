@@ -335,6 +335,37 @@ fn review_statement_keeps_patch_id_after_run_data_commit() {
 }
 
 #[test]
+fn builder_hand_back_does_not_record_a_reviewer_dispatch() {
+    let run = Run::new(unavailable, false);
+    let packet = run.call("done");
+    let role = packet["dispatch"]["role"].as_str().unwrap();
+    let reviewer = role.strip_prefix("reviewer.").unwrap();
+    let record = run.dir().join(format!("review-model-r1-{reviewer}.json"));
+    assert!(record.exists());
+    std::fs::remove_file(&record).unwrap();
+    let repo = adlc_core::git::discover(&run.repo.top).unwrap();
+    let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    state.builder = Some("builder-child".into());
+    state.session = "builder-child".into();
+    let packet = run.engine.packet(&state, &repo).unwrap();
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent now"),
+        "{packet}"
+    );
+    assert!(
+        !record.exists(),
+        "a dropped dispatch must not name a reviewer model"
+    );
+    let packet = run.call("next");
+    assert_eq!(packet["dispatch"]["role"], role);
+    assert!(record.exists());
+}
+
+#[test]
 fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
     let run = Run::new(unavailable, false);
     let mut reply = run.call("done");

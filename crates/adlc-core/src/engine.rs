@@ -183,7 +183,24 @@ impl Engine {
             st.harness = Some(harness);
         }
         let mut adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
-        if adopted.is_some() {
+        if let Some((old, new)) = &adopted {
+            if matches!(op, "next" | "done" | "answer")
+                && st.builder.as_deref() != Some(old.as_str())
+                && st.builder.as_deref() != Some(new.as_str())
+                && st.builder.as_deref().is_none_or(|builder| {
+                    !state::is_self_or_ancestor(&repo.common_dir, new, builder)
+                })
+                && state::parent_of(&repo.common_dir, new).as_ref() == Some(old)
+                && self.open_step(&st, &repo).is_some_and(|step| {
+                    matches!(
+                        step.id,
+                        "test-first" | "build" | "static-checks" | "mutation"
+                    )
+                })
+            {
+                st.builder = Some(new.clone());
+                st.builder_step = self.open_step(&st, &repo).map(|step| step.id.into());
+            }
             // Add the old holder too: older states lack it, and its ancestors may be newly known.
             st.include_session(&repo.common_dir, &st.session.clone());
             st.include_session(&repo.common_dir, &session);
@@ -457,6 +474,8 @@ impl Engine {
                 request,
                 branch: Some(branch.clone()),
                 session: session.to_string(),
+                builder: None,
+                builder_step: None,
                 sessions: Default::default(),
                 open: 0,
                 status: RunStatus::Open,
@@ -1223,6 +1242,10 @@ impl Engine {
         if step == "build" && st.existing_work.is_some() {
             instruction = crate::build_steps::EXISTING_BUILD_BRIEF.into();
         }
+        let joined = crate::build_steps::joined(&state_dir, &self.table);
+        if step == "test-first" && joined {
+            instruction = crate::build_steps::JOINED_TEST_INSTRUCTION.into();
+        }
         if step == "questions" && !st.questions.is_empty() {
             instruction = "Show the questions, recommended answer and reason in chat. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. Submit the owner's reply word for word with answer, then follow the next packet.".into();
         }
@@ -1244,7 +1267,12 @@ impl Engine {
             .filter(|_| !pending_existing_read)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
-        let dispatch = if step == "build" && st.existing_work.is_some() {
+        let dispatch = if step == "test-first" && joined {
+            dispatch.map(|mut dispatch| {
+                dispatch.brief = crate::build_steps::JOINED_TEST_BRIEF;
+                dispatch
+            })
+        } else if step == "build" && st.existing_work.is_some() {
             dispatch.map(|mut dispatch| {
                 dispatch.brief = crate::build_steps::EXISTING_BUILD_BRIEF;
                 dispatch
@@ -1253,6 +1281,23 @@ impl Engine {
             && let Some(work) = &st.existing_work
         {
             crate::existing_work::planner::for_work(&ctx, work, &st.request)
+        } else {
+            dispatch
+        };
+        let dispatch = if st.builder.as_deref() == Some(st.session.as_str()) {
+            instruction = if st.questions.is_empty() && st.waiting_for == WaitingFor::Agent {
+                crate::build_steps::builder_packet(
+                    &ctx,
+                    step.as_str().unwrap_or_default(),
+                    joined,
+                    st.builder_step.as_deref(),
+                    st.existing_work.is_some(),
+                    &st.request,
+                )
+            } else {
+                crate::build_steps::HAND_BACK.into()
+            };
+            None
         } else {
             dispatch
         };
