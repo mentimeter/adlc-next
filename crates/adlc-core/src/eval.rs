@@ -2,7 +2,7 @@
 use crate::{
     git::Repo,
     refusal::Refusal,
-    state::{self, RunState, RunStatus},
+    state::{self, AnswerBy, Question, RunState, RunStatus},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -163,14 +163,9 @@ impl EvalMode {
         if matches!(config.handover, Some(Handover::Retry { retries }) if retries > 10) {
             return Err(invalid("handover.retries must be 0 to 10."));
         }
-        if !matches!(config.questions, None | Some(Questions::Stop {}))
-            || !matches!(config.handover, None | Some(Handover::Stop {}))
-            || !matches!(config.design_loop, None | Some(Design::Stop {}))
-            || !matches!(config.pull_request, None | Some(PullRequest::Hold {}))
-            || !matches!(config.not_run, None | Some(NotRun::Stop {}))
-        {
+        if matches!(config.questions, Some(Questions::OwnerModel { .. })) {
             return Err(invalid(
-                "This build supports only planApproval approve/stop, pullRequest hold, and stop at every other owner moment. Other policies need a later build.",
+                "The owner-model policy needs a later build. Use recommended, script or stop.",
             ));
         }
         let key = if let Some(key) = config.signing.as_mut().and_then(|s| s.key.as_mut()) {
@@ -221,9 +216,12 @@ impl EvalMode {
         Record {
             digest: self.digest.clone(),
             policies: serde_json::json!({
-                "questions":"stop",
+                "questions":match self.config.questions { Some(Questions::Recommended {}) => "recommended", Some(Questions::Script {..}) => "script", _ => "stop" },
                 "planApproval":if matches!(self.config.plan_approval, Some(Approval::Approve {})) { "approve" } else { "stop" },
-                "handover":"stop","designLoop":"stop","pullRequest":"hold","notRun":"stop"
+                "handover":if matches!(self.config.handover, Some(Handover::Retry {..})) { "retry" } else { "stop" },
+                "designLoop":if matches!(self.config.design_loop, Some(Design::Accept {})) { "accept" } else { "stop" },
+                "pullRequest":if self.holds_pull_request() { "hold" } else { "open" },
+                "notRun":if matches!(self.config.not_run, Some(NotRun::Continue {})) { "continue" } else { "stop" }
             }),
             key: self.config.signing.as_ref().and_then(|s| s.key.clone()),
             key_digest: self.key.as_ref().map(|k| k.digest.clone()),
@@ -274,6 +272,9 @@ impl EvalMode {
     }
     pub fn approves(&self) -> bool {
         matches!(self.config.plan_approval, Some(Approval::Approve {}))
+    }
+    pub fn holds_pull_request(&self) -> bool {
+        !matches!(self.config.pull_request, Some(PullRequest::Open {}))
     }
     pub fn verification(&self) -> adlc_evidence::Verify<'_> {
         self.key
@@ -391,56 +392,239 @@ pub fn check_run(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Result<
     Ok(())
 }
 
-impl crate::engine::Engine {
-    pub(crate) fn settle_eval(
-        &self,
-        repo: &Repo,
-        st: &mut RunState,
-        mode: &EvalMode,
-    ) -> Result<bool, Refusal> {
-        if st.status != RunStatus::Open || st.questions.is_empty() {
-            return Ok(false);
+fn moment(q: &Question) -> &'static str {
+    if q.id.starts_with("approval-") {
+        "plan-approval"
+    } else if q.id.starts_with("handover-") {
+        "handover"
+    } else if q.id.starts_with("not-run-") {
+        "not-run"
+    } else if q.id.starts_with("design-loop") {
+        "design-loop"
+    } else if q
+        .id
+        .strip_prefix('D')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        "questions"
+    } else {
+        "no-policy"
+    }
+}
+
+impl EvalMode {
+    /// Select an answer, never inventing an option the question does not offer.
+    fn answer<'a>(&'a self, q: &'a Question, st: &RunState) -> (&'static str, Option<&'a str>) {
+        let recommended = || q.recommended.as_deref();
+        let (policy, answer) = match moment(q) {
+            "questions" => match &self.config.questions {
+                Some(Questions::Recommended {}) => ("recommended", recommended()),
+                Some(Questions::Script { answers, otherwise }) => {
+                    // Exact ids take precedence over text patterns. Within each kind,
+                    // the first configured match wins.
+                    let scripted = answers
+                        .iter()
+                        .find_map(|a| match a {
+                            ScriptAnswer::Id(a) if a.id == q.id => Some(a.answer.as_str()),
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            answers.iter().find_map(|a| match a {
+                                ScriptAnswer::Contains(a)
+                                    if q.text
+                                        .to_lowercase()
+                                        .contains(&a.contains.to_lowercase()) =>
+                                {
+                                    Some(a.answer.as_str())
+                                }
+                                _ => None,
+                            })
+                        });
+                    let valid = scripted.filter(|a| valid_answer(q, a));
+                    (
+                        "script",
+                        valid.or_else(|| {
+                            matches!(otherwise, Some(Otherwise::Recommended))
+                                .then(recommended)
+                                .flatten()
+                        }),
+                    )
+                }
+                _ => ("stop", None),
+            },
+            "handover" => match self.config.handover {
+                Some(Handover::Retry { retries }) => {
+                    let used = st
+                        .answers
+                        .iter()
+                        .filter(|a| {
+                            a.by == AnswerBy::Eval
+                                && a.question == q.id
+                                && matches!(a.text.as_str(), "retry" | "another round")
+                        })
+                        .count();
+                    let answer = (used < usize::from(retries))
+                        .then(|| {
+                            ["retry", crate::second_opinion_step::ANOTHER_ROUND]
+                                .into_iter()
+                                .find(|a| q.options.iter().any(|o| o == a))
+                        })
+                        .flatten();
+                    ("retry", answer)
+                }
+                _ => ("stop", None),
+            },
+            "design-loop" if matches!(self.config.design_loop, Some(Design::Accept {})) => {
+                ("accept", Some("accept"))
+            }
+            "not-run" if matches!(self.config.not_run, Some(NotRun::Continue {})) => {
+                ("continue", Some("continue"))
+            }
+            _ => ("stop", None),
+        };
+        (policy, answer.filter(|a| valid_answer(q, a)))
+    }
+}
+
+fn valid_answer(q: &Question, answer: &str) -> bool {
+    q.options.is_empty() || q.options.iter().any(|o| o == answer)
+}
+
+pub(crate) fn notice(st: &RunState) -> String {
+    let answers: Vec<_> = st
+        .answers
+        .iter()
+        .filter(|a| a.by == AnswerBy::Eval)
+        .map(|a| format!("{}: {}", a.question, a.text))
+        .collect();
+    if answers.is_empty() {
+        "Eval mode: no simulated answers yet.".into()
+    } else {
+        format!("Eval policy answered: {}.", answers.join("; "))
+    }
+}
+
+/// Add eval metadata to a rebuilt packet or the original refusal.
+pub(crate) fn update_reply(reply: &mut serde_json::Value, st: &RunState) {
+    let eval_notice = notice(st);
+    let previous = reply["notice"].as_str().unwrap_or_default();
+    reply["notice"] = serde_json::json!(if previous.is_empty() || previous == eval_notice {
+        eval_notice
+    } else {
+        format!("{previous} {eval_notice}")
+    });
+    reply["eval"] = serde_json::json!(true);
+    reply["questions"] = serde_json::Value::Null;
+    reply["waitingFor"] = serde_json::json!(st.waiting_for);
+    if let Some(stopped) = &st.stopped {
+        reply["status"] = serde_json::json!("stopped");
+        reply["stopped"] = stopped.clone();
+        if stopped["by"] == "eval" {
+            reply["instruction"] = serde_json::json!(format!(
+                "The eval policy stopped this run at `{}`: `{}`.",
+                stopped["moment"].as_str().unwrap_or("unknown"),
+                stopped["reason"].as_str().unwrap_or("stop")
+            ));
         }
-        // Each supported policy removes at least one question and adds none.
-        for _ in 0..st.questions.len() {
+    }
+}
+
+fn stop(repo: &Repo, st: &mut RunState, q: &Question, policy: &str, reason: &str) {
+    st.status = RunStatus::Stopped;
+    st.waiting_for = state::WaitingFor::Agent;
+    st.stopped = Some(
+        serde_json::json!({"by":"eval","moment":if moment(q) == "no-policy" {
+        if q.id == "pull-request-merged" { "pull-request-merged" } else { "unknown" }
+    } else { moment(q) },"policy":policy,"question":q.id,"reason":reason}),
+    );
+    st.questions.clear();
+    if let Err(error) = state::append_log(
+        &state::run_dir(&repo.common_dir, &st.run),
+        &serde_json::json!({"ts":crate::engine::now_millis(),"event":"eval-stop","stopped":st.stopped}),
+    ) {
+        // The request must still reach persist, which saves terminal state before
+        // logging the reply. A broken log must not leave a resumable owner wait.
+        st.stopped.as_mut().expect("terminal stop")["reason"] = serde_json::json!(format!(
+            "{reason} Cannot log eval-stop: {error}. Make the run log writable."
+        ));
+    }
+}
+
+impl crate::engine::Engine {
+    pub(crate) fn settle_eval(&self, repo: &Repo, st: &mut RunState, mode: &EvalMode) -> bool {
+        if st.status != RunStatus::Open {
+            let changed = st.waiting_for != state::WaitingFor::Agent;
+            st.waiting_for = state::WaitingFor::Agent;
+            return changed;
+        }
+        if st.questions.is_empty() {
+            return false;
+        }
+        // An answer may expose another owner moment. Never let a faulty step
+        // keep the process in this loop, or return a question for a person.
+        for _ in 0..128 {
             let Some(q) = st.questions.first().cloned() else {
                 break;
             };
-            let moment = if q.id.starts_with("approval-") {
-                "plan-approval"
-            } else if q.id.starts_with("handover-") {
-                "handover"
-            } else if q.id.starts_with("not-run-") {
-                "not-run"
-            } else if q.id.starts_with('D') {
-                "questions"
-            } else if q.id.starts_with("design-loop") {
-                "design-loop"
-            } else if q.id == "pull-request-merged" {
-                "pull-request-merged"
+            let approval = moment(&q) == "plan-approval" && mode.approves();
+            let (policy, answer) = if approval {
+                ("approve", None)
             } else {
-                "unknown"
+                mode.answer(&q, st)
             };
-            if moment == "plan-approval"
-                && matches!(mode.config.plan_approval, Some(Approval::Approve {}))
-            {
-                crate::approve::approve_eval(repo, st, mode)?;
-            } else {
-                let reason = if matches!(moment, "unknown" | "pull-request-merged") {
-                    "no-policy"
+            let settled = (|| -> Result<(), Refusal> {
+                if approval {
+                    crate::approve::approve_eval(repo, st, mode)?;
+                    return Ok(());
+                }
+                if let Some(answer) = answer {
+                    self.record_owner_answer(st, repo, 0, answer, AnswerBy::Eval)?;
+                    if st.status == RunStatus::Stopped {
+                        stop(
+                            repo,
+                            st,
+                            &q,
+                            policy,
+                            "The simulated answer stopped the run.",
+                        );
+                    }
+                    let at = st.answers.last().expect("recorded eval answer").at;
+                    state::append_log(&state::run_dir(&repo.common_dir, &st.run),
+                        &serde_json::json!({"ts":at,"event":"eval-answer","moment":moment(&q),"policy":policy,"question":q.id,"answer":answer}))
+                        .map_err(|_| invalid("Cannot write eval-answer; make the run log writable."))?;
                 } else {
-                    "configured stop policy"
-                };
-                st.status = RunStatus::Stopped;
-                st.stopped = Some(
-                    serde_json::json!({"by":"eval","moment":moment,"policy":"stop","question":q.id,"reason":reason}),
+                    let reason = if moment(&q) == "no-policy" {
+                        "no-policy"
+                    } else if policy == "stop" {
+                        "configured stop policy"
+                    } else {
+                        "No valid answer, or the retry budget is exhausted."
+                    };
+                    stop(repo, st, &q, policy, reason);
+                }
+                Ok(())
+            })();
+            if let Err(refusal) = settled {
+                stop(
+                    repo,
+                    st,
+                    &q,
+                    "error",
+                    &format!("{}: {} {}", refusal.code, refusal.message, refusal.next),
                 );
-                st.questions.clear();
-                state::append_log(&state::run_dir(&repo.common_dir, &st.run), &serde_json::json!({"ts":crate::engine::now_millis(),"event":"eval-stop","stopped":st.stopped}))
-                .map_err(|_| invalid("Cannot write eval-stop; make the run log writable."))?;
+                break;
             }
         }
-        Ok(true)
+        if let Some(q) = st.questions.first().cloned() {
+            stop(
+                repo,
+                st,
+                &q,
+                "stop",
+                "The eval settlement limit was reached.",
+            );
+        }
+        true
     }
 }
 
@@ -526,7 +710,17 @@ mod tests {
         }
     }
     #[test]
-    fn unsupported_policies_are_refused_at_load() {
+    fn owner_model_is_still_refused_at_load() {
+        let (repo, path) = fixture();
+        let value = json!({"schema":"adlc.eval/1","questions":{
+            "policy":"owner-model","model":"acme/medium","brief":"Synthetic task"
+        }});
+        std::fs::write(&path, value.to_string()).unwrap();
+        let error = EvalMode::load(&repo, &path).unwrap_err();
+        assert!(error.message.contains("later build"), "{}", error.message);
+    }
+    #[test]
+    fn supported_policies_load_and_record_their_names() {
         let (repo, path) = fixture();
         for (key, policy) in [
             ("questions", json!({"policy":"recommended"})),
@@ -534,20 +728,27 @@ mod tests {
                 "questions",
                 json!({"policy":"script","answers":[{"contains":"format","answer":"CSV"}]}),
             ),
-            (
-                "questions",
-                json!({"policy":"owner-model","model":"acme/medium","brief":"Synthetic task"}),
-            ),
-            ("handover", json!({"policy":"retry","retries":1})),
+            ("handover", json!({"policy":"retry","retries":10})),
             ("designLoop", json!({"policy":"accept"})),
             ("pullRequest", json!({"policy":"open"})),
             ("notRun", json!({"policy":"continue"})),
         ] {
             let mut value = json!({"schema":"adlc.eval/1"});
-            value[key] = policy;
+            value[key] = policy.clone();
             std::fs::write(&path, value.to_string()).unwrap();
-            let error = EvalMode::load(&repo, &path).unwrap_err();
-            assert!(error.message.contains("later build"), "{}", error.message);
+            let mode = EvalMode::load(&repo, &path).unwrap();
+            assert_eq!(mode.record().policies[key], policy["policy"]);
         }
+        std::fs::write(
+            &path,
+            json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":11}}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            EvalMode::load(&repo, &path)
+                .unwrap_err()
+                .message
+                .contains("0 to 10")
+        );
     }
 }

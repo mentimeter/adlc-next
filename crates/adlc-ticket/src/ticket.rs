@@ -136,6 +136,17 @@ pub fn record_intent_answer(
     answer: &str,
     expected_sha256: Option<&str>,
 ) -> io::Result<Write> {
+    record_intent_answer_from(path, question, answer, "owner", expected_sha256)
+}
+
+/// Preserves the source of a simulated intent answer.
+pub fn record_intent_answer_from(
+    path: &Path,
+    question: &str,
+    answer: &str,
+    by: &str,
+    expected_sha256: Option<&str>,
+) -> io::Result<Write> {
     let previous = std::fs::read(path)?;
     check_digest(&previous, expected_sha256)?;
     let mut value: Value = serde_json::from_slice(&previous).map_err(io::Error::other)?;
@@ -143,7 +154,7 @@ pub fn record_intent_answer(
         .as_array_mut()
         .ok_or_else(|| io::Error::other("Fix /decisions to be an array in ticket.json."))?;
     let decision =
-        json!({"id":"D1","question":question,"answer":answer,"by":"owner","specSection":"Intent"});
+        json!({"id":"D1","question":question,"answer":answer,"by":by,"specSection":"Intent"});
     if let Some(existing) = decisions.iter_mut().find(|d| d["id"] == "D1") {
         *existing = decision;
     } else {

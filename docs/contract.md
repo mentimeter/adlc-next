@@ -79,7 +79,8 @@ published JSON Schema.
   are shown the steps and the reasons, not the size (**decided**).
 - `decisions` holds each owner question with the answer word for word, and the spec section it changed, or `null` with
   `"noChange": true`. Planning cannot finish while an answer has neither (**decided**).
-  `by` is `owner` or `away`; the latter records a recommendation taken under personal `owner.away` (§7.2).
+  `by` is `owner`, `away` or `eval`; `away` records a recommendation taken under personal `owner.away` (§7.2),
+  and `eval` records a process-owned simulated answer (§7.5).
 - `tests.skipReason` is filled when no failing test is required (styling, copy, config, a dependency bump, generated
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
@@ -284,7 +285,7 @@ and the run asks a person.
 **Proposed (#15).** `certificate` is the core's closing action, not an agent step.
 `certificate` puts the run's branch on origin at the certified commit, unless it is origin's default branch (§9.3), in the same atomic push as the run's refs, so `gh pr create --head <branch>` needs no push by hand.
 After it, `pull-request`
-runs last when available, unless personal `pullRequest.hold` is true. Its read-only check requires an open pull
+runs last when available, unless personal `pullRequest.hold` is true (eval runs use `pullRequest` policy instead, §7.5). Its read-only check requires an open pull
 request, including a draft, whose head repository matches the selected repository (ignoring case), whose head branch
 is the run's branch, whose head commit is the certified commit, and whose description is not blank. HEAD and the run
 branch must still name that commit. Pass the title and description inline; the step may write no file. A stale or
@@ -1057,16 +1058,12 @@ The complete format is:
 }
 ```
 
-The loader knows the complete schema but refuses policies this build does not implement, at load time.
-**PR 1 (#373):** only `planApproval: approve | stop`, `pullRequest: hold`, and `stop` in the other
-sections are supported. A runnable PR 1 config is
-`{"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}`.
-
-The complete schema reserves these policies for later builds:
+The loader knows the complete schema. Only `questions: owner-model` remains refused at load;
+it belongs to a later build. All other policies below are supported.
 
 | Section | Policies and extra fields |
 |---|---|
-| `questions` | `recommended`, `script`, `owner-model`, `stop`. `script` requires `answers`, a list of `{id, answer}` or `{contains, answer}`. `owner-model` requires `model` and `brief`. Both optionally take `otherwise: recommended | stop` (default `stop`). |
+| `questions` | `recommended`, `script`, `stop`. `script` requires `answers`, a list of `{id, answer}` or `{contains, answer}`, and optionally `otherwise: recommended | stop` (default `stop`). `owner-model` reserves `model`, `brief` and `otherwise`, but is refused at load. |
 | `planApproval` | `approve`, `stop` |
 | `handover` | `retry` requires `retries`, an integer from 0 to 10; or `stop` |
 | `designLoop` | `accept`, `stop` |
@@ -1094,14 +1091,39 @@ refused when a key is configured. `planApproval: stop` cannot be bypassed by a s
 Earlier revisions of PR #381 checked eval marks and links but did not verify eval signatures.
 Those signatures are now checked during approval lookup, run operations and `verify --chain`.
 Signed eval runs whose records lack the key digest and public key must be restarted.
-PR 1 also honors `pullRequest: hold` regardless of the personal setting: the schedule ends after
-certification without opening a pull request. The `open` policy remains refused at load.
+`pullRequest: hold` ends the schedule after the certificate without opening a pull request;
+`open` keeps the pull-request step. Both override the personal `pullRequest.hold` setting.
 
-Before replying, PR 1 approves an open plan only when the process and run are eval and the
-`planApproval` policy is `approve`. It runs the same plan and decision checks as person approval.
+Before replying, the engine settles each open owner question. An answer can expose another question;
+the loop is bounded to 128 answers per request and stops terminally if that limit is reached.
+
+| Moment | Policy rule |
+|---|---|
+| `questions` (`D<n>`) | `recommended` takes the single recommended answer; a missing or invalid recommendation stops. `script` searches exact question ids first, then case-insensitive `contains` matches on the question text. The first match within each kind wins. A missing match or an answer outside the options uses `otherwise`; its recommendation must also be valid or the run stops. Free-text questions accept a string. `stop` ends the run. |
+| `plan-approval` (`approval-…`) | `approve` runs the same plan and decision checks as person approval, only when process and run are eval. `stop` ends the run. |
+| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. Exhausting the budget, a stop-only handover, or policy `stop` ends the run. |
+| `design-loop` | `accept` maps to `accept`; `stop` ends the run. The step is not built yet; only config parsing and question mapping are implemented. |
+| `not-run` (`not-run-<step>`) | `continue` takes the offered continuation; `stop` ends the run. |
+| `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
+
 `approve` and `approve --chat` refuse in an eval process or on an eval run. `answer` refuses
 `eval-owner-answers` in eval runs; it cannot approve or impersonate the owner.
-Every other owner question stops the run, including unknown questions and `pull-request-merged`.
+Each simulated answer uses the shared owner-answer path with `by: eval` (approval uses the engine-only
+approval path). The ticket preserves that provenance. No eval reply leaves a question waiting for a person.
+This includes a scripted answer to the existing-work intent question: its decision stays `by: eval`,
+and a scripted `stop` records an eval stop, not a person's stop.
+When settlement changes state, a successful request rebuilds its packet or status reply from the
+settled state, including instructions, dispatch, position and approval prompt. It preserves the
+request's own notice and merges the current eval notice, dropping the pre-settlement eval notice.
+A refusal keeps its code, message and next action; it gains eval fields and, on a stop, the eval-stopped
+instruction. The log records that final reply.
+A settlement failure stops terminally with `by: eval`, `policy: error` and that refusal as the reason,
+and logs `eval-stop`. In eval, a `config` refusal that comes with a settlement saves the settled
+state rather than rolling it back. This prevents repeating an owner moment that was already settled.
+
+A refusal that does not count as a try, or an agent that stops calling the core, never reaches a
+handover. The harness needs its own time limit. Read the end of a run from `status`: `finished` or
+`stopped`; the latter includes the `stopped` record.
 
 A stop is terminal: `status: stopped`, no open questions, and
 `stopped: {by, moment, policy, question, reason}`. `by` is `eval`, or `owner` for a person's stop.
@@ -1110,8 +1132,9 @@ An eval stop logs `eval-stop`. Its packet says
 Later `next` and `done` refuse `run-stopped` and name the eval policy, not the owner.
 To stop an eval run personally, run `adlc-next stop --run ID` in a terminal with
 `ADLC_NEXT_EVAL` set to that run's original config. The person's stop records `by: owner`.
-Status and packets carry `eval: true`, as do dashboard rows. An eval approval logs `eval-answer`
-with its moment, policy, question, answer, time and statement commit. Its recorded answer has `by: eval`.
+Status and packets carry `eval: true`, as do dashboard rows. Each simulated answer logs `eval-answer`
+with its moment, policy, question, answer and `ts` (Unix milliseconds); approval also records the statement
+commit. Replies carry a `notice` naming the simulated answers. Recorded answers have `by: eval`.
 
 **Two layers of trust.** The hard boundary is the evidence mark (§9.2–9.3): a forged eval chain
 still cannot pass a real gate. The guard is a second, best-effort layer (§8). The harness environment
@@ -2282,6 +2305,8 @@ eval mark; append and normal evidence checks still reject mixed chains.
   (`owner`, `away` or `eval`, defaulting to `owner` for older state) and `at` (Unix milliseconds).
   `away-answer` log events record `ts`, `question`, `answer` and `setting`.
   `away-answer-replaced` records the time, question and replacement answer.
+  `eval-answer` records `ts`, `moment`, `policy`, `question` and `answer`; eval approval adds `commit`.
+  `eval-stop` records `ts` and the terminal `stopped` record (§7.5).
   `planning_questions` retains each original planner question, including the options checked for a late answer.
 
 - **Proposed (#324).** `state.json` stores `existingWork` for these runs. Before the first `done` of `plan`, it has

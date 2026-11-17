@@ -216,7 +216,8 @@ impl Engine {
             self.probe(&mut st, &repo);
         }
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
-        let mut result = match op {
+        let previous_eval_notice = self.eval.as_ref().map(|_| crate::eval::notice(&st));
+        let result = match op {
             "next" => self.packet(&st, &repo),
             "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
             "done" => self.done(&mut st, &repo, obj),
@@ -224,18 +225,14 @@ impl Engine {
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
         };
-        if let Some(mode) = &self.eval
-            && self.settle_eval(&repo, &mut st, mode)?
-        {
-            result = if op == "status" {
-                Ok(self.status(&st, &repo))
-            } else {
-                self.packet(&st, &repo)
-            };
-        }
-        if result
-            .as_ref()
-            .is_err_and(|refusal| refusal.code == "config")
+        let settled = match &self.eval {
+            Some(mode) => self.settle_eval(&repo, &mut st, mode),
+            None => false,
+        };
+        if !settled
+            && result
+                .as_ref()
+                .is_err_and(|refusal| refusal.code == "config")
         {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
@@ -256,7 +253,30 @@ impl Engine {
             }
             adopted = None;
         }
-        let reply = result.unwrap_or_else(|refusal| refusal.to_json());
+        let original_notice = result
+            .as_ref()
+            .ok()
+            .and_then(|reply| reply["notice"].as_str())
+            .filter(|notice| Some(*notice) != previous_eval_notice.as_deref())
+            .map(str::to_owned);
+        let mut reply = match result {
+            Ok(_) if settled => {
+                if op == "status" {
+                    self.status(&st, &repo)
+                } else {
+                    self.packet(&st, &repo)
+                        .unwrap_or_else(|refusal| refusal.to_json())
+                }
+            }
+            Ok(reply) => reply,
+            Err(refusal) => refusal.to_json(),
+        };
+        if settled {
+            if let Some(notice) = original_notice {
+                reply["notice"] = json!(notice);
+            }
+            crate::eval::update_reply(&mut reply, &st);
+        }
         persist(&dir, &st, req, &reply, adopted)?;
         Ok(reply)
     }
@@ -505,7 +525,7 @@ impl Engine {
             crate::signals::start(repo, &mut st, &self.table, self.eval.as_ref())?;
             self.probe(&mut st, repo);
             if let Some(mode) = &self.eval {
-                self.settle_eval(repo, &mut st, mode)?;
+                self.settle_eval(repo, &mut st, mode);
             }
             let reply = self.packet(&st, repo)?;
             let request = Value::Object(obj.clone());
@@ -1011,7 +1031,7 @@ impl Engine {
         // At plan approval, the probe's change file is rewritten on retry and used only
         // when its contents match the recorded answer.
         self.packet(st, repo)?;
-        if by == AnswerBy::Away
+        if matches!(by, AnswerBy::Away | AnswerBy::Eval)
             && question.recommended.is_some()
             && self
                 .open_step(st, repo)
@@ -1149,6 +1169,7 @@ impl Engine {
         });
         if st.eval {
             reply["eval"] = json!(true);
+            reply["notice"] = json!(crate::eval::notice(st));
         }
         if let Some(stop) = &st.stopped {
             reply["stopped"] = stop.clone();
@@ -1370,6 +1391,7 @@ impl Engine {
         });
         if st.eval {
             packet["eval"] = json!(true);
+            packet["notice"] = json!(crate::eval::notice(st));
         }
         if let Some(stop) = &st.stopped {
             packet["status"] = json!("stopped");

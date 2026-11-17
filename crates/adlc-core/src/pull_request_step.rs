@@ -210,7 +210,10 @@ pub fn check(ctx: &CheckCtx) -> Outcome {
         Ok(settings) => settings,
         Err(error) => return not_ready(error.message, error.next),
     };
-    if settings.pull_request_hold {
+    if ctx
+        .eval
+        .map_or(settings.pull_request_hold, |m| m.holds_pull_request())
+    {
         return Outcome::Pass;
     }
     match GitHubPullRequests::from_env(ctx.top) {
@@ -225,7 +228,10 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             "Call done to check the pull request.",
         );
     }
-    if settings.pull_request_hold {
+    if ctx
+        .eval
+        .map_or(settings.pull_request_hold, |m| m.holds_pull_request())
+    {
         return Outcome::Pass;
     }
     let result = || -> Result<Outcome, Refusal> {

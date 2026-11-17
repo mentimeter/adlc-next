@@ -40,6 +40,9 @@ fn ask(serve: &mut Serve, op: &str) -> Value {
         .unwrap()
 }
 fn scenario(pack: &str, held: bool) {
+    scenario_with_eval(pack, held, false);
+}
+fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../conformance/packs/{pack}/test-repo"));
     if pack == "typescript" {
@@ -122,7 +125,7 @@ fn scenario(pack: &str, held: bool) {
     let server = pull_server::Server::new();
     let models = Stub::start(vec![
         reply(
-            json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},{"signal":"unclear-request","verdict":"none","reason":"Clear boundary"}]}),
+            json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},{"signal":"unclear-request","verdict":if eval { "add" } else { "none" },"reason":"Synthetic boundary choice"}]}),
         ),
         reply(
             json!({"findings":if pack == "rust" { json!([{"severity":"medium","path":source,"line":13,"text":"Check synthetic boundary"}]) } else { json!([]) }}),
@@ -137,6 +140,26 @@ fn scenario(pack: &str, held: bool) {
     let target = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("fixture-lifecycle")
         .join(repo.0.file_name().unwrap());
+    let eval_folder = repo.0.with_extension("eval");
+    let eval_config = if eval {
+        std::fs::create_dir_all(&eval_folder).unwrap();
+        let path = eval_folder.canonicalize().unwrap().join("config.json");
+        std::fs::write(
+            &path,
+            json!({
+                "schema":"adlc.eval/1",
+                "questions":{"policy":"recommended"},
+                "planApproval":{"policy":"approve"},
+                "handover":{"policy":"retry","retries":1},
+                "pullRequest":{"policy":"hold"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        path.to_str().unwrap().to_owned()
+    } else {
+        String::new()
+    };
     let mut serve = Serve::start_with_env(
         Path::new(support::BIN),
         &repo.0,
@@ -149,6 +172,7 @@ fn scenario(pack: &str, held: bool) {
             ("GH_TOKEN", &token),
             ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
             ("CARGO_TARGET_DIR", target.to_str().unwrap()),
+            ("ADLC_NEXT_EVAL", &eval_config),
         ],
     )
     .unwrap();
@@ -157,17 +181,59 @@ fn scenario(pack: &str, held: bool) {
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo.0, run);
     let changes = repo.0.join(format!(".adlc/changes/{run}"));
+    if eval {
+        std::fs::write(
+            changes.join("questions.json"),
+            json!([{
+                "id":"D1","text":"Keep the freight boundary at weight 30?",
+                "options":["Yes","No"],"recommended":"Yes","reason":"Matches the request."
+            }])
+            .to_string(),
+        )
+        .unwrap();
+    }
     std::fs::write(
         changes.join("spec.md"),
         support::planning::SPEC.replace("cargo test", check),
     )
     .unwrap();
+    if eval {
+        let first = ask(&mut serve, "done");
+        assert!(
+            support::planning::commit_after_refusal(&repo.0, &first),
+            "{first}"
+        );
+        let questioned = ask(&mut serve, "done");
+        assert_eq!(questioned["step"], "questions", "{questioned}");
+        assert_eq!(questioned["waitingFor"], "agent", "{questioned}");
+        assert!(questioned["questions"].is_null(), "{questioned}");
+        let ticket_path = changes.join("ticket.json");
+        let mut ticket: Value =
+            serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
+        assert_eq!(ticket["decisions"][0]["by"], "eval");
+        assert_eq!(ticket["decisions"][0]["answer"], "Yes");
+        ticket["decisions"][0]["noChange"] = json!(true);
+        std::fs::write(ticket_path, ticket.to_string()).unwrap();
+        let first = ask(&mut serve, "done");
+        assert!(
+            support::planning::commit_after_refusal(&repo.0, &first),
+            "{first}"
+        );
+        let approved = ask(&mut serve, "done");
+        assert_eq!(approved["step"], "plan-approval", "{approved}");
+        assert_eq!(approved["waitingFor"], "agent", "{approved}");
+        assert!(approved["questions"].is_null(), "{approved}");
+    }
     let first = ask(&mut serve, "done");
-    assert!(
-        support::planning::commit_after_refusal(&repo.0, &first),
-        "{first}"
-    );
-    let planned = ask(&mut serve, "done");
+    let planned = if eval {
+        first
+    } else {
+        assert!(
+            support::planning::commit_after_refusal(&repo.0, &first),
+            "{first}"
+        );
+        ask(&mut serve, "done")
+    };
     assert_eq!(planned["step"], "test-first", "{planned}");
     let ticket: Value =
         serde_json::from_slice(&std::fs::read(changes.join("ticket.json")).unwrap()).unwrap();
@@ -178,6 +244,20 @@ fn scenario(pack: &str, held: bool) {
             .contains(&json!("pull-request"))
     );
     assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
+    if eval {
+        assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
+        let retried = ask(&mut serve, "done");
+        assert_eq!(retried["ok"], false, "{retried}");
+        assert_eq!(retried["refusal"]["code"], "not-ready", "{retried}");
+        assert_eq!(retried["waitingFor"], "agent", "{retried}");
+        assert!(retried["questions"].is_null(), "{retried}");
+        assert!(
+            retried["notice"]
+                .as_str()
+                .unwrap()
+                .contains("handover-test-first: retry")
+        );
+    }
     let strong = if pack == "rust" {
         "tests/strong.rs"
     } else {
@@ -257,24 +337,37 @@ fn scenario(pack: &str, held: bool) {
         assert_eq!(record["headSha"], git(&repo.0, &["rev-parse", "HEAD"]));
     }
     assert_eq!(ask(&mut serve, "status")["finished"], true);
+    if eval {
+        let review = adlc_review::state::load(&dir).unwrap().unwrap();
+        let review_notice = review
+            .notice()
+            .expect("the review records its resolution notice");
+        let notice = reviewed["notice"].as_str().unwrap();
+        assert!(notice.contains(&review_notice), "{reviewed}");
+        assert!(notice.contains("Eval policy answered:"), "{reviewed}");
+    }
     let chain: Vec<adlc_evidence::Statement> = adlc_evidence::read_chain(&repo.0, run)
         .unwrap()
         .into_iter()
         .map(|(_, b)| serde_json::from_slice(&b).unwrap())
         .collect();
+    let mut expected_chain = vec![
+        "test-first",
+        "build",
+        "static-checks",
+        "mutation",
+        "review",
+        "certificate",
+    ];
+    if eval {
+        expected_chain.insert(0, "plan-approval");
+    }
     assert_eq!(
         chain
             .iter()
             .map(|s| s.predicate.step.as_str())
             .collect::<Vec<_>>(),
-        [
-            "test-first",
-            "build",
-            "static-checks",
-            "mutation",
-            "review",
-            "certificate"
-        ]
+        expected_chain
     );
     assert!(!git(&remote, &["rev-parse", &format!("refs/adlc/cert/{run}")]).is_empty());
     let log: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
@@ -304,6 +397,10 @@ fn scenario(pack: &str, held: bool) {
         "mutation",
         "review",
     ];
+    if eval {
+        expected.insert(1, "questions");
+        expected.insert(2, "plan-approval");
+    }
     if !held {
         expected.push("pull-request");
     }
@@ -344,6 +441,62 @@ fn scenario(pack: &str, held: bool) {
         "{requests:?}"
     );
     assert_eq!(requests.len(), if held { 0 } else { 2 });
+    if eval {
+        assert!(chain.iter().all(|s| s.predicate.eval));
+        let answers: Vec<_> = log.iter().filter(|e| e["event"] == "eval-answer").collect();
+        assert_eq!(answers.len(), 3, "{answers:?}");
+        assert_eq!(
+            answers
+                .iter()
+                .map(|e| e["moment"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["questions", "plan-approval", "handover"]
+        );
+        assert!(
+            log.iter().all(|e| e["reply"]["waitingFor"] != "owner"),
+            "{log:?}"
+        );
+        for allow in [false, true] {
+            let mut command = support::command();
+            command
+                .current_dir(&repo.0)
+                .env("ADLC_NEXT_EVAL", &eval_config)
+                .args(["verify", "--chain", run, "--mode", "enforce"]);
+            if allow {
+                command.arg("--allow-eval");
+            }
+            let output = command.output().unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(if allow { 0 } else { 1 }),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if allow {
+                let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(result["summary"], "eval", "{result}");
+            } else {
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("Eval evidence is not a person's certificate"),
+                    "{output:?}"
+                );
+            }
+        }
+        let output = support::command()
+            .current_dir(&repo.0)
+            .env_remove("ADLC_NEXT_EVAL")
+            .args(["verify", "--chain", run, "--mode", "enforce"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("Eval evidence is not a person's certificate"),
+            "{output:?}"
+        );
+    }
 }
 #[test]
 fn rust_fixture_runs_every_step_to_a_pull_request() {
@@ -356,4 +509,8 @@ fn typescript_fixture_runs_every_step_to_a_pull_request() {
 #[test]
 fn held_pull_request_finishes_after_certificate() {
     scenario("rust", true);
+}
+#[test]
+fn eval_run_reaches_the_certificate_with_no_person() {
+    scenario_with_eval("rust", true, true);
 }

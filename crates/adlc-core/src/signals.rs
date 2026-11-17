@@ -549,12 +549,18 @@ fn judge(
     signals.extend(judged);
     signals
 }
-fn available(table: &StepTable, eval: bool) -> Result<Vec<&'static str>, Refusal> {
+fn available(
+    table: &StepTable,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<Vec<&'static str>, Refusal> {
     let settings = crate::settings::Settings::load()?;
     Ok(table
         .ids()
         .into_iter()
-        .filter(|step| !(eval || settings.pull_request_hold) || *step != "pull-request")
+        .filter(|step| {
+            !mode.map_or(settings.pull_request_hold, |m| m.holds_pull_request())
+                || *step != "pull-request"
+        })
         .collect())
 }
 
@@ -618,7 +624,7 @@ pub fn start(
         adlc_signals::request_rules(&st.request, &rules),
         Source::Request,
     ));
-    let mut derived = adlc_signals::steps::derive(&signals, &available(table, st.eval)?);
+    let mut derived = adlc_signals::steps::derive(&signals, &available(table, mode)?);
     derived.reviewers = adlc_review::reviewers::select(&signals);
     st.signal_base = Some(SignalBase {
         base: base.clone(),
@@ -810,7 +816,7 @@ pub(crate) fn after_with_eval(
         adlc_evidence::chain_signals(&repo.top, &st.run)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
-    let mut derived = adlc_signals::steps::derive(&run.signals, &available(table, st.eval)?);
+    let mut derived = adlc_signals::steps::derive(&run.signals, &available(table, mode)?);
     derived.reviewers = adlc_review::reviewers::select(&run.signals);
     run.derived.steps =
         adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);

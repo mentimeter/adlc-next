@@ -568,6 +568,54 @@ fn intent_answer_is_bound_to_intent_before_approval() {
 }
 
 #[test]
+fn eval_script_preserves_intent_provenance_and_can_stop() {
+    for answer in ["People need monthly invoice exports", "stop"] {
+        let mut f = Fixture::new("existing-eval-intent", "wip");
+        let folder = f.repo.with_extension("eval");
+        std::fs::create_dir_all(&folder).unwrap();
+        let config = folder.canonicalize().unwrap().join("config.json");
+        std::fs::write(
+            &config,
+            json!({
+                "schema":"adlc.eval/1",
+                "questions":{"policy":"script","answers":[{"id":"D1","answer":answer}]},
+                "planApproval":{"policy":"approve"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        f.serve = Serve::start_with_env(
+            Path::new(support::BIN),
+            &f.repo,
+            &[("ADLC_NEXT_EVAL", config.to_str().unwrap())],
+        )
+        .unwrap();
+        let run = f.start();
+        let reply = f.ask("done", json!({}));
+        assert_eq!(reply["waitingFor"], "agent", "{reply}");
+        assert!(reply["questions"].is_null(), "{reply}");
+        assert_eq!(f.state(&run)["answers"][0]["by"], "eval");
+        if answer == "stop" {
+            assert_eq!(reply["status"], "stopped", "{reply}");
+            assert_eq!(reply["stopped"]["by"], "eval");
+            assert_eq!(reply["stopped"]["policy"], "script");
+        } else {
+            f.write_plan(&run);
+            let reply = f.done_plan();
+            assert_eq!(reply["step"], "questions", "{reply}");
+            let path = f.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+            let ticket: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(ticket["decisions"][0]["answer"], answer);
+            assert_eq!(ticket["decisions"][0]["by"], "eval");
+            assert_eq!(ticket["decisions"][0]["specSection"], "Intent");
+            let reply = f.done_plan();
+            assert_eq!(reply["step"], "plan-approval", "{reply}");
+            assert_eq!(reply["waitingFor"], "agent", "{reply}");
+        }
+    }
+}
+
+#[test]
 fn merge_commit_with_code_before_approval_is_refused() {
     let mut f = Fixture::new("existing-evil-merge", "Add CSV export for invoices");
     let run = f.start();

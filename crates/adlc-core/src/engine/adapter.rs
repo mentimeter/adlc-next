@@ -95,8 +95,8 @@ impl Engine {
         }
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
         if let Some(mode) = &self.eval {
-            if self.settle_eval(&repo, &mut st, mode)? {
-                let reply = json!({"ok":true,"nudge":"The eval policy settled the owner moment. Call next to see the result."});
+            if self.settle_eval(&repo, &mut st, mode) {
+                let reply = json!({"ok":true,"nudge":format!("{} Call next to see the result.", crate::eval::notice(&st)),"notice":crate::eval::notice(&st)});
                 persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
                 return Ok(reply);
             }
