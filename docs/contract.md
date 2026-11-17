@@ -328,6 +328,11 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
+**Proposed (#234).** When `behavior-change` is the run's only known signal when `test-first` passes, the builder that `test-first` dispatches
+continues into `build` in the same session. In every run, the builder that passes `build` keeps calling `done` through
+`static-checks` and `mutation`. The core names the builder (§7.4, §13); every check is the same as for two dispatches.
+A signal found in the diff at `build` only adds its steps; it does not undo the join. The builder still hands back before review.
+
 **Proposed (#324).** In a run for existing work, the first `done` of `plan` reads owner and intent once (§7.2),
 before dispatching the planner. The planner may change only this run's plan files. Plan approval is always required.
 `build` starts with "Call done. Only change code to make a failing check pass; never change the frozen tests."
@@ -833,6 +838,10 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   The agent shows each recommendation and reason and submits each answer with
   `answer`. A reply that is not an answer keeps the question open (**decided**).
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`.
+- When the session that asks is the run's builder, the packet for `test-first`, `build` (when joined, or when the builder
+  was named at `build` or later), `static-checks` and `mutation` has `dispatch: null` and an instruction that starts
+  `Continue as the builder in this session`. At any other step, with open questions, or while the run waits for a
+  person, it has `dispatch: null` and tells the builder to return to the main agent.
 - `approvalPrompt` (**proposed**, #276) is present only in `plan-approval`, only while the approval question of the
   current covered plan is open, and only when the adapter reported `approvalPrompt` at `start`. It is
   `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`. The header is `Plan approval`;
@@ -971,7 +980,7 @@ to a pass in a median of 8 turns for 9 cents; the strongest model also passed, i
 | Main agent | The person's session | mid | The harness | Following steps and talking to the owner. It never plans or builds |
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
 | `investigator` | Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
-| `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change |
+| `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` when `behavior-change` is the only signal |
 | `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
@@ -990,7 +999,10 @@ tools. The core calls it, not the main agent, at three points:
 **Rules for every handoff:**
 
 - A handoff is a packet: the brief, what may be written, the model and effort, and the shape of the result. The receiver
-  starts with a fresh context and sees nothing else.
+  starts with a fresh context and sees nothing else. The builder is the one exception: it keeps its context from
+  `test-first` into `build` when `behavior-change` is the run's only signal, and from `build` into `static-checks` and
+  `mutation` in every run. The tests are frozen before `build`; mutation and the `tests` reviewer check that the tests
+  do not just follow the code.
 - The receiver returns a short result, not a transcript. The core checks the result itself before the run moves on.
 - A role that only reads a packet may run through a provider or through the harness (**decided**). A role that reads or
   changes the repository runs through the harness.
@@ -2319,6 +2331,11 @@ their sort key. A state change invalidates a saved position even within the same
 - `state.json` stores `sessions`: holders and their known ancestors recorded at start or adoption. Older state without
   it counts `session` alone. At lookup, recorded ancestors of every member count too. Parent walks stop at 32 links or
   a repeated session. `tool-before` does not save run state.
+
+- `state.json` stores `builder`: the session that adopted the run through `next`, `done` or `answer` as a direct child
+  of the previous holder while `test-first`, `build`, `static-checks` or `mutation` was open.
+  An already named builder keeps its naming step; its children and descendants do not replace it.
+  `builderStep` records the step where it was named. Both fields are optional; older state has neither.
 
 - **Proposed (#15).** `pull-request.json` (`adlc.pull-request/1`) records `number`, `url`, `headRef` and `headSha`
   after the pull-request check passes. The log adds a `pull-request` event with its number and URL. This is run

@@ -81,6 +81,15 @@ pub struct RunState {
     pub request: String,
     pub branch: Option<String>,
     pub session: String,
+    /// The direct child that adopted the run during a builder step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<String>,
+    #[serde(
+        default,
+        rename = "builderStep",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub builder_step: Option<String>,
     /// Every holder and its known ancestors. Older runs count `session` alone.
     #[serde(default)]
     pub sessions: BTreeSet<String>,
@@ -444,6 +453,8 @@ mod tests {
             request: "do a thing".into(),
             branch: Some("main".into()),
             session: "s-1".into(),
+            builder: None,
+            builder_step: None,
             sessions: BTreeSet::new(),
             open: 1,
             status: RunStatus::Open,
@@ -565,6 +576,22 @@ mod tests {
         }
         assert_eq!(find_open_run_of(&common, "s32"), Some(state));
         assert!(find_open_run_of(&common, "s33").is_none());
+    }
+
+    #[test]
+    fn older_state_has_no_builder_and_a_named_builder_round_trips() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        assert!(value.get("builder").is_none());
+        assert!(value.get("builderStep").is_none());
+        let state: RunState = serde_json::from_value(value.clone()).unwrap();
+        assert!(state.builder.is_none());
+        assert!(state.builder_step.is_none());
+        value["builder"] = json!("child");
+        value["builderStep"] = json!("build");
+        let state: RunState = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(state.builder.as_deref(), Some("child"));
+        assert_eq!(state.builder_step.as_deref(), Some("build"));
+        assert_eq!(serde_json::to_value(state).unwrap(), value);
     }
 
     #[test]
