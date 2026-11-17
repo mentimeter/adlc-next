@@ -25,4 +25,5 @@ pub mod normalise;
 pub mod patch;
 mod resolve;
 pub mod shell;
+mod staged;
 pub mod tools;

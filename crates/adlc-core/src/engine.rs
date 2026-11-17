@@ -1133,6 +1133,19 @@ impl Engine {
         if step == "questions" && !st.questions.is_empty() {
             instruction = "Show the questions, recommended answer and reason in chat. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. Submit the owner's reply word for word with answer, then follow the next packet.".into();
         }
+        if step == "minimal"
+            && let Err(refusal) = crate::statements::require_clean(
+                repo,
+                "minimal",
+                crate::statements::DONE_CLEAN_NEXT,
+            )
+            && refusal.code == "uncommitted-changes"
+        {
+            instruction = format!(
+                "{} Commit them with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, or remove them, then call done.",
+                refusal.message
+            );
+        }
         let dispatch = self
             .open_step(st, repo)
             .filter(|_| !pending_existing_read)

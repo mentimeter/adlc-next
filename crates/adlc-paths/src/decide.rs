@@ -117,6 +117,12 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
     {
         return decide_scoped_commit(ctx, args, &paths);
     }
+    if ctx.step == "minimal"
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(plan) = args["command"].as_str().and_then(shell::plain_commit)
+    {
+        return decide_minimal_commit(ctx, args, &plan);
+    }
     if matches!(ctx.step.as_str(), "questions" | "plan-approval")
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && args
@@ -629,7 +635,8 @@ fn root_workdir(root: &str, args: &Value) -> bool {
 fn scoped_commit_step(step: &str) -> bool {
     matches!(
         step,
-        "plan"
+        "minimal"
+            | "plan"
             | "questions"
             | "plan-approval"
             | "test-first"
@@ -649,6 +656,10 @@ fn decide_scoped_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> De
             next.into(),
         );
     }
+    check_commit_paths(ctx, paths, next)
+}
+
+fn check_commit_paths(ctx: &StepContext, paths: &[String], next: &str) -> Decision {
     let frozen = frozen_spellings(ctx, true);
     for path in paths {
         let resolved = match resolve(&ctx.root, None, path) {
@@ -686,6 +697,52 @@ fn decide_scoped_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> De
                 );
             }
         }
+    }
+    Decision::Allow
+}
+
+fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPlan) -> Decision {
+    let next = "Run git add -- <paths> and git commit -m \"<message>\" -- <paths> instead.";
+    if !root_workdir(&ctx.root, args) {
+        return deny(
+            "Minimal commits must run from the repository root.".into(),
+            next.into(),
+        );
+    }
+    let mut named = plan.added.clone();
+    if let Some(commit) = &plan.commit {
+        named.extend(commit.paths.iter().cloned());
+    }
+    let decision = check_commit_paths(ctx, &named, next);
+    if decision != Decision::Allow {
+        return decision;
+    }
+    if let Some(commit) = &plan.commit
+        && commit.paths.is_empty()
+    {
+        let mut included = match crate::staged::paths(&ctx.root, commit.all) {
+            Ok(paths) => paths,
+            Err(reason) => return deny(reason, next.into()),
+        };
+        included.extend(plan.added.iter().cloned());
+        let frozen = frozen_spellings(ctx, true);
+        for path in &included {
+            let resolved = match resolve(&ctx.root, None, path) {
+                Ok(paths) => paths,
+                Err(error) => return resolution_denial(ctx, error),
+            };
+            for path in frozen_paths(ctx, &resolved) {
+                if crate::broad::is_git_dir(&path)
+                    || frozen.iter().any(|pattern| glob::matches(pattern, &path))
+                {
+                    return deny(
+                        format!("This commit would include frozen `{path}` in step `minimal`."),
+                        "Name the unfrozen paths to commit: git commit -m \"<message>\" -- <paths>. Paths named this way leave other staged files out of the commit.".into(),
+                    );
+                }
+            }
+        }
+        return check_commit_paths(ctx, &included, next);
     }
     Decision::Allow
 }

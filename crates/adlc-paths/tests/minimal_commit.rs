@@ -1,0 +1,187 @@
+use adlc_conformance::fixture::Scratch;
+use adlc_paths::decide::{Decision, StepContext, decide};
+use serde_json::json;
+use std::path::Path;
+
+fn git(root: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn repo(label: &str) -> (Scratch, StepContext) {
+    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), label).unwrap();
+    let root = scratch.path.canonicalize().unwrap();
+    git(&root, &["init", "--quiet"]);
+    git(&root, &["config", "user.name", "Fixture"]);
+    git(&root, &["config", "user.email", "fixture@example.test"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    for path in ["a.md", "b.md", "tests/old.rs"] {
+        std::fs::write(root.join(path), "base\n").unwrap();
+    }
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "--quiet", "-m", "Base"]);
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: root.to_str().unwrap().into(),
+        step: "minimal".into(),
+        may_write: vec!["**".into()],
+        frozen: vec![
+            "tests/old.rs".into(),
+            ".adlc/changes/T-x/ticket.json".into(),
+        ],
+        harness_owned: vec![],
+    };
+    (scratch, ctx)
+}
+
+fn check(ctx: &StepContext, command: &str) -> Decision {
+    decide(ctx, "bash", &json!({"command":command,"workdir":ctx.root}))
+}
+
+#[test]
+fn minimal_accepts_plain_and_scoped_commits_of_unfrozen_files() {
+    let (_scratch, ctx) = repo("minimal-plain");
+    std::fs::write(Path::new(&ctx.root).join("a.md"), "changed\n").unwrap();
+    for command in [
+        "git add a.md b.md",
+        "git add -- a.md b.md",
+        "git add a.md && git commit -m x",
+        "git add -- a.md && git commit -m x -- a.md",
+        "git commit -m x",
+        "git commit -am x",
+        "git commit -a -m x",
+        "git commit --all --quiet -m x",
+        "git commit -q -m 'Two words' -- a.md",
+        "git commit -m x -- a.md",
+    ] {
+        assert_eq!(check(&ctx, command), Decision::Allow, "{command}");
+    }
+    git(Path::new(&ctx.root), &["add", "a.md"]);
+    assert_eq!(check(&ctx, "git commit -m x"), Decision::Allow);
+    let mut build = ctx.clone();
+    build.step = "build".into();
+    assert!(matches!(
+        check(&build, "git commit -m x"),
+        Decision::Deny { .. }
+    ));
+}
+
+#[test]
+fn minimal_refuses_frozen_paths_and_unreadable_commit_forms() {
+    let (_scratch, ctx) = repo("minimal-refused");
+    for command in [
+        "git add tests/old.rs",
+        "git add tests",
+        "git add -- tests",
+        "git add .",
+        "git add .adlc/changes",
+        "git commit -m x -- tests",
+        "git add a.md && git commit -m x; rm b.md",
+        "git add a.md || git commit -m x",
+        "git add a.md | git commit -m x",
+        "git add a.md & git commit -m x",
+        "git add a.md\n git commit -m x",
+        "git commit --amend -m x",
+        "git commit -F a.md",
+        "git commit --no-verify -m x",
+        "git commit -C HEAD",
+        "git add -A",
+        "git add -f a.md",
+        "git add '*.md'",
+        "git add :(top)a.md",
+        "git add tests/../a.md",
+        "git commit -m x > a.md",
+        "X=y git commit -m x",
+        "git -C . commit -m x",
+        r"git add a\.md",
+        "git add .git/config",
+        "git commit -m x -- .git/config",
+        "git commit -m x && git add a.md",
+    ] {
+        assert!(
+            matches!(check(&ctx, command), Decision::Deny { .. }),
+            "{command}"
+        );
+    }
+    assert!(matches!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"git commit -m x","workdir":Path::new(&ctx.root).join("tests")})
+        ),
+        Decision::Deny { .. }
+    ));
+}
+
+#[test]
+fn minimal_checks_the_index_and_all_tracked_changes() {
+    let (_scratch, ctx) = repo("minimal-index");
+    let root = Path::new(&ctx.root);
+    std::fs::write(root.join("tests/old.rs"), "changed\n").unwrap();
+    // A plain commit does not include unstaged changes; -a does.
+    assert_eq!(check(&ctx, "git commit -m x"), Decision::Allow);
+    for command in ["git commit -am x", "git add a.md && git commit -a -m x"] {
+        let Decision::Deny { reason, next } = check(&ctx, command) else {
+            panic!("{command} must refuse");
+        };
+        assert!(reason.contains("would include frozen `tests/old.rs`"));
+        assert!(next.contains("git commit -m \"<message>\" -- <paths>"));
+    }
+    git(root, &["add", "tests/old.rs"]);
+    for command in ["git commit -m x", "git add a.md && git commit -m x"] {
+        assert!(matches!(check(&ctx, command), Decision::Deny { .. }));
+    }
+    // An explicit path commit leaves the unrelated frozen index entry alone.
+    assert_eq!(check(&ctx, "git commit -m x -- a.md"), Decision::Allow);
+    git(root, &["rm", "--cached", "-f", "tests/old.rs"]);
+    assert!(matches!(
+        check(&ctx, "git commit -m x"),
+        Decision::Deny { .. }
+    ));
+}
+
+#[test]
+fn minimal_unscoped_commits_fail_closed_when_git_cannot_read_the_index() {
+    let scratch =
+        Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "minimal-not-a-repo").unwrap();
+    std::fs::write(scratch.path.join(".git"), "invalid repository\n").unwrap();
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: scratch.path.to_str().unwrap().into(),
+        step: "minimal".into(),
+        may_write: vec!["**".into()],
+        frozen: vec!["tests/old.rs".into()],
+        harness_owned: vec![],
+    };
+    let Decision::Deny { next, .. } = check(&ctx, "git commit -m x") else {
+        panic!("unreadable index must refuse");
+    };
+    assert!(next.contains("git commit -m \"<message>\" -- <paths>"));
+    assert_eq!(check(&ctx, "git commit -m x -- a.md"), Decision::Allow);
+}
+
+// The native macOS filesystem rejects non-UTF-8 file names.
+#[cfg(target_os = "linux")]
+#[test]
+fn minimal_unscoped_commits_refuse_non_utf8_index_paths() {
+    use std::os::unix::ffi::OsStringExt;
+    let (_scratch, ctx) = repo("minimal-non-utf8");
+    let path = std::ffi::OsString::from_vec(vec![b'a', 0xff]);
+    std::fs::write(Path::new(&ctx.root).join(path), "new\n").unwrap();
+    git(Path::new(&ctx.root), &["add", "."]);
+    let Decision::Deny { reason, next } = check(&ctx, "git commit -m x") else {
+        panic!("non-UTF-8 index must refuse");
+    };
+    assert!(reason.contains("UTF-8"));
+    assert!(next.contains("-- <paths>"));
+}

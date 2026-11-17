@@ -2048,7 +2048,98 @@ pub(crate) fn planning_commit(command: &str) -> Option<Vec<String>> {
     if paths.is_empty() {
         return None;
     }
-    paths
+    literal_commit_paths(paths)
+}
+
+pub(crate) struct CommitPlan {
+    pub added: Vec<String>,
+    pub commit: Option<PlainCommit>,
+}
+
+pub(crate) struct PlainCommit {
+    pub all: bool,
+    pub paths: Vec<String>,
+}
+
+/// Minimal alone may commit the checked index. Accept only literal git calls,
+/// with staging before a single commit, joined by `&&`.
+pub(crate) fn plain_commit(command: &str) -> Option<CommitPlan> {
+    if command.contains('\\') {
+        return None;
+    }
+    let tokens = tokenise(command).ok()?;
+    let mut segments = vec![Vec::new()];
+    for token in tokens {
+        match token {
+            Token::Word(word) if !word.assignment && !word.ansi_escape => {
+                word.literal().ok()?;
+                segments.last_mut()?.push(word);
+            }
+            Token::Sep(Sep::And) => segments.push(Vec::new()),
+            _ => return None,
+        }
+    }
+    let mut plan = CommitPlan {
+        added: Vec::new(),
+        commit: None,
+    };
+    for words in segments {
+        let [program, verb, args @ ..] = words.as_slice() else {
+            return None;
+        };
+        if program.text != "git" || plan.commit.is_some() {
+            return None;
+        }
+        match verb.text.as_str() {
+            "add" => {
+                let paths = if args.first().is_some_and(|word| word.text == "--") {
+                    &args[1..]
+                } else {
+                    args
+                };
+                if paths.is_empty() {
+                    return None;
+                }
+                plan.added.extend(literal_commit_paths(paths)?);
+            }
+            "commit" => {
+                let mut commit = PlainCommit {
+                    all: false,
+                    paths: Vec::new(),
+                };
+                let mut at = 0;
+                while let Some(word) = args.get(at) {
+                    match word.text.as_str() {
+                        "-m" | "-am" => {
+                            commit.all |= word.text == "-am";
+                            at += 1;
+                            if args.get(at)?.literal().ok()?.is_empty() {
+                                return None;
+                            }
+                        }
+                        "-a" | "--all" => commit.all = true,
+                        "-q" | "--quiet" => {}
+                        "--" => {
+                            commit.paths = literal_commit_paths(&args[at + 1..])?;
+                            if commit.paths.is_empty() {
+                                return None;
+                            }
+                            break;
+                        }
+                        _ => return None,
+                    }
+                    at += 1;
+                }
+                plan.commit = Some(commit);
+            }
+            _ => return None,
+        }
+    }
+    Some(plan)
+}
+
+fn literal_commit_paths(words: &[Word]) -> Option<Vec<String>> {
+    words
         .iter()
         .map(|word| {
             let path = word.literal().ok()?;

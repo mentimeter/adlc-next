@@ -967,7 +967,7 @@ pub fn minimal(ctx: &CheckCtx) -> Outcome {
         }
         Ok(_) => Outcome::NotReady {
             message: "The diff is empty.".into(),
-            next: "Make the requested change, then call done.".into(),
+            next: "Make the requested change, commit it, then call done.".into(),
         },
         Err(e) => Outcome::NotReady {
             message: e.message,

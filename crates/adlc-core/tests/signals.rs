@@ -344,6 +344,71 @@ fn done_publishes_new_not_run_steps_in_one_push() {
 }
 
 #[test]
+fn minimal_plain_commit_reaches_certificate() {
+    if signing_fixture::isolated("minimal_plain_commit_reaches_certificate") {
+        return;
+    }
+    let r = Run::new("signals-minimal-plain-commit");
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["step"], "minimal", "{started}");
+    assert!(
+        started["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("git commit -m"),
+        "{started}"
+    );
+    let id = started["run"].as_str().unwrap();
+    let unchanged = r.call(&["done"]);
+    assert_eq!(unchanged["refusal"]["code"], "not-ready", "{unchanged}");
+    assert_eq!(
+        unchanged["refusal"]["next"],
+        "Make the requested change, commit it, then call done."
+    );
+    std::fs::write(r.repo.join("README.md"), "Updated docs\n").unwrap();
+    let next = r.call(&["next"]);
+    assert!(next["instruction"].as_str().unwrap().contains("git commit"));
+    let refused = r.call(&["done"]);
+    assert_eq!(
+        refused["refusal"]["code"], "uncommitted-changes",
+        "{refused}"
+    );
+    let next = r.call(&["next"]);
+    let instruction = next["instruction"].as_str().unwrap();
+    assert!(instruction.contains("README.md"), "{next}");
+    assert!(instruction.contains("git add <paths>"), "{next}");
+    assert!(instruction.contains("git commit -m"), "{next}");
+    let command = "git add README.md && git commit -m \"Docs\"";
+    let request = json!({
+        "op":"tool-before", "session":"signals-test",
+        "tool":"bash", "args":{"command":command,"workdir":r.repo}
+    });
+    let output = support::command()
+        .arg("serve")
+        .current_dir(&r.repo)
+        .env("ADLC_NEXT_STEP_TABLE", r.table)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            writeln!(child.stdin.take().unwrap(), "{request}")?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    let allowed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    signing_fixture::git(&r.repo, &["add", "README.md"]);
+    signing_fixture::git(&r.repo, &["commit", "-m", "Docs"]);
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(done["step"].is_null(), "{done}");
+    let chain = r.chain(id);
+    assert_eq!(chain.len(), 1);
+    assert_eq!(chain[0]["predicate"]["step"], "minimal");
+}
+
+#[test]
 fn minimal_refuses_uncommitted_changes_without_a_closing_statement() {
     if signing_fixture::isolated("minimal_refuses_uncommitted_changes_without_a_closing_statement")
     {

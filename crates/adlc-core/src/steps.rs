@@ -277,7 +277,7 @@ pub fn signals_fixture() -> StepTable {
 fn minimal_step() -> Step {
     Step {
         id: "minimal",
-        instruction: "Make the requested change, then call done. New signals in the diff add steps.",
+        instruction: "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. New signals in the diff add steps.",
         may_write: &["**"],
         why: "A change with no signal takes the minimal path.",
         check: crate::signals::minimal,
