@@ -4,6 +4,30 @@ use serde_json::{Value, json};
 const RUST: &str = include_str!("../../../packs/rust/pack.json");
 
 #[test]
+fn javascript_tests_are_test_first_paths_without_typescript_ownership() {
+    let packs = builtin().unwrap();
+    let pack = packs.iter().find(|pack| pack.id == "typescript").unwrap();
+    for file in [
+        "a.test.js",
+        "a.spec.mjs",
+        "x/a.test.cjs",
+        "a.spec.js",
+        "x/a.test.mjs",
+        "a.spec.cjs",
+    ] {
+        assert!(pack.is_test(file), "{file}");
+        assert!(!pack.owns(file), "{file}");
+        assert!(
+            adlc_packs::steps::may_write_test_first()
+                .iter()
+                .any(|pattern| adlc_paths::glob::matches(pattern, file)),
+            "{file}"
+        );
+    }
+    assert!(!pack.owns("src/a.mjs"));
+}
+
+#[test]
 fn only_rust_format_is_a_builtin_format_check() {
     let mut formats = Vec::new();
     for pack in builtin().unwrap() {

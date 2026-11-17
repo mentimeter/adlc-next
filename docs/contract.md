@@ -309,7 +309,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 
 | Step | The agent does | The core checks | When |
 |---|---|---|---|
-| `minimal` (**Proposed #5**) | Makes the change | The signals of the diff; new ones add steps | No signal |
+| `minimal` (**Proposed #5**) | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; commits any changed plan files | A person's `plan-approval` statement, from the terminal or the chat prompt, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
@@ -700,6 +700,8 @@ as the run's change; the core cannot tell it apart.
 Hidden index flags instead name clearing those flags, then committing or stashing. The core never commits for the
 person. A normal `minimal` run needs a new committed change after its starting HEAD; a run for existing work measures
 from the merge-base and never takes the `minimal` path.
+In `minimal`, `next` names uncommitted changes and tells the agent to commit them with `git add <paths>` and
+`git commit -m "<message>"` from the repository root, or remove them, then call `done`.
 
 An absent, null, empty or whitespace-only `request` selects existing work. No new verb or mode word is needed.
 With no run, `next` still refuses `no-run`; when the branch qualifies, it names the unchecked commit count and says
@@ -1064,22 +1066,43 @@ Commands beyond the nesting cap of 8 are denied with a next action to flatten th
 stays allowed in a broad step. This is not a shell sandbox. A harness without `toolHook`, or a parser bypass, can still
 use the person's signing key.
 
-In `plan`, `questions`, `plan-approval`, `test-first`, `build`, `static-checks`, `mutation`, `review` and `second-opinion`,
+In `minimal`, `plan`, `questions`, `plan-approval`, `test-first`, `build`, `static-checks`, `mutation`, `review` and `second-opinion`,
 the path guard also accepts these scoped commit forms: `git add -- <path>…` and `git commit -m <message> -- <path>…`.
 Run each command alone, from the repository root. Every path must be inside the step's `mayWrite`, with no frozen
 path at or below it. Name changed files, not a folder that holds a frozen file. These forms require `--` and
 at least one literal relative path. Other options, globs (even quoted), pathspec magic, parent components,
 `git -C`, leading assignments, redirects and chained commands do not qualify. The signing denial still runs first.
-Ordinary `git commit -m x` stays unknown; `test-first` gains no other commands and no plan-file write permission;
+Ordinary `git commit -m x` stays unknown outside `minimal`; `test-first` gains no other commands and no plan-file write permission;
 its `mayWrite` holds only test files.
 Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
 A folder path qualifies only when `mayWrite` covers everything below it.
 Build steps need these forms because a narrow step, or one with frozen files, is not broad, so it denies other git commands.
 
+In `minimal`, the guard also accepts plain commits from the repository root: `git add [--] <path>…` and
+`git commit` with `-m <message>`, `-a`/`--all`, `-am <message>` and `-q`/`--quiet`, with or without `-- <path>…`.
+Run them alone, or join staging commands followed by one commit with `&&`. Named paths must not be or hold a frozen
+path and must stay inside `mayWrite`. For a commit without paths, the guard reads the staged set with
+`git diff --cached --name-only --no-renames -z`. For `-a`, it also reads changed tracked files with
+`git diff --name-only --no-renames -z`. Both reads include submodule changes. It adds paths named by `git add`
+in the same command. It refuses when a frozen path would be committed, or when it cannot read the set.
+Other steps keep the scoped forms only.
+
 These forms run repository hooks (`git commit`) and clean filters (`git add`), so the read-only rule for other shell
 calls in these steps does not cover them.
 In the build steps they add no new reach: those steps already run project code through the test command and checks,
 `.git` stays frozen, and the gate checks frozen files and plan approval itself.
+`minimal` runs no project code otherwise. There, these forms and the plain commits are accepted only when the hooks
+folder git would use (`git rev-parse --git-path hooks`) holds no hook, or when the command starts with
+`git -c core.hooksPath=/dev/null`. Every command in a chain must use that prefix when directory hooks are present.
+Config-defined hooks (`hook.<name>.command`) are refused even with that prefix: `core.hooksPath` does not turn them off.
+Ask the person to commit the change or remove the `hook.*` entries from git config, then call done.
+Any entry not ending in `.sample` counts as a hook. The guard refuses when git names a hooks folder it cannot list,
+unless that folder does not exist. No hook can run when the root does not exist or git reports
+`not a git repository` or `invalid gitfile format`. Other failures to resolve the hooks folder or read config hooks
+are refused.
+Clean filters and `core.fsmonitor` still run. Git config can name programs inside the work tree, directly or through
+an `include.path` file the step can write, and `.gitattributes` chooses which filter applies; these are known gaps.
+In a linked worktree `minimal` is broad and keeps the broad rule.
 
 Otherwise, in `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
 list, with no git and no leading `NAME=value` assignments. Their working directory must resolve to the repository
@@ -1360,6 +1383,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   With a Windows root, a drive-relative path (`C:tests`, `C:..\x`, `D:x`) is denied in every check, because the core does
   not know each drive's current folder. A second colon after `X:` makes it ordinary text, so `cargo test a::b` stays allowed.
   With a Windows root, frozen patterns match a path in any ASCII case; `mayWrite` keeps its case.
+  A root on a case-insensitive file system, such as the macOS default, folds ASCII letter case the same way.
+  Other Unicode case and normalisation differences are not folded; the gate's frozen-file check still covers them.
   Any unquoted `\` escape in a shell command is denied on a Windows root, because bash and cmd read it differently.
   Quoted `\` paths and `\` followed by LF stay allowed. Only LF continues a line; with CRLF, bash escapes the CR and
   starts a new command after LF. If tokenisation fails, any visible `\` not followed by LF still triggers this rule.
@@ -1817,7 +1842,7 @@ The manifest:
   "schema": "adlc.pack/1",
   "id": "typescript",
   "files": ["**/*.ts", "**/*.tsx"],
-  "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/__tests__/**"],
+  "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "test": { "command": null, "results": "junit" },
   "staticChecks": [{ "id": "security-lint", "lint": "lint.json" }],
   "syntaxCheck": "…",
@@ -1830,6 +1855,8 @@ The manifest:
 ```
 
 - `test.command` is `null` in the shipped pack; the repository sets it. Results are read as JUnit XML or TAP.
+- `testFiles` also names JavaScript tests. The pack's `files` stay TypeScript, so a JavaScript-only project runs no
+  TypeScript checks.
 - **Proposed (#202).** Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step
   selects from its checked tree using the packs' changed-file reader, including deleted and renamed-away paths.
   Drop run data exempted by §5. If exactly one entry's relative path globs cover every remaining file, run its command.

@@ -2,7 +2,7 @@
   "schema": "adlc.pack/1",
   "id": "typescript",
   "files": ["**/*.ts", "**/*.tsx"],
-  "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/__tests__/**"],
+  "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "test": { "command": null, "results": null },
   "staticChecks": [
     { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit" },
