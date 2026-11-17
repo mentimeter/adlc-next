@@ -335,3 +335,46 @@ fn broad_minimal_keeps_hooks_and_narrow_minimal_checks_them() {
         Decision::Deny { .. }
     ));
 }
+
+#[test]
+fn minimal_refuses_config_hooks_even_with_the_prefix() {
+    let (_scratch, ctx) = repo("minimal-config-hooks");
+    let root = Path::new(&ctx.root);
+    git(root, &["config", "hook.lint.event", "pre-commit"]);
+    git(root, &["config", "hook.lint.command", "echo fixture"]);
+    for command in [
+        "git commit -m x",
+        "git commit -m x -- a.md",
+        "git -c core.hooksPath=/dev/null commit -m x",
+        "git -c core.hooksPath=/dev/null commit -m x -- a.md",
+    ] {
+        let Decision::Deny { reason, next } = check(&ctx, command) else {
+            panic!("{command} must refuse");
+        };
+        assert_eq!(
+            reason,
+            "This repository defines git hooks in its git config, which `-c core.hooksPath=/dev/null` does not turn off, and `minimal` runs no project code."
+        );
+        assert_eq!(
+            next,
+            "Ask the person to commit this change, or to remove the `hook.*` entries from git config, then call done."
+        );
+    }
+}
+
+#[test]
+fn config_hook_check_ignores_other_config() {
+    let (_scratch, ctx) = repo("minimal-other-config");
+    let root = Path::new(&ctx.root);
+    git(root, &["config", "fixture.command", "echo fixture"]);
+    git(root, &["config", "hook.lint.event", "pre-commit"]);
+    git(root, &["config", "hook.lint.description", "Fixture"]);
+    for command in [
+        "git commit -m x",
+        "git commit -m x -- a.md",
+        "git -c core.hooksPath=/dev/null commit -m x",
+        "git -c core.hooksPath=/dev/null commit -m x -- a.md",
+    ] {
+        assert_eq!(check(&ctx, command), Decision::Allow, "{command}");
+    }
+}

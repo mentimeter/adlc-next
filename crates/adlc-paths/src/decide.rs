@@ -659,6 +659,15 @@ fn scoped_commit_step(step: &str) -> bool {
 }
 
 fn check_minimal_hooks(ctx: &StepContext, hooks_off: bool) -> Option<Decision> {
+    let config_next = "Ask the person to commit this change, or to remove the `hook.*` entries from git config, then call done.";
+    match crate::hooks::config_hooks_would_run(&ctx.root) {
+        Ok(true) => return Some(deny(
+            "This repository defines git hooks in its git config, which `-c core.hooksPath=/dev/null` does not turn off, and `minimal` runs no project code.".into(),
+            config_next.into(),
+        )),
+        Err(reason) => return Some(deny(reason, config_next.into())),
+        Ok(false) => {}
+    }
     if hooks_off {
         return None;
     }

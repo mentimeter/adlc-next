@@ -1093,10 +1093,15 @@ In the build steps they add no new reach: those steps already run project code t
 `.git` stays frozen, and the gate checks frozen files and plan approval itself.
 `minimal` runs no project code otherwise. There, these forms and the plain commits are accepted only when the hooks
 folder git would use (`git rev-parse --git-path hooks`) holds no hook, or when the command starts with
-`git -c core.hooksPath=/dev/null`. Every command in a chain must use that prefix when hooks are present.
+`git -c core.hooksPath=/dev/null`. Every command in a chain must use that prefix when directory hooks are present.
+Config-defined hooks (`hook.<name>.command`) are refused even with that prefix: `core.hooksPath` does not turn them off.
+Ask the person to commit the change or remove the `hook.*` entries from git config, then call done.
 Any entry not ending in `.sample` counts as a hook. The guard refuses when git names a hooks folder it cannot list,
-unless that folder does not exist. When git cannot read the repository at all, no hook can run.
-Clean filters still run; their commands come from git config, which the step cannot write.
+unless that folder does not exist. No hook can run when the root does not exist or git reports
+`not a git repository` or `invalid gitfile format`. Other failures to resolve the hooks folder or read config hooks
+are refused.
+Clean filters and `core.fsmonitor` still run. Git config can name programs inside the work tree, directly or through
+an `include.path` file the step can write, and `.gitattributes` chooses which filter applies; these are known gaps.
 In a linked worktree `minimal` is broad and keeps the broad rule.
 
 Otherwise, in `questions` and `plan-approval`, shell calls may run only programs from the core's read-only

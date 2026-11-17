@@ -2055,7 +2055,7 @@ pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
 pub(crate) struct CommitPlan {
     pub added: Vec<String>,
     pub commit: Option<PlainCommit>,
-    /// Every staging and commit command in the chain disables hooks.
+    /// Every staging and commit command in the chain disables directory hooks.
     pub hooks_off: bool,
     pub has_hooks_prefix: bool,
 }
