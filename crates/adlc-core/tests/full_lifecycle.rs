@@ -247,7 +247,8 @@ fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
     if eval {
         assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
         let retried = ask(&mut serve, "done");
-        assert_eq!(retried["ok"], true, "{retried}");
+        assert_eq!(retried["ok"], false, "{retried}");
+        assert_eq!(retried["refusal"]["code"], "not-ready", "{retried}");
         assert_eq!(retried["waitingFor"], "agent", "{retried}");
         assert!(retried["questions"].is_null(), "{retried}");
         assert!(
@@ -336,6 +337,15 @@ fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
         assert_eq!(record["headSha"], git(&repo.0, &["rev-parse", "HEAD"]));
     }
     assert_eq!(ask(&mut serve, "status")["finished"], true);
+    if eval {
+        let review = adlc_review::state::load(&dir).unwrap().unwrap();
+        let review_notice = review
+            .notice()
+            .expect("the review records its resolution notice");
+        let notice = reviewed["notice"].as_str().unwrap();
+        assert!(notice.contains(&review_notice), "{reviewed}");
+        assert!(notice.contains("Eval policy answered:"), "{reviewed}");
+    }
     let chain: Vec<adlc_evidence::Statement> = adlc_evidence::read_chain(&repo.0, run)
         .unwrap()
         .into_iter()
@@ -466,8 +476,26 @@ fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
             if allow {
                 let result: Value = serde_json::from_slice(&output.stdout).unwrap();
                 assert_eq!(result["summary"], "eval", "{result}");
+            } else {
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("Eval evidence is not a person's certificate"),
+                    "{output:?}"
+                );
             }
         }
+        let output = support::command()
+            .current_dir(&repo.0)
+            .env_remove("ADLC_NEXT_EVAL")
+            .args(["verify", "--chain", run, "--mode", "enforce"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("Eval evidence is not a person's certificate"),
+            "{output:?}"
+        );
     }
 }
 #[test]

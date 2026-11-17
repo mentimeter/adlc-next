@@ -504,13 +504,25 @@ pub(crate) fn notice(st: &RunState) -> String {
     }
 }
 
-fn stop(
-    repo: &Repo,
-    st: &mut RunState,
-    q: &Question,
-    policy: &str,
-    reason: &str,
-) -> Result<(), Refusal> {
+/// Settlement augments the operation's result; it never turns a refusal into success.
+pub(crate) fn update_reply(reply: &mut serde_json::Value, st: &RunState) {
+    let eval_notice = notice(st);
+    let previous = reply["notice"].as_str().unwrap_or_default();
+    reply["notice"] = serde_json::json!(if previous.is_empty() || previous == eval_notice {
+        eval_notice
+    } else {
+        format!("{previous} {eval_notice}")
+    });
+    reply["eval"] = serde_json::json!(true);
+    reply["questions"] = serde_json::Value::Null;
+    reply["waitingFor"] = serde_json::json!(st.waiting_for);
+    if let Some(stopped) = &st.stopped {
+        reply["status"] = serde_json::json!("stopped");
+        reply["stopped"] = stopped.clone();
+    }
+}
+
+fn stop(repo: &Repo, st: &mut RunState, q: &Question, policy: &str, reason: &str) {
     st.status = RunStatus::Stopped;
     st.waiting_for = state::WaitingFor::Agent;
     st.stopped = Some(
@@ -519,25 +531,27 @@ fn stop(
     } else { moment(q) },"policy":policy,"question":q.id,"reason":reason}),
     );
     st.questions.clear();
-    state::append_log(&state::run_dir(&repo.common_dir, &st.run),
-        &serde_json::json!({"ts":crate::engine::now_millis(),"event":"eval-stop","stopped":st.stopped}))
-        .map_err(|_| invalid("Cannot write eval-stop; make the run log writable."))
+    if let Err(error) = state::append_log(
+        &state::run_dir(&repo.common_dir, &st.run),
+        &serde_json::json!({"ts":crate::engine::now_millis(),"event":"eval-stop","stopped":st.stopped}),
+    ) {
+        // The request must still reach persist, which saves terminal state before
+        // logging the reply. A broken log must not leave a resumable owner wait.
+        st.stopped.as_mut().expect("terminal stop")["reason"] = serde_json::json!(format!(
+            "{reason} Cannot log eval-stop: {error}. Make the run log writable."
+        ));
+    }
 }
 
 impl crate::engine::Engine {
-    pub(crate) fn settle_eval(
-        &self,
-        repo: &Repo,
-        st: &mut RunState,
-        mode: &EvalMode,
-    ) -> Result<bool, Refusal> {
+    pub(crate) fn settle_eval(&self, repo: &Repo, st: &mut RunState, mode: &EvalMode) -> bool {
         if st.status != RunStatus::Open {
             let changed = st.waiting_for != state::WaitingFor::Agent;
             st.waiting_for = state::WaitingFor::Agent;
-            return Ok(changed);
+            return changed;
         }
         if st.questions.is_empty() {
-            return Ok(false);
+            return false;
         }
         // An answer may expose another owner moment. Never let a faulty step
         // keep the process in this loop, or return a question for a person.
@@ -545,12 +559,17 @@ impl crate::engine::Engine {
             let Some(q) = st.questions.first().cloned() else {
                 break;
             };
-            if moment(&q) == "plan-approval"
-                && matches!(mode.config.plan_approval, Some(Approval::Approve {}))
-            {
-                crate::approve::approve_eval(repo, st, mode)?;
+            let approval = moment(&q) == "plan-approval" && mode.approves();
+            let (policy, answer) = if approval {
+                ("approve", None)
             } else {
-                let (policy, answer) = mode.answer(&q, st);
+                mode.answer(&q, st)
+            };
+            let settled = (|| -> Result<(), Refusal> {
+                if approval {
+                    crate::approve::approve_eval(repo, st, mode)?;
+                    return Ok(());
+                }
                 if let Some(answer) = answer {
                     self.record_owner_answer(st, repo, 0, answer, AnswerBy::Eval)?;
                     if st.status == RunStatus::Stopped {
@@ -560,7 +579,7 @@ impl crate::engine::Engine {
                             &q,
                             policy,
                             "The simulated answer stopped the run.",
-                        )?;
+                        );
                     }
                     let at = st.answers.last().expect("recorded eval answer").at;
                     state::append_log(&state::run_dir(&repo.common_dir, &st.run),
@@ -574,8 +593,19 @@ impl crate::engine::Engine {
                     } else {
                         "No valid answer, or the retry budget is exhausted."
                     };
-                    stop(repo, st, &q, policy, reason)?;
+                    stop(repo, st, &q, policy, reason);
                 }
+                Ok(())
+            })();
+            if let Err(refusal) = settled {
+                stop(
+                    repo,
+                    st,
+                    &q,
+                    policy,
+                    &format!("{}: {} {}", refusal.code, refusal.message, refusal.next),
+                );
+                break;
             }
         }
         if let Some(q) = st.questions.first().cloned() {
@@ -585,9 +615,9 @@ impl crate::engine::Engine {
                 &q,
                 "stop",
                 "The eval settlement limit was reached.",
-            )?;
+            );
         }
-        Ok(true)
+        true
     }
 }
 

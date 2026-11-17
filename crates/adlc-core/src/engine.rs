@@ -216,7 +216,7 @@ impl Engine {
             self.probe(&mut st, &repo);
         }
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
-        let mut result = match op {
+        let result = match op {
             "next" => self.packet(&st, &repo),
             "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
             "done" => self.done(&mut st, &repo, obj),
@@ -224,18 +224,14 @@ impl Engine {
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
         };
-        if let Some(mode) = &self.eval
-            && self.settle_eval(&repo, &mut st, mode)?
-        {
-            result = if op == "status" {
-                Ok(self.status(&st, &repo))
-            } else {
-                self.packet(&st, &repo)
-            };
-        }
-        if result
-            .as_ref()
-            .is_err_and(|refusal| refusal.code == "config")
+        let settled = match &self.eval {
+            Some(mode) => self.settle_eval(&repo, &mut st, mode),
+            None => false,
+        };
+        if !settled
+            && result
+                .as_ref()
+                .is_err_and(|refusal| refusal.code == "config")
         {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
@@ -256,7 +252,10 @@ impl Engine {
             }
             adopted = None;
         }
-        let reply = result.unwrap_or_else(|refusal| refusal.to_json());
+        let mut reply = result.unwrap_or_else(|refusal| refusal.to_json());
+        if settled {
+            crate::eval::update_reply(&mut reply, &st);
+        }
         persist(&dir, &st, req, &reply, adopted)?;
         Ok(reply)
     }
@@ -505,7 +504,7 @@ impl Engine {
             crate::signals::start(repo, &mut st, &self.table, self.eval.as_ref())?;
             self.probe(&mut st, repo);
             if let Some(mode) = &self.eval {
-                self.settle_eval(repo, &mut st, mode)?;
+                self.settle_eval(repo, &mut st, mode);
             }
             let reply = self.packet(&st, repo)?;
             let request = Value::Object(obj.clone());

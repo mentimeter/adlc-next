@@ -55,6 +55,8 @@ unmodified real gate. The script-file limit vector records this honestly.
 An eval harness needs its own deadline for agents that stop calling the core, and its own checks of
 the final tree. Never add `--allow-eval` to a repository gate workflow. A stronger key boundary needs
 a sandbox or a separate operating-system user, outside this change.
+A refusal that does not count as a try never reaches a handover either. The harness must enforce its
+own time limit and read the end of a run from `status` (`finished` or `stopped`, with its stop record).
 
 ## Review corrections
 
@@ -104,6 +106,10 @@ No new dependency is needed for this boundary.
   in `notice`. Approval retains its engine-only signing path.
 - Settlement follows newly exposed questions, up to 128 answers per request. Hitting that bound
   stops the run; it never leaves a question waiting for a person.
+- Settlement keeps the operation's result and merges its eval notice with any existing notice.
+  A refused `done` stays refused, and the log holds that true reply with updated eval fields.
+  A settlement error becomes a terminal eval stop with the refusal as its reason, so partial
+  progress is saved rather than retried forever.
 
 The [policy tests](../../crates/adlc-core/tests/eval.rs) cover each policy and terminal stops.
 The [serve lifecycle](../../crates/adlc-core/tests/full_lifecycle.rs) raises `unclear-request`, asks

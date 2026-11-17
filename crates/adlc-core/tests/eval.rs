@@ -1294,3 +1294,212 @@ fn a_step_that_repeats_a_question_stops_at_the_settlement_bound() {
         128
     );
 }
+
+#[test]
+fn handover_settlement_keeps_the_refusal_and_logs_the_true_reply() {
+    let repo = support::scratch_repo("eval-refused-done");
+    let (e, _) = engine(
+        &repo,
+        json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":1}}),
+    );
+    let started = start(&e);
+    let mut reply = Value::Null;
+    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        reply = ask(&e, "done", json!({}));
+    }
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "not-ready");
+    assert_eq!(reply["waitingFor"], "agent");
+    assert!(reply["questions"].is_null());
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap()
+            .contains("handover-stub-one: retry")
+    );
+    let dir = state::run_dir(
+        &git::discover(&repo).unwrap().common_dir,
+        started["run"].as_str().unwrap(),
+    );
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["reply"], reply);
+}
+
+#[test]
+fn a_failed_ticket_write_stops_and_persists_settlement_progress() {
+    let repo = support::scratch_repo("eval-ticket-write-failure");
+    let (mode, _) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
+    );
+    let e = Engine::new(
+        repo.clone(),
+        StepTable::new(vec![Step {
+            id: "questions",
+            instruction: "Answer.",
+            may_write: &[],
+            why: "Exercise ticket writes.",
+            check: |ctx| {
+                if ctx.on_done {
+                    question(ctx)
+                } else {
+                    Outcome::Continue
+                }
+            },
+            dispatch: None,
+        }])
+        .unwrap(),
+    )
+    .with_eval(Some(mode));
+    let started = start(&e);
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_plan(&repo, run);
+    let dir = state::run_dir(&git::discover(&repo).unwrap().common_dir, run);
+    adlc_packs::freeze::accept_planner_ticket(&repo, run, &dir).unwrap();
+    let ticket = repo.join(format!(".adlc/changes/{run}/ticket.json"));
+    let before = std::fs::read(&ticket).unwrap();
+    // The atomic ticket writer cannot replace this directory with its temp file.
+    std::fs::create_dir(ticket.with_extension("json.tmp")).unwrap();
+    let reply = ask(&e, "done", json!({}));
+    assert_eq!(reply["status"], "stopped", "{reply}");
+    assert_eq!(reply["stopped"]["by"], "eval");
+    assert_eq!(reply["stopped"]["policy"], "recommended");
+    assert!(
+        reply["stopped"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("ticket.json"),
+        "{reply}"
+    );
+    assert!(reply["questions"].is_null());
+    assert_eq!(std::fs::read(ticket).unwrap(), before);
+    let st = saved(&repo, run);
+    assert_eq!(st.status, state::RunStatus::Stopped);
+    assert!(st.questions.is_empty());
+    assert_eq!(st.answers.len(), 1);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "eval-stop" && e["stopped"] == st.stopped.clone().unwrap())
+    );
+    assert_eq!(events.last().unwrap()["reply"], reply);
+    assert_eq!(ask(&e, "done", json!({}))["refusal"]["code"], "run-stopped");
+}
+
+#[test]
+fn script_with_no_match_and_no_otherwise_stops() {
+    let repo = support::scratch_repo("eval-script-no-match");
+    let (e, _) = engine(
+        &repo,
+        json!({"schema":"adlc.eval/1","questions":{
+            "policy":"script","answers":[{"id":"D1","answer":"TSV"}]
+        }}),
+    );
+    let started = start(&e);
+    let run = started["run"].as_str().unwrap();
+    inject(&repo, run, "D2", &["CSV", "TSV"], Some("CSV"));
+    let reply = ask(&e, "status", json!({}));
+    assert_eq!(reply["status"], "stopped", "{reply}");
+    assert_eq!(reply["stopped"]["policy"], "script");
+    assert!(saved(&repo, run).answers.is_empty());
+}
+
+#[test]
+fn explicit_questions_and_handover_stop_policies_are_terminal() {
+    for (section, question, options) in [
+        ("questions", "D1", vec!["CSV"]),
+        ("handover", "handover-build", vec!["retry", "stop"]),
+    ] {
+        let repo = support::scratch_repo("eval-explicit-stop");
+        let mut value = json!({"schema":"adlc.eval/1"});
+        value[section] = json!({"policy":"stop"});
+        let (e, _) = engine(&repo, value);
+        let started = start(&e);
+        let run = started["run"].as_str().unwrap();
+        inject(&repo, run, question, &options, Some("CSV"));
+        let reply = ask(&e, "status", json!({}));
+        assert_eq!(reply["status"], "stopped", "{reply}");
+        assert_eq!(reply["stopped"]["policy"], "stop");
+        assert!(saved(&repo, run).questions.is_empty());
+        assert_eq!(ask(&e, "done", json!({}))["refusal"]["code"], "run-stopped");
+    }
+}
+
+#[test]
+fn eval_run_ignores_owner_away() {
+    let repo = support::scratch_repo("eval-away");
+    git_text(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic base",
+        ],
+    );
+    let (_, path) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","questions":{
+            "policy":"script","answers":[{"id":"D1","answer":"TSV"}]
+        }}),
+    );
+    let settings = repo.join(".git/settings.json");
+    std::fs::write(&settings, json!({"owner":{"away":"5m"}}).to_string()).unwrap();
+    let cli = |op: &str| -> Value {
+        let output = support::command()
+            .current_dir(&repo)
+            .env("ADLC_NEXT_EVAL", &path)
+            .env("ADLC_NEXT_SETTINGS", &settings)
+            .args(if op == "start" {
+                vec!["start", "Export rows"]
+            } else {
+                vec![op]
+            })
+            .output()
+            .unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let started = cli("start");
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_plan(&repo, run);
+    let q = json!({"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Portable."});
+    std::fs::write(
+        repo.join(format!(".adlc/changes/{run}/questions.json")),
+        json!([q]).to_string(),
+    )
+    .unwrap();
+    let first = cli("done");
+    assert!(
+        support::planning::commit_after_refusal(&repo, &first),
+        "{first}"
+    );
+    let discovered = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&discovered.common_dir, run);
+    let signals: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("signals.json")).unwrap()).unwrap();
+    let mut st = saved(&repo, run);
+    st.open = signals["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|s| s == "questions")
+        .unwrap();
+    st.questions.push(serde_json::from_value(q).unwrap());
+    st.asked.insert("D1".into(), 0);
+    st.waiting_for = state::WaitingFor::Owner;
+    state::save_atomic(&dir, &st).unwrap();
+    let reply = cli("status");
+    assert_eq!(reply["waitingFor"], "agent", "{reply}");
+    assert_eq!(reply["awayAnswers"], json!([]));
+    let st = saved(&repo, run);
+    assert_eq!(st.answers.len(), 1);
+    assert_eq!(st.answers[0].by, state::AnswerBy::Eval);
+    assert_eq!(st.answers[0].text, "TSV");
+}

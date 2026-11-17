@@ -14,7 +14,25 @@ fn unavailable(ctx: &CheckCtx) -> Outcome {
     adlc_core::second_opinion_step::check_with_provider(ctx, None)
 }
 fn run(check: fn(&CheckCtx) -> Outcome, signal: &str) -> (Repo, Engine, String) {
+    run_with_eval(check, signal, false)
+}
+fn run_with_eval(
+    check: fn(&CheckCtx) -> Outcome,
+    signal: &str,
+    eval: bool,
+) -> (Repo, Engine, String) {
     let repo = Repo::default();
+    let mode = eval.then(|| {
+        let folder = repo.top.with_extension("eval");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.canonicalize().unwrap().join("config.json");
+        std::fs::write(
+            &path,
+            json!({"schema":"adlc.eval/1","notRun":{"policy":"continue"}}).to_string(),
+        )
+        .unwrap();
+        adlc_core::eval::EvalMode::load(&repo.top, &path).unwrap()
+    });
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
@@ -22,7 +40,8 @@ fn run(check: fn(&CheckCtx) -> Outcome, signal: &str) -> (Repo, Engine, String) 
             ..adlc_core::second_opinion_step::step()
         }])
         .unwrap(),
-    );
+    )
+    .with_eval(mode);
     let started = engine
         .handle(&json!({"session":"second-fixture","op":"start","request":"Synthetic change"}));
     let run = started["run"].as_str().unwrap().to_string();
@@ -262,6 +281,50 @@ fn no_key_records_not_run_reason_and_waits_for_owner() {
         reason.contains("key") && reason.contains("Set AI_GATEWAY_API_KEY"),
         "{reason}"
     );
+}
+
+#[test]
+fn eval_not_run_continue_keeps_the_statement_and_successful_done_notice() {
+    fn with_notice(ctx: &CheckCtx) -> Outcome {
+        let outcome = unavailable(ctx);
+        if ctx.on_done {
+            let kind = adlc_review::step::Kind::SecondOpinion;
+            let mut state = adlc_review::state::load_kind(ctx.state_dir, kind)
+                .unwrap()
+                .unwrap();
+            state.resolution_note = Some("Synthetic statement notice.".into());
+            adlc_review::state::save_kind(ctx.state_dir, &state, kind).unwrap();
+        }
+        outcome
+    }
+    let (repo, engine, run) = run_with_eval(with_notice, "sensitive-code", true);
+    let reply = done(&engine);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["waitingFor"], "agent", "{reply}");
+    assert!(reply["questions"].is_null());
+    let notice = reply["notice"].as_str().unwrap();
+    assert!(notice.contains("Synthetic statement notice."), "{reply}");
+    assert!(
+        notice.contains("not-run-second-opinion: continue"),
+        "{reply}"
+    );
+    let statement = statement(&repo, &run);
+    assert!(statement.predicate.eval);
+    assert!(matches!(
+        statement.predicate.result,
+        adlc_evidence::StepResult::NotRun { .. }
+    ));
+    let chain =
+        adlc_evidence::check_chain(&repo.top, &run, &adlc_evidence::Verify::Unsigned).unwrap();
+    assert!(chain.eval);
+    assert_eq!(chain.commits.len(), 1);
+    let log = std::fs::read_to_string(
+        repo.top
+            .join(format!(".git/adlc-next/runs/{run}/log.jsonl")),
+    )
+    .unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["reply"], reply);
 }
 
 #[test]

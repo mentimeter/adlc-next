@@ -1112,6 +1112,13 @@ Each simulated answer uses the shared owner-answer path with `by: eval` (approva
 approval path). The ticket preserves that provenance. No eval reply leaves a question waiting for a person.
 This includes a scripted answer to the existing-work intent question: its decision stays `by: eval`,
 and a scripted `stop` records an eval stop, not a person's stop.
+Settlement preserves the request's result, including a refusal and any existing notice. It adds the
+eval notice, clears returned questions and updates `waitingFor` and terminal stop fields before logging
+the reply. A settlement failure stops terminally with that refusal as the reason and logs `eval-stop`.
+
+A refusal that does not count as a try, or an agent that stops calling the core, never reaches a
+handover. The harness needs its own time limit. Read the end of a run from `status`: `finished` or
+`stopped`; the latter includes the `stopped` record.
 
 A stop is terminal: `status: stopped`, no open questions, and
 `stopped: {by, moment, policy, question, reason}`. `by` is `eval`, or `owner` for a person's stop.
