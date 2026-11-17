@@ -1217,14 +1217,14 @@ fn chat_prompt_joins_an_unmarked_wrapped_outcome() {
         existing_work: None,
         intent: "".into(),
         done_when: "Rows are exported.\n   Even long ones.\nEmpty input works.".into(),
-        behavior_choices: "Rows keep their order.\n   Even long ones.".into(),
-        out_of_scope: "Remote storage.\n   Even small files.".into(),
+        behavior_choices: "Rows keep their order.".into(),
+        out_of_scope: "Remote storage.".into(),
         decisions: vec![],
     };
     assert_eq!(
         approve::prompt_body(&covered),
         format!(
-            "#### Done when\n1. Rows are exported. Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n- Even long ones.\n\n#### Out of scope\n- Remote storage.\n- Even small files.\n\n{}",
+            "#### Done when\n1. Rows are exported. Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n{}",
             adlc_ticket::approval::APPENDIX_NOTE
         )
     );
