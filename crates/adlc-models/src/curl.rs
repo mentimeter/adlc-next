@@ -318,13 +318,20 @@ pub(crate) fn validate_base(base: &str) -> Result<bool, ProviderError> {
     Ok(loopback)
 }
 
-pub(crate) fn send(
+pub(crate) fn send_until(
     program: &OsStr,
     request: &CurlRequest,
     key: &ApiKey,
+    deadline: Option<Instant>,
 ) -> Result<(u16, String), ProviderError> {
     let started = Instant::now();
     let limit = request.timeout.saturating_add(Duration::from_secs(5));
+    let limit = deadline.map_or(limit, |deadline| {
+        limit.min(deadline.saturating_duration_since(started))
+    });
+    if limit.is_zero() {
+        return Err(timeout_failure(request.timeout, ""));
+    }
     let mut child = request.command(program).spawn().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             transport(

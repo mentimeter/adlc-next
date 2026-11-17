@@ -6,6 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use std::{
     io::Write,
     sync::{
@@ -13,6 +14,11 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+
+// Measured from request entry, not after a potentially slow step check. Only
+// done has an adapter budget large enough for owner calls (600 s, vs 10 s).
+pub(crate) const OWNER_SETTLE_LIMIT: Duration = Duration::from_secs(120);
+const OWNER_PACKET_LIMIT: usize = 64 * 1024;
 
 fn invalid(message: impl Into<String>) -> Refusal {
     Refusal::new(
@@ -115,6 +121,7 @@ pub struct EvalMode {
     digest: String,
     pub config: Config,
     key: Option<Arc<EvalKey>>,
+    gateway_digest: Option<String>,
 }
 #[derive(Debug)]
 struct EvalKey {
@@ -135,6 +142,32 @@ pub struct Record {
     pub key: Option<PathBuf>,
     pub key_digest: Option<String>,
     pub public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_digest: Option<String>,
+}
+
+/// Bind the service and credential/transport selection, never their raw values.
+/// This is not a fingerprint of the executable, proxy, TLS roots or remote service.
+fn gateway_digest() -> String {
+    let inputs: Vec<_> = [
+        (
+            adlc_models::GatewayProvider::BASE_ENV,
+            Some(adlc_models::GatewayProvider::DEFAULT_BASE),
+        ),
+        (adlc_models::ApiKey::ENV, None),
+        (adlc_models::GatewayProvider::CURL_ENV, None),
+    ]
+    .into_iter()
+    .map(|(name, default)| {
+        (
+            name,
+            std::env::var_os(name)
+                .or_else(|| default.map(Into::into))
+                .map(|value| value.as_encoded_bytes().to_vec()),
+        )
+    })
+    .collect();
+    adlc_evidence::sha256(&serde_json::to_vec(&inputs).expect("gateway inputs"))
 }
 
 impl EvalMode {
@@ -208,11 +241,14 @@ impl EvalMode {
         } else {
             None
         };
+        let gateway_digest =
+            matches!(config.questions, Some(Questions::OwnerModel { .. })).then(gateway_digest);
         Ok(Self {
             path,
             digest: adlc_evidence::sha256(&bytes),
             config,
             key,
+            gateway_digest,
         })
     }
     pub fn record(&self) -> Record {
@@ -229,6 +265,7 @@ impl EvalMode {
             key: self.config.signing.as_ref().and_then(|s| s.key.clone()),
             key_digest: self.key.as_ref().map(|k| k.digest.clone()),
             public_key: self.key.as_ref().map(|k| k.public_key.clone()),
+            gateway_digest: self.gateway_digest.clone(),
         }
     }
     pub fn write_record(&self, dir: &Path) -> Result<(), Refusal> {
@@ -239,6 +276,17 @@ impl EvalMode {
         .map_err(|_| invalid("Cannot write eval.json; make the run folder writable."))
     }
     pub fn check(&self, repo: &Repo) -> Result<(), Refusal> {
+        if self
+            .gateway_digest
+            .as_ref()
+            .is_some_and(|saved| *saved != gateway_digest())
+        {
+            return Err(Refusal::new(
+                "eval-config-changed",
+                "The eval owner's gateway inputs changed after process start.",
+                "Restore the original gateway address, credential and curl selection, then restart.",
+            ));
+        }
         checked_file(repo, &self.path)?;
         let bytes =
             std::fs::read(&self.path).map_err(|_| invalid("Cannot read the eval config."))?;
@@ -357,6 +405,13 @@ pub fn check_process(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Res
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .ok_or_else(|| invalid("Restore the original eval.json."))?;
+        if saved.gateway_digest != mode.gateway_digest {
+            return Err(Refusal::new(
+                "eval-config-changed",
+                "The eval owner's gateway inputs differ from run start.",
+                "Resume with the original gateway address, credential and curl selection. Restart older owner-model runs whose record has no gateway digest.",
+            ));
+        }
         if saved != mode.record() {
             return Err(Refusal::new(
                 "eval-config-changed",
@@ -416,6 +471,14 @@ fn moment(q: &Question) -> &'static str {
 }
 
 impl EvalMode {
+    pub(crate) fn owner_model_pending(&self, st: &RunState) -> bool {
+        matches!(self.config.questions, Some(Questions::OwnerModel { .. }))
+            && st
+                .questions
+                .first()
+                .is_some_and(|q| moment(q) == "questions")
+    }
+
     /// No repository settings, transcript or tools enter this packet-only call.
     fn owner_model_answer(
         &self,
@@ -423,14 +486,22 @@ impl EvalMode {
         q: &Question,
         request: &str,
         spend: &Path,
+        timeout: Duration,
     ) -> Result<String, &'static str> {
         let Some(Questions::OwnerModel { model, brief, .. }) = &self.config.questions else {
             unreachable!("owner-model config")
         };
-        let resolution = adlc_models::Resolution::eval_owner(
+        let mut resolution = adlc_models::Resolution::eval_owner(
             adlc_models::ModelId::parse(model).expect("validated startup model"),
         );
+        resolution.timeout = resolution.timeout.min(timeout);
         let packet = serde_json::json!({"brief":brief,"request":request,"question":q}).to_string();
+        if packet.len() > OWNER_PACKET_LIMIT {
+            return Err("packet-too-large");
+        }
+        if resolution.timeout.is_zero() {
+            return Err("provider-call-failed");
+        }
         let schema = serde_json::json!({
             "type":"object","properties":{"answer":{"type":"string"}},
             "required":["answer"],"additionalProperties":false
@@ -580,6 +651,14 @@ pub(crate) fn update_reply(reply: &mut serde_json::Value, st: &RunState) {
         serde_json::json!(st.interventions.as_ref().cloned().unwrap_or_default());
     reply["questions"] = serde_json::Value::Null;
     reply["waitingFor"] = serde_json::json!(st.waiting_for);
+    if !st.questions.is_empty() {
+        // Only owner-model questions can remain after settlement. Do not expose
+        // the question as a person prompt while waiting for a long-budget verb.
+        reply["waitingFor"] = serde_json::json!("agent");
+        reply["instruction"] = serde_json::json!(
+            "Eval owner-model answers are pending. Call done to settle them; do not ask a person."
+        );
+    }
     if let Some(stopped) = &st.stopped {
         reply["status"] = serde_json::json!("stopped");
         reply["stopped"] = stopped.clone();
@@ -619,7 +698,37 @@ fn stop(repo: &Repo, st: &mut RunState, q: &Question, policy: &str, reason: &str
 }
 
 impl crate::engine::Engine {
-    pub(crate) fn settle_eval(&self, repo: &Repo, st: &mut RunState, mode: &EvalMode) -> bool {
+    pub(crate) fn settle_eval(
+        &self,
+        repo: &Repo,
+        st: &mut RunState,
+        mode: &EvalMode,
+        deadline: Option<Instant>,
+    ) -> bool {
+        let provider = deadline
+            .filter(|_| matches!(mode.config.questions, Some(Questions::OwnerModel { .. })))
+            .and_then(|deadline| {
+                adlc_models::GatewayProvider::from_env()
+                    .ok()
+                    .map(|provider| provider.with_deadline(deadline))
+            });
+        self.settle_eval_with_provider(
+            repo,
+            st,
+            mode,
+            deadline,
+            provider.as_ref().map(|p| p as &dyn adlc_models::Provider),
+        )
+    }
+
+    fn settle_eval_with_provider(
+        &self,
+        repo: &Repo,
+        st: &mut RunState,
+        mode: &EvalMode,
+        deadline: Option<Instant>,
+        provider: Option<&dyn adlc_models::Provider>,
+    ) -> bool {
         if st.status != RunStatus::Open {
             let changed = st.waiting_for != state::WaitingFor::Agent;
             st.waiting_for = state::WaitingFor::Agent;
@@ -630,6 +739,7 @@ impl crate::engine::Engine {
         }
         // An answer may expose another owner moment. Never let a faulty step
         // keep the process in this loop, or return a question for a person.
+        let mut failed_call = None;
         for _ in 0..128 {
             let Some(q) = st.questions.first().cloned() else {
                 break;
@@ -639,20 +749,43 @@ impl crate::engine::Engine {
             let (policy, answer) = if moment(&q) == "questions"
                 && matches!(mode.config.questions, Some(Questions::OwnerModel { .. }))
             {
-                let result = adlc_models::GatewayProvider::from_env()
-                    .map_err(|_| "provider-unavailable")
-                    .and_then(|provider| {
+                let Some(deadline) = deadline else {
+                    // status, next, start and adapter operations have only 10 s.
+                    // Keep the internal question; the reply asks the agent for done.
+                    return true;
+                };
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let result = if let Some(cause) = failed_call {
+                    Err(cause)
+                } else if remaining.is_zero() {
+                    Err("provider-call-failed")
+                } else {
+                    provider.ok_or("provider-unavailable").and_then(|provider| {
                         mode.owner_model_answer(
-                            &provider,
+                            provider,
                             &q,
                             &st.request,
                             &state::run_dir(&repo.common_dir, &st.run).join("spend.jsonl"),
+                            remaining,
                         )
-                    });
+                    })
+                };
                 let answer = match result {
                     Ok(answer) => Some(answer),
                     Err(error) => {
                         cause = Some(error);
+                        // A service/transport failure is not a reason to pay for
+                        // more attempts in this settlement. Billed bad replies and
+                        // spend failures also stop further calls.
+                        if matches!(
+                            error,
+                            "provider-call-failed"
+                                | "provider-unavailable"
+                                | "bad-reply"
+                                | "spend-record-failed"
+                        ) {
+                            failed_call = Some(error);
+                        }
                         mode.owner_model_fallback(&q)
                     }
                 };
@@ -772,14 +905,26 @@ mod tests {
             Ok(model_reply(json!({"answer":"A short free-text answer."}))),
         ]);
         assert_eq!(
-            mode.owner_model_answer(&provider, &q, "Synthetic request", &spend)
-                .unwrap(),
+            mode.owner_model_answer(
+                &provider,
+                &q,
+                "Synthetic request",
+                &spend,
+                Duration::from_secs(60)
+            )
+            .unwrap(),
             "TSV"
         );
         q.options.clear();
         assert_eq!(
-            mode.owner_model_answer(&provider, &q, "Synthetic request", &spend)
-                .unwrap(),
+            mode.owner_model_answer(
+                &provider,
+                &q,
+                "Synthetic request",
+                &spend,
+                Duration::from_secs(60)
+            )
+            .unwrap(),
             "A short free-text answer."
         );
         let requests = provider.requests();
@@ -827,8 +972,14 @@ mod tests {
                 "bad-reply",
             ] {
                 assert_eq!(
-                    mode.owner_model_answer(&provider, &q, "Synthetic request", &spend)
-                        .unwrap_err(),
+                    mode.owner_model_answer(
+                        &provider,
+                        &q,
+                        "Synthetic request",
+                        &spend,
+                        Duration::from_secs(60)
+                    )
+                    .unwrap_err(),
                     expected
                 );
                 assert_eq!(
@@ -851,11 +1002,11 @@ mod tests {
             Ok(model_reply(json!({"answer":"XML"}))),
         ]);
         assert!(
-            mode.owner_model_answer(&provider, &q, "Request", &spend)
+            mode.owner_model_answer(&provider, &q, "Request", &spend, Duration::from_secs(60))
                 .is_ok()
         );
         assert!(
-            mode.owner_model_answer(&provider, &q, "Request", &spend)
+            mode.owner_model_answer(&provider, &q, "Request", &spend, Duration::from_secs(60))
                 .is_err()
         );
         let entries: Vec<serde_json::Value> = std::fs::read_to_string(spend)
@@ -870,6 +1021,142 @@ mod tests {
             assert_eq!(entry["model"], "acme/medium");
             assert_eq!(entry["cost_usd"], 0.01);
         }
+    }
+
+    fn owner_state(
+        mode: &EvalMode,
+        q: &Question,
+        spend: &Path,
+    ) -> (crate::engine::Engine, Repo, RunState) {
+        let top = spend.parent().unwrap().with_extension("");
+        let repo = crate::git::discover(&top).unwrap();
+        let engine = crate::engine::Engine::new(repo.top.clone(), crate::steps::stubs())
+            .with_eval(Some(mode.clone()));
+        let started = adlc_models::stub::without_provider_env(|| {
+            engine.handle(&json!({
+                "op":"start","session":"owner-test","request":"Synthetic request"
+            }))
+        });
+        assert_eq!(started["ok"], true, "{started}");
+        let mut st = state::load(&repo.common_dir, started["run"].as_str().unwrap()).unwrap();
+        st.questions = vec![q.clone()];
+        st.waiting_for = state::WaitingFor::Owner;
+        (engine, repo, st)
+    }
+
+    #[test]
+    fn owner_model_deadline_opens_the_circuit_and_settles_remaining_questions() {
+        use adlc_models::{
+            ApiKey, GatewayProvider,
+            stub::{Response, Stub},
+        };
+        let (mode, q, spend) = owner_fixture(Some("recommended"));
+        let (engine, repo, mut st) = owner_state(&mode, &q, &spend);
+        let mut second = q.clone();
+        second.id = "D2".into();
+        let mut last = q.clone();
+        last.id = "D3".into();
+        last.recommended = None;
+        st.questions.extend([second, last]);
+        // The service accepts the request but sends no headers or body.
+        let stub = Stub::start(vec![Response::stall(Duration::from_secs(2))]);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let provider = GatewayProvider::new(
+            ApiKey::new(["synthetic", "owner", "key"].join("-")).unwrap(),
+            &stub.url(),
+        )
+        .unwrap()
+        .with_deadline(deadline);
+        let started = Instant::now();
+        engine.settle_eval_with_provider(&repo, &mut st, &mode, Some(deadline), Some(&provider));
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        assert_eq!(stub.requests().len(), 1);
+        assert_eq!(st.status, RunStatus::Stopped);
+        assert_eq!(
+            st.stopped.as_ref().unwrap()["reason"],
+            "provider-call-failed"
+        );
+        assert_eq!(st.answers.len(), 2);
+        assert!(st.answers.iter().all(|a| a.text == "CSV"));
+        assert_eq!(
+            serde_json::to_value(&st.interventions).unwrap(),
+            json!({"questions":{"owner-model":3}})
+        );
+        let log =
+            std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
+                .unwrap();
+        let events: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        for event in events.iter().filter(|e| e["event"] == "eval-answer") {
+            assert_eq!(event["cause"], "provider-call-failed");
+        }
+    }
+
+    #[test]
+    fn owner_model_packet_limit_uses_otherwise_without_sending() {
+        for otherwise in [None, Some("recommended")] {
+            let (mode, q, spend) = owner_fixture(otherwise);
+            let (engine, repo, mut st) = owner_state(&mode, &q, &spend);
+            // Escaping expands the serialized packet past the bound.
+            st.request = "\\".repeat(OWNER_PACKET_LIMIT);
+            let provider = adlc_models::ScriptedProvider::new(vec![]);
+            engine.settle_eval_with_provider(
+                &repo,
+                &mut st,
+                &mode,
+                Some(Instant::now() + OWNER_SETTLE_LIMIT),
+                Some(&provider),
+            );
+            assert!(provider.requests().is_empty());
+            if otherwise.is_none() {
+                assert_eq!(st.status, RunStatus::Stopped);
+                assert_eq!(st.stopped.as_ref().unwrap()["reason"], "packet-too-large");
+            } else {
+                assert_eq!(st.answers[0].text, "CSV");
+            }
+            let log = std::fs::read_to_string(
+                state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"),
+            )
+            .unwrap();
+            assert!(log.contains("packet-too-large"));
+        }
+    }
+
+    #[test]
+    fn owner_model_call_timeout_is_the_smaller_of_cap_and_time_left() {
+        let (mode, q, spend) = owner_fixture(None);
+        let provider = adlc_models::ScriptedProvider::new(vec![
+            Ok(model_reply(json!({"answer":"CSV"}))),
+            Ok(model_reply(json!({"answer":"CSV"}))),
+        ]);
+        for left in [Duration::from_millis(50), Duration::from_secs(120)] {
+            mode.owner_model_answer(&provider, &q, "Request", &spend, left)
+                .unwrap();
+        }
+        assert_eq!(provider.requests()[0].timeout, Duration::from_millis(50));
+        assert_eq!(
+            provider.requests()[1].timeout,
+            adlc_models::Strength::Cheap.timeout()
+        );
+    }
+
+    #[test]
+    fn owner_model_expired_deadline_uses_otherwise_without_sending() {
+        let (mode, q, spend) = owner_fixture(Some("recommended"));
+        let (engine, repo, mut st) = owner_state(&mode, &q, &spend);
+        let provider = adlc_models::ScriptedProvider::new(vec![]);
+        engine.settle_eval_with_provider(
+            &repo,
+            &mut st,
+            &mode,
+            Some(Instant::now()),
+            Some(&provider),
+        );
+        assert!(provider.requests().is_empty());
+        assert_eq!(st.answers[0].text, "CSV");
+        assert!(st.questions.is_empty());
     }
 
     fn fixture() -> (PathBuf, PathBuf) {

@@ -450,6 +450,17 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
         "{requests:?}"
     );
     assert_eq!(requests.len(), if held { 0 } else { 2 });
+    if !eval {
+        assert!(
+            chain
+                .last()
+                .unwrap()
+                .predicate
+                .evidence
+                .iter()
+                .all(|e| e.name != "eval-record")
+        );
+    }
     if eval {
         assert!(chain.iter().all(|s| s.predicate.eval));
         let policy = if owner_model {
@@ -479,10 +490,16 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
             .unwrap()
             .0;
         let bytes = git(&repo.0, &["show", &format!("{reference}:sha256/{digest}")]);
+        assert!(!bytes.contains("Preserve the requested freight boundary."));
         let record: Value = serde_json::from_str(&bytes).unwrap();
         assert_eq!(record["schema"], "adlc.eval-record/1");
         assert_eq!(record["interventions"], counts);
         let config_bytes = std::fs::read(&eval_config).unwrap();
+        let config: Value = serde_json::from_slice(&config_bytes).unwrap();
+        if let Some(brief) = config["questions"]["brief"].as_str() {
+            assert!(!bytes.contains(brief));
+        }
+        assert!(record.get("brief").is_none());
         assert_eq!(record["digest"], adlc_evidence::sha256(&config_bytes));
         assert_eq!(record["policies"]["questions"], policy);
         let answers: Vec<_> = log.iter().filter(|e| e["event"] == "eval-answer").collect();
@@ -506,6 +523,11 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
                 .current_dir(&repo.0)
                 .env("ADLC_NEXT_EVAL", &eval_config)
                 .args(["verify", "--chain", run, "--mode", "enforce"]);
+            if owner_model {
+                command
+                    .env(adlc_models::GatewayProvider::BASE_ENV, models.url())
+                    .env(adlc_models::ApiKey::ENV, &token);
+            }
             if allow {
                 command.arg("--allow-eval");
             }

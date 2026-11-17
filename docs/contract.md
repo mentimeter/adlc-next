@@ -1015,7 +1015,7 @@ to a pass in a median of 8 turns for 9 cents; the strongest model also passed, i
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `judge` | Direct call | Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals |
-| `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, mid call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
+| `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
 **The advisor** is the one role that advises the main agent. It gets a short packet, returns advice only, and has no
@@ -1106,7 +1106,7 @@ Signed eval runs whose records lack the key digest and public key must be restar
 `pullRequest: hold` ends the schedule after the certificate without opening a pull request;
 `open` keeps the pull-request step. Both override the personal `pullRequest.hold` setting.
 
-Before replying, the engine settles each open owner question. An answer can expose another question;
+Before replying, the engine settles each open owner question, except deferred owner-model calls below. An answer can expose another question;
 the loop is bounded to 128 answers per request and stops terminally if that limit is reached.
 
 | Moment | Policy rule |
@@ -1133,6 +1133,22 @@ invalid fallback recommendation stops. The log names the failure cause without c
 Fallback answers still use policy `owner-model`. Model and brief come only from the startup config,
 never repository config, request fields or the question. Calls use `GatewayProvider::from_env`;
 usage, including billed unusable replies, lands in `spend.jsonl` under step and role `eval-owner`.
+
+Only `done` may make owner-model calls. `start`, `status`, `next` and adapter operations defer those
+questions and tell the agent to call `done`, without exposing a person prompt. Internally the question
+stays open; deferral is not an intervention. Each `done` gets one owner-call deadline, 120 seconds from
+request entry, including time spent checking the step. A call's limit is the smaller of 60 seconds and
+the time left. The same deadline caps curl's wall-clock backstop. Expiry uses `provider-call-failed`.
+After the first failed provider call, every remaining owner-model question in that settlement uses
+`otherwise` with the same cause, without another call. Bad provider replies and spend failures also
+disable further calls in that settlement. Invalid answer shapes or options still use `otherwise`.
+Serialized packets over 64 KiB use `packet-too-large` and `otherwise` before any provider call.
+
+For owner-model runs, `eval.json` also pins `gateway_digest`: SHA-256 of the startup gateway URL
+(including the default), credential environment value and curl selection. Raw credentials are never
+recorded. A later process with different inputs refuses `eval-config-changed` before sending anything.
+Resuming or verifying these runs requires the same inputs. Older owner-model records without this pin
+must be restarted.
 
 `approve` and `approve --chat` refuse in an eval process or on an eval run. `answer` refuses
 `eval-owner-answers` in eval runs; it cannot approve or impersonate the owner.
@@ -1177,6 +1193,10 @@ also reaches the agent shell; a CLI started there can act only on eval runs. Age
 an operating-system user. A pre-existing script or earlier process can read the key and forge an
 eval chain; the guard is not a sandbox. The harness should score its own checks of the final tree,
 not only a certificate. Never put `--allow-eval` in a repository gate workflow.
+The service pin detects environment overrides across CLI processes; it does not authenticate the
+remote service or pin executable bytes, proxy settings or TLS roots. The same user can replace those
+or edit `eval.json`. Run the harness with trusted transport settings and an isolated environment;
+keeping the brief private from that user still needs an operating-system boundary.
 See the [trust-boundary decision](decisions/0373-eval-mode.md) and
 [engine trust-path tests](../crates/adlc-core/tests/eval.rs).
 

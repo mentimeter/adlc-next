@@ -124,7 +124,7 @@ impl Resolution {
             model,
             strength: None,
             effort: None,
-            timeout: Strength::Mid.timeout(),
+            timeout: Strength::Cheap.timeout(),
             same_family: false,
             note: None,
         }

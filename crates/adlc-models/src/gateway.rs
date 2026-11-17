@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Catalogue = Result<BTreeSet<String>, ProviderError>;
 static CATALOGUES: OnceLock<Mutex<BTreeMap<String, Catalogue>>> = OnceLock::new();
@@ -18,17 +18,19 @@ pub struct GatewayProvider {
     key: ApiKey,
     base: String,
     curl: OsString,
+    deadline: Option<Instant>,
 }
 
 impl GatewayProvider {
     pub const BASE_ENV: &str = "ADLC_AI_GATEWAY_URL";
     pub const CURL_ENV: &str = "ADLC_CURL";
+    pub const DEFAULT_BASE: &str = "https://ai-gateway.vercel.sh/v1";
 
     pub fn from_env() -> Result<Self, ProviderError> {
         let key = ApiKey::from_env().ok_or(ProviderError::NoKey)?;
         let base = match std::env::var(Self::BASE_ENV) {
             Ok(value) => value,
-            Err(std::env::VarError::NotPresent) => "https://ai-gateway.vercel.sh/v1".into(),
+            Err(std::env::VarError::NotPresent) => Self::DEFAULT_BASE.into(),
             Err(_) => {
                 return Err(ProviderError::Transport {
                     message: "ADLC_AI_GATEWAY_URL is not valid Unicode.".into(),
@@ -48,12 +50,19 @@ impl GatewayProvider {
             key,
             base: base.trim_end_matches('/').into(),
             curl: "curl".into(),
+            deadline: None,
         })
     }
 
     /// Select a curl executable without changing the process environment.
     pub fn with_curl(mut self, program: impl AsRef<std::ffi::OsStr>) -> Self {
         self.curl = program.as_ref().to_owned();
+        self
+    }
+
+    /// A caller's overall deadline also bounds curl's wall-clock backstop.
+    pub fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(self.deadline.map_or(deadline, |old| old.min(deadline)));
         self
     }
 
@@ -76,7 +85,8 @@ impl GatewayProvider {
 
     fn fetch_catalogue(&self) -> Catalogue {
         let request = build_curl_get(&self.key, &self.base, "models", Duration::from_secs(10))?;
-        let (status, text) = crate::curl::send(&self.curl, &request, &self.key)?;
+        let (status, text) =
+            crate::curl::send_until(&self.curl, &request, &self.key, self.deadline)?;
         if !(200..300).contains(&status) {
             let body = match serde_json::from_str::<Value>(&text) {
                 Ok(value) => self.key.scrub_value(&value).to_string(),
@@ -118,7 +128,8 @@ impl Provider for GatewayProvider {
         }
         let request =
             build_curl_request_with_timeout(&self.key, &self.base, &body, request.timeout)?;
-        let (status, text) = crate::curl::send(&self.curl, &request, &self.key)?;
+        let (status, text) =
+            crate::curl::send_until(&self.curl, &request, &self.key, self.deadline)?;
         if !(200..300).contains(&status) {
             // Decode error JSON before scrubbing too, so escaped copies cannot survive.
             let body = match serde_json::from_str::<Value>(&text) {
