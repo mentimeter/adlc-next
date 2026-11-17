@@ -580,6 +580,7 @@ pub(crate) fn record(
     step: &str,
     table: &StepTable,
     proof: Option<&CleanHead<'_>>,
+    mode: Option<&crate::eval::EvalMode>,
 ) -> Result<Recorded, Refusal> {
     if !checked(step) {
         return Ok(Recorded::default());
@@ -784,7 +785,7 @@ pub(crate) fn record(
         &repo.top,
         &st.run,
         statement,
-        &crate::signing::for_run(&repo.top, st)?.signer,
+        &crate::signing::for_run(repo, st, mode)?.signer,
     )
     .map_err(failure)?;
     Ok(Recorded {

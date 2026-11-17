@@ -26,7 +26,7 @@ Verbs:
   approve [--run ID]      approve the covered plan in a person's terminal
   stop [--run ID]         stop an open run in a person's terminal
   approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
-  verify --chain TICKET [--mode off|warn|enforce] [--repo owner/name] [--allow-eval]
+  verify --chain TICKET [--mode warn|enforce] [--repo owner/name] [--allow-eval]
                           check one statement chain's links and identities
   verify --base REF --head REF --pr N [--repo owner/name]
          [--mode off|warn|enforce] [--remote origin] [--allow-eval]
@@ -270,7 +270,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 "Note: the trusted-program write-access check is Unix-only; on this platform only program location is checked."
             );
             return if rest.iter().any(|arg| arg == "--chain") {
-                verify_chain(&rest)
+                verify_chain(&rest, eval.as_ref())
             } else {
                 adlc_gate::cli::run(&rest).map_err(Usage)
             };
@@ -406,7 +406,7 @@ impl crate::approve::Confirm for TerminalConfirm {
     }
 }
 
-fn verify_chain(args: &[String]) -> Result<i32, Usage> {
+fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> Result<i32, Usage> {
     use adlc_evidence::{GitHub, HostVerification, HostVerifier, Secret, Verify};
     let mut chain = None;
     let mut mode = "warn";
@@ -433,11 +433,8 @@ fn verify_chain(args: &[String]) -> Result<i32, Usage> {
         }
     }
     let chain = chain.ok_or_else(|| usage("verify needs --chain TICKET."))?;
-    if !["off", "warn", "enforce"].contains(&mode) {
-        return Err(usage("verify --mode must be off, warn or enforce."));
-    }
-    if mode == "off" {
-        return Ok(0);
+    if !["warn", "enforce"].contains(&mode) {
+        return Err(usage("verify --chain --mode must be warn or enforce."));
     }
     // Lazily construct the host client. Unsigned commits never need a token,
     // repository, or domain setting and never make a network request.
@@ -485,7 +482,9 @@ fn verify_chain(args: &[String]) -> Result<i32, Usage> {
             })
             .map_err(|e| usage(&e.to_string()))?;
         let host = Host { repository };
-        let verify = if signed && !eval {
+        let verify = if eval {
+            eval_mode.ok_or_else(|| usage("Set ADLC_NEXT_EVAL to the original eval config before verifying eval evidence."))?.verification()
+        } else if signed {
             Verify::Host(&host, settings.domain.as_ref().ok_or_else(|| usage("Set signing.emailDomain in .adlc/config.json before verifying signed statements."))?)
         } else {
             Verify::Unsigned
@@ -493,11 +492,7 @@ fn verify_chain(args: &[String]) -> Result<i32, Usage> {
         let report = adlc_evidence::check_chain(&repo.top, chain, &verify)
             .map_err(|e| usage(&e.to_string()))?;
         if report.eval
-            && entries.iter().any(|(_, bytes)| {
-                serde_json::from_slice::<adlc_evidence::Statement>(bytes)
-                    .is_ok_and(|st| st.predicate.step == "plan-approval")
-            })
-            && !crate::planning::has_approval_for(&repo.top, chain, true)
+            && !crate::planning::has_approval_for(&repo.top, chain, eval_mode)
                 .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?
         {
             return Err(usage(

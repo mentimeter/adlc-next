@@ -1048,12 +1048,24 @@ The complete schema reserves these policies for later builds:
 `signing.key` is optional. When present it names an unencrypted SSH private key. Without it eval
 statements are unsigned, still marked. Config and key must be absolute regular files, not symlinks,
 in dedicated eval folders outside the repository and its git folders, not in their ancestors.
-Paths must not traverse symlinks. The guard closes the whole config folder and the whole key folder.
+Paths must not traverse symlinks. The guard's eval-folder check is lexical: it refuses tool paths
+and command text that name either folder literally. File contents, including a `write` tool's
+content, are data, not path operands. This is not a filesystem access boundary.
 
 At start the core writes `eval: true` in state and `eval.json` beside it, recording the config digest,
-policy names and eval key path. Real runs have neither. The process and run must agree in both directions
+policy names and eval key path. With a key it also records `key_digest` (SHA-256 of the private key file)
+and `public_key` (derived at process start). Real runs have neither the eval mark nor `eval.json`.
+The process and run must agree in both directions
 (`eval-mismatch`), and the config's bytes must still match the startup digest (`eval-config-changed`).
 No later operation changes the run's mode. Eval runs ignore `owner.away`.
+Changing the key file refuses `eval-key-changed`. Signing takes the key path from the process's
+`EvalMode`, never from `eval.json`. Approval lookup and run checks verify every configured-key eval
+commit with SSH allowed-signers against that process's derived public key. Unsigned commits are
+refused when a key is configured. `planApproval: stop` cannot be bypassed by a saved eval approval.
+
+Earlier revisions of PR #381 checked eval marks and links but did not verify eval signatures.
+Those signatures are now checked during approval lookup, run operations and `verify --chain`.
+Signed eval runs whose records lack the key digest and public key must be restarted.
 PR 1 also honors `pullRequest: hold` regardless of the personal setting: the schedule ends after
 certification without opening a pull request. The `open` policy remains refused at load.
 
@@ -1067,6 +1079,9 @@ A stop is terminal: `status: stopped`, no open questions, and
 `stopped: {by, moment, policy, question, reason}`. `by` is `eval`, or `owner` for a person's stop.
 An eval stop logs `eval-stop`. Its packet says
 “The eval policy stopped this run at `<moment>`: `<reason>`.”
+Later `next` and `done` refuse `run-stopped` and name the eval policy, not the owner.
+To stop an eval run personally, run `adlc-next stop --run ID` in a terminal with
+`ADLC_NEXT_EVAL` set to that run's original config. The person's stop records `by: owner`.
 Status and packets carry `eval: true`, as do dashboard rows. An eval approval logs `eval-answer`
 with its moment, policy, question, answer, time and statement commit. Its recorded answer has `by: eval`.
 
@@ -1081,12 +1096,16 @@ See the [trust-boundary decision](decisions/0373-eval-mode.md) and
 
 ## 8. The adapter
 
-The guard refuses command text naming `ADLC_NEXT_EVAL`, regardless of the open run, including no run:
+The guard refuses command text naming `ADLC_NEXT_EVAL` literally, regardless of the open run, including no run:
 assignments, `env`, `export`, nested shells, inline code, PowerShell and `env -u`.
-File contents are not command text. It also refuses tool calls naming either dedicated eval folder,
-for reads as well as writes. The denial says “Eval mode is set only by the process that starts the core.”
-The `tool-before.eval-*` and `tool-before.limit-eval-script-file`
-[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin the rule and its script-file limit.
+The variable check also reads the shell parser's unquoted literal words, closing simple quote splits.
+File contents are not command text. The eval-folder check is lexical: tool paths and command text
+that name either dedicated folder literally are refused, for reads as well as writes.
+The denial says “Eval mode is set only by the process that starts the core.”
+It does not evaluate folder names split with quotes, shell globs, `~`, or an inherited folder used by
+`cd` followed by a relative read. Inline-language indirection and script files remain limits too.
+Other guard rules may independently deny such commands. The `tool-before.eval-*` and
+`tool-before.limit-eval-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these limits.
 
 An adapter forwards and holds no logic (**decided**; 78 lines for OpenCode in spike 4). It does four things:
 
@@ -1872,10 +1891,17 @@ a design; **to verify**: spike 3 could not test it on a private repository of a 
 ## 10. The pull request gate
 
 Both `verify --chain` and the pull request gate refuse an eval chain in `warn` and `enforce` modes,
-exiting 1 and naming `--allow-eval` as a harness-only action. `off` performs no check.
-`--allow-eval` is a valueless CLI flag, never repository policy. With it, eval outcomes are reported
-for each statement and in the summary; structural links, required steps and approved-plan coverage
-still have to hold. It changes nothing for real chains. See the
+exiting 1 and naming `--allow-eval` as a harness-only action. Full-gate `off` performs no check;
+`verify --chain --mode off` is a usage error (exit 2).
+`--allow-eval` is a valueless CLI flag. Full-gate use also requires `gate.allowEval: true` in
+the trusted base config or its trusted-base policy. Its default is false. A pull request's config
+cannot enable it. Do not set it in a production repository's gate policy.
+Successful eval checking has the distinct verdict `Eval` (exit 0), never `Pass` or `certified`;
+the gate posts no status comment for eval evidence. Each statement and the signature summary say `eval`.
+Structural links, required steps and approved-plan coverage still have to hold.
+`verify --chain --allow-eval` requires `ADLC_NEXT_EVAL` to name the original config and always
+requires a covered eval plan approval, even for a minimal chain. Its configured key is verified (§7.5).
+The flag changes nothing for real `--chain` checks. See the
 [verify tests](../crates/adlc-core/tests/verify.rs) and
 [gate tests](../crates/adlc-gate/tests/gate.rs).
 
@@ -2214,8 +2240,14 @@ against the saved gateway catalogue.
 
 ## 13. A run's state
 
-Eval runs alone store `eval: true` and `eval.json` (§7.5). A terminal stop stores `stopped` and clears
-questions. The immutable mode must agree with the process, the eval record and every existing statement.
+Eval runs alone store `eval: true` and `eval.json` (§7.5). Open and finished real runs omit `eval`
+and `stopped`. Stopped runs, real or eval, store `stopped: {by, moment, policy, question, reason}`
+and clear questions. Real stops use `by: owner`; an eval policy uses `by: eval`. A person's answer
+to a stop question records a reason naming that moment, not just the answer `stop`.
+This clarifies the PR 1 plan's omission rule: only the eval mark and eval record are eval-only;
+the stop record is shared with real stopped runs. The immutable mode must agree with the process,
+the eval record and every existing statement. Real processes inspect only the chain tip for the
+eval mark; append and normal evidence checks still reject mixed chains.
 
 - `state.json` keeps `asked`, first asked Unix milliseconds by planning question id. Answers hold `by`
   (`owner`, `away` or `eval`, defaulting to `owner` for older state) and `at` (Unix milliseconds).

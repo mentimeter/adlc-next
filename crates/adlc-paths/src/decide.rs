@@ -1222,10 +1222,7 @@ pub fn eval_boundary_at(
     } else {
         vec![]
     };
-    if commands
-        .iter()
-        .any(|s| s.to_ascii_uppercase().contains("ADLC_NEXT_EVAL"))
-    {
+    if commands.iter().any(|s| shell::names_eval_variable(s)) {
         return Some(eval_denial());
     }
     fn names(
@@ -1233,6 +1230,7 @@ pub fn eval_boundary_at(
         root: &std::path::Path,
         folders: &[std::path::PathBuf],
         depth: usize,
+        file_content: bool,
     ) -> bool {
         if depth > 8 {
             return true;
@@ -1263,8 +1261,19 @@ pub fn eval_boundary_at(
                             })
                     })
             }
-            Value::Array(values) => values.iter().any(|v| names(v, root, folders, depth + 1)),
-            Value::Object(values) => values.values().any(|v| names(v, root, folders, depth + 1)),
+            Value::Array(values) => values
+                .iter()
+                .any(|v| names(v, root, folders, depth + 1, file_content)),
+            Value::Object(values) => values
+                .iter()
+                .filter(|(key, _)| {
+                    !file_content
+                        || !matches!(
+                            key.replace('_', "").to_ascii_lowercase().as_str(),
+                            "content" | "contents" | "oldstring" | "newstring"
+                        )
+                })
+                .any(|(_, v)| names(v, root, folders, depth + 1, file_content)),
             _ => false,
         }
     }
@@ -1272,5 +1281,9 @@ pub fn eval_boundary_at(
         .as_str()
         .map(|p| root.join(p))
         .unwrap_or_else(|| root.to_path_buf());
-    (!folders.is_empty() && names(args, &cwd, folders, 0)).then(eval_denial)
+    let file_content = matches!(
+        tool.to_ascii_lowercase().as_str(),
+        "write" | "edit" | "multiedit"
+    );
+    (!folders.is_empty() && names(args, &cwd, folders, 0, file_content)).then(eval_denial)
 }

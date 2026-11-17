@@ -70,7 +70,7 @@ pub const MAX_INSTRUCTION_WORDS: usize = 300;
 
 /// What a check may look at: the working tree and the run.
 pub struct CheckCtx<'a> {
-    pub eval: bool,
+    pub eval: Option<&'a crate::eval::EvalMode>,
     pub top: &'a Path,
     pub run: &'a str,
     pub state_dir: &'a Path,
@@ -431,7 +431,7 @@ mod tests {
         let top = temp_dir("stub-check");
         let run = "T-0000000000000000000000000A";
         let ctx = CheckCtx {
-            eval: false,
+            eval: None,
             top: &top,
             run,
             state_dir: &top,
@@ -466,7 +466,7 @@ mod tests {
         assert_eq!(briefs.len(), 8); // Review, second-opinion and mutation each add a dispatch hook.
         let top = temp_dir("dispatch-briefs");
         let ctx = CheckCtx {
-            eval: false,
+            eval: None,
             top: &top,
             run: "T-0000000000000000000000000A",
             state_dir: &top,

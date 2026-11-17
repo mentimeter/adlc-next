@@ -11,24 +11,17 @@ pub(crate) fn load_for_approval(top: &Path) -> Result<Settings, Refusal> {
     load_config(top, true)
 }
 /// The immutable run marker, not repository settings, selects eval signing.
-pub(crate) fn for_run(top: &Path, st: &crate::state::RunState) -> Result<Settings, Refusal> {
+pub(crate) fn for_run(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<Settings, Refusal> {
+    crate::eval::check_process(mode, repo, st)?;
     if !st.eval {
-        return load_for_approval(top);
+        return load_for_approval(&repo.top);
     }
-    let repo = crate::git::discover(top)?;
-    let record: crate::eval::Record =
-        std::fs::read(crate::state::run_dir(&repo.common_dir, &st.run).join("eval.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .ok_or_else(|| {
-                Refusal::new(
-                    "eval-mismatch",
-                    "Missing eval record.",
-                    "Restore eval.json and resume with the original eval process.",
-                )
-            })?;
     Ok(Settings {
-        signer: Signer::Eval { key: record.key },
+        signer: mode.expect("checked process").signer(repo)?,
         domain: None,
     })
 }

@@ -442,7 +442,7 @@ mod tests {
         crate::git::git(&top, &["add", "."]).unwrap();
         crate::git::git(&top, &["commit", "--quiet", "-m", "Synthetic tests"]).unwrap();
         let ctx = CheckCtx {
-            eval: false,
+            eval: None,
             top: &top,
             run,
             state_dir: &dir,
@@ -595,7 +595,7 @@ mod tests {
         })
         .unwrap();
         let outcome = build(&CheckCtx {
-            eval: false,
+            eval: None,
             top: &top,
             run,
             state_dir: &dir,
@@ -642,7 +642,7 @@ mod tests {
         std::fs::write(changes.join("ticket.json"), &edited).unwrap();
         adlc_packs::freeze::accept_planner_ticket(&top, run, &dir).unwrap();
         let ctx = CheckCtx {
-            eval: false,
+            eval: None,
             top: &top,
             run,
             state_dir: &dir,

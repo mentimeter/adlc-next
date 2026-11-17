@@ -10,6 +10,192 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
+fn generate_key(path: &Path) {
+    let output = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
+    let repo = support::scratch_repo("eval-auth");
+    git_text(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic base",
+        ],
+    );
+    let (_, path) = config(&repo, json!({"schema":"adlc.eval/1"}));
+    let key = path.parent().unwrap().join("eval_key");
+    generate_key(&key);
+    std::fs::write(
+        &path,
+        json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"},"signing":{"key":key}})
+            .to_string(),
+    )
+    .unwrap();
+    let mode = EvalMode::load(&repo, &path).unwrap();
+    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode.clone()));
+    let reply = start(&e);
+    let run = reply["run"].as_str().unwrap();
+    support::planning::write_plan(&repo, run);
+    let covered = adlc_core::planning::covered_plan(&repo, run).unwrap();
+    let st = adlc_core::planning::approval_statement(&repo, run, &covered).unwrap();
+    adlc_evidence::append(&repo, run, st, &adlc_evidence::Signer::Eval { key: None }).unwrap();
+    let discovered = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&discovered.common_dir, run);
+    adlc_packs::freeze::accept_planner_ticket(&repo, run, &dir).unwrap();
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("eval.json")).unwrap()).unwrap();
+    assert!(record["public_key"].as_str().unwrap().starts_with("ssh-"));
+    assert_eq!(
+        record["key_digest"],
+        adlc_evidence::sha256(&std::fs::read(&key).unwrap())
+    );
+    let reply = ask(&e, "next", json!({}));
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let outcome = adlc_core::planning::check_approval(&CheckCtx {
+        eval: Some(&mode),
+        top: &repo,
+        run,
+        state_dir: &dir,
+        answers: &[],
+        on_done: false,
+    });
+    assert!(matches!(outcome, Outcome::NotReady { .. }), "{outcome:?}");
+    if let Outcome::NotReady { message, .. } = &outcome {
+        assert!(
+            message.to_ascii_lowercase().contains("signature"),
+            "{outcome:?}"
+        );
+    }
+    let other_key = path.parent().unwrap().join("different_key");
+    generate_key(&other_key);
+    for (selected, accepted) in [(&other_key, false), (&key, true)] {
+        git_text(
+            &repo,
+            &["update-ref", "-d", &format!("refs/adlc/cert/{run}")],
+        );
+        let approval = adlc_core::planning::approval_statement(&repo, run, &covered).unwrap();
+        adlc_evidence::append(
+            &repo,
+            run,
+            approval,
+            &adlc_evidence::Signer::Eval {
+                key: Some(selected.clone()),
+            },
+        )
+        .unwrap();
+        let reply = ask(&e, "next", json!({}));
+        assert_eq!(reply["ok"], accepted, "{reply}");
+        if !accepted {
+            assert!(
+                reply["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .contains("signature"),
+                "{reply}"
+            );
+        }
+    }
+    std::fs::write(&key, "changed synthetic key").unwrap();
+    assert_eq!(
+        ask(&e, "status", json!({}))["refusal"]["code"],
+        "eval-key-changed"
+    );
+}
+
+#[test]
+fn stop_policy_wins_even_when_an_eval_approval_exists() {
+    let repo = support::scratch_repo("eval-stop-approval");
+    git_text(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic base",
+        ],
+    );
+    let (mode, _) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","planApproval":{"policy":"stop"}}),
+    );
+    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let reply = start(&e);
+    let run = reply["run"].as_str().unwrap();
+    support::planning::write_plan(&repo, run);
+    let covered = adlc_core::planning::covered_plan(&repo, run).unwrap();
+    let st = adlc_core::planning::approval_statement(&repo, run, &covered).unwrap();
+    adlc_evidence::append(&repo, run, st, &adlc_evidence::Signer::Eval { key: None }).unwrap();
+    for _ in 0..8 {
+        let reply = ask(&e, "done", json!({}));
+        if support::planning::commit_after_refusal(&repo, &reply) {
+            continue;
+        }
+        assert_eq!(reply["ok"], true, "{reply}");
+        if reply["status"] == "stopped" {
+            break;
+        }
+    }
+    let status = ask(&e, "status", json!({}));
+    assert_eq!(status["status"], "stopped", "{status}");
+    assert_eq!(status["stopped"]["moment"], "plan-approval", "{status}");
+}
+
+#[test]
+fn real_process_person_approval_refuses_an_eval_run() {
+    struct Yes;
+    impl adlc_core::approve::Confirm for Yes {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            panic!("eval approval must refuse before asking a person")
+        }
+    }
+    let repo = support::scratch_repo("eval-real-approve");
+    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let reply = start(&e);
+    let discovered = git::discover(&repo).unwrap();
+    let error = adlc_core::approve::approve(&discovered, reply["run"].as_str().unwrap(), &mut Yes)
+        .unwrap_err();
+    assert_eq!(error.code, "eval-approval");
+    let output = support::command().current_dir(&repo).args(["approve","--chat"])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().and_then(|mut child| {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(json!({"session":"eval-test","input":{"questions":[{"header":"Plan approval"}]},"answers":[["Approve"]]}).to_string().as_bytes())?;
+            child.wait_with_output()
+        }).unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["refusal"]["code"], "eval-approval", "{result}");
+}
+
+#[test]
+fn other_session_turn_ended_stays_silent_on_an_eval_run() {
+    let repo = support::scratch_repo("eval-turn-session");
+    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    start(&e);
+    let real = Engine::new(repo.clone(), steps::stubs());
+    let reply = support::handle(&real, &json!({"op":"turn-ended","session":"unrelated"}));
+    assert_eq!(reply, json!({"ok":true,"nudge":null}));
+    // A recorded ancestor can find the run, but still does not hold it.
+    let repo = git::discover(&repo).unwrap();
+    state::record_parent(&repo.common_dir, "eval-test", "ancestor").unwrap();
+    let reply = support::handle(&real, &json!({"op":"turn-ended","session":"ancestor"}));
+    assert_eq!(reply, json!({"ok":true,"nudge":null}));
+}
 fn git_text(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(repo)
@@ -183,6 +369,12 @@ fn stop_policy_ends_the_run_with_a_reason() {
     )
     .unwrap();
     assert!(log.contains("\"event\":\"eval-stop\""));
+    for op in ["next", "done"] {
+        let reply = ask(&e, op, json!({}));
+        assert_eq!(reply["refusal"]["code"], "run-stopped", "{reply}");
+        let text = reply["refusal"]["message"].as_str().unwrap();
+        assert!(text.contains("eval") && !text.contains("owner"), "{reply}");
+    }
 }
 
 #[test]
@@ -340,7 +532,7 @@ fn guard_denies_commands_that_name_the_eval_variable() {
             "tool-before",
             json!({"tool":"write","args":{"filePath":"note.txt","content":"ADLC_NEXT_EVAL"}}),
         );
-        // File content is not shell text. Stub one is a broad write step.
+        // File content is not shell text. Scoped write permissions still apply.
         assert_ne!(
             r["reason"], "Eval mode is set only by the process that starts the core.",
             "{r}"
@@ -448,17 +640,32 @@ fn config_inside_the_repository_is_refused() {
     let repo = support::scratch_repo("eval-inside").canonicalize().unwrap();
     let file = repo.join("eval.json");
     std::fs::write(&file, r#"{"schema":"adlc.eval/1"}"#).unwrap();
-    assert!(EvalMode::load(&repo, &file).is_err());
+    assert!(
+        EvalMode::load(&repo, &file)
+            .unwrap_err()
+            .message
+            .contains("outside")
+    );
     let file = repo.join(".git/eval.json");
     std::fs::write(&file, r#"{"schema":"adlc.eval/1"}"#).unwrap();
-    assert!(EvalMode::load(&repo, &file).is_err());
+    assert!(
+        EvalMode::load(&repo, &file)
+            .unwrap_err()
+            .message
+            .contains("outside")
+    );
     // A file in an ancestor folder is refused too.
     let file = repo.parent().unwrap().join(format!(
         "ancestor-{}.json",
         repo.file_name().unwrap().to_string_lossy()
     ));
     std::fs::write(&file, r#"{"schema":"adlc.eval/1"}"#).unwrap();
-    assert!(EvalMode::load(&repo, &file).is_err());
+    assert!(
+        EvalMode::load(&repo, &file)
+            .unwrap_err()
+            .message
+            .contains("outside")
+    );
 }
 #[test]
 fn serve_refuses_to_start_with_a_bad_eval_config() {
@@ -544,6 +751,7 @@ fn eval_plan_approval_is_signed_as_eval() {
         let mut command = support::command();
         command
             .current_dir(&repo)
+            .env("ADLC_NEXT_EVAL", &path)
             .args(["verify", "--chain", run, "--mode", "enforce"]);
         if allow {
             command.arg("--allow-eval");
@@ -639,7 +847,12 @@ fn eval_key_is_external_validated_and_its_separate_folder_is_guarded() {
             json!({"schema":"adlc.eval/1","signing":{"key":link}}).to_string(),
         )
         .unwrap();
-        assert!(EvalMode::load(&repo, &path).is_err());
+        assert!(
+            EvalMode::load(&repo, &path)
+                .unwrap_err()
+                .message
+                .contains("symlinks")
+        );
     }
     std::fs::write(
         &path,

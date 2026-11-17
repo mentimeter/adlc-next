@@ -57,7 +57,25 @@ An eval harness needs its own deadline for agents that stop calling the core, an
 the final tree. Never add `--allow-eval` to a repository gate workflow. A stronger key boundary needs
 a sandbox or a separate operating-system user, outside this change.
 
-## Follow-up
+## Review corrections
+
+- Eval verification now has its own `Eval` verdict, never a production pass or a passing status comment.
+  A full-gate caller needs both `--allow-eval` and `gate.allowEval: true` on the trusted base.
+  The default refuses the flag; changes in the pull request cannot enable it.
+- Before this correction, eval signatures were unchecked. A configured key is now pinned by its
+  file digest and derived public key in `eval.json`. Approval lookup, run operations and chain
+  verification check SSH signatures against the process's derived key. The signer never takes
+  a key path from saved run data. Old signed records need a new run.
+- An eval approval is accepted only under the `approve` policy and must cover the plan.
+  A chain with no approval is refused even when it is minimal.
+- Folder checking is lexical, not a sandbox. File content is not a path. The variable check uses
+  unquoted shell words, while folder quote splits, globs, `~`, inherited `cd` targets and relative
+  reads remain documented by `tool-before.limit-eval-*` vectors.
+- The plan's real-state omission rule has an explicit exception: real stopped runs store
+  `stopped` with `by: owner`. Open and finished real runs still omit it. A person stops an eval run
+  in a terminal with `ADLC_NEXT_EVAL` set to the original config.
+
+## Remaining work
 
 Later PRs add the remaining parsed policies, the lifecycle test, owner-model calls, intervention counts
 and the closing eval record. No new dependency is needed for this boundary.

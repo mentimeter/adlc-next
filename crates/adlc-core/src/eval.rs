@@ -6,6 +6,13 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::{
+    io::Write,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 fn invalid(message: impl Into<String>) -> Refusal {
     Refusal::new(
@@ -107,6 +114,18 @@ pub struct EvalMode {
     path: PathBuf,
     digest: String,
     pub config: Config,
+    key: Option<Arc<EvalKey>>,
+}
+#[derive(Debug)]
+struct EvalKey {
+    digest: String,
+    public_key: String,
+    allowed_signers: PathBuf,
+}
+impl Drop for EvalKey {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.allowed_signers);
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +133,8 @@ pub struct Record {
     pub digest: String,
     pub policies: serde_json::Value,
     pub key: Option<PathBuf>,
+    pub key_digest: Option<String>,
+    pub public_key: Option<String>,
 }
 
 impl EvalMode {
@@ -152,15 +173,48 @@ impl EvalMode {
                 "This build supports only planApproval approve/stop, pullRequest hold, and stop at every other owner moment. Other policies need a later build.",
             ));
         }
-        if let Some(key) = config.signing.as_mut().and_then(|s| s.key.as_mut()) {
+        let key = if let Some(key) = config.signing.as_mut().and_then(|s| s.key.as_mut()) {
             *key = checked_file(&repo, key)?;
-            adlc_evidence::validate_eval_key(&repo.top, key)
+            let public_key = adlc_evidence::eval_public_key(&repo.top, key)
                 .map_err(|e| invalid(format!("{} {}", e.message, e.next)))?;
-        }
+            let digest = adlc_evidence::sha256(
+                &std::fs::read(&*key).map_err(|_| invalid("Cannot read the eval key."))?,
+            );
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "adlc-eval-signers-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options
+                .open(&path)
+                .map_err(|_| invalid("Cannot create temporary eval allowed-signers file."))?;
+            writeln!(file, "eval@adlc-next.invalid {public_key}")
+                .map_err(|_| invalid("Cannot write temporary eval allowed-signers file."))?;
+            Some(Arc::new(EvalKey {
+                digest,
+                public_key,
+                allowed_signers: path,
+            }))
+        } else {
+            None
+        };
         Ok(Self {
             path,
             digest: adlc_evidence::sha256(&bytes),
             config,
+            key,
         })
     }
     pub fn record(&self) -> Record {
@@ -172,6 +226,8 @@ impl EvalMode {
                 "handover":"stop","designLoop":"stop","pullRequest":"hold","notRun":"stop"
             }),
             key: self.config.signing.as_ref().and_then(|s| s.key.clone()),
+            key_digest: self.key.as_ref().map(|k| k.digest.clone()),
+            public_key: self.key.as_ref().map(|k| k.public_key.clone()),
         }
     }
     pub fn write_record(&self, dir: &Path) -> Result<(), Refusal> {
@@ -194,6 +250,16 @@ impl EvalMode {
         }
         if let Some(key) = &self.record().key {
             checked_file(repo, key)?;
+            if Some(adlc_evidence::sha256(
+                &std::fs::read(key).map_err(|_| invalid("Cannot read the eval key."))?,
+            )) != self.record().key_digest
+            {
+                return Err(Refusal::new(
+                    "eval-key-changed",
+                    "The eval key changed after process start.",
+                    "Restore the original key and restart the eval process.",
+                ));
+            }
         }
         Ok(())
     }
@@ -205,6 +271,22 @@ impl EvalMode {
                     .and_then(|k| k.parent().map(Path::to_path_buf)),
             )
             .collect()
+    }
+    pub fn approves(&self) -> bool {
+        matches!(self.config.plan_approval, Some(Approval::Approve {}))
+    }
+    pub fn verification(&self) -> adlc_evidence::Verify<'_> {
+        self.key
+            .as_ref()
+            .map_or(adlc_evidence::Verify::Unsigned, |k| {
+                adlc_evidence::Verify::AllowedSigners(k.allowed_signers.clone())
+            })
+    }
+    pub fn signer(&self, repo: &Repo) -> Result<adlc_evidence::Signer, Refusal> {
+        self.check(repo)?;
+        Ok(adlc_evidence::Signer::Eval {
+            key: self.config.signing.as_ref().and_then(|s| s.key.clone()),
+        })
     }
 }
 
@@ -284,7 +366,20 @@ pub fn check_process(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Res
 
 pub fn check_run(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Result<(), Refusal> {
     check_process(mode, repo, st)?;
-    let report = adlc_evidence::check_chain(&repo.top, &st.run, &adlc_evidence::Verify::Unsigned)
+    // Real runs retain their existing checks; append independently refuses mixed chains.
+    let Some(mode) = mode else {
+        if adlc_evidence::eval_tip(&repo.top, &st.run)
+            .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+        {
+            return Err(Refusal::new(
+                "eval-mismatch",
+                "The statement chain and run disagree on eval mode.",
+                "Restore the original run and certificate ref.",
+            ));
+        }
+        return Ok(());
+    };
+    let report = adlc_evidence::check_chain(&repo.top, &st.run, &mode.verification())
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
     if !report.commits.is_empty() && report.eval != st.eval {
         return Err(Refusal::new(
@@ -397,14 +492,37 @@ mod tests {
     #[test]
     fn relative_or_symlinked_config_is_refused() {
         let (repo, path) = fixture();
-        assert!(EvalMode::load(&repo, Path::new("config.json")).is_err());
         std::fs::write(&path, r#"{"schema":"adlc.eval/1"}"#).unwrap();
-        assert!(EvalMode::load(&repo, path.parent().unwrap()).is_err());
+        let relative = PathBuf::from("../../target/tmp").join(format!(
+            "eval-relative-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(relative.parent().unwrap()).unwrap();
+        std::fs::write(&relative, r#"{"schema":"adlc.eval/1"}"#).unwrap();
+        assert!(!relative.is_absolute() && relative.is_file());
+        let error = EvalMode::load(&repo, &relative).unwrap_err();
+        std::fs::remove_file(&relative).unwrap();
+        assert!(error.message.contains("absolute"), "{}", error.message);
+        assert!(
+            EvalMode::load(&repo, path.parent().unwrap())
+                .unwrap_err()
+                .message
+                .contains("regular files")
+        );
         #[cfg(unix)]
         {
             let link = path.with_extension("link");
             std::os::unix::fs::symlink(&path, &link).unwrap();
-            assert!(EvalMode::load(&repo, &link).is_err());
+            assert!(
+                EvalMode::load(&repo, &link)
+                    .unwrap_err()
+                    .message
+                    .contains("symlinks")
+            );
         }
     }
     #[test]

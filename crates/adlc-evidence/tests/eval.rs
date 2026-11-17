@@ -117,3 +117,36 @@ fn eval_key_signs_with_the_eval_identity() {
             .eval
     );
 }
+
+#[test]
+fn eval_key_operands_are_validated_and_never_shell_code() {
+    let repo = Repo::new();
+    for invalid in [
+        std::path::Path::new("-option"),
+        std::path::Path::new("Cargo.toml"),
+        repo.0.as_path(),
+    ] {
+        let error = eval_public_key(&repo.0, invalid).unwrap_err();
+        assert!(error.message.contains("Invalid eval key path"), "{error}");
+    }
+    let key = repo.0.join("eval; key");
+    let out = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let public = eval_public_key(&repo.0, &key).unwrap();
+    assert!(public.starts_with("ssh-ed25519 "));
+    #[cfg(unix)]
+    {
+        let link = repo.0.join("key-link");
+        std::os::unix::fs::symlink(&key, &link).unwrap();
+        assert!(
+            eval_public_key(&repo.0, &link)
+                .unwrap_err()
+                .message
+                .contains("Invalid eval key path")
+        );
+    }
+}

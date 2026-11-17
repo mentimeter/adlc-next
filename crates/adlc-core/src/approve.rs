@@ -408,7 +408,7 @@ pub(crate) fn approve_eval(
     }
     check_plan_and_answers(repo, st)?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
-    let signer = signing::for_run(&repo.top, st)?.signer;
+    let signer = signing::for_run(repo, st, Some(mode))?.signer;
     let commit = adlc_evidence::append_local(&repo.top, run, statement, &signer)
         .map_err(signing::evidence_error)?;
     st.answers.push(Answer {

@@ -29,7 +29,7 @@ pub fn verify(
     verify_with_eval(input, git, host, comments, false)
 }
 
-/// Eval acceptance is a caller-only switch, never trusted-base policy.
+/// Harness opt-in also requires permission from the trusted base.
 pub fn verify_with_eval(
     input: Input<'_>,
     git: &dyn GitRead,
@@ -67,6 +67,9 @@ fn verify_scoped(
             existing_work: None,
         };
     }
+    if allow_eval && !policy.allow_eval {
+        return refusal(adlc_evidence::Error { message:"The trusted base refuses --allow-eval.".into(), next:"Run without the flag for production verification. Only an eval harness base may set gate.allowEval to true.".into() });
+    }
     let mut eval_report = None;
     let mut eval_seen = false;
     let checked = (|| {
@@ -102,11 +105,17 @@ fn verify_scoped(
         .is_err_and(|e| e.message == "Eval evidence is not a person's certificate.");
     let (findings, summary) = checked.unwrap_or_else(|e| (vec![e.to_string()], None));
     // Never render the recorded claim as a success summary alongside findings.
-    let existing_work = findings.is_empty().then_some(summary).flatten();
+    let existing_work = (findings.is_empty() && !eval_seen)
+        .then_some(summary)
+        .flatten();
     let verdict = if refused_eval {
         Verdict::Refused
     } else if findings.is_empty() {
-        Verdict::Pass
+        if eval_seen {
+            Verdict::Eval
+        } else {
+            Verdict::Pass
+        }
     } else if policy.mode == Mode::Warn && !eval_seen {
         Verdict::Warn
     } else {
@@ -129,7 +138,7 @@ fn verify_scoped(
     }
     text.push_str("Statement removal protection (9.5): not-checked.\n");
     text = input.secret.scrub(&text);
-    if let Err(e) = comment::upsert(comments, input.pr, &text) {
+    if !eval_seen && let Err(e) = comment::upsert(comments, input.pr, &text) {
         text.push_str(
             &input
                 .secret

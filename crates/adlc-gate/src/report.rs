@@ -3,6 +3,7 @@ use serde::Serialize;
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub enum Verdict {
     Pass,
+    Eval,
     Warn,
     Fail,
     Off,

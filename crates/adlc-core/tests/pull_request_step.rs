@@ -47,7 +47,7 @@ fn scenario_many(edit: impl FnOnce(&Repo, &mut Vec<PullRequest>)) -> (Repo, Outc
     }];
     edit(&repo, &mut pulls);
     let ctx = CheckCtx {
-        eval: false,
+        eval: None,
         top: &repo.0,
         run,
         state_dir: &dir,
@@ -112,7 +112,7 @@ fn merged_pr_asks_owner() {
 fn held_passes_without_host() {
     let repo = Repo::new();
     let ctx = CheckCtx {
-        eval: false,
+        eval: None,
         top: &repo.0,
         run: "unused",
         state_dir: &repo.0,
@@ -135,7 +135,7 @@ fn held_passes_without_host() {
 fn probe_does_not_call_host() {
     let repo = Repo::new();
     let ctx = CheckCtx {
-        eval: false,
+        eval: None,
         top: &repo.0,
         run: "unused",
         state_dir: &repo.0,
@@ -263,7 +263,7 @@ fn repeated_check_logs_one_pull_request_event() {
     assert_eq!(outcome, Outcome::Pass);
     let dir = repo.0.join(".git/run");
     let ctx = CheckCtx {
-        eval: false,
+        eval: None,
         top: &repo.0,
         run: "T-0000000000000000000000000A",
         state_dir: &dir,
@@ -290,7 +290,7 @@ fn hold_set_while_the_step_is_open_passes_without_host() {
     next(outcome, "gh pr create");
     let dir = repo.0.join(".git/run");
     let ctx = CheckCtx {
-        eval: false,
+        eval: None,
         top: &repo.0,
         run: "T-0000000000000000000000000A",
         state_dir: &dir,

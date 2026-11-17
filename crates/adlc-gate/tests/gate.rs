@@ -708,7 +708,9 @@ fn gate_refuses_an_eval_certificate() {
 }
 #[test]
 fn gate_allow_eval_reports_eval_and_checks_the_plan() {
-    let mut f = Fixture::standard();
+    let mut f = Fixture::new(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowEval":true}}"#,
+    );
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let mut steps = vec!["plan-approval"];
@@ -764,8 +766,45 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
         &f.comments,
         true,
     );
-    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert_eq!(report.verdict, Verdict::Eval, "{}", report.text);
+    assert_eq!(report.exit_code(), 0);
+    assert!(!report.text.contains("Pass"), "{}", report.text);
     assert!(!report.text.contains("certified"), "{}", report.text);
+    assert!(f.comments.calls.borrow().is_empty());
+    assert!(f.comments.entries.borrow().is_empty());
+}
+
+#[test]
+fn trusted_base_refuses_allow_eval_by_default_and_head_cannot_enable_it() {
+    let mut f = Fixture::standard();
+    f.head = f.repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowEval":true}}"#,
+    );
+    replace_with_eval(&f);
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let report = verify_with_eval(
+            Input {
+                base: &f.base,
+                head: &f.head,
+                pr: 7,
+                mode: Some(mode),
+                secret: &Secret::new(String::new()),
+            },
+            &SafeGit(f.repo.0.clone()),
+            &Host("author@example.org"),
+            &f.comments,
+            true,
+        );
+        assert_eq!(report.verdict, Verdict::Refused, "{}", report.text);
+        assert_eq!(report.exit_code(), 1);
+        assert!(
+            report.text.contains("trusted base refuses"),
+            "{}",
+            report.text
+        );
+        assert!(f.comments.calls.borrow().is_empty());
+    }
 }
 
 #[test]

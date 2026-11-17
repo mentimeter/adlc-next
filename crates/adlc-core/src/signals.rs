@@ -558,7 +558,12 @@ fn available(table: &StepTable, eval: bool) -> Result<Vec<&'static str>, Refusal
         .collect())
 }
 
-pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Refusal> {
+pub fn start(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<(), Refusal> {
     // Custom and stub tables remain fixed lifecycle fixtures.
     if !table.signal_driven() {
         return Ok(());
@@ -627,7 +632,7 @@ pub fn start(repo: &Repo, st: &mut RunState, table: &StepTable) -> Result<(), Re
         derived,
     };
     save(&dir, &run, st)?;
-    missing(repo, st, &run, true)?;
+    missing(repo, st, &run, true, mode)?;
     crate::publication::publish(repo, st)?;
     Ok(())
 }
@@ -636,6 +641,7 @@ fn missing(
     st: &mut RunState,
     run: &RunSignals,
     planning: bool,
+    mode: Option<&crate::eval::EvalMode>,
 ) -> Result<(), Refusal> {
     for not_run in &run.derived.not_run {
         adlc_evidence::not_run(&adlc_evidence::NotRun {
@@ -644,7 +650,7 @@ fn missing(
             step: &not_run.step,
             reason: &not_run.reason,
             signals: &run.signals.ids(),
-            signer: &crate::signing::for_run(&repo.top, st)?.signer,
+            signer: &crate::signing::for_run(repo, st, mode)?.signer,
         })
         .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
         // Let planning finish before asking about unavailable execution checks.
@@ -676,6 +682,17 @@ pub fn after(
     step: &str,
     last: bool,
 ) -> Result<(), Refusal> {
+    after_with_eval(repo, st, table, step, last, None)
+}
+
+pub(crate) fn after_with_eval(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    step: &str,
+    last: bool,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let Some(mut run) = load_for_table(&dir, table)? else {
         return Ok(());
@@ -685,7 +702,7 @@ pub fn after(
     }
     let base = checked_base(&dir, st, &run)?.base.clone();
     let ctx = CheckCtx {
-        eval: st.eval,
+        eval: mode,
         top: &repo.top,
         run: &st.run,
         state_dir: &dir,
@@ -864,7 +881,7 @@ pub fn after(
             .is_some_and(|next| next == "build")
     {
         let ctx = CheckCtx {
-            eval: st.eval,
+            eval: mode,
             top: &repo.top,
             run: &st.run,
             state_dir: &dir,
@@ -892,7 +909,7 @@ pub fn after(
             .steps
             .get(st.open + 1)
             .is_some_and(|next| ["questions", "plan-approval"].contains(&next.as_str()));
-    missing(repo, st, &run, planning)
+    missing(repo, st, &run, planning, mode)
 }
 pub fn signal_ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal> {
     Ok(load_for_table(dir, table)?.map_or_else(Vec::new, |r| r.signals.ids()))

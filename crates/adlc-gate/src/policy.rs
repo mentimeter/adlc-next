@@ -8,9 +8,21 @@ use serde_json::Value;
 use std::path::{Component, Path};
 
 pub struct BasePolicy {
+    pub allow_eval: bool,
     pub mode: Mode,
     pub signing: Settings,
     pub rules: RepoRules,
+}
+fn allow_eval(value: &Value) -> Result<Option<bool>, Error> {
+    value
+        .get("gate")
+        .and_then(|g| g.get("allowEval"))
+        .map(|v| {
+            v.as_bool().ok_or_else(|| {
+                error("Set gate.allowEval to a boolean in the trusted base config or policy.")
+            })
+        })
+        .transpose()
 }
 fn parse(bytes: &[u8]) -> Result<Value, Error> {
     let value: Value = serde_json::from_slice(bytes)
@@ -47,6 +59,7 @@ impl BasePolicy {
         let mut rules = RepoRules::from_config_json(Some(text))
             .map_err(|_| error("Fix signal rules in the trusted base config."))?;
         let mut selected = mode(&config)?.or(requested).unwrap_or(Mode::Warn);
+        let mut eval = allow_eval(&config)?.unwrap_or(false);
         if let Some(policy) = config.get("policy") {
             let path = policy.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
                 error("Set policy to a repository-relative data path in the trusted base config.")
@@ -64,6 +77,7 @@ impl BasePolicy {
                 .ok_or_else(|| error("The trusted base policy is missing; restore it."))?;
             let org = parse(&bytes)?;
             selected = mode(&org)?.unwrap_or(selected);
+            eval = allow_eval(&org)?.unwrap_or(eval);
             if org.get("signing").is_some() {
                 signing = signing_settings(&org.to_string())?;
             }
@@ -73,6 +87,7 @@ impl BasePolicy {
             );
         }
         Ok(Self {
+            allow_eval: eval,
             mode: selected,
             signing,
             rules,

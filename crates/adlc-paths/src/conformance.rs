@@ -108,7 +108,21 @@ pub fn tool_before_reply(input: &Value) -> Value {
     };
     match read() {
         Ok((step, tool, args)) => {
-            let mut reply = decide(&step, &tool, &args).to_json();
+            let folders: Vec<std::path::PathBuf> = input["evalFolders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(Into::into)
+                .collect();
+            let mut reply = crate::decide::eval_boundary_at(
+                std::path::Path::new(&step.root),
+                &tool,
+                &args,
+                &folders,
+            )
+            .unwrap_or_else(|| decide(&step, &tool, &args))
+            .to_json();
             reply["id"] = id;
             reply
         }

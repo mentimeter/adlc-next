@@ -151,6 +151,17 @@ impl Engine {
                 "Let the process-owned eval policy settle owner moments.",
             ));
         }
+        if st.eval && matches!(op, "next" | "done") && st.status == RunStatus::Stopped {
+            return Err(Refusal::new(
+                "run-stopped",
+                if st.stopped.as_ref().is_some_and(|s| s["by"] == "eval") {
+                    "The eval policy stopped this run."
+                } else {
+                    "The owner stopped this run."
+                },
+                "Call start <request> to begin a new run.",
+            ));
+        }
         self.table.check_binding(&dir)?;
         crate::signals::ids(&dir, &self.table)?;
         crate::signals::check_existing_work(&repo.top, &dir, &st)?;
@@ -471,7 +482,7 @@ impl Engine {
                 let path = dir.join("request.txt");
                 std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
             }
-            crate::signals::start(repo, &mut st, &self.table)?;
+            crate::signals::start(repo, &mut st, &self.table, self.eval.as_ref())?;
             self.probe(&mut st, repo);
             if let Some(mode) = &self.eval {
                 self.settle_eval(repo, &mut st, mode)?;
@@ -597,7 +608,7 @@ impl Engine {
             crate::settings::Settings::load()?;
         }
         let ctx = CheckCtx {
-            eval: st.eval,
+            eval: self.eval.as_ref(),
             top: &repo.top,
             run: &st.run,
             state_dir: &state::run_dir(&repo.common_dir, &st.run),
@@ -646,7 +657,14 @@ impl Engine {
                 .is_ok_and(|result| result.is_some());
         let review_record = if terminal_review {
             timing::phase("statement", || {
-                crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())
+                crate::statements::record(
+                    repo,
+                    st,
+                    open.id,
+                    &self.table,
+                    clean.as_ref(),
+                    self.eval.as_ref(),
+                )
             })?
         } else {
             crate::statements::Recorded::default()
@@ -713,7 +731,14 @@ impl Engine {
                     // Even fixed review-only tables must use the same writer.
                     // record() refuses a Pass without a terminal review payload.
                     timing::phase("statement", || {
-                        crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())
+                        crate::statements::record(
+                            repo,
+                            st,
+                            open.id,
+                            &self.table,
+                            clean.as_ref(),
+                            self.eval.as_ref(),
+                        )
                     })?
                     .notice
                 } else {
@@ -733,7 +758,14 @@ impl Engine {
                     .is_ok()
                 });
                 timing::phase("signals", || {
-                    crate::signals::after(repo, st, &self.table, open.id, closing)
+                    crate::signals::after_with_eval(
+                        repo,
+                        st,
+                        &self.table,
+                        open.id,
+                        closing,
+                        self.eval.as_ref(),
+                    )
                 })?;
                 if matches!(open.id, "plan" | "questions" | "plan-approval") {
                     let prefix = format!(".adlc/changes/{}", st.run);
@@ -780,7 +812,7 @@ impl Engine {
                     }
                     let evidence = crate::statements::existing_work_evidence(repo, st)?;
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
-                    let signing = crate::signing::for_run(&repo.top, st)?;
+                    let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     let report = timing::phase("certificate", || {
                         adlc_evidence::close_run_with_evidence(
                             &adlc_evidence::CloseRun {
@@ -947,8 +979,9 @@ impl Engine {
             st.status = RunStatus::Stopped;
         }
         if st.status == RunStatus::Stopped {
-            st.stopped =
-                Some(json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":text}));
+            st.stopped = Some(
+                json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":format!("The owner chose to stop at {id}.")}),
+            );
             st.questions.clear();
         }
         if st.status == RunStatus::Open && st.questions.is_empty() {
@@ -987,7 +1020,7 @@ impl Engine {
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let ctx = CheckCtx {
-            eval: st.eval,
+            eval: self.eval.as_ref(),
             top: &repo.top,
             run: &st.run,
             state_dir: &state_dir,
@@ -1167,7 +1200,7 @@ impl Engine {
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let ctx = CheckCtx {
-            eval: st.eval,
+            eval: self.eval.as_ref(),
             top: &repo.top,
             run: &st.run,
             state_dir: &state_dir,

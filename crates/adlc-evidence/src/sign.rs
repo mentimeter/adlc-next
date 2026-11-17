@@ -118,6 +118,7 @@ pub(crate) fn commit(
             ],
         );
         if let Some(path) = eval_key {
+            eval_key_path(path)?;
             let program = crate::program::trusted_program("ssh-keygen", repo)?;
             ssh = format!("gpg.ssh.program={}", config_path(&program.executable));
             args.splice(0..0, ["-c", &ssh]);
@@ -159,10 +160,17 @@ pub(crate) fn commit(
 
 /// Fail at process startup rather than waiting for an SSH passphrase later.
 pub fn validate_eval_key(repo: &Path, key: &Path) -> Result<(), Error> {
+    eval_public_key(repo, key).map(|_| ())
+}
+
+/// SSH options stay separate from the absolute, regular-file operand.
+pub fn eval_public_key(repo: &Path, key: &Path) -> Result<String, Error> {
+    eval_key_path(key)?;
     let program = crate::program::trusted_program("ssh-keygen", repo)?;
     let out = std::process::Command::new(program.executable)
         .args(["-y", "-P", "", "-f"])
         .arg(key)
+        .arg("--")
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|_| {
@@ -175,6 +183,33 @@ pub fn validate_eval_key(repo: &Path, key: &Path) -> Result<(), Error> {
         return Err(Error::new(
             "The eval SSH key is unreadable or encrypted.",
             "Use an SSH private key with no passphrase in the dedicated eval folder.",
+        ));
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| {
+        Error::new(
+            "Invalid SSH public key output.",
+            "Generate an unencrypted SSH eval key and retry.",
+        )
+    })?;
+    let fields: Vec<_> = text.split_whitespace().take(2).collect();
+    if fields.len() != 2 {
+        return Err(Error::new(
+            "Invalid SSH public key output.",
+            "Generate an unencrypted SSH eval key and retry.",
+        ));
+    }
+    // A private key's comment is data, never another allowed-signers entry.
+    Ok(fields.join(" "))
+}
+
+fn eval_key_path(key: &Path) -> Result<(), Error> {
+    if !key.is_absolute()
+        || key.as_os_str().to_string_lossy().starts_with('-')
+        || !std::fs::symlink_metadata(key).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    {
+        return Err(Error::new(
+            "Invalid eval key path.",
+            "Use an absolute path to a regular SSH private key, not a symlink or option.",
         ));
     }
     Ok(())

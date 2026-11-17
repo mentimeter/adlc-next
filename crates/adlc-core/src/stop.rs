@@ -71,7 +71,12 @@ pub(crate) fn stop_with_eval(
     crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run, eval))
 }
 
-fn stop_confirmed(repo: &Repo, dir: &std::path::Path, run: &str, eval: Option<&crate::eval::EvalMode>) -> Result<Value, Refusal> {
+fn stop_confirmed(
+    repo: &Repo,
+    dir: &std::path::Path,
+    run: &str,
+    eval: Option<&crate::eval::EvalMode>,
+) -> Result<Value, Refusal> {
     // Never hold the lock while the person reads. Reload under the engine's
     // lock so a concurrent operation cannot be overwritten by stale state.
     let _lock = match state::try_lock(dir) {

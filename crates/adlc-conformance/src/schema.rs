@@ -467,6 +467,7 @@ pub const SPECS: &[Spec] = &[
         file: "path-rules/tool-before.jsonl",
         id_prefix: "tool-before.",
         fields: &[
+            opt("evalFolders", Ty::StrList),
             req("context", Ty::Obj),
             req("request", Ty::Obj),
             req("expect", Ty::Obj),

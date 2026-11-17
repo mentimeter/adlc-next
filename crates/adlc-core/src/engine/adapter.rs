@@ -90,6 +90,9 @@ impl Engine {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let _lock = state::lock(&dir)?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
+        if st.session != session {
+            return Ok(silent);
+        }
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
         if let Some(mode) = &self.eval {
             if self.settle_eval(&repo, &mut st, mode)? {
@@ -100,9 +103,6 @@ impl Engine {
             if st.status != RunStatus::Open {
                 return Ok(silent);
             }
-        }
-        if st.session != session {
-            return Ok(silent);
         }
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
         let before = st.clone();

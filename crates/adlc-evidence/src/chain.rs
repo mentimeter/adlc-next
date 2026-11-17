@@ -43,6 +43,19 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
     Ok(entries)
 }
 
+/// A cheap mode check for real processes. Append still validates the full chain.
+pub fn eval_tip(repo: &Path, ticket: &str) -> Result<bool, Error> {
+    let Some(commit) = git::resolve(repo, &git::reference("cert", ticket)?)? else {
+        return Ok(false);
+    };
+    let raw = git::commit(repo, &commit)?;
+    let bytes = match crate::batch::statement(repo, &commit, &raw) {
+        Some(bytes) => bytes?,
+        None => read_statement(repo, &commit)?,
+    };
+    Ok(statement::decode(&commit, &bytes)?.predicate.eval)
+}
+
 pub(crate) fn read_statement(repo: &Path, commit: &str) -> Result<Vec<u8>, Error> {
     let tree = git::uncached(repo, &["ls-tree", "-z", commit], &[])?;
     let files: Vec<_> = tree.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();

@@ -444,22 +444,27 @@ pub fn approval_statement(
 }
 
 pub fn has_approval(top: &std::path::Path, run: &str) -> Result<bool, crate::refusal::Refusal> {
-    has_approval_for(top, run, false)
+    has_approval_for(top, run, None)
 }
 
 pub(crate) fn has_approval_for(
     top: &std::path::Path,
     run: &str,
-    eval: bool,
+    mode: Option<&crate::eval::EvalMode>,
 ) -> Result<bool, crate::refusal::Refusal> {
     use adlc_evidence::*;
+    let eval = mode.is_some();
+    if mode.is_some_and(|m| !m.approves()) {
+        return Ok(false);
+    }
     let digest = covered_plan(top, run)?.hash();
-    let signer = if eval {
-        Signer::Eval { key: None }
+    let signer = if let Some(mode) = mode {
+        mode.signer(&crate::git::discover(top)?)?
     } else {
         crate::signing::load_for_approval(top)?.signer
     };
-    check_chain(top, run, &Verify::Unsigned).map_err(crate::signing::evidence_error)?;
+    let verify = mode.map_or(Verify::Unsigned, |m| m.verification());
+    check_chain(top, run, &verify).map_err(crate::signing::evidence_error)?;
     for (commit, bytes) in read_chain(top, run).map_err(crate::signing::evidence_error)? {
         let st: Statement =
             serde_json::from_slice(&bytes).expect("check_chain decoded canonical statements");
@@ -576,7 +581,7 @@ mod tests {
             at: 0,
         }];
         let ctx = CheckCtx {
-            eval: false,
+            eval: None,
             top: &top,
             run: RUN,
             state_dir: &state,

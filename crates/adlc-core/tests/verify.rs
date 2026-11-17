@@ -4,9 +4,15 @@ mod support;
 use adlc_evidence::*;
 use evidence_support::*;
 
-fn eval_chain() -> (Repo, &'static str) {
+fn eval_chain(approval: bool) -> (Repo, &'static str, std::path::PathBuf) {
     let repo = Repo::new();
     let ticket = "T-00000000000000000000000001";
+    support::planning::write_plan(&repo.0, ticket);
+    if approval {
+        let covered = adlc_core::planning::covered_plan(&repo.0, ticket).unwrap();
+        let st = adlc_core::planning::approval_statement(&repo.0, ticket, &covered).unwrap();
+        append(&repo.0, ticket, st, &Signer::Eval { key: None }).unwrap();
+    }
     let st = Statement {
         _type: STATEMENT_TYPE.into(),
         predicate_type: PREDICATE_TYPE.into(),
@@ -32,11 +38,19 @@ fn eval_chain() -> (Repo, &'static str) {
         },
     };
     append(&repo.0, ticket, st, &Signer::Eval { key: None }).unwrap();
-    (repo, ticket)
+    let folder = repo.0.with_extension("eval");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.canonicalize().unwrap().join("config.json");
+    std::fs::write(
+        &path,
+        r#"{"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}"#,
+    )
+    .unwrap();
+    (repo, ticket, path)
 }
 #[test]
 fn verify_refuses_an_eval_chain_in_warn_and_enforce() {
-    let (repo, ticket) = eval_chain();
+    let (repo, ticket, _) = eval_chain(true);
     for mode in ["warn", "enforce"] {
         let out = support::command()
             .current_dir(&repo.0)
@@ -49,10 +63,11 @@ fn verify_refuses_an_eval_chain_in_warn_and_enforce() {
 }
 #[test]
 fn verify_allow_eval_reports_eval() {
-    let (repo, ticket) = eval_chain();
+    let (repo, ticket, config) = eval_chain(true);
     for mode in ["warn", "enforce"] {
         let out = support::command()
             .current_dir(&repo.0)
+            .env("ADLC_NEXT_EVAL", &config)
             .args(["verify", "--allow-eval", "--chain", ticket, "--mode", mode])
             .output()
             .unwrap();
@@ -70,9 +85,9 @@ fn verify_allow_eval_reports_eval() {
 }
 #[test]
 fn allow_eval_does_not_change_a_real_chain() {
-    let (repo, ticket) = eval_chain();
+    let (repo, ticket, _) = eval_chain(true);
     let entries = read_chain(&repo.0, ticket).unwrap();
-    let st: Statement = serde_json::from_slice(&entries[0].1).unwrap();
+    let st: Statement = serde_json::from_slice(&entries.last().unwrap().1).unwrap();
     evidence_support::git(
         &repo.0,
         &["update-ref", "-d", &format!("refs/adlc/cert/{ticket}")],
@@ -94,6 +109,32 @@ fn allow_eval_does_not_change_a_real_chain() {
         assert_eq!(without.status.code(), with.status.code());
         assert_eq!(without.stdout, with.stdout);
     }
+}
+
+#[test]
+fn verify_allow_eval_requires_an_approval_even_for_a_minimal_chain() {
+    let (repo, ticket, config) = eval_chain(false);
+    for mode in ["warn", "enforce"] {
+        let output = support::command()
+            .current_dir(&repo.0)
+            .env("ADLC_NEXT_EVAL", &config)
+            .args(["verify", "--chain", ticket, "--allow-eval", "--mode", mode])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("approval"));
+    }
+}
+
+#[test]
+fn verify_chain_mode_off_remains_a_usage_error() {
+    let (repo, ticket, _) = eval_chain(false);
+    let output = support::command()
+        .current_dir(&repo.0)
+        .args(["verify", "--chain", ticket, "--mode", "off"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
 }
 
 #[test]
