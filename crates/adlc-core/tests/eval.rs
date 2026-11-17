@@ -398,6 +398,51 @@ fn settings_and_repository_config_have_no_eval_key() {
             .all(|s| s["key"] != "eval")
     );
 }
+
+#[test]
+fn eval_pull_request_hold_overrides_the_personal_setting() {
+    let repo = support::scratch_repo("eval-hold");
+    git_text(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic base",
+        ],
+    );
+    let (_, path) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","pullRequest":{"policy":"hold"}}),
+    );
+    let settings = repo.join(".git/personal-settings.json");
+    std::fs::write(&settings, r#"{"pullRequest":{"hold":false}}"#).unwrap();
+    let output = support::command()
+        .current_dir(&repo)
+        .env("ADLC_NEXT_SETTINGS", settings)
+        .env("ADLC_NEXT_EVAL", path)
+        .args(["start", "Add a feature"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let repo = git::discover(&repo).unwrap();
+    let signals: Value = serde_json::from_slice(
+        &std::fs::read(
+            state::run_dir(&repo.common_dir, reply["run"].as_str().unwrap()).join("signals.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let steps = signals["steps"].as_array().unwrap();
+    assert!(steps.iter().any(|s| s == "plan"), "{signals}");
+    assert!(steps.iter().all(|s| s != "pull-request"), "{signals}");
+}
 #[test]
 fn config_inside_the_repository_is_refused() {
     let repo = support::scratch_repo("eval-inside").canonicalize().unwrap();

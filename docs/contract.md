@@ -1054,6 +1054,8 @@ At start the core writes `eval: true` in state and `eval.json` beside it, record
 policy names and eval key path. Real runs have neither. The process and run must agree in both directions
 (`eval-mismatch`), and the config's bytes must still match the startup digest (`eval-config-changed`).
 No later operation changes the run's mode. Eval runs ignore `owner.away`.
+PR 1 also honors `pullRequest: hold` regardless of the personal setting: the schedule ends after
+certification without opening a pull request. The `open` policy remains refused at load.
 
 Before replying, PR 1 approves an open plan only when the process and run are eval and the
 `planApproval` policy is `approve`. It runs the same plan and decision checks as person approval.

@@ -6,6 +6,8 @@ Part of #373, PR 1. The harness enables eval with `ADLC_NEXT_EVAL`, read once be
 a verb. Its strict `adlc.eval/1` config and optional SSH key live in dedicated external folders.
 Invalid configuration exits 2. Unsupported policies refuse at load, not midway through a run.
 This build approves plans by policy and stops at every other owner question.
+It honors `pullRequest: hold` regardless of the personal setting. This small override moved forward
+from PR 2 so that every policy accepted by the loader is effective.
 
 ## Two layers
 
