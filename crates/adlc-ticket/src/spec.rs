@@ -351,21 +351,33 @@ impl Spec {
             }
         }
         for check in checks {
-            let split_error = program::words(&check.command).err();
-            let next = if split_error.is_some() {
-                format!(
-                    "Fix Check {}: `{}` so it runs without a shell: quotes are fine; put pipes, redirects, ;, && and $ in a repository script, then call done.",
-                    check.number, check.command
-                )
-            } else {
-                format!(
-                    "Install the program or fix Check {}: `{}`, then call done.",
-                    check.number, check.command
-                )
+            let (message, next) = match program::words(&check.command) {
+                Err(message) => {
+                    let next = if message.starts_with("Command contains shell character") {
+                        format!(
+                            "Fix Check {}: `{}` so it runs without a shell: quotes are fine; put pipes, redirects, ;, && and $ in a repository script, then call done.",
+                            check.number, check.command
+                        )
+                    } else {
+                        format!(
+                            "Fix Check {}: `{}` so its quotes close and no word starts with #, then call done.",
+                            check.number, check.command
+                        )
+                    };
+                    (message, next)
+                }
+                Ok(_) => match lookup.find(&check.command) {
+                    Ok(_) => continue,
+                    Err(message) => (
+                        message,
+                        format!(
+                            "Install the program or fix Check {}: `{}`, then call done.",
+                            check.number, check.command
+                        ),
+                    ),
+                },
             };
-            if let Err(message) = split_error.map_or_else(|| lookup.find(&check.command), Err) {
-                problems.push(problem(Some(check.line), message, next));
-            }
+            problems.push(problem(Some(check.line), message, next));
         }
         problems
     }

@@ -154,11 +154,13 @@ likely run the same tests again. The rule compares words only: it also refuses a
 and it does not catch extra words such as `-- --nocapture`. A test config that cannot be read skips this rule; build
 refuses that config.
 
-A check runs without a shell. The core splits it into words as a POSIX shell would: single quotes are literal;
-double quotes are literal and refuse `$`, a backtick and `\`; parts next to each other join into one word; `""` is an
-empty word. Outside quotes, `|`, `&`, `;`, `<`, `>`, `(`, `)`, `$`, a backtick, `\`, `*`, `?`, `~` and a line break are
-refused, as is an unclosed quote. `plan`, `questions` and `plan-approval` refuse such a check, and so does `build`,
-before any command runs.
+A check runs without a shell. The core splits it into words with POSIX shell quoting rules. Single quotes keep
+their contents literal. Double quotes keep their contents literal but refuse `$`, a backtick and `\`. Parts next to
+each other join into one word. `""` is an empty word. Unquoted `[` and `]` pass as written; the core never expands
+file names. Outside quotes, `|`, `&`, `;`, `<`, `>`, `(`, `)`, `$`, a backtick, `\`, `*`, `?` and `~` are refused.
+A line break is refused anywhere, even inside quotes. An unclosed quote or a word starting with an unquoted `#` is
+refused too. A leading `NAME=value` sets an environment variable only when `NAME=` is unquoted.
+`plan`, `questions` and `plan-approval` refuse these checks, and so does `build`, before any command runs.
 
 Only blank lines may sit between the `---` line and `## Appendix`. The core reads `Check N:` lines only under
 `### Checks`. A heading or a `---` line inside a code fence is prose. Any other shape is refused, and the refusal names

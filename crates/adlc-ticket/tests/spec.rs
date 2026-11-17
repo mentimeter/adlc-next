@@ -416,3 +416,27 @@ fn shell_operators_in_a_check_are_refused_at_plan() {
         "Fix Check 1: `checker | other` so it runs without a shell: quotes are fine; put pipes, redirects, ;, && and $ in a repository script, then call done."
     );
 }
+
+#[test]
+fn unclosed_quotes_and_leading_comments_name_the_syntax_fix() {
+    for (command, message) in [
+        ("checker 'open", "unclosed ' quote"),
+        ("checker \"open", "unclosed \" quote"),
+        ("checker # comment", "word cannot start with #"),
+    ] {
+        let text = format!("{HUMAN}\n---\n\n## Appendix\n### Checks\nCheck 1: `{command}`\n");
+        let problems = spec::parse(&text).unwrap().check(&lookup(Path::new(".")));
+        assert_eq!(problems.len(), 1, "{command}: {problems:?}");
+        assert!(problems[0].message.contains(message), "{problems:?}");
+        assert_eq!(
+            problems[0].next,
+            format!(
+                "Fix Check 1: `{command}` so its quotes close and no word starts with #, then call done."
+            )
+        );
+        assert!(
+            !problems[0].next.contains("quotes are fine"),
+            "{problems:?}"
+        );
+    }
+}

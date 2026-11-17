@@ -64,6 +64,24 @@ fn planner_brief_says_checks_may_quote() {
 }
 
 #[test]
+fn planner_brief_preserves_answer_and_check_instructions() {
+    let (mut model, _) = start("planning-exact-instructions");
+    let reply = model.one(Call::send("next"));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    for instruction in [
+        "{id, text, options, recommended, reason}",
+        "matching byte for byte",
+        "suggest a free-text answer",
+        "noChange true with specSection null",
+        "Done-when line N gets exactly one Check N: `<command>` line",
+        "checks must not repeat it or part of it",
+    ] {
+        assert!(brief.contains(instruction), "{instruction}: {brief}");
+    }
+    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+}
+
+#[test]
 fn packet_shows_the_recommended_option_and_reason() {
     let (mut model, run) = start("planning-recommended-packet");
     questions(&mut model, &run);

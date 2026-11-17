@@ -109,6 +109,7 @@ impl<'a> Lookup<'a> {
             .iter()
             .find(|word| !word.assignment_ok)
             .map(|word| word.text.as_str())
+            .filter(|program| !program.is_empty())
             .ok_or("The check has no program. Add a program after any NAME=value words.")?;
         if program.contains(['/', '\\']) {
             #[cfg(windows)]

@@ -94,3 +94,19 @@ fn only_spaces_and_tabs_split_and_leading_comments_are_refused() {
     }
     assert_eq!(words("check '#literal' a#b").unwrap()[1].text, "#literal");
 }
+
+#[test]
+fn empty_program_word_is_refused_without_skipping_to_the_next_word() {
+    let lookup = adlc_ticket::program::Lookup {
+        top: std::path::Path::new("."),
+        path: None,
+        pathext: None,
+    };
+    for command in [r#""" node"#, "A=1 '' node"] {
+        assert_eq!(
+            lookup.find(command).unwrap_err(),
+            "The check has no program. Add a program after any NAME=value words.",
+            "{command}"
+        );
+    }
+}
