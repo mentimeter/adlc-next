@@ -78,6 +78,10 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let mut expected = before;
     expected.status = RunStatus::Stopped;
     expected.questions.clear();
+    expected.stopped = Some(json!({
+        "by":"owner","moment":"stub-one","policy":"stop","question":null,
+        "reason":"The owner stopped this run."
+    }));
     assert_eq!(state::load(&repo.common_dir, &run).unwrap(), expected);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let entry: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
