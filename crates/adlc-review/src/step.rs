@@ -479,6 +479,22 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             )?]
         }
     } else {
+        let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
+        let notes = state
+            .reviewers
+            .iter()
+            .filter_map(|id| {
+                adlc_models::resolve_reviewer(
+                    ctx.config,
+                    &adlc_models::Role::Reviewer(id.clone()),
+                    &builder,
+                )
+                .note
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        state.resolution_note = (!notes.is_empty()).then(|| notes.join(" "));
         run::run_reviewers(provider, ctx.config, &packet, &ids, ctx.run_dir)?
     };
     for result in results {

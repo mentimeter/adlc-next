@@ -666,6 +666,25 @@ fn dismissed_high_handover_is_not_a_rounds_limit() {
 #[test]
 fn clean_fix_review_passes_and_evidence_never_contains_diff_copies() {
     let repo = Repo::default();
+    let config = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"mid":["acme/mid","openai/medium"]}}}"#,
+    ))
+    .unwrap();
+    let advance = |repo: &Repo, provider: &StandIn| {
+        step::advance(&Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into(), "tests".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            signals: vec!["behavior-change".into()],
+            config: &config,
+            provider: Some(provider),
+        })
+        .unwrap()
+    };
     repo.write("src/a.rs", "first change\n");
     let provider = StandIn {
         finding: true,

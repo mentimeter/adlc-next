@@ -6,13 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const DEFAULT_MODELS: &str = r#"{
-  "strengths": {
-    "cheap": "openai/gpt-6-luna",
-    "mid": ["openai/gpt-6.1-sol", "anthropic/claude-sonnet-5.5"],
-    "frontier": "anthropic/claude-opus-5.5"
-  }
-}"#;
+pub use adlc_models::DEFAULT_MODELS;
 
 fn refused(message: impl Into<String>) -> Refusal {
     Refusal::new(

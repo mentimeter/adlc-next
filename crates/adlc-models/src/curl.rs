@@ -160,6 +160,25 @@ pub fn build_curl_request_with_timeout(
     body: &Value,
     timeout: Duration,
 ) -> Result<CurlRequest, ProviderError> {
+    build_request(key, base, "chat/completions", Some(body), timeout)
+}
+
+pub fn build_curl_get(
+    key: &ApiKey,
+    base: &str,
+    path: &str,
+    timeout: Duration,
+) -> Result<CurlRequest, ProviderError> {
+    build_request(key, base, path, None, timeout)
+}
+
+fn build_request(
+    key: &ApiKey,
+    base: &str,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<CurlRequest, ProviderError> {
     validate_key(key)?;
     if timeout.is_zero() {
         return Err(transport(
@@ -187,7 +206,7 @@ pub fn build_curl_request_with_timeout(
         "-H",
         "Content-Type: application/json",
         "-X",
-        "POST",
+        if body.is_some() { "POST" } else { "GET" },
         "--config",
         "-",
         "-o",
@@ -199,15 +218,18 @@ pub fn build_curl_request_with_timeout(
     .into_iter()
     .map(str::to_owned)
     .collect();
-    argv.push(format!("{}/chat/completions", base.trim_end_matches('/')));
+    argv.push(format!(
+        "{}/{}",
+        base.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    ));
     if loopback {
         argv.extend(["--noproxy".into(), "*".into()]);
     }
-    let config = format!(
-        "header = \"Authorization: {}\"\ndata-binary = \"{}\"\n",
-        quote(&key.bearer()),
-        quote(&body.to_string())
-    );
+    let mut config = format!("header = \"Authorization: {}\"\n", quote(&key.bearer()));
+    if let Some(body) = body {
+        config.push_str(&format!("data-binary = \"{}\"\n", quote(&body.to_string())));
+    }
     if config.len() > CONFIG_LIMIT {
         return Err(transport(
             "The escaped curl config exceeds the 8 MiB safety limit.",

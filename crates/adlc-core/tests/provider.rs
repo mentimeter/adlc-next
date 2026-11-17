@@ -225,6 +225,9 @@ fn provider_call_log_matches_engine_shape() {
 #[test]
 fn debug_reviewer_applies_family_rule() {
     let repo = scratch_repo("provider-reviewer-family");
+    let config = r#"{"models":{"strengths":{"mid":["acme/builder","openai/gpt-4.1"]}}}"#;
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(repo.join(".adlc/config.json"), config).unwrap();
     let stub = Stub::start(vec![Response::json(
         200,
         completion(json!({"answer":"reviewed"})),
@@ -243,10 +246,10 @@ fn debug_reviewer_applies_family_rule() {
     let requests = stub.requests();
     assert_eq!(requests.len(), 1);
     let body: Value = serde_json::from_str(&requests[0].body).unwrap();
-    // This test intentionally pins the built-in gateway id used by the CLI.
+    // Keep the expected gateway id in this fixture, independent of the defaults.
     assert_eq!(body["model"], "openai/gpt-4.1");
     let builder = adlc_models::resolve(
-        &adlc_models::ModelsConfig::builtin(),
+        &adlc_models::ModelsConfig::from_config_json(Some(config)).unwrap(),
         &adlc_models::Role::Builder,
     );
     assert_ne!(

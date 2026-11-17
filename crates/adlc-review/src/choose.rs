@@ -172,7 +172,28 @@ pub fn reply(v: &Value) -> Value {
     })();
     match result {
         Ok(choices) => {
-            json!({"id":v["id"],"reviewers":choices.iter().map(|c| &c.reviewer).collect::<Vec<_>>(),"choices":choices})
+            let mut reply = json!({"id":v["id"],"reviewers":choices.iter().map(|c| &c.reviewer).collect::<Vec<_>>(),"choices":choices});
+            if v["config"].get("models").is_some() {
+                let Ok(config) = adlc_models::ModelsConfig::from_config_json(
+                    v.get("config").map(Value::to_string).as_deref(),
+                ) else {
+                    return json!({"id":v["id"],"error":"config-invalid"});
+                };
+                let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
+                let models: serde_json::Map<String, Value> = choices
+                    .iter()
+                    .map(|choice| {
+                        let resolution = adlc_models::resolve_reviewer(
+                            &config,
+                            &adlc_models::Role::Reviewer(choice.reviewer.clone()),
+                            &builder,
+                        );
+                        (choice.reviewer.clone(), json!({"model":resolution.model.as_str(),"note":resolution.note,"sameFamily":resolution.same_family}))
+                    })
+                    .collect();
+                reply["models"] = json!(models);
+            }
+            reply
         }
         Err(_) => json!({"id":v["id"],"error":"config-invalid"}),
     }

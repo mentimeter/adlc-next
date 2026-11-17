@@ -81,16 +81,27 @@ pub fn rules_reply(v: &Value) -> Value {
             id: None,
         })
     };
-    let provider = ScriptedProvider::new(vec![result]);
-    let resolution = adlc_models::resolve(
-        &adlc_models::ModelsConfig::builtin(),
-        &adlc_models::Role::Judge,
-    );
+    let mut provider = ScriptedProvider::new(vec![result]);
+    if let Some(listed) = v["jevListed"].as_bool() {
+        provider = provider.with_catalogue(if listed {
+            vec![adlc_models::ModelId::parse(adlc_models::JEV).expect("built-in judge model")]
+        } else {
+            vec![]
+        });
+    }
+    let config = match adlc_models::ModelsConfig::from_config_json(
+        v.get("config").map(Value::to_string).as_deref(),
+    ) {
+        Ok(config) => config,
+        Err(_) => {
+            return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
+        }
+    };
     let mut signals = SignalSet::default();
     signals.merge(outcome.raised);
-    signals.merge(judge::ask(
+    let judged = judge::ask(
         &provider,
-        &resolution,
+        &config,
         None,
         &outcome.undecided,
         if v["phase"] == "request" {
@@ -100,9 +111,15 @@ pub fn rules_reply(v: &Value) -> Value {
         },
         request,
         &diff,
-    ));
+    );
+    let model = judged
+        .model
+        .as_ref()
+        .map(|model| model.as_str().to_string());
+    let source = judged.source.map(|source| source.as_str());
+    signals.merge(judged);
     signals.merge_chain(strings(&v["chainSignals"]));
-    json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>()})
+    json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":model,"judgeSource":source,"judgeCalls":provider.requests().len()})
 }
 pub fn steps_reply(v: &Value) -> Value {
     let mut set = SignalSet::default();

@@ -214,11 +214,34 @@ pub const SPECS: &[Spec] = &[
                     opt("reviewers", Ty::StrList),
                     opt("error", Ty::NonEmptyStr),
                     opt("reasons", Ty::Obj),
+                    opt("models", Ty::Obj),
                 ],
                 "expect",
             )?;
             if v["expect"].get("reviewers").is_none() && v["expect"].get("error").is_none() {
                 return Err("expect needs reviewers or error".into());
+            }
+            for model in v["expect"]["models"]
+                .as_object()
+                .into_iter()
+                .flat_map(|models| models.values())
+            {
+                check_fields(
+                    model,
+                    &[
+                        req("model", Ty::NonEmptyStr),
+                        req(
+                            "note",
+                            if model["note"].is_null() {
+                                Ty::Null
+                            } else {
+                                Ty::NonEmptyStr
+                            },
+                        ),
+                        req("sameFamily", Ty::Bool),
+                    ],
+                    "expect.models[]",
+                )?;
             }
             for reasons in v["expect"]["reasons"]
                 .as_object()
@@ -389,6 +412,7 @@ pub const SPECS: &[Spec] = &[
             opt("chainSignals", Ty::StrList),
             opt("files", Ty::List),
             opt("judge", Ty::Obj),
+            opt("jevListed", Ty::Bool),
             req("expect", Ty::Obj),
         ],
         check: check_signal_rules,
@@ -573,6 +597,9 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
             req("signals", Ty::List),
             req("judgeAsked", Ty::StrList),
             opt("reasonHas", Ty::Obj),
+            opt("judgeModel", Ty::NonEmptyStr),
+            opt("judgeSource", Ty::OneOf(&["jev", "fallback", "pinned"])),
+            opt("judgeCalls", Ty::Count),
             opt(
                 "error",
                 Ty::OneOf(&["config-invalid", "base-config-unreadable"]),

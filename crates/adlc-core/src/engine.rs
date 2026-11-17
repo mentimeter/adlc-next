@@ -1173,7 +1173,11 @@ impl Engine {
                     } else {
                         adlc_models::resolve(&config, &role)
                     };
-                    Ok(resolution.dispatch(&brief, harness.as_ref()))
+                    let mut dispatch = resolution.dispatch(&brief, harness.as_ref());
+                    if let Some(note) = resolution.note {
+                        dispatch["note"] = json!(note);
+                    }
+                    Ok(dispatch)
                 } else {
                     Ok(adlc_models::harness_dispatch(
                         harness.as_ref(),

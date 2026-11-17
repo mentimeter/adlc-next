@@ -57,6 +57,7 @@ mod isolation_tests {
     }
 }
 
+#[derive(Clone)]
 pub struct Response {
     status: u16,
     body: String,
@@ -103,6 +104,7 @@ impl Response {
 
 #[derive(Clone)]
 pub struct Request {
+    pub method: String,
     pub path: String,
     pub headers: BTreeMap<String, String>,
     pub body: String,
@@ -111,18 +113,28 @@ pub struct Request {
 pub struct Stub {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<Request>>>,
+    catalogue_requests: Arc<Mutex<Vec<Request>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Stub {
     pub fn start(replies: Vec<Response>) -> Self {
+        Self::with_catalogue(
+            replies,
+            Response::text(404, "No catalogue configured.".into()),
+        )
+    }
+
+    pub fn with_catalogue(replies: Vec<Response>, catalogue: Response) -> Self {
         let listener =
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("bind loopback fixture");
         let addr = listener.local_addr().expect("loopback address");
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let catalogue_requests = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let saved = requests.clone();
+        let catalogues = catalogue_requests.clone();
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
             let mut replies: VecDeque<_> = replies.into();
@@ -136,10 +148,18 @@ impl Stub {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                 if let Ok(request) = read_request(&mut stream) {
-                    saved.lock().expect("fixture request lock").push(request);
-                    let response = replies.pop_front().unwrap_or_else(|| {
-                        Response::text(500, "Add a scripted HTTP reply.".into())
-                    });
+                    let response = if request.method == "GET" && request.path.ends_with("/models") {
+                        catalogues
+                            .lock()
+                            .expect("fixture catalogue request lock")
+                            .push(request);
+                        catalogue.clone()
+                    } else {
+                        saved.lock().expect("fixture request lock").push(request);
+                        replies.pop_front().unwrap_or_else(|| {
+                            Response::text(500, "Add a scripted HTTP reply.".into())
+                        })
+                    };
                     if let Some(duration) = response.stall {
                         std::thread::sleep(duration);
                     } else if let Some(raw) = response.raw {
@@ -159,6 +179,7 @@ impl Stub {
         Self {
             addr,
             requests,
+            catalogue_requests,
             stop,
             thread: Some(thread),
         }
@@ -169,6 +190,12 @@ impl Stub {
     }
     pub fn requests(&self) -> Vec<Request> {
         self.requests.lock().expect("fixture request lock").clone()
+    }
+    pub fn catalogue_requests(&self) -> Vec<Request> {
+        self.catalogue_requests
+            .lock()
+            .expect("fixture catalogue request lock")
+            .clone()
     }
 }
 
@@ -186,6 +213,7 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Request> {
     let mut reader = io::BufReader::new(stream);
     let mut first = String::new();
     reader.read_line(&mut first)?;
+    let method = first.split_whitespace().next().unwrap_or("").to_string();
     let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
     let mut headers = BTreeMap::new();
     let mut size = first.len();
@@ -215,6 +243,7 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Request> {
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     Ok(Request {
+        method,
         path,
         headers,
         body: String::from_utf8_lossy(&body).into_owned(),

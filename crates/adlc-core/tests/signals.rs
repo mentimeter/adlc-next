@@ -765,6 +765,80 @@ fn judge_unavailable_adds_signals() {
 }
 
 #[test]
+fn judge_log_and_spend_name_the_answering_model() {
+    if signing_fixture::isolated("judge_log_and_spend_name_the_answering_model") {
+        return;
+    }
+    for source in ["jev", "fallback", "pinned"] {
+        let mut run = Run::new("signals-judge-source");
+        let model = match source {
+            "jev" => adlc_models::JEV,
+            "pinned" => "acme/pinned",
+            _ => "acme/small",
+        };
+        let answer = json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"docs"},
+            {"signal":"unclear-request","verdict":"none","reason":"clear"}
+        ]});
+        let mut replies = vec![];
+        if source == "fallback" {
+            replies.push(Response::json(
+                400,
+                json!({"error":"decision model requires another API"}),
+            ));
+        }
+        replies.push(Response::json(200, json!({"model":model,"choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}})));
+        run.stub = Stub::with_catalogue(
+            replies,
+            Response::json(200, json!({"data":[{"id":adlc_models::JEV}]})),
+        );
+        let mut config = json!({"models":{"strengths":{"cheap":"acme/small"}}});
+        if source == "pinned" {
+            config["models"]["roles"] = json!({"judge":"acme/pinned"});
+        }
+        std::fs::create_dir_all(run.repo.join(".adlc")).unwrap();
+        std::fs::write(run.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+        run.commit_all();
+        let started = run.call(&["start", "Edit README.md"]);
+        assert_eq!(started["ok"], true, "{started}");
+        let dir = run.repo.join(format!(
+            ".git/adlc-next/runs/{}",
+            started["run"].as_str().unwrap()
+        ));
+        let log: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let judges: Vec<_> = log
+            .iter()
+            .filter(|event| event["event"] == "judge")
+            .collect();
+        assert_eq!(judges.len(), 1, "{log:?}");
+        assert_eq!(judges[0]["model"], model);
+        assert_eq!(judges[0]["source"], source);
+        if source == "fallback" {
+            assert!(judges[0]["note"].as_str().unwrap().contains("HTTP 400"));
+        }
+        let spend: Vec<Value> = std::fs::read_to_string(dir.join("spend.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(spend.len(), 1);
+        assert_eq!(spend[0]["model"], model);
+        assert_eq!(
+            run.stub.requests().len(),
+            if source == "fallback" { 2 } else { 1 }
+        );
+        assert_eq!(
+            run.stub.catalogue_requests().len(),
+            usize::from(source != "pinned")
+        );
+    }
+}
+
+#[test]
 fn diff_uses_removed_base_patterns_and_adds_steps() {
     if signing_fixture::isolated("diff_uses_removed_base_patterns_and_adds_steps") {
         return;

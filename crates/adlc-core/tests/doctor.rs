@@ -24,6 +24,182 @@ fn binary_dir() -> &'static Path {
     Path::new(BIN).parent().unwrap()
 }
 
+fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Output {
+    let mut paths = vec![binary_dir().to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let mut command = support::command();
+    command
+        .arg("doctor")
+        .current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("home/config"))
+        .env_remove("USERPROFILE")
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("ADLC_NEXT_BIN")
+        .env_remove("AI_GATEWAY_API_KEY")
+        .env("ADLC_AI_GATEWAY_URL", stub.url())
+        .env("PATH", std::env::join_paths(paths).unwrap());
+    if key {
+        command.env(
+            "AI_GATEWAY_API_KEY",
+            ["synthetic", "doctor", "key"].join("-"),
+        );
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
+    use adlc_models::stub::Stub;
+    let root = scratch_repo("doctor-model-roles");
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"cheap":"acme/small","mid":["acme/mid","globex/mid"],"frontier":"globex/large"},"effort":{"mid":"medium"},"roles":{"planner":{"model":"globex/planner","effort":"high"},"reviewer.tests":"cheap","reviewer.security":"frontier"}}}"#).unwrap();
+    let stub = Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with("model "))
+        .collect();
+    assert_eq!(lines.len(), 9, "{text}");
+    for role in [
+        "planner",
+        "builder",
+        "verifier",
+        "fixer",
+        "second-opinion",
+        "judge",
+        "reviewer",
+        "reviewer.tests",
+        "reviewer.security",
+    ] {
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.starts_with(&format!("model {role}:")))
+                .count(),
+            1,
+            "{text}"
+        );
+    }
+    assert!(
+        text.contains("model planner: globex/planner (pinned, effort: high)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("model builder: acme/mid (mid, effort: medium)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("model reviewer: globex/mid (mid, effort: medium)"),
+        "{text}"
+    );
+    let judge = lines
+        .iter()
+        .find(|line| line.starts_with("model judge:"))
+        .unwrap();
+    for expected in [
+        "acme/small",
+        "cheap",
+        "effort: default",
+        "unknown",
+        "fallback",
+        "answers",
+    ] {
+        assert!(judge.contains(expected), "{judge}");
+    }
+    assert!(stub.requests().is_empty());
+    assert!(stub.catalogue_requests().is_empty());
+}
+
+#[test]
+fn doctor_names_jev_when_listed_without_calling_a_model() {
+    use adlc_models::{
+        JEV,
+        stub::{Response, Stub},
+    };
+    let root = scratch_repo("doctor-jev");
+    let stub = Stub::with_catalogue(
+        vec![],
+        Response::json(200, serde_json::json!({"data":[{"id":JEV}]})),
+    );
+    let output = model_doctor(&root, &stub, true);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("model judge:"))
+        .unwrap();
+    assert!(line.contains(JEV), "{line}");
+    assert!(line.ends_with("; jev"), "{line}");
+    assert!(line.contains("cheap, effort: default"), "{line}");
+    assert_eq!(stub.catalogue_requests().len(), 1);
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn doctor_keeps_pins_and_shows_same_family_advice() {
+    use adlc_models::stub::Stub;
+    let root = scratch_repo("doctor-pinned-models");
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"]},"roles":{"reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
+    let stub = Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, true);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    for (name, model, effort) in [
+        ("reviewer", "acme/default", "high"),
+        ("reviewer.tests", "acme/tests", "default"),
+    ] {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("model {name}:")))
+            .unwrap();
+        assert!(
+            line.contains(&format!("{model} (pinned, effort: {effort})")),
+            "{line}"
+        );
+        assert!(line.contains(&format!("Kept pinned {model}")), "{line}");
+        assert!(line.contains("family (acme)"), "{line}");
+        assert!(line.contains("use a strength"), "{line}");
+    }
+    assert!(
+        text.contains("model judge: acme/judge (pinned, effort: default); pinned"),
+        "{text}"
+    );
+    assert!(stub.catalogue_requests().is_empty());
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn doctor_names_fallback_when_catalogue_is_unavailable() {
+    let root = scratch_repo("doctor-catalogue-failure");
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, true);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("model judge:"))
+        .unwrap();
+    let fallback = adlc_models::resolve(
+        &adlc_models::ModelsConfig::builtin(),
+        &adlc_models::Role::Judge,
+    );
+    assert!(line.contains(fallback.model.as_str()), "{line}");
+    assert!(line.contains("fallback"), "{line}");
+    assert!(line.contains("catalogue unavailable"), "{line}");
+    assert_eq!(stub.catalogue_requests().len(), 1);
+    assert!(stub.requests().is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn doctor_reports_stalled_gh_auth_as_missing_without_failing() {

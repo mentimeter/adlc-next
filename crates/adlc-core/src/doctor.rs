@@ -335,9 +335,85 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     for line in prerequisite_checks(|name| std::env::var(name).ok(), prerequisite_command) {
         writeln!(out, "{line}")?;
     }
+    model_checks(out)?;
     writeln!(out, "{SIGNING_KEY_NOTE}")?;
     if state == PluginState::UpToDate {
         writeln!(out, "OK")?;
+    }
+    Ok(())
+}
+
+fn model_checks(out: &mut impl Write) -> io::Result<()> {
+    use adlc_models::{GatewayProvider, ModelsConfig, Role, resolve, resolve_reviewer};
+    let key = adlc_models::ApiKey::from_env();
+    let config = match std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::git::discover(&cwd).ok())
+    {
+        Some(repo) => match crate::models::load(&repo.top) {
+            Ok(config) => config,
+            Err(error) => {
+                let line = format!("models: {} {}", error.message, error.next);
+                let line = key.as_ref().map(|key| key.scrub(&line)).unwrap_or(line);
+                writeln!(out, "{line}")?;
+                return Ok(());
+            }
+        },
+        None => ModelsConfig::builtin(),
+    };
+    let builder = resolve(&config, &Role::Builder);
+    let provider = GatewayProvider::from_env().ok();
+    let mut roles = vec![
+        ("planner".into(), Role::Planner),
+        ("builder".into(), Role::Builder),
+        ("verifier".into(), Role::Verifier),
+        ("fixer".into(), Role::Fixer),
+        ("second-opinion".into(), Role::SecondOpinion),
+        ("judge".into(), Role::Judge),
+        ("reviewer".into(), Role::Reviewer(String::new())),
+    ];
+    roles.extend(
+        config
+            .reviewer_ids()
+            .map(|id| (format!("reviewer.{id}"), Role::Reviewer(id.into()))),
+    );
+    for (name, role) in roles {
+        let resolution = if matches!(role, Role::Reviewer(_)) {
+            resolve_reviewer(&config, &role, &builder)
+        } else {
+            resolve(&config, &role)
+        };
+        let mut model = resolution.model.clone();
+        let mut effort = resolution.effort.as_deref();
+        let mut strength = resolution.strength.map_or("pinned", |s| s.as_str());
+        let mut note = resolution.note;
+        if role == Role::Judge {
+            let unknown = adlc_models::ScriptedProvider::new(vec![]);
+            let discovery: &dyn adlc_models::Provider = provider
+                .as_ref()
+                .map(|p| p as &dyn adlc_models::Provider)
+                .unwrap_or(&unknown);
+            let (selected, source, reason) = adlc_models::judge_source(&config, discovery);
+            model = selected;
+            if source == adlc_models::JudgeSource::Jev {
+                effort = None;
+                strength = "cheap";
+            }
+            note = Some(format!(
+                "{}{}",
+                source.as_str(),
+                reason.map(|r| format!(": {r}")).unwrap_or_default()
+            ));
+        }
+        let line = format!(
+            "model {name}: {} ({strength}, effort: {}){}",
+            model.as_str(),
+            effort.unwrap_or("default"),
+            note.map(|n| format!("; {n}")).unwrap_or_default()
+        );
+        // Configured values and discovery failures can contain an echoed key.
+        let line = key.as_ref().map(|key| key.scrub(&line)).unwrap_or(line);
+        writeln!(out, "{line}")?;
     }
     Ok(())
 }

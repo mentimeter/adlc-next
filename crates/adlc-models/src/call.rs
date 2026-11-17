@@ -4,6 +4,96 @@ use crate::{ModelReply, ModelRequest, Provider, ProviderError, Resolution, recor
 use serde_json::Value;
 use std::path::Path;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JudgeSource {
+    Pinned,
+    Jev,
+    Fallback,
+}
+
+impl JudgeSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pinned => "pinned",
+            Self::Jev => "jev",
+            Self::Fallback => "fallback",
+        }
+    }
+}
+
+pub struct JudgeAnswer {
+    pub reply: Result<ModelReply, ProviderError>,
+    pub model: crate::ModelId,
+    pub source: JudgeSource,
+    pub note: Option<String>,
+}
+
+/// Discover the judge without making a model call. Explicit model pins always win.
+pub fn judge_source(
+    cfg: &crate::ModelsConfig,
+    provider: &dyn Provider,
+) -> (crate::ModelId, JudgeSource, Option<String>) {
+    let fallback = crate::resolve(cfg, &crate::Role::Judge);
+    if fallback.strength.is_none() {
+        return (fallback.model, JudgeSource::Pinned, None);
+    }
+    let jev = crate::ModelId::parse(crate::JEV).expect("built-in judge id");
+    let reason = match provider.lists(&jev) {
+        Some(true) => return (jev, JudgeSource::Jev, None),
+        Some(false) => "Jev is not listed by the gateway",
+        None => "Jev availability is unknown (no key or catalogue unavailable)",
+    };
+    let note = format!("{reason}; fallback {} answers.", fallback.model.as_str());
+    (fallback.model, JudgeSource::Fallback, Some(note))
+}
+
+pub fn call_judge(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    step: &str,
+    packet: &str,
+    schema: Value,
+    spend: Option<&Path>,
+    usable: &dyn Fn(&Value) -> bool,
+) -> JudgeAnswer {
+    let (model, source, mut note) = judge_source(cfg, provider);
+    let mut resolution = crate::resolve(cfg, &crate::Role::Judge);
+    if source == JudgeSource::Jev {
+        resolution.model = model.clone();
+        resolution.family = model.family().into();
+        resolution.strength = None;
+        resolution.effort = None;
+        resolution.timeout = crate::Strength::Cheap.timeout();
+    }
+    let reply = call_role(provider, &resolution, step, packet, schema.clone(), spend);
+    if source != JudgeSource::Jev
+        || reply.as_ref().is_ok_and(|r| usable(&r.answer))
+        || matches!(&reply, Err(ProviderError::Spend { .. }))
+    {
+        return JudgeAnswer {
+            reply,
+            model,
+            source,
+            note,
+        };
+    }
+    let reason = match reply {
+        Ok(_) => "Jev returned an unusable reply".into(),
+        Err(error) => format!("Jev failed: {error}"),
+    };
+    let fallback = crate::resolve(cfg, &crate::Role::Judge);
+    note = Some(format!(
+        "{reason}; fallback {} answers.",
+        fallback.model.as_str()
+    ));
+    JudgeAnswer {
+        reply: call_role(provider, &fallback, step, packet, schema, spend),
+        model: fallback.model,
+        source: JudgeSource::Fallback,
+        note,
+    }
+}
+
 /// CLI request parsing lives here so the core only forwards and persists evidence.
 pub struct DebugCall {
     role: crate::Role,
