@@ -229,6 +229,32 @@ fn test_first_uses_the_format_replacement() {
 }
 
 #[test]
+fn tolerated_missing_format_program_notes_no_cause() {
+    let s = Scenario::new(
+        "format-missing-cause",
+        true,
+        &support::file_check("missing"),
+    );
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":support::file_check("missing")},"staticChecks":{"rust/format":"missing-synthetic-formatter"}}).to_string(),
+    ).unwrap();
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test] fn missing( ){panic!(\"missing\");}\n",
+    )
+    .unwrap();
+    let (verdict, trace) = adlc_packs::trace::recording(|| steps::test_first(&s.ctx()));
+    assert_eq!(verdict, Verdict::Pass);
+    assert!(trace.causes.is_empty(), "{:?}", trace.causes);
+    assert!(
+        trace.commands.iter().any(|c| c["exit"] == "not-run"),
+        "{:?}",
+        trace.commands
+    );
+}
+
+#[test]
 fn test_first_refuses_shell_characters_in_a_format_replacement() {
     let s = Scenario::new(
         "format-shell-character",

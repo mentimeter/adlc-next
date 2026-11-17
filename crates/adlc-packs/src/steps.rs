@@ -281,7 +281,9 @@ fn test_file_format_checks(
             let id = format!("{}-{}", pack.id, check.id);
             let before = changes::snapshot(ctx.top, ctx.run_dir)?;
             let limit = limits(ctx, "test-first", &id)?;
-            let ran = command::run_args(ctx.top, command, &files, &limit);
+            let ran = crate::trace::without_causes(|| {
+                command::run_args(ctx.top, command, &files, &limit)
+            });
             let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
             if !paths.is_empty() {
                 return Err(code_changed("A format check", &paths));
@@ -295,7 +297,12 @@ fn test_file_format_checks(
             let ran = match ran {
                 Ok(ran) => Some(ran),
                 Err(error) if error.kind == crate::ErrorKind::ProgramUnavailable => None,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if let Some(cause) = error.cause {
+                        crate::trace::cause(cause);
+                    }
+                    return Err(error);
+                }
             };
             format_budget(ctx.deadline, &key, ran.as_ref())?;
             // Only an unavailable program passes through to static-checks.

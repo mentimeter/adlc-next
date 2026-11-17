@@ -66,6 +66,20 @@ pub fn take() -> Trace {
     })
 }
 
+/// Run `f` and drop any cause it notes; the caller notes the cause it keeps.
+pub fn without_causes<T>(f: impl FnOnce() -> T) -> T {
+    let kept = ACTIVE.with(|active| active.borrow().as_ref().map(|trace| trace.causes.len()));
+    let result = f();
+    if let Some(kept) = kept {
+        ACTIVE.with(|active| {
+            if let Some(trace) = active.borrow_mut().as_mut() {
+                trace.causes.truncate(kept);
+            }
+        });
+    }
+    result
+}
+
 pub fn cause(cause: &'static str) {
     ACTIVE.with(|active| {
         if let Some(trace) = active.borrow_mut().as_mut()

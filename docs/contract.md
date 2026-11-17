@@ -641,7 +641,7 @@ Also `status` (where the run is and who is waiting) and `why` (why a signal or a
 
 **Proposed (#234, S0).** `status` adds `timing`, per-step `wallMs`, `coreMs`, `done`, `refused`, `causes` and
 commands by kind, derived from the log. `wallMs` runs from the first accepted packet naming the step to the first
-accepted reply naming a later step (or finishing the run); an open step runs to now. This is the dashboard's
+accepted reply naming a later step (or finishing or stopping the run); an open step runs to now. This is the dashboard's
 `stepSince` anchor and includes agent and owner time. An unreadable log gives `timing: null`.
 
 The adapter waits up to 600 s for a `done` reply. Each step check's commands share the hard 540 s step budget,
@@ -2132,7 +2132,8 @@ their sort key. A state change invalidates a saved position even within the same
 
 - Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
   (**decided**). The log holds every request and its answer.
-- **Proposed (#234, S0).** Each request line also has `ms`, the core's time from receipt to the log write.
+- **Proposed (#234, S0).** Each request line also has `ms`, the core's time from receipt to the log write. For a
+  terminal stop it starts after the person confirms.
   A `done` line has `phases`, phase names with milliseconds, and `commands`, one `{step, id, kind, ms, exit}`
   for each command its check started or refused, at most 1000, with `commandsDropped` above that. Phases are
   `lock`, `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and `packet`;

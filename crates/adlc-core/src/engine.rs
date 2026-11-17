@@ -674,6 +674,18 @@ impl Engine {
                     None
                 };
                 let closing = closes_before_tail(&steps, st.open);
+                let plan_prefix = matches!(open.id, "plan" | "questions" | "plan-approval")
+                    .then(|| format!(".adlc/changes/{}", st.run));
+                // Label only a refusal caused by the core's own run-field write.
+                let plan_clean_before = plan_prefix.as_deref().is_some_and(|prefix| {
+                    crate::statements::require_clean_under(
+                        repo,
+                        open.id,
+                        prefix,
+                        &crate::planning::commit_next(&st.run),
+                    )
+                    .is_ok()
+                });
                 timing::phase("signals", || {
                     crate::signals::after(repo, st, &self.table, open.id, closing)
                 })?;
@@ -686,7 +698,7 @@ impl Engine {
                         &crate::planning::commit_next(&st.run),
                     )
                     .inspect_err(|refusal| {
-                        if refusal.code == "uncommitted-changes" {
+                        if plan_clean_before && refusal.code == "uncommitted-changes" {
                             adlc_packs::trace::cause("run-fields-updated");
                         }
                     })?;

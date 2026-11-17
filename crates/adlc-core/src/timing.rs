@@ -80,7 +80,9 @@ pub(crate) fn log_fields(request: &Value, reply: &Value) -> Map<String, Value> {
             }
             fields.insert("phases".into(), json!(phases));
             fields.insert("commands".into(), json!(trace.commands));
-            fields.insert("commandsDropped".into(), json!(trace.commands_dropped));
+            if trace.commands_dropped > 0 {
+                fields.insert("commandsDropped".into(), json!(trace.commands_dropped));
+            }
         }
     });
     if let Some(code) = reply["refusal"]["code"].as_str() {
@@ -170,7 +172,15 @@ pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
                 }
             }
         }
-        if let Some(step) = accepted_step {
+        if op == "stop" && reply["status"] == "stopped" {
+            if let Some(previous) = current.take() {
+                steps
+                    .entry(previous)
+                    .or_default()
+                    .until
+                    .get_or_insert(entry["ts"].as_u64());
+            }
+        } else if let Some(step) = accepted_step {
             if current.as_deref() != Some(step) {
                 if let Some(previous) = current.as_deref() {
                     steps
@@ -239,6 +249,15 @@ mod tests {
                 "review":{"wallMs":10,"coreMs":6,"done":1,"refused":0,"causes":{},"commands":{}}
             })
         );
+    }
+
+    #[test]
+    fn a_stop_ends_the_open_step() {
+        let entries = vec![
+            json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"build"},"ms":1}),
+            json!({"ts":40,"request":{"op":"stop"},"reply":{"ok":true,"status":"stopped","step":"build"},"ms":1}),
+        ];
+        assert_eq!(summary(&entries, 10_000)["build"]["wallMs"], 30);
     }
 
     #[test]

@@ -6,7 +6,18 @@ use std::{path::Path, process::Command, time::Duration};
 
 #[test]
 fn run_field_rewrite_refusal_has_cause_run_fields_updated() {
-    let repo = support::scratch_repo("timing-plan-rewrite");
+    let last = first_plan_done("timing-plan-rewrite", true);
+    assert_eq!(last["cause"], "run-fields-updated", "{last}");
+}
+
+#[test]
+fn uncommitted_plan_files_keep_the_uncommitted_changes_cause() {
+    let last = first_plan_done("timing-plan-uncommitted", false);
+    assert_eq!(last["cause"], "uncommitted-changes", "{last}");
+}
+
+fn first_plan_done(name: &str, commit: bool) -> Value {
+    let repo = support::scratch_repo(name);
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
@@ -45,13 +56,14 @@ fn run_field_rewrite_refusal_has_cause_run_fields_updated() {
     let run = started["run"].as_str().unwrap();
     assert_eq!(started["step"], "plan", "{started}");
     support::planning::write_plan(&repo, run);
-    support::planning::commit(&repo, &format!(".adlc/changes/{run}"));
+    if commit {
+        support::planning::commit(&repo, &format!(".adlc/changes/{run}"));
+    }
     let reply = ask(&mut serve, "done", json!({}));
     assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
     let path = repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl"));
     let text = std::fs::read_to_string(path).unwrap();
-    let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
-    assert_eq!(last["cause"], "run-fields-updated", "{last}");
+    serde_json::from_str(text.lines().last().unwrap()).unwrap()
 }
 
 fn ask(serve: &mut Serve, op: &str, mut fields: Value) -> Value {

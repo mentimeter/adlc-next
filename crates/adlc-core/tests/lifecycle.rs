@@ -48,7 +48,7 @@ fn done_line_has_phases_and_commands() {
     assert!(line["phases"]["lock"].as_u64().is_some(), "{line}");
     assert!(line["phases"]["check"].as_u64().is_some(), "{line}");
     assert!(line["phases"]["packet"].as_u64().is_some(), "{line}");
-    assert_eq!(line["commandsDropped"], 0);
+    assert!(line.get("commandsDropped").is_none(), "{line}");
     let commands = line["commands"].as_array().unwrap();
     assert_eq!(commands.len(), 3);
     for (command, kind, id) in [
