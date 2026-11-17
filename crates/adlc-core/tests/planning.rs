@@ -891,6 +891,71 @@ fn broken_models_config_is_not_needed_without_model_per_dispatch() {
     assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
 }
 
+#[cfg(unix)]
+#[test]
+fn start_failure_leaves_no_run_directory() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    let repo = signing_fixture::Repo::new();
+    let runs = repo.0.join(".git/adlc-next/runs");
+    let existing = runs.join("existing-run");
+    std::fs::create_dir_all(&existing).unwrap();
+    std::fs::write(existing.join("keep"), "preserve this run\n").unwrap();
+    let entries = || {
+        std::fs::read_dir(&runs)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = entries();
+
+    // Only the child inherits this umask. The pre-created runs parent stays
+    // writable, so allocation succeeds but writing the new run's base fails.
+    let mut child = adlc_conformance::core::isolated_command("/bin/sh")
+        .args(["-c", "umask 0222; exec \"$1\" serve", "sh"])
+        .arg(support::BIN)
+        .env("ADLC_NEXT_STEP_TABLE", "planning")
+        .current_dir(&repo.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({"id":"start", "op":"start", "session":"s-1", "request":"Export rows"})
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let after = entries();
+
+    // Restore leaked directory permissions before any assertion can unwind
+    // into fixture teardown. Keep the entries intact for the cleanup check.
+    for name in after.difference(&before) {
+        std::fs::set_permissions(runs.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_refusal(&reply, "state-io");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Cannot record the run base:") && message.contains("Permission denied"),
+        "start must fail on a write after allocating its run directory: {reply}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(existing.join("keep")).unwrap(),
+        "preserve this run\n"
+    );
+    assert_eq!(after, before, "a failed start must not leave a new run");
+}
+
 #[test]
 fn invalid_models_config_refuses_start_with_the_fix() {
     let mut model = Model::builtin("planning-invalid-model");
