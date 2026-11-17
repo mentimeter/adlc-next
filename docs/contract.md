@@ -484,7 +484,9 @@ absolute path of the running core. The flow tells the agent to run that command 
 The shell guard's allowance requires that exact core path (quoted or unquoted), a known key, and a case-insensitive
 value or label matching the CLI; multiword labels require quotes. `worktree.mode` is allowed with or without an open
 run. `pullRequest.hold` and `owner.away off` are allowed only when neither the session nor any ancestor holds an open run.
-An agent may never turn `owner.away` on, including without an open run; the denial names the person's terminal command.
+The guard denies an agent's `settings set owner.away` to any value but `off`, including without an open run; the denial
+names the person's terminal command. This guard reads the command text. The agent runs as the same user, so it is not a
+trust boundary: an away answer is marked `by: away` and is listed in the approval request, which a person still signs.
 The same check covers shell wrappers and command-like arguments of unmapped tools. A session with a
 parent cannot change any personal setting, including when no run is open. These denials tell the person to run the command
 in a terminal, or retry without an open run. Bare binary names, assignments, wrappers and chained commands keep the usual guard.

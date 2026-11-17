@@ -26,8 +26,8 @@ The tool accepts a no-request start; its first plan packet asks for `done` befor
 See [the existing-work rules](../../docs/contract.md#72-for-the-agent). `bug-report` is not built yet.
 Use `/adlc-next-settings` or `/adlc-next settings` for personal choices. The core supplies the settings JSON and
 question arguments; the agent asks which settings to change, asks their values, then runs each printed `apply.command`
-for changed answers. The adapter only forwards the core text. Only a person in a terminal can turn `owner.away` on;
-an agent may only turn it off. Its wait counts from the first asked time, even if enabled later.
+for changed answers. The adapter only forwards the core text. The guard lets an agent's settings command turn `owner.away`
+off, never on; a person turns it on in a terminal. Its wait counts from the first asked time, even if enabled later.
 Available keys are `pullRequest.hold`, `worktree.mode` and `owner.away`;
 the core reads the worktree choice but does not yet act on it (#325).
 The `adlc_next` tool forwards `start`, `next`, `done`, `answer`, `status` and `why` to the core.
