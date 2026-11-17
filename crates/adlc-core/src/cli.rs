@@ -26,10 +26,10 @@ Verbs:
   approve [--run ID]      approve the covered plan in a person's terminal
   stop [--run ID]         stop an open run in a person's terminal
   approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
-  verify --chain TICKET [--mode warn|enforce] [--repo owner/name]
+  verify --chain TICKET [--mode warn|enforce] [--repo owner/name] [--allow-eval]
                           check one statement chain's links and identities
   verify --base REF --head REF --pr N [--repo owner/name]
-         [--mode off|warn|enforce] [--remote origin]
+         [--mode off|warn|enforce] [--remote origin] [--allow-eval]
                           check the pull request with trusted-base policy
   conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub, substitute, run-tests or mutate
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
@@ -57,6 +57,9 @@ fn usage(message: &str) -> Usage {
 }
 
 fn run(args: Vec<String>) -> Result<i32, Usage> {
+    let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists."))?;
+    let eval = crate::eval::EvalMode::from_env(&cwd)
+        .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut rest = args.into_iter();
     let mut session = "cli".to_string();
     let mut explicit_session = false;
@@ -189,13 +192,22 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     )
                 })?;
                 let repo = crate::git::discover(&cwd)?;
-                crate::stop::stop(&repo, run_id.as_deref(), &mut TerminalConfirm)
+                crate::stop::stop_with_eval(
+                    &repo,
+                    run_id.as_deref(),
+                    &mut TerminalConfirm,
+                    eval.as_ref(),
+                )
             })();
             let reply = result.unwrap_or_else(|refusal| refusal.to_json());
             println!("{reply}");
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
         "approve" if rest.as_slice() == ["--chat"] => {
+            if eval.is_some() {
+                println!("{}", crate::approve::eval_refusal().to_json());
+                return Ok(1);
+            }
             if run_id.is_some() {
                 return Err(usage(
                     "approve --chat takes no --run; the chat session names the run.",
@@ -204,6 +216,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             return Ok(approve_chat());
         }
         "approve" => {
+            if eval.is_some() {
+                println!("{}", crate::approve::eval_refusal().to_json());
+                return Ok(1);
+            }
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                 eprintln!(
                     "adlc-next: run it in a terminal: adlc-next approve. The agent cannot approve a plan."
@@ -254,7 +270,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 "Note: the trusted-program write-access check is Unix-only; on this platform only program location is checked."
             );
             return if rest.iter().any(|arg| arg == "--chain") {
-                verify_chain(&rest)
+                verify_chain(&rest, eval.as_ref())
             } else {
                 adlc_gate::cli::run(&rest).map_err(Usage)
             };
@@ -311,7 +327,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         },
         "serve" => {
             no_more(&rest, &verb)?;
-            return Ok(serve_stdio());
+            return Ok(serve_stdio(eval));
         }
         "doctor" => {
             no_more(&rest, &verb)?;
@@ -326,7 +342,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     if let Some(run_id) = run_id {
         request["run"] = json!(run_id);
     }
-    let engine = engine()?;
+    let engine = engine()?.with_eval(eval);
     let reply: Value = engine.handle(&request);
     println!("{reply}");
     Ok(if reply["ok"] == Value::Bool(true) {
@@ -390,13 +406,18 @@ impl crate::approve::Confirm for TerminalConfirm {
     }
 }
 
-fn verify_chain(args: &[String]) -> Result<i32, Usage> {
+fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> Result<i32, Usage> {
     use adlc_evidence::{GitHub, HostVerification, HostVerifier, Secret, Verify};
     let mut chain = None;
     let mut mode = "warn";
     let mut repository = None;
+    let mut allow_eval = false;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
+        if flag == "--allow-eval" {
+            allow_eval = true;
+            continue;
+        }
         let value = rest.next().ok_or_else(|| {
             usage("verify needs --chain TICKET [--mode warn|enforce] [--repo owner/name].")
         })?;
@@ -413,7 +434,7 @@ fn verify_chain(args: &[String]) -> Result<i32, Usage> {
     }
     let chain = chain.ok_or_else(|| usage("verify needs --chain TICKET."))?;
     if !["warn", "enforce"].contains(&mode) {
-        return Err(usage("verify --mode must be warn or enforce."));
+        return Err(usage("verify --chain --mode must be warn or enforce."));
     }
     // Lazily construct the host client. Unsigned commits never need a token,
     // repository, or domain setting and never make a network request.
@@ -442,6 +463,17 @@ fn verify_chain(args: &[String]) -> Result<i32, Usage> {
             crate::git::discover(&cwd).map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
         let settings = crate::signing::load(&repo.top)
             .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
+        let entries =
+            adlc_evidence::read_chain(&repo.top, chain).map_err(|e| usage(&e.to_string()))?;
+        let eval = entries.iter().any(|(_, bytes)| {
+            serde_json::from_slice::<adlc_evidence::Statement>(bytes)
+                .is_ok_and(|st| st.predicate.eval)
+        });
+        if eval && !allow_eval {
+            return Err(usage(
+                "Eval evidence is not a person's certificate. Use --allow-eval only in an eval harness; never in a repository gate workflow.",
+            ));
+        }
         let signed = adlc_evidence::read_chain(&repo.top, chain)
             .map_err(|e| usage(&e.to_string()))?
             .iter()
@@ -450,12 +482,24 @@ fn verify_chain(args: &[String]) -> Result<i32, Usage> {
             })
             .map_err(|e| usage(&e.to_string()))?;
         let host = Host { repository };
-        let verify = if signed {
+        let verify = if eval {
+            eval_mode.ok_or_else(|| usage("Set ADLC_NEXT_EVAL to the original eval config before verifying eval evidence."))?.verification()
+        } else if signed {
             Verify::Host(&host, settings.domain.as_ref().ok_or_else(|| usage("Set signing.emailDomain in .adlc/config.json before verifying signed statements."))?)
         } else {
             Verify::Unsigned
         };
-        adlc_evidence::check_chain(&repo.top, chain, &verify).map_err(|e| usage(&e.to_string()))
+        let report = adlc_evidence::check_chain(&repo.top, chain, &verify)
+            .map_err(|e| usage(&e.to_string()))?;
+        if report.eval
+            && !crate::planning::has_approval_for(&repo.top, chain, eval_mode)
+                .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?
+        {
+            return Err(usage(
+                "The eval approval does not cover the current plan. Restore the approved plan or run the eval again.",
+            ));
+        }
+        Ok(report)
     })();
     match result {
         Ok(report) => {
@@ -464,7 +508,10 @@ fn verify_chain(args: &[String]) -> Result<i32, Usage> {
                 serde_json::to_string(&report.signatures).expect("serializable report")
             );
             Ok(
-                if mode == "enforce" && report.signatures.summary != "certified" {
+                if mode == "enforce"
+                    && report.signatures.summary != "certified"
+                    && !(allow_eval && report.eval)
+                {
                     1
                 } else {
                     0
@@ -531,9 +578,9 @@ fn select_table(name: Option<&std::ffi::OsStr>, fixtures: bool) -> Result<steps:
     Ok(table)
 }
 
-fn serve_stdio() -> i32 {
+fn serve_stdio(eval: Option<crate::eval::EvalMode>) -> i32 {
     let engine = match engine() {
-        Ok(engine) => engine,
+        Ok(engine) => engine.with_eval(eval),
         Err(Usage(message)) => {
             eprintln!("adlc-next: {message}");
             return 2;

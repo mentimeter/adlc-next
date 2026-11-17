@@ -31,6 +31,7 @@ pub fn not_run(req: &NotRun<'_>) -> Result<(), Error> {
             digest: subject(req.repo, &head, None)?,
         }],
         predicate: Predicate {
+            eval: false,
             ticket: req.ticket.into(),
             step: req.step.into(),
             result: StepResult::NotRun {

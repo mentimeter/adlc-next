@@ -393,6 +393,7 @@ mod tests {
         assert_eq!(
             check_with(
                 &CheckCtx {
+                    eval: None,
                     top: &repo,
                     run,
                     state_dir: &dir,

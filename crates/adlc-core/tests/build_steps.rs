@@ -45,6 +45,7 @@ fn test_first_takes_no_machine_lock() {
 fn commit_packets_name_the_scoped_commit_forms() {
     let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     let ctx = adlc_core::steps::CheckCtx {
+        eval: None,
         top,
         run: "T-00000000000000000000000000",
         state_dir: top,
@@ -86,6 +87,7 @@ fn commit_packets_name_the_scoped_commit_forms() {
 fn dispatch_briefs_name_the_ticket_tests_and_config_frozen_at_test_first() {
     let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     let ctx = adlc_core::steps::CheckCtx {
+        eval: None,
         top,
         run: "T-00000000000000000000000000",
         state_dir: top,

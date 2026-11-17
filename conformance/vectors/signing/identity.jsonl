@@ -15,3 +15,4 @@
 {"id":"signing.empty-local","section":"9.3","issue":11,"domain":"example.org","verification":{"sha":"synthetic","verified":true,"reason":"valid","committer_email":"@example.org"},"step":"build","actor":"run","expect":"evidence-only"}
 {"id":"signing.trailing-dot","section":"9.3","issue":11,"domain":"example.org","verification":{"sha":"synthetic","verified":true,"reason":"valid","committer_email":"a@example.org."},"step":"build","actor":"run","expect":"evidence-only"}
 {"id":"signing.missing-actor","section":"9.3","issue":11,"domain":"example.org","verification":{"sha":"synthetic","verified":true,"reason":"valid","committer_email":"a@example.org"},"step":"plan-approval","actor":"","expect":"evidence-only"}
+{"id":"signing.identity.eval-approval-never-certified","section":"9.3","issue":373,"domain":"example.org","verification":{"sha":"synthetic","verified":true,"reason":"valid","committer_email":"a@example.org"},"step":"plan-approval","actor":"eval","expect":"eval"}

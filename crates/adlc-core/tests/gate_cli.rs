@@ -196,6 +196,7 @@ fn cli_complete_chain_checks_every_commit_with_host() {
             }],
             predicate_type: PREDICATE_TYPE.into(),
             predicate: Predicate {
+                eval: false,
                 ticket: id.into(),
                 step: step.into(),
                 result: StepResult::Pass,

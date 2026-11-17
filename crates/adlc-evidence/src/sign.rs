@@ -94,6 +94,7 @@ pub(crate) fn commit(
     let mode = match signer {
         Signer::Unsigned => "unsigned",
         Signer::Git => "git",
+        Signer::Eval { .. } => "eval",
     };
     let source = source.map_or(String::new(), |source| {
         format!("Adlc-Approval-Source: {}\n", source.as_str())
@@ -102,9 +103,34 @@ pub(crate) fn commit(
     if let Some(parent) = parent {
         args.extend(["-p", parent]);
     }
+    let key;
+    let ssh;
+    if let Signer::Eval { key: eval_key } = signer {
+        args.splice(
+            0..0,
+            [
+                "-c",
+                "user.name=adlc-next eval",
+                "-c",
+                "user.email=eval@adlc-next.invalid",
+                "-c",
+                "gpg.format=ssh",
+            ],
+        );
+        if let Some(path) = eval_key {
+            eval_key_path(path)?;
+            let program = crate::program::trusted_program("ssh-keygen", repo)?;
+            ssh = format!("gpg.ssh.program={}", config_path(&program.executable));
+            args.splice(0..0, ["-c", &ssh]);
+            key = format!("user.signingkey={}", config_path(path));
+            args.splice(0..0, ["-c", &key]);
+        }
+    }
     args.push(match signer {
         Signer::Unsigned => "--no-gpg-sign",
         Signer::Git => "-S",
+        Signer::Eval { key: Some(_) } => "-S",
+        Signer::Eval { key: None } => "--no-gpg-sign",
     });
     let message = format!("{message}\n\nAdlc-Actor: {actor}\n{source}Adlc-Signer: {mode}\n");
     args.extend(["-F", "-"]);
@@ -126,9 +152,67 @@ pub(crate) fn commit(
             match signer {
                 Signer::Unsigned => error,
                 Signer::Git => Error::new(error.message, "Set git user.signingkey and gpg.format for your GPG or SSH key, or set signing.mode to unsigned in .adlc/config.json, then retry."),
+                Signer::Eval { .. } => Error::new(error.message, "Use an unencrypted SSH eval key outside the repository, then restart the eval process."),
             }
         }
     })
+}
+
+/// Fail at process startup rather than waiting for an SSH passphrase later.
+pub fn validate_eval_key(repo: &Path, key: &Path) -> Result<(), Error> {
+    eval_public_key(repo, key).map(|_| ())
+}
+
+/// SSH options stay separate from the absolute, regular-file operand.
+pub fn eval_public_key(repo: &Path, key: &Path) -> Result<String, Error> {
+    eval_key_path(key)?;
+    let program = crate::program::trusted_program("ssh-keygen", repo)?;
+    let out = std::process::Command::new(program.executable)
+        .args(["-y", "-P", "", "-f"])
+        .arg(key)
+        .arg("--")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|_| {
+            Error::new(
+                "Cannot check the eval SSH key.",
+                "Install ssh-keygen outside the repository and restart the eval process.",
+            )
+        })?;
+    if !out.status.success() {
+        return Err(Error::new(
+            "The eval SSH key is unreadable or encrypted.",
+            "Use an SSH private key with no passphrase in the dedicated eval folder.",
+        ));
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| {
+        Error::new(
+            "Invalid SSH public key output.",
+            "Generate an unencrypted SSH eval key and retry.",
+        )
+    })?;
+    let fields: Vec<_> = text.split_whitespace().take(2).collect();
+    if fields.len() != 2 {
+        return Err(Error::new(
+            "Invalid SSH public key output.",
+            "Generate an unencrypted SSH eval key and retry.",
+        ));
+    }
+    // A private key's comment is data, never another allowed-signers entry.
+    Ok(fields.join(" "))
+}
+
+fn eval_key_path(key: &Path) -> Result<(), Error> {
+    if !key.is_absolute()
+        || key.as_os_str().to_string_lossy().starts_with('-')
+        || !std::fs::symlink_metadata(key).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    {
+        return Err(Error::new(
+            "Invalid eval key path.",
+            "Use an absolute path to a regular SSH private key, not a symlink or option.",
+        ));
+    }
+    Ok(())
 }
 
 /// Reads only commit headers: a trailer or statement field is not a signature.
@@ -183,6 +267,8 @@ pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
         .collect();
     Ok(if values == ["person"] {
         "person"
+    } else if values == ["eval"] {
+        "eval"
     } else {
         "run"
     }

@@ -84,6 +84,7 @@ impl Scenario {
                 digest: adlc_evidence::subject(&self.top, &head, None).unwrap(),
             }],
             predicate: Predicate {
+                eval: false,
                 ticket: RUN.into(),
                 step: step.into(),
                 result: StepResult::Pass,

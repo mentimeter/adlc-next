@@ -48,4 +48,5 @@ mod tests {
         assert_eq!(version(), "0.1.0-alpha.2");
     }
 }
+pub mod eval;
 pub mod signals;

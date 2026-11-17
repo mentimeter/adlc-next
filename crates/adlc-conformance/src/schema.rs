@@ -306,6 +306,7 @@ pub const SPECS: &[Spec] = &[
                     "bad-subject",
                     "wrong-subject",
                     "bad-result",
+                    "mixed-eval-chain",
                 ]),
             ),
         ],
@@ -344,7 +345,13 @@ pub const SPECS: &[Spec] = &[
             req("actor", Ty::Str),
             req(
                 "expect",
-                Ty::OneOf(&["certified", "evidence-only", "unsigned", "config-error"]),
+                Ty::OneOf(&[
+                    "certified",
+                    "evidence-only",
+                    "unsigned",
+                    "eval",
+                    "config-error",
+                ]),
             ),
         ],
         check: |v| {
@@ -460,6 +467,7 @@ pub const SPECS: &[Spec] = &[
         file: "path-rules/tool-before.jsonl",
         id_prefix: "tool-before.",
         fields: &[
+            opt("evalFolders", Ty::StrList),
             req("context", Ty::Obj),
             req("request", Ty::Obj),
             req("expect", Ty::Obj),

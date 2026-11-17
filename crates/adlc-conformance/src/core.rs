@@ -31,6 +31,7 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "ADLC_AI_GATEWAY_URL",
         "ADLC_CURL",
         "ADLC_NEXT_STEP_TABLE",
+        "ADLC_NEXT_EVAL",
     ] {
         command.env_remove(name);
     }

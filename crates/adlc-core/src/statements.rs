@@ -580,6 +580,7 @@ pub(crate) fn record(
     step: &str,
     table: &StepTable,
     proof: Option<&CleanHead<'_>>,
+    mode: Option<&crate::eval::EvalMode>,
 ) -> Result<Recorded, Refusal> {
     if !checked(step) {
         return Ok(Recorded::default());
@@ -764,6 +765,7 @@ pub(crate) fn record(
         }],
         predicate_type: PREDICATE_TYPE.into(),
         predicate: Predicate {
+            eval: st.eval,
             ticket: st.run.clone(),
             step: step.into(),
             result,
@@ -783,7 +785,7 @@ pub(crate) fn record(
         &repo.top,
         &st.run,
         statement,
-        &crate::signing::load_for_approval(&repo.top)?.signer,
+        &crate::signing::for_run(repo, st, mode)?.signer,
     )
     .map_err(failure)?;
     Ok(Recorded {

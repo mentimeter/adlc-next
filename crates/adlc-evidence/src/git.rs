@@ -31,6 +31,13 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if args.contains(&"user.name=adlc-next eval") {
+        command
+            .env("GIT_AUTHOR_NAME", "adlc-next eval")
+            .env("GIT_COMMITTER_NAME", "adlc-next eval")
+            .env("GIT_AUTHOR_EMAIL", "eval@adlc-next.invalid")
+            .env("GIT_COMMITTER_EMAIL", "eval@adlc-next.invalid");
+    }
     if matches!(args.first(), Some(&"push" | &"ls-remote")) {
         command.env("GCM_INTERACTIVE", "never");
     }

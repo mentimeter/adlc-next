@@ -442,6 +442,7 @@ mod tests {
         crate::git::git(&top, &["add", "."]).unwrap();
         crate::git::git(&top, &["commit", "--quiet", "-m", "Synthetic tests"]).unwrap();
         let ctx = CheckCtx {
+            eval: None,
             top: &top,
             run,
             state_dir: &dir,
@@ -462,6 +463,7 @@ mod tests {
                     digest: subject,
                 }],
                 predicate: adlc_evidence::Predicate {
+                    eval: false,
                     ticket: run.into(),
                     step: "test-first".into(),
                     result: adlc_evidence::StepResult::Pass,
@@ -593,6 +595,7 @@ mod tests {
         })
         .unwrap();
         let outcome = build(&CheckCtx {
+            eval: None,
             top: &top,
             run,
             state_dir: &dir,
@@ -639,6 +642,7 @@ mod tests {
         std::fs::write(changes.join("ticket.json"), &edited).unwrap();
         adlc_packs::freeze::accept_planner_ticket(&top, run, &dir).unwrap();
         let ctx = CheckCtx {
+            eval: None,
             top: &top,
             run,
             state_dir: &dir,

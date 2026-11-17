@@ -34,6 +34,7 @@ fn sign_chain(repo: &Repo, steps: &[(&str, &str)], base: &str) {
             }],
             predicate_type: PREDICATE_TYPE.into(),
             predicate: Predicate {
+                eval: false,
                 ticket: ID.into(),
                 step: (*step).into(),
                 result: StepResult::Pass,

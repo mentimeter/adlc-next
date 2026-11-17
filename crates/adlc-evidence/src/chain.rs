@@ -43,6 +43,19 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
     Ok(entries)
 }
 
+/// A cheap mode check for real processes. Append still validates the full chain.
+pub fn eval_tip(repo: &Path, ticket: &str) -> Result<bool, Error> {
+    let Some(commit) = git::resolve(repo, &git::reference("cert", ticket)?)? else {
+        return Ok(false);
+    };
+    let raw = git::commit(repo, &commit)?;
+    let bytes = match crate::batch::statement(repo, &commit, &raw) {
+        Some(bytes) => bytes?,
+        None => read_statement(repo, &commit)?,
+    };
+    Ok(statement::decode(&commit, &bytes)?.predicate.eval)
+}
+
 pub(crate) fn read_statement(repo: &Path, commit: &str) -> Result<Vec<u8>, Error> {
     let tree = git::uncached(repo, &["ls-tree", "-z", commit], &[])?;
     let files: Vec<_> = tree.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
@@ -77,7 +90,12 @@ fn check_chain_entries(
     for (commit, bytes) in entries {
         let st = statement::decode(commit, bytes)?;
         let actor = sign::actor(repo, commit)?;
-        let outcome = if st.predicate.step == "plan-approval" && actor != "person" {
+        if st.predicate.eval != (actor == "eval") {
+            return Err(invalid(commit, "the eval marker and actor must agree"));
+        }
+        let outcome = if st.predicate.eval {
+            crate::Outcome::Eval
+        } else if st.predicate.step == "plan-approval" && actor != "person" {
             crate::Outcome::EvidenceOnly {
                 reason: "approval-by-run".into(),
             }
@@ -100,6 +118,9 @@ fn check_chain_entries(
         });
     }
     Ok(ChainReport {
+        eval: entries.first().is_some_and(|(_, bytes)| {
+            statement::decode("", bytes).is_ok_and(|st| st.predicate.eval)
+        }),
         signed: !entries.is_empty() && matches!(verify, Verify::AllowedSigners(_)),
         commits: entries.iter().map(|e| e.0.clone()).collect(),
         signatures: crate::SignatureReport::new(signatures),
@@ -151,6 +172,7 @@ pub fn check_statements(
     head: Option<&Digest>,
 ) -> Result<(), Error> {
     let mut previous = None;
+    let mut eval = None;
     for (i, bytes) in statements.iter().enumerate() {
         let invalid = |outcome: &str, reason: &str| {
             Error::new(
@@ -211,6 +233,13 @@ pub fn check_statements(
         }
         let st: Statement = serde_json::from_value(value)
             .map_err(|_| invalid("not-canonical", "statement fields do not match the schema"))?;
+        if eval.is_some_and(|eval| eval != st.predicate.eval) {
+            return Err(invalid(
+                "mixed-eval-chain",
+                "a chain must be all eval or all real",
+            ));
+        }
+        eval = Some(st.predicate.eval);
         if statement::encode(&st)? != *bytes {
             return Err(invalid(
                 "not-canonical",
@@ -330,6 +359,8 @@ fn append_actor(
     source: Option<ApprovalSource>,
     publish: bool,
 ) -> Result<String, Error> {
+    st.predicate.eval = matches!(signer, Signer::Eval { .. });
+    let actor = if st.predicate.eval { "eval" } else { actor };
     let reference = git::reference("cert", ticket)?;
     if st._type != STATEMENT_TYPE
         || st.predicate_type != PREDICATE_TYPE

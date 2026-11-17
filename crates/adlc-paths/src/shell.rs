@@ -162,6 +162,7 @@ pub fn reserved_signing(command: &str) -> bool {
 }
 
 pub(crate) enum SigningDenial {
+    Eval,
     Command,
     Stop,
     ParseError,
@@ -1217,6 +1218,9 @@ struct SigningRead {
 }
 
 pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
+    if names_eval_variable(command) {
+        return Some(SigningDenial::Eval);
+    }
     fn reserved(
         command: &str,
         depth: usize,
@@ -1614,6 +1618,16 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::Command
         }
     })
+}
+
+pub(crate) fn names_eval_variable(command: &str) -> bool {
+    let names = |s: &str| s.to_ascii_uppercase().contains("ADLC_NEXT_EVAL");
+    names(command)
+        || tokenise(command).is_ok_and(|tokens| {
+            tokens
+                .iter()
+                .any(|token| matches!(token, Token::Word(word) if word.literal().is_ok_and(&names)))
+        })
 }
 
 fn signing_git(args: &[Word]) -> bool {

@@ -10,6 +10,21 @@ pub fn load(top: &Path) -> Result<Settings, Refusal> {
 pub(crate) fn load_for_approval(top: &Path) -> Result<Settings, Refusal> {
     load_config(top, true)
 }
+/// The immutable run marker, not repository settings, selects eval signing.
+pub(crate) fn for_run(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<Settings, Refusal> {
+    crate::eval::check_process(mode, repo, st)?;
+    if !st.eval {
+        return load_for_approval(&repo.top);
+    }
+    Ok(Settings {
+        signer: mode.expect("checked process").signer(repo)?,
+        domain: None,
+    })
+}
 fn load_config(top: &Path, allow_unparsable: bool) -> Result<Settings, Refusal> {
     let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
         Ok(text) => text,

@@ -158,6 +158,9 @@ pub fn approve_from(
         ));
     }
     let st = state::load(&repo.common_dir, run)?;
+    if st.eval {
+        return Err(eval_refusal());
+    }
     let dir = state::run_dir(&repo.common_dir, run);
     let covered = planning::covered_plan(&repo.top, run)?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
@@ -171,18 +174,7 @@ pub fn approve_from(
             ),
         ));
     }
-    let plan = plan::check_plan(&repo.top, run, &Lookup::from_env(&repo.top))
-        .map_err(planning::problems)?;
-    let answers: Vec<_> = st
-        .answers
-        .iter()
-        .map(|a| (a.question.as_str(), a.text.as_str()))
-        .collect();
-    let errors = plan::check_decisions(&plan, &dir, &answers);
-    if !errors.is_empty() {
-        return Err(planning::problems(errors));
-    }
-    planning::check_answer_sources(&repo.top, run, &st.answers)?;
+    check_plan_and_answers(repo, &st)?;
     let text = covered_text(&covered);
     let text = text + &crate::away::notice(&st);
     let digest = covered.hash();
@@ -218,6 +210,9 @@ pub fn approve_from(
         }
     };
     let mut st = state::load(&repo.common_dir, run)?;
+    if st.eval {
+        return Err(eval_refusal());
+    }
     if st.status != RunStatus::Open
         || !st.questions.iter().any(|q| q.id == id)
         || planning::covered_plan(&repo.top, run)?.hash() != digest
@@ -231,18 +226,7 @@ pub fn approve_from(
             ),
         ));
     }
-    let plan = plan::check_plan(&repo.top, run, &Lookup::from_env(&repo.top))
-        .map_err(planning::problems)?;
-    let answers: Vec<_> = st
-        .answers
-        .iter()
-        .map(|a| (a.question.as_str(), a.text.as_str()))
-        .collect();
-    let errors = plan::check_decisions(&plan, &dir, &answers);
-    if !errors.is_empty() {
-        return Err(planning::problems(errors));
-    }
-    planning::check_answer_sources(&repo.top, run, &st.answers)?;
+    check_plan_and_answers(repo, &st)?;
     let signer = signing::load_for_approval(&repo.top)?.signer;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let commit = adlc_evidence::append_person_from(&repo.top, run, statement, &signer, source)
@@ -345,6 +329,9 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
                 .into(),
         );
     };
+    if st.eval {
+        return eval_refusal().to_json();
+    }
     if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
         return refuse(format!(
             "This chat does not hold run {}, so nothing was signed. Show the approval prompt in the chat that holds the run, or ask the owner to run adlc-next approve in a terminal.",
@@ -389,4 +376,74 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
             }
         )),
     }
+}
+
+pub(crate) fn eval_refusal() -> Refusal {
+    Refusal::new(
+        "eval-approval",
+        "Person approval endpoints cannot approve eval runs.",
+        "Use the process-owned planApproval policy; do not call approve or approve --chat.",
+    )
+}
+
+/// Engine-only approval, under the run lock. No request reaches this endpoint.
+pub(crate) fn approve_eval(
+    repo: &Repo,
+    st: &mut state::RunState,
+    mode: &crate::eval::EvalMode,
+) -> Result<String, Refusal> {
+    crate::eval::check_run(Some(mode), repo, st)?;
+    if !matches!(
+        mode.config.plan_approval,
+        Some(crate::eval::Approval::Approve {})
+    ) {
+        return Err(eval_refusal());
+    }
+    let run = &st.run;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let covered = planning::covered_plan(&repo.top, run)?;
+    let id = format!("approval-{}", &covered.hash()[7..19]);
+    if st.status != RunStatus::Open || !st.questions.iter().any(|q| q.id == id) {
+        return Err(eval_refusal());
+    }
+    check_plan_and_answers(repo, st)?;
+    let statement = planning::approval_statement(&repo.top, run, &covered)?;
+    let signer = signing::for_run(repo, st, Some(mode))?.signer;
+    let commit = adlc_evidence::append_local(&repo.top, run, statement, &signer)
+        .map_err(signing::evidence_error)?;
+    st.answers.push(Answer {
+        question: id.clone(),
+        text: "approve".into(),
+        by: state::AnswerBy::Eval,
+        at: crate::engine::now_millis(),
+    });
+    st.questions.retain(|q| q.id != id);
+    st.waiting_for = WaitingFor::Agent;
+    approval::record_person_approval(&dir, &covered).map_err(|_| {
+        Refusal::new(
+            "state-io",
+            "Cannot close the eval approval phase.",
+            "Make the run folder writable and retry next.",
+        )
+    })?;
+    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"eval-answer","moment":"plan-approval","policy":"approve","question":id,"answer":"approve","commit":commit}))
+        .map_err(|_| Refusal::new("state-io", "Cannot log eval approval.", "Make the run folder writable and retry next."))?;
+    Ok(commit)
+}
+
+fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
+    let run = &st.run;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let plan = plan::check_plan(&repo.top, run, &Lookup::from_env(&repo.top))
+        .map_err(planning::problems)?;
+    let answers: Vec<_> = st
+        .answers
+        .iter()
+        .map(|a| (a.question.as_str(), a.text.as_str()))
+        .collect();
+    let errors = plan::check_decisions(&plan, &dir, &answers);
+    if !errors.is_empty() {
+        return Err(planning::problems(errors));
+    }
+    planning::check_answer_sources(&repo.top, run, &st.answers)
 }

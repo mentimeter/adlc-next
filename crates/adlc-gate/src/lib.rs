@@ -26,7 +26,18 @@ pub fn verify(
     host: &dyn HostVerifier,
     comments: &dyn Comments,
 ) -> Report {
-    adlc_evidence::reuse_object_reads(|| verify_scoped(input, git, host, comments))
+    verify_with_eval(input, git, host, comments, false)
+}
+
+/// Harness opt-in also requires permission from the trusted base.
+pub fn verify_with_eval(
+    input: Input<'_>,
+    git: &dyn GitRead,
+    host: &dyn HostVerifier,
+    comments: &dyn Comments,
+    allow_eval: bool,
+) -> Report {
+    adlc_evidence::reuse_object_reads(|| verify_scoped(input, git, host, comments, allow_eval))
 }
 
 fn verify_scoped(
@@ -34,6 +45,7 @@ fn verify_scoped(
     git: &dyn GitRead,
     host: &dyn HostVerifier,
     comments: &dyn Comments,
+    allow_eval: bool,
 ) -> Report {
     let refusal = |e: adlc_evidence::Error| Report {
         verdict: Verdict::Refused,
@@ -55,6 +67,11 @@ fn verify_scoped(
             existing_work: None,
         };
     }
+    if allow_eval && !policy.allow_eval {
+        return refusal(adlc_evidence::Error { message:"The trusted base refuses --allow-eval.".into(), next:"Run without the flag for production verification. Only an eval harness base may set gate.allowEval to true.".into() });
+    }
+    let mut eval_report = None;
+    let mut eval_seen = false;
     let checked = (|| {
         let merge = git::text(&view.path, &["merge-base", &view.base, &view.head])?;
         let diff = adlc_signals::diff_between(&view.path, &merge, &view.head).map_err(|_| {
@@ -62,20 +79,55 @@ fn verify_scoped(
         })?;
         let (id, ticket) = ticket::find(&view.path, &view.head, &diff)?;
         git.certificate(&view.path, &id)?;
+        eval_seen = adlc_evidence::read_chain(&view.path, &id)?
+            .iter()
+            .any(|(_, bytes)| {
+                serde_json::from_slice::<serde_json::Value>(bytes)
+                    .is_ok_and(|v| v["predicate"]["eval"] == true)
+            });
+        if !allow_eval && eval_seen {
+            return Err(adlc_evidence::Error {
+                message: "Eval evidence is not a person's certificate.".into(),
+                next:
+                    "Use --allow-eval only in an eval harness; never in a repository gate workflow."
+                        .into(),
+            });
+        }
+        let chain = adlc_evidence::check_chain(&view.path, &id, &adlc_evidence::Verify::Unsigned)?;
+        if chain.eval {
+            eval_report = Some(chain.signatures);
+        }
         checks::check(&view, &id, &ticket, &policy, host, &diff, input.secret)
     })();
+    // Eval refusal fails even in warn mode.
+    let refused_eval = checked
+        .as_ref()
+        .is_err_and(|e| e.message == "Eval evidence is not a person's certificate.");
     let (findings, summary) = checked.unwrap_or_else(|e| (vec![e.to_string()], None));
     // Never render the recorded claim as a success summary alongside findings.
-    let existing_work = findings.is_empty().then_some(summary).flatten();
-    let verdict = if findings.is_empty() {
-        Verdict::Pass
-    } else if policy.mode == Mode::Warn {
+    let existing_work = (findings.is_empty() && !eval_seen)
+        .then_some(summary)
+        .flatten();
+    let verdict = if refused_eval {
+        Verdict::Refused
+    } else if findings.is_empty() {
+        if eval_seen {
+            Verdict::Eval
+        } else {
+            Verdict::Pass
+        }
+    } else if policy.mode == Mode::Warn && !eval_seen {
         Verdict::Warn
     } else {
         Verdict::Fail
     };
     let mut text = format!("{}\nadlc-next verify: {:?}\n", comment::MARKER, verdict);
-    if matches!(policy.signing.signer, adlc_evidence::Signer::Unsigned) {
+    if let Some(report) = &eval_report {
+        text.push_str(&format!(
+            "Eval evidence: {}\n",
+            serde_json::to_string(report).expect("signature report")
+        ));
+    } else if matches!(policy.signing.signer, adlc_evidence::Signer::Unsigned) {
         text.push_str("Signing mode: unsigned (not certified).\n");
     }
     for finding in findings {
@@ -86,7 +138,10 @@ fn verify_scoped(
     }
     text.push_str("Statement removal protection (9.5): not-checked.\n");
     text = input.secret.scrub(&text);
-    if let Err(e) = comment::upsert(comments, input.pr, &text) {
+    // A refused or failed eval chain still replaces any earlier status comment.
+    if verdict != Verdict::Eval
+        && let Err(e) = comment::upsert(comments, input.pr, &text)
+    {
         text.push_str(
             &input
                 .secret
