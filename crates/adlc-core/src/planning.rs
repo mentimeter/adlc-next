@@ -199,6 +199,12 @@ fn check_with_ticket_write(
         Err(plan::CheckError::Problems(problems)) => Err(problems),
         Ok(progress) => Ok(progress),
     };
+    if let Err(error) = check_answer_sources(ctx.top, ctx.run, ctx.answers) {
+        return Outcome::NotReady {
+            message: error.message,
+            next: error.next,
+        };
+    }
     if editable
         && let Err(error) =
             adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
@@ -343,6 +349,37 @@ pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> crate::refusal::R
             .collect::<Vec<_>>()
             .join("\n"),
     )
+}
+
+pub(crate) fn check_answer_sources(
+    top: &std::path::Path,
+    run: &str,
+    answers: &[crate::state::Answer],
+) -> Result<(), crate::refusal::Refusal> {
+    let path = top.join(format!(".adlc/changes/{run}/ticket.json"));
+    // Ordinary schema and missing-file feedback belongs to check_plan.
+    let Ok(ticket) = adlc_ticket::ticket::load(&path, run) else {
+        return Ok(());
+    };
+    for decision in adlc_ticket::ticket::decisions(&ticket) {
+        if let Some(answer) = answers.iter().find(|a| a.question == decision.id) {
+            let by = match answer.by {
+                crate::state::AnswerBy::Owner => "owner",
+                crate::state::AnswerBy::Away => "away",
+            };
+            if decision.by != by {
+                return Err(crate::refusal::Refusal::new(
+                    "not-ready",
+                    format!(
+                        "Decision {}: by differs from the core's recorded answer source.",
+                        decision.id
+                    ),
+                    format!("Restore by to {by} for {}, then call done.", decision.id),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn covered_plan(
@@ -515,6 +552,8 @@ mod tests {
         let answers = [crate::state::Answer {
             question: "D1".into(),
             text: "CSV".into(),
+            by: crate::state::AnswerBy::Owner,
+            at: 0,
         }];
         let ctx = CheckCtx {
             top: &top,

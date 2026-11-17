@@ -46,6 +46,48 @@ fn settings_command_embeds_core_questions() {
 }
 
 #[test]
+fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
+    use support::model::{Call, Model};
+    let mut model = Model::builtin("away-wake").with_personal_settings();
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        r#"{"owner":{"away":"5m"}}"#,
+    )]);
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_plan(&model.repo, run);
+    std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")),
+        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string()).unwrap();
+    assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
+    let reply = model.one(Call::send("turn-ended"));
+    assert!(reply["nudge"].is_null(), "{reply}");
+    let wake = reply["wakeAfterMs"].as_u64().unwrap();
+    assert!(wake > 0 && wake <= 300_000, "{reply}");
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["asked"]["D1"] = json!(1);
+    st["nudges"]["questions"] = json!(3);
+    std::fs::write(&path, st.to_string()).unwrap();
+    let reply = model.one(Call::send("turn-ended"));
+    let nudge = reply["nudge"].as_str().unwrap();
+    assert!(
+        nudge.contains("D1: CSV") && nudge.contains("action next"),
+        "{reply}"
+    );
+    assert!(reply.get("wakeAfterMs").is_none());
+    let st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        st["nudges"]["questions"], 3,
+        "away nudges have a separate budget"
+    );
+    assert_eq!(st["answers"][0]["by"], "away");
+    assert_eq!(st["waiting_for"], "agent");
+    assert!(model.one(Call::send("turn-ended"))["nudge"].is_null());
+}
+
+#[test]
 fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes() {
     let (_, e) = engine();
     started(&e);
@@ -57,6 +99,7 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         ("worktree.mode NEW", "allow"),
         ("worktree.mode 'NeW'", "allow"),
         ("pullRequest.hold true", "deny"),
+        ("owner.away 5m", "deny"),
         ("pullRequest.hold 'Hold pull request'", "deny"),
         ("worktree.mode new; touch src/lib.rs", "deny"),
         ("worktree.mode $(touch src/lib.rs)", "deny"),
@@ -83,7 +126,11 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         );
         assert_eq!(reply["decision"], "deny", "{reply}");
     }
-    for key in ["worktree.mode new", "pullRequest.hold true"] {
+    for key in [
+        "worktree.mode new",
+        "pullRequest.hold true",
+        "owner.away 5m",
+    ] {
         let command = format!("'{exe}' settings set {key}");
         let reply = ask(
             &e,

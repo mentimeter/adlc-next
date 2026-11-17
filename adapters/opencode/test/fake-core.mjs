@@ -13,6 +13,7 @@ if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
 const latency = Number(process.argv[3] ?? 0);
 const firstReplyLatency = Number(process.argv[4] ?? 0);
 let first = true, firstReply = true;
+let awayAsked = false;
 process.send?.("ready");
 for await (const line of createInterface({ input: process.stdin })) {
   const r = JSON.parse(line);
@@ -26,6 +27,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
+  if (mode === "away-wake" && r.op === "turn-ended") {
+    if (!awayAsked) { reply.wakeAfterMs = 5000; awayAsked = true; }
+    else reply.nudge = "Answered while you were away: D1: CSV. Call adlc_next with action next.";
+  }
   if (mode === "null-id") reply.id = null;
   if (mode === "unknown-id") reply.id += 999;
   if (mode === "missing-decision") delete reply.decision;

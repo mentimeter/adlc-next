@@ -97,18 +97,35 @@ pub fn record_answer(
     answer: &str,
     expected_sha256: Option<&str>,
 ) -> io::Result<Option<Write>> {
+    record_answer_from(path, id, question, answer, "owner", false, expected_sha256)
+}
+
+/// Records provenance, or replaces an away answer before personal approval.
+pub fn record_answer_from(
+    path: &Path,
+    id: &str,
+    question: &str,
+    answer: &str,
+    by: &str,
+    replace: bool,
+    expected_sha256: Option<&str>,
+) -> io::Result<Option<Write>> {
     let previous = std::fs::read(path)?;
     check_digest(&previous, expected_sha256)?;
     let mut value: Value = serde_json::from_slice(&previous).map_err(io::Error::other)?;
     let decisions = value["decisions"]
         .as_array_mut()
         .ok_or_else(|| io::Error::other("Fix /decisions to be an array in ticket.json."))?;
-    if decisions.iter().any(|v| v["id"] == id) {
+    if decisions.iter().any(|v| v["id"] == id) && !replace {
         return Ok(None);
     }
-    decisions.push(
-        json!({"id":id, "question":question, "answer":answer, "by":"owner", "specSection":null}),
-    );
+    let decision =
+        json!({"id":id, "question":question, "answer":answer, "by":by, "specSection":null});
+    if let Some(existing) = decisions.iter_mut().find(|v| v["id"] == id) {
+        *existing = decision;
+    } else {
+        decisions.push(decision);
+    }
     write_ticket(path, &value, &previous).map(Some)
 }
 

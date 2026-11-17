@@ -103,6 +103,25 @@ fn baselines(state_dir: &Path) -> Result<Value, Vec<Problem>> {
     }
 }
 
+/// A late owner answer must be linked against the spec as it stands now.
+pub fn reset_answer_baseline(
+    top: &Path,
+    run: &str,
+    state_dir: &Path,
+    id: &str,
+) -> Result<(), Vec<Problem>> {
+    let plan = check_plan(top, run, &program::Lookup::from_env(top))?;
+    let mut saved = baselines(state_dir)?;
+    saved[id] = Value::Object(
+        Section::ALL
+            .into_iter()
+            .map(|s| (s.name().into(), json!(section_hash(&plan.spec, s))))
+            .collect(),
+    );
+    ticket::write_json(&state_dir.join("decisions.json"), &saved)
+        .map_err(|e| io_problem("decisions.json", e))
+}
+
 pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) -> Vec<Problem> {
     let saved = match baselines(state_dir) {
         Ok(v) => v,

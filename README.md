@@ -21,7 +21,13 @@ personal `pullRequest.hold` stops before that tail, leaving the pull request to 
 
 Use `/adlc-next-settings` (or `/adlc-next settings`) to pick personal settings in OpenCode.
 `adlc-next settings` lists choices and their sources; `adlc-next settings set pullRequest.hold true` changes one.
-Only `pullRequest.hold` and `worktree.mode` are available. The core reads the worktree choice; its behaviour is pending #325.
+Available keys are `pullRequest.hold`, `worktree.mode` and `owner.away`. The core reads the worktree choice; its behaviour is pending #325.
+
+`adlc-next settings set owner.away 10m` takes an unanswered planning question's recommended answer after ten minutes.
+Choices are `off` (the default), `5m`, `10m`, `30m` and `1h`. The personal file stores `{"owner":{"away":"10m"}}`.
+The core checks the deadline on the next run request; an adapter with end-of-turn support also wakes the waiting chat.
+Status, the dashboard and the approval request show away answers and their times. Before plan approval, submit a late
+`answer <id> <text>` to replace one. Plan approval, handovers and stop always wait for you.
 See [settings and policy](docs/contract.md#12-settings-and-policy) for defaults and advisory locks.
 
 The [gate's status comments](crates/adlc-gate/src/comment.rs) reuse marked bot comments when the author is hidden.

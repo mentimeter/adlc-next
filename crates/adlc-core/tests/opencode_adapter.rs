@@ -311,6 +311,39 @@ fn fake(mode: &str, actions: &[Value]) -> Option<Vec<Value>> {
     fake_scaled(mode, 1.0, actions)
 }
 
+#[test]
+fn opencode_calls_turn_ended_again_after_the_wake_time() {
+    for fallback in [false, true] {
+        let Some(replies) = fake_scaled_with(
+            "away-wake",
+            0.01,
+            json!({"syntheticFails":fallback,"realTimeouts":[10000]}),
+            &[
+                json!({"kind":"turn-and-wake"}),
+                json!({"kind":"core"}),
+                json!({"kind":"timers"}),
+            ],
+        ) else {
+            return;
+        };
+        assert_eq!(replies[0][0]["sessionID"], "s-1", "{replies:?}");
+        assert_eq!(
+            replies[0][0]["kind"],
+            if fallback { "prompt" } else { "synthetic" }
+        );
+        assert!(replies[0][0]["text"].as_str().unwrap().contains("D1: CSV"));
+        let requests = replies[1].as_array().unwrap();
+        assert_eq!(requests.len(), 2, "{replies:?}");
+        assert!(requests.iter().all(|r| r["op"] == "turn-ended"));
+        assert!(
+            requests[1]["sent"].as_u64().unwrap()
+                >= requests[0]["answered"].as_u64().unwrap() + 5000,
+            "{replies:?}"
+        );
+        assert!(replies[2].as_array().unwrap().contains(&json!(5000)));
+    }
+}
+
 fn fake_scaled(mode: &str, scale: f64, actions: &[Value]) -> Option<Vec<Value>> {
     fake_scaled_with(mode, scale, json!({}), actions)
 }

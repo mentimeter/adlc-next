@@ -4,6 +4,7 @@ const delay = ms => new Promise(resolve => nativeTimeout(resolve, ms));
 export function fakeContext(directory, options = {}) {
   const tools = new Map(), commands = new Map(), hooks = new Map(), prompts = [], parents = new Map();
   let wake, stopped = false;
+  let onPrompt;
   const events = [];
   const registration = { dispose: async () => {} };
   const controller = new AbortController();
@@ -18,8 +19,8 @@ export function fakeContext(directory, options = {}) {
     command: { transform: async callback => { callback({ add: command => commands.set(command.name, command) }); return registration; } },
     session: {
       get: async ({ sessionID }) => ({ id: sessionID, parentID: parents.get(sessionID), model: options.sessionModel }),
-      prompt: async input => { prompts.push({ kind: "prompt", ...input }); },
-      synthetic: async input => { if (options.syntheticFails) throw new Error("synthetic delivery failed"); prompts.push({ kind: "synthetic", ...input }); },
+      prompt: async input => { prompts.push({ kind: "prompt", ...input }); onPrompt?.(); },
+      synthetic: async input => { if (options.syntheticFails) throw new Error("synthetic delivery failed"); prompts.push({ kind: "synthetic", ...input }); onPrompt?.(); },
     },
     event: { subscribe: ({ signal, types }) => {
       signal.addEventListener("abort", () => { stopped = true; wake?.(); });
@@ -60,6 +61,11 @@ export function fakeContext(directory, options = {}) {
     if (action.kind === "command") { await commands.get(action.name ?? "adlc-next").execute({ sessionID: action.session ?? "s-1", prompt: { text: action.text ?? "" }, delivery: "queue" }); return prompts.splice(0); }
     if (action.kind === "turn") {
       await turn(action.session ?? "s-1"); return prompts.splice(0);
+    }
+    if (action.kind === "turn-and-wake") {
+      const prompted = new Promise(resolve => { onPrompt = resolve; });
+      await turn(action.session ?? "s-1"); await prompted; onPrompt = undefined;
+      return prompts.splice(0);
     }
     if (action.kind === "pause") { await turn("unrelated-barrier-session"); return null; }
     if (action.kind === "non-head-replies") {

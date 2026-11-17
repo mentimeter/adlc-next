@@ -19,10 +19,20 @@ pub enum WorktreeMode {
     Off,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct Settings {
     pub pull_request_hold: bool,
     pub worktree_mode: WorktreeMode,
+    pub owner_away: String,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            pull_request_hold: false,
+            worktree_mode: WorktreeMode::default(),
+            owner_away: "off".into(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -88,6 +98,35 @@ fn definitions() -> Vec<Definition> {
                 option(json!("off"), "Off", "Work in the current working tree."),
             ],
         },
+        Definition {
+            key: "owner.away",
+            title: "Owner away",
+            meaning: "Take a planning question's recommended answer after this wait. Never approve a plan or answer a handover.",
+            default: json!("off"),
+            options: vec![
+                option(json!("off"), "Off", "Wait for the owner."),
+                option(
+                    json!("5m"),
+                    "5 minutes",
+                    "Take the recommendation after 5 minutes.",
+                ),
+                option(
+                    json!("10m"),
+                    "10 minutes",
+                    "Take the recommendation after 10 minutes.",
+                ),
+                option(
+                    json!("30m"),
+                    "30 minutes",
+                    "Take the recommendation after 30 minutes.",
+                ),
+                option(
+                    json!("1h"),
+                    "1 hour",
+                    "Take the recommendation after 1 hour.",
+                ),
+            ],
+        },
     ]
 }
 fn invalid(path: &Path, key: &str) -> Refusal {
@@ -95,13 +134,13 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use a boolean for pullRequest.hold and reuse, new, ask or off for worktree.mode. Check {key}, then retry.",
+            "Fix {} as a JSON object; use a boolean for pullRequest.hold, reuse, new, ask or off for worktree.mode, and off, 5m, 10m, 30m or 1h for owner.away. Check {key}, then retry.",
             path.display()
         ),
     )
 }
 fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
-    read_sections(path, optional, &["pullRequest", "worktree"])
+    read_sections(path, optional, &["pullRequest", "worktree", "owner"])
 }
 fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value, Refusal> {
     let text = match fs::read_to_string(path) {
@@ -109,10 +148,14 @@ fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value
         Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(json!({}));
         }
-        Err(_) => return Err(invalid(path, "pullRequest.hold, worktree.mode")),
+        Err(_) => return Err(invalid(path, "pullRequest.hold, worktree.mode, owner.away")),
     };
-    let object: Ordered = serde_json::from_str(&text)
-        .map_err(|error| invalid(path, &format!("pullRequest.hold, worktree.mode: {error}")))?;
+    let object: Ordered = serde_json::from_str(&text).map_err(|error| {
+        invalid(
+            path,
+            &format!("pullRequest.hold, worktree.mode, owner.away: {error}"),
+        )
+    })?;
     for (key, raw) in &object.0 {
         if sections.contains(&key.as_str()) {
             let _: Ordered = serde_json::from_str(raw.get())
@@ -120,9 +163,9 @@ fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value
         }
     }
     let value: Value = serde_json::from_str(&text)
-        .map_err(|_| invalid(path, "pullRequest.hold, worktree.mode"))?;
+        .map_err(|_| invalid(path, "pullRequest.hold, worktree.mode, owner.away"))?;
     if !value.is_object() {
-        return Err(invalid(path, "pullRequest.hold, worktree.mode"));
+        return Err(invalid(path, "pullRequest.hold, worktree.mode, owner.away"));
     }
     Ok(value)
 }
@@ -188,6 +231,11 @@ impl Settings {
                 selected(&value, &definitions[1], path)?.unwrap_or(json!("reuse")),
             )
             .expect("validated mode"),
+            owner_away: selected(&value, &definitions[2], path)?
+                .unwrap_or(json!("off"))
+                .as_str()
+                .expect("validated away setting")
+                .into(),
         })
     }
 }
@@ -447,7 +495,7 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
             Refusal::new(
                 "setting-unknown",
                 format!("Unknown setting: {key}."),
-                "Use pullRequest.hold or worktree.mode, then retry.",
+                "Use pullRequest.hold, worktree.mode or owner.away, then retry.",
             )
         })?;
     let value = match_answer(&definition, answer).ok_or_else(|| {

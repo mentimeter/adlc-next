@@ -90,7 +90,25 @@ impl Engine {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let _lock = state::lock(&dir)?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
-        if st.session != session || st.waiting_for != WaitingFor::Agent {
+        if st.session != session {
+            return Ok(silent);
+        }
+        self.table.check_binding(&dir)?;
+        crate::signals::check_existing_work(&repo.top, &dir, &st)?;
+        let taken = self.take_away_answers(&mut st, &repo, None)?;
+        let wake = self.away_wake(&st, &repo)?;
+        if !taken.is_empty() || wake.is_some() {
+            let mut reply = json!({"ok":true,"nudge":if taken.is_empty() { Value::Null } else {
+                json!(format!("Answered while you were away: {}. Call adlc_next with action next.",
+                    taken.iter().map(|a| format!("{}: {}", a.question, a.text)).collect::<Vec<_>>().join("; ")))
+            }});
+            if let Some(wake) = wake {
+                reply["wakeAfterMs"] = json!(wake);
+            }
+            persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+            return Ok(reply);
+        }
+        if st.waiting_for != WaitingFor::Agent {
             return Ok(silent);
         }
         let Some(step) = self.open_step(&st, &repo) else {

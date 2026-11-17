@@ -5,14 +5,15 @@ export default { id: "adlc-next", async setup(ctx) {
   const recover = "adlc-next stopped answering or sent an invalid reply. Run adlc-next doctor, then restart OpenCode.";
   const bin = process.env.ADLC_NEXT_BIN || "adlc-next", cwd = ctx.location.directory;
   const child = spawn(bin, ["serve"], { cwd, stdio: ["pipe", "pipe", "ignore"] });
-  const pending = new Map(), calls = new Map(), parents = new Map();
+  const pending = new Map(), calls = new Map(), parents = new Map(), wakes = new Map();
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]);
   const callID = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]), tracked = e => !["adlc_next", "execute"].includes(e.tool);
   const prune = () => { for (const [id, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); };
   const finish = e => { if (!tracked(e)) return; const id = callID(e), c = calls.get(id); if (c && --c.count === 0) calls.delete(id); };
   const abort = new AbortController(); let failure = "", serial = 0, spawned = false, timer;
   const failed = () => { if (failure) return; failure = spawned ? recover : install;
-    clearTimeout(timer); for (const p of pending.values()) p.reject(new Error(failure)); pending.clear(); child.kill(); };
+    clearTimeout(timer); for (const t of wakes.values()) clearTimeout(t); wakes.clear();
+    for (const p of pending.values()) p.reject(new Error(failure)); pending.clear(); child.kill(); };
   const arm = () => { clearTimeout(timer); const p = pending.values().next().value; if (p) timer = setTimeout(failed, p.timeout); };
   const ready = new Promise(resolve => { child.once("spawn", () => { spawned = true; resolve(); }); child.once("error", () => { failed(); resolve(); }); });
   child.on("exit", failed); child.stdin.on("error", failed); const lines = createInterface({ input: child.stdout }); lines.on("close", failed);
@@ -29,8 +30,7 @@ export default { id: "adlc-next", async setup(ctx) {
     });
   };
   await ctx.tool.hook("execute.before", async e => {
-    prune();
-    const id = callID(e), entry = calls.get(id) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
+    prune(); const id = callID(e), entry = calls.get(id) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
     if (tracked(e)) { entry.count++; calls.set(id, entry); }
     try {
       await ready;
@@ -62,16 +62,14 @@ export default { id: "adlc-next", async setup(ctx) {
       if (action === "done") {
         const key = scope(context), until = Date.now() + 120000;
         try {
-          await new Promise(resolve => setTimeout(resolve, 0));
-          for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 0)); for (;;) {
             prune();
             if (![...calls.values()].some(c => c.key === key) || Date.now() >= until) break;
             if (context.signal.aborted) throw new Error("The call was cancelled. Call next to resume.");
             await new Promise(resolve => setTimeout(resolve, 10));
           }
         } finally { for (const [id, c] of calls) if (c.key === key) calls.delete(id); }
-      }
-      if (["start", "next"].includes(action)) {
+      } if (["start", "next"].includes(action)) {
         const session = await ctx.session.get({ sessionID: context.sessionID });
         args.harness = { modelProvider: session.model?.providerID ?? ctx.options?.modelProvider,
           modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" };
@@ -87,13 +85,15 @@ export default { id: "adlc-next", async setup(ctx) {
       await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
     },
   }));
-  void (async () => { for await (const event of ctx.event.subscribe({ types: ["session.execution.succeeded"], signal: abort.signal })) {
-      try {
-        const sessionID = event.data.sessionID, r = await ask(sessionID, "turn-ended"); if (r.nudge) {
+  const wake = async sessionID => {
+      try { clearTimeout(wakes.get(sessionID)); wakes.delete(sessionID);
+        const r = await ask(sessionID, "turn-ended");
+        if (Number.isFinite(r.wakeAfterMs) && r.wakeAfterMs >= 0) wakes.set(sessionID, setTimeout(() => void wake(sessionID), r.wakeAfterMs)); if (r.nudge) {
           try { await ctx.session.synthetic({ sessionID, text: r.nudge, resume: true }); }
           catch { await ctx.session.prompt({ sessionID, text: r.nudge, delivery: "queue" }); }
         }
       } catch { /* The next write reports how to recover the core. */ }
-    }
+  };
+  void (async () => { for await (const e of ctx.event.subscribe({ types: ["session.execution.succeeded"], signal: abort.signal })) await wake(e.data.sessionID);
   })().catch(() => {}); return () => { abort.abort(); failed(); lines.close(); child.kill(); };
 } };

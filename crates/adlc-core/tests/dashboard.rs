@@ -19,6 +19,29 @@ use std::{
 const NOW: u64 = 2_000_000_000_000;
 const RUN: &str = "T-00000000000000000000000001";
 
+#[test]
+fn dashboard_lists_away_answers() {
+    let (path, common, mut st) = fixture("dashboard-away");
+    st.answers.push(state::Answer {
+        question: "D1".into(),
+        text: "CSV".into(),
+        by: state::AnswerBy::Away,
+        at: NOW - 10_000,
+    });
+    save(&common, &st, NOW - 60_000);
+    let view = snapshot(&path, false);
+    let value = serde_json::to_value(&view).unwrap();
+    assert_eq!(value["runs"][0]["awayAnswers"][0]["question"], "D1");
+    assert_eq!(value["runs"][0]["awayAnswers"][0]["text"], "CSV");
+    assert_eq!(value["runs"][0]["awayAnswers"][0]["at"], NOW - 10_000);
+    let table = dashboard::render::table(
+        &view,
+        120,
+        dashboard::render::Style::detect(false, true, true, None, None),
+    );
+    assert!(table.contains("#1 Answered while away: D1: CSV"), "{table}");
+}
+
 fn sample() -> RunState {
     serde_json::from_value(json!({"run":RUN,"request":"Add a synthetic note","branch":"topic","session":"child","open":1,"status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]})).unwrap()
 }

@@ -8,7 +8,7 @@ use crate::git::{self, Repo};
 use crate::ids;
 use crate::lookup::StoreLookup;
 use crate::refusal::Refusal;
-use crate::state::{self, Answer, Question, RunState, RunStatus, WaitingFor};
+use crate::state::{self, Answer, AnswerBy, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
 use adlc_paths::decide::{RunLookup, decide_for_session};
 use serde_json::{Map, Value, json};
@@ -140,6 +140,12 @@ impl Engine {
         if matches!(op, "done" | "answer") {
             crate::existing_work::local::check_moved(&repo, &st)?;
         }
+        if matches!(op, "next" | "done" | "answer" | "status") {
+            let except = (op == "answer")
+                .then(|| obj.get("question").and_then(Value::as_str))
+                .flatten();
+            self.take_away_answers(&mut st, &repo, except)?;
+        }
         let original = st.clone();
         if let Some(harness) = harness {
             st.harness = Some(harness);
@@ -243,8 +249,10 @@ impl Engine {
             } else {
                 match runs.runs_for_session(session) {
                     Err(denial) => denial.to_json(),
-                    Ok(open) if key == "pullRequest.hold" && !open.is_empty() => {
-                        json!({"decision":"deny", "reason":"An open run must not change pullRequest.hold.", "next":"Run the printed command in a terminal, or retry when no run is open."})
+                    Ok(open)
+                        if matches!(key, "pullRequest.hold" | "owner.away") && !open.is_empty() =>
+                    {
+                        json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":"Run the printed command in a terminal, or retry when no run is open."})
                     }
                     Ok(_) => json!({"decision":"allow"}),
                 }
@@ -382,6 +390,7 @@ impl Engine {
             waiting_for: WaitingFor::Agent,
             questions: Vec::new(),
             answers: Vec::new(),
+            asked: BTreeMap::new(),
             capabilities,
             harness,
             nudges: BTreeMap::new(),
@@ -762,6 +771,13 @@ impl Engine {
                 "Ask the owner to approve in the chat prompt from the packet's approvalPrompt, or to run `adlc-next approve` in their terminal.",
             ));
         }
+        if st
+            .answers
+            .iter()
+            .any(|a| a.question == id && a.by == AnswerBy::Away)
+        {
+            return self.replace_away_answer(st, repo, id, text);
+        }
         let Some(index) = st.questions.iter().position(|q| q.id == id) else {
             return Err(Refusal::new(
                 "unknown-question",
@@ -781,11 +797,27 @@ impl Engine {
                 ),
             ));
         }
-        st.questions.remove(index);
+        self.record_owner_answer(st, repo, index, text, AnswerBy::Owner)
+    }
+
+    /// All answers for the owner, including the away policy, use this path.
+    pub(crate) fn record_owner_answer(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        index: usize,
+        text: &str,
+        by: AnswerBy,
+    ) -> Result<Value, Refusal> {
+        let question = st.questions.remove(index);
+        let id = question.id.as_str();
+        let choice = text.trim().to_lowercase();
         crate::existing_work::planning_read::answer(repo, st, id, text)?;
         st.answers.push(Answer {
             question: id.to_string(),
             text: text.to_string(),
+            by,
+            at: now_millis(),
         });
         if let Some(step) = id.strip_prefix(HANDOVER_PREFIX) {
             match choice.as_str() {
@@ -806,6 +838,14 @@ impl Engine {
         // At plan approval, the probe's change file is rewritten on retry and used only
         // when its contents match the recorded answer.
         self.packet(st, repo)?;
+        if by == AnswerBy::Away
+            && question.recommended.is_some()
+            && self
+                .open_step(st, repo)
+                .is_some_and(|s| s.id == "questions")
+        {
+            crate::away::write_answer(repo, st, &question, text, by, false)?;
+        }
         self.probe(st, repo);
         self.packet(st, repo)
     }
@@ -848,6 +888,11 @@ impl Engine {
 
     fn apply_questions(&self, st: &mut RunState, questions: Vec<Question>) {
         for question in questions {
+            if question.recommended.is_some() {
+                st.asked
+                    .entry(question.id.clone())
+                    .or_insert_with(now_millis);
+            }
             if !st.questions.iter().any(|q| q.id == question.id) {
                 st.questions.push(question);
             }
@@ -917,12 +962,13 @@ impl Engine {
             "status": st.status,
             "flail": { "count": count, "limit": FLAIL_LIMIT },
             "handover": handover,
+            "awayAnswers": crate::away::answers(st),
             "finished": st.status == RunStatus::Finished,
         })
     }
 
     /// The open step, or `None` when the run is finished or stopped.
-    fn open_step(&self, st: &RunState, repo: &Repo) -> Option<&Step> {
+    pub(crate) fn open_step(&self, st: &RunState, repo: &Repo) -> Option<&Step> {
         if st.status == RunStatus::Open {
             crate::signals::step_at(
                 &state::run_dir(&repo.common_dir, &st.run),
@@ -966,7 +1012,18 @@ impl Engine {
         let questions = if st.questions.is_empty() {
             Value::Null
         } else {
-            json!(st.questions)
+            json!(
+                st.questions
+                    .iter()
+                    .cloned()
+                    .map(|mut question| {
+                        if question.id.starts_with("approval-") {
+                            question.text.push_str(&crate::away::notice(st));
+                        }
+                        question
+                    })
+                    .collect::<Vec<_>>()
+            )
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let ctx = CheckCtx {
@@ -1092,8 +1149,17 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
         .then(|| {
             let title = crate::planning::plan_title(&repo.top, &st.run);
             let spec = repo.top.join(format!(".adlc/changes/{}/spec.md", st.run));
-            json!({"tool": "question", "args": crate::approve::prompt(&spec, title.as_deref(), &covered)})
+            let mut args = crate::approve::prompt(&spec, title.as_deref(), &covered);
+            let text = args["questions"][0]["question"].as_str()?.to_string();
+            // Keep the notice inside the exact body checked by approve --chat.
+            args["questions"][0]["question"] = json!(text.replacen(
+                &crate::approve::prompt_body(&covered),
+                &(crate::approve::prompt_body(&covered) + &crate::away::notice(st)),
+                1
+            ));
+            Some(json!({"tool": "question", "args": args}))
         })
+        .flatten()
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {
@@ -1132,7 +1198,7 @@ fn state_io(path: &Path, error: &io::Error) -> Refusal {
     )
 }
 
-fn now_millis() -> u64 {
+pub(crate) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)

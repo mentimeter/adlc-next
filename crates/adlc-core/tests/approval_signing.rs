@@ -281,6 +281,8 @@ fn approval_preserves_state_written_during_confirmation() {
         st.answers.push(state::Answer {
             question: "other".into(),
             text: "verbatim".into(),
+            by: state::AnswerBy::Owner,
+            at: 0,
         });
         state::save_atomic(&dir, &st).unwrap();
     });
@@ -379,6 +381,8 @@ fn approval_rechecks_decisions_against_reloaded_answers() {
         st.answers.push(state::Answer {
             question: "D1".into(),
             text: "new answer".into(),
+            by: state::AnswerBy::Owner,
+            at: 0,
         });
         state::save_atomic(&dir, &st).unwrap();
     });

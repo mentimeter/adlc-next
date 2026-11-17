@@ -182,7 +182,9 @@ pub fn approve_from(
     if !errors.is_empty() {
         return Err(planning::problems(errors));
     }
+    planning::check_answer_sources(&repo.top, run, &st.answers)?;
     let text = covered_text(&covered);
+    let text = text + &crate::away::notice(&st);
     let digest = covered.hash();
     if !confirm.confirm(&text, &digest) {
         return Err(match source {
@@ -240,6 +242,7 @@ pub fn approve_from(
     if !errors.is_empty() {
         return Err(planning::problems(errors));
     }
+    planning::check_answer_sources(&repo.top, run, &st.answers)?;
     let signer = signing::load_for_approval(&repo.top)?.signer;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let commit = adlc_evidence::append_person_from(&repo.top, run, statement, &signer, source)
@@ -248,6 +251,8 @@ pub fn approve_from(
     st.answers.push(Answer {
         question: id.clone(),
         text: "approve".into(),
+        by: state::AnswerBy::Owner,
+        at: crate::engine::now_millis(),
     });
     st.questions.retain(|q| q.id != id);
     st.waiting_for = WaitingFor::Agent;
@@ -301,7 +306,13 @@ struct ChatConfirm<'a> {
 impl Confirm for ChatConfirm<'_> {
     fn confirm(&mut self, _text: &str, digest: &str) -> bool {
         planning::covered_plan(&self.repo.top, self.run).is_ok_and(|covered| {
-            covered.hash() == digest && self.shown.contains(&prompt_body(&covered))
+            let Ok(st) = state::load(&self.repo.common_dir, self.run) else {
+                return false;
+            };
+            covered.hash() == digest
+                && self
+                    .shown
+                    .contains(&(prompt_body(&covered) + &crate::away::notice(&st)))
         })
     }
 }

@@ -48,6 +48,7 @@ pub struct Model {
     serve: Option<Serve>,
     sent: u32,
     table: &'static str,
+    personal_settings: bool,
 }
 
 impl Model {
@@ -96,19 +97,28 @@ impl Model {
             serve: None,
             sent: 0,
             table,
+            personal_settings: false,
         };
         model.start_process();
         model
     }
 
     fn start_process(&mut self) {
-        let serve = Serve::start_with_env(
-            Path::new(BIN),
-            &self.repo,
-            &[("ADLC_NEXT_STEP_TABLE", self.table)],
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
+        let settings = self.repo.join(".git/personal/settings.json");
+        let mut env = vec![("ADLC_NEXT_STEP_TABLE", self.table)];
+        if self.personal_settings {
+            env.push(("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()));
+        }
+        let serve = Serve::start_with_env(Path::new(BIN), &self.repo, &env)
+            .unwrap_or_else(|e| panic!("{e}"));
         self.serve = Some(serve);
+    }
+
+    pub fn with_personal_settings(mut self) -> Self {
+        self.serve = None;
+        self.personal_settings = true;
+        self.start_process();
+        self
     }
 
     /// Replays one turn and returns the reply to each `Send`, in order.

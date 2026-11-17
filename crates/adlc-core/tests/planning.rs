@@ -32,6 +32,285 @@ fn packet_shows_the_recommended_option_and_reason() {
     );
 }
 
+fn away_model(label: &str, setting: &str) -> (Model, String) {
+    let mut model = Model::builtin(label).with_personal_settings();
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        json!({"owner":{"away":setting}}).to_string(),
+    )]);
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"approvalPrompt":true}}),
+    ));
+    let run = started["run"].as_str().unwrap().to_string();
+    questions(&mut model, &run);
+    (model, run)
+}
+
+fn age_question(model: &Model, run: &str) {
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["asked"]["D1"] = json!(1);
+    std::fs::write(path, value.to_string()).unwrap();
+}
+
+fn run_state(model: &Model, run: &str) -> Value {
+    serde_json::from_slice(
+        &std::fs::read(
+            model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/state.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn away_is_off_by_default() {
+    let (mut model, run) = start("away-default");
+    questions(&mut model, &run);
+    age_question(&model, &run);
+    assert_eq!(model.one(Call::send("next"))["waitingFor"], "owner");
+    assert!(
+        run_state(&model, &run)["answers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn away_takes_the_recommended_option_after_the_set_time() {
+    for op in ["next", "done", "status", "answer"] {
+        let (mut model, run) = away_model(&format!("away-due-{op}"), "5m");
+        let first = run_state(&model, &run)["asked"]["D1"].clone();
+        assert!(first.as_u64().unwrap() > 1);
+        assert_eq!(model.one(Call::send("next"))["waitingFor"], "owner");
+        assert_eq!(run_state(&model, &run)["asked"]["D1"], first);
+        age_question(&model, &run);
+        let call = if op == "answer" {
+            Call::send_with(op, json!({"question":"unknown","text":"x"}))
+        } else {
+            Call::send(op)
+        };
+        model.one(call);
+        let state = run_state(&model, &run);
+        assert_eq!(state["answers"][0]["text"], "CSV", "{op}: {state}");
+        assert_eq!(state["answers"][0]["by"], "away", "{op}: {state}");
+        assert!(state["answers"][0]["at"].as_u64().unwrap() > 1);
+        assert_eq!(ticket(&model, &run)["decisions"][0]["by"], "away");
+        assert_eq!(state["waiting_for"], "agent");
+        // A restart must not take or log the same answer twice.
+        model.replay(vec![Call::Restart {
+            session: "s-1".into(),
+        }]);
+        model.one(Call::send("next"));
+        assert_eq!(
+            model
+                .log(&run)
+                .iter()
+                .filter(|e| e["event"] == "away-answer")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn owner_answer_before_the_time_wins() {
+    for due in [false, true] {
+        let (mut model, run) = away_model(&format!("away-owner-wins-{due}"), "5m");
+        if due {
+            age_question(&model, &run);
+        }
+        assert_eq!(answer(&mut model, "D1", "TSV")["ok"], true);
+        let state = run_state(&model, &run);
+        assert_eq!(state["answers"][0]["text"], "TSV");
+        assert_eq!(state["answers"][0]["by"], "owner");
+        assert!(!model.log(&run).iter().any(|e| e["event"] == "away-answer"));
+    }
+}
+
+#[test]
+fn away_answer_is_logged_and_shown_by_status() {
+    let (mut model, run) = away_model("away-visible", "10m");
+    age_question(&model, &run);
+    let reply = model.one(Call::send("status"));
+    assert_eq!(reply["awayAnswers"][0]["question"], "D1");
+    assert_eq!(reply["awayAnswers"][0]["text"], "CSV");
+    let log = model.log(&run);
+    let event = log.iter().find(|e| e["event"] == "away-answer").unwrap();
+    assert_eq!(event["setting"], "10m");
+    assert_eq!(event["question"], "D1");
+    assert_eq!(event["answer"], "CSV");
+    assert!(event["ts"].as_u64().unwrap() > 1);
+}
+
+#[test]
+fn planner_cannot_relabel_an_away_answer_as_the_owner() {
+    let (mut model, run) = away_model("away-source-preserved", "5m");
+    age_question(&model, &run);
+    model.one(Call::send("next"));
+    let mut value = ticket(&model, &run);
+    value["decisions"][0]["noChange"] = json!(true);
+    value["decisions"][0]["by"] = json!("owner");
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("answer source"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn late_owner_answer_replaces_an_away_answer() {
+    let (mut model, run) = away_model("away-replace", "5m");
+    age_question(&model, &run);
+    model.one(Call::send("next"));
+    let reply = answer(&mut model, "D1", "TSV");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let decision = &ticket(&model, &run)["decisions"][0];
+    assert_eq!(decision["answer"], "TSV");
+    assert_eq!(decision["by"], "owner");
+    assert!(decision["specSection"].is_null());
+    assert!(decision.get("noChange").is_none());
+    assert_eq!(run_state(&model, &run)["answers"][0]["by"], "owner");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .any(|e| e["event"] == "away-answer-replaced")
+    );
+    assert_refusal(&model.one(Call::send("done")), "not-ready");
+}
+
+fn away_approval(model: &mut Model, run: &str) -> Value {
+    age_question(model, run);
+    model.one(Call::send("next"));
+    let mut value = ticket(model, run);
+    value["decisions"][0]["noChange"] = json!(true);
+    save_ticket(model, run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    reply
+}
+
+#[test]
+fn late_answer_at_approval_opens_the_change_path() {
+    let (mut model, run) = away_model("away-approval-change", "5m");
+    away_approval(&mut model, &run);
+    let reply = answer(&mut model, "D1", "TSV");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    assert!(
+        reply["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("The owner answered `D1`: `TSV`")
+    );
+    assert!(reply["questions"].is_null());
+    let mut value = ticket(&model, &run);
+    value["decisions"][0]["noChange"] = json!(true);
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let text = reply["questions"][0]["text"].as_str().unwrap();
+    assert!(text.contains("- CSV") && text.contains("+ TSV"), "{text}");
+}
+
+#[test]
+fn approval_request_lists_away_answers() {
+    let (mut model, run) = away_model("away-approval-visible", "5m");
+    let reply = away_approval(&mut model, &run);
+    assert!(
+        reply["questions"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Answered while you were away")
+    );
+    let prompt = reply["approvalPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(
+        prompt.contains("Answered while you were away") && prompt.contains("D1: CSV"),
+        "{reply}"
+    );
+    struct Read;
+    impl adlc_core::approve::Confirm for Read {
+        fn confirm(&mut self, text: &str, _: &str) -> bool {
+            assert!(text.contains("Answered while you were away") && text.contains("D1: CSV"));
+            false
+        }
+    }
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    assert_eq!(
+        adlc_core::approve::approve(&repo, &run, &mut Read)
+            .unwrap_err()
+            .code,
+        "approval-cancelled"
+    );
+    let stripped = prompt.replace(
+        &adlc_core::away::notice(&adlc_core::state::load(&repo.common_dir, &run).unwrap()),
+        "",
+    );
+    let mut input = reply["approvalPrompt"]["args"].clone();
+    input["questions"][0]["question"] = json!(stripped);
+    let result = adlc_core::approve::chat(
+        &repo,
+        &json!({"session":"s-1","input":input,"answers":[["Approve"]]}),
+    );
+    assert!(
+        result["text"].as_str().unwrap().contains("did not show"),
+        "{result}"
+    );
+    // A prompt with the notice signs and then a late answer is refused.
+    let result = adlc_core::approve::chat(
+        &repo,
+        &json!({"session":"s-1","input":reply["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+    );
+    assert!(
+        result["text"]
+            .as_str()
+            .unwrap()
+            .contains("approved the plan"),
+        "{result}"
+    );
+    assert_refusal(&answer(&mut model, "D1", "TSV"), "answer-after-approval");
+}
+
+#[test]
+fn away_never_answers_approval_handover_or_stop() {
+    let (mut model, run) = away_model("away-reserved", "5m");
+    away_approval(&mut model, &run);
+    let before = run_state(&model, &run)["answers"].clone();
+    for (open, id) in [
+        (0, "D1"),
+        (2, "approval-test"),
+        (1, "handover-questions"),
+        (1, "not-run-review"),
+        (1, "pull-request-merged"),
+    ] {
+        let path = model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/state.json"));
+        let mut st = run_state(&model, &run);
+        st["open"] = json!(open);
+        st["questions"] = json!([{"id":id,"text":"Stop?","options":["stop"]}]);
+        st["asked"][id] = json!(1);
+        std::fs::write(&path, st.to_string()).unwrap();
+        let reply = model.one(Call::send("status"));
+        assert_eq!(reply["waitingFor"], "owner", "{id}: {reply}");
+        assert_eq!(run_state(&model, &run)["answers"], before);
+    }
+}
+
 fn plan_with_check(label: &str, check: &str) -> Value {
     let (mut model, run) = start(label);
     model.replay(vec![Call::write(

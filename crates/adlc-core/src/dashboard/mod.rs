@@ -120,6 +120,7 @@ pub struct Row {
     pub progress: Progress,
     pub times: Times,
     pub questions: Vec<Question>,
+    pub away_answers: Vec<crate::state::Answer>,
     pub handover: Option<String>,
     pub session: Session,
     #[serde(serialize_with = "lossy_optional_path")]
@@ -490,6 +491,7 @@ fn row(
             .iter()
             .find(|q| q.id.starts_with("handover-"))
             .map(|q| q.text.clone()),
+        away_answers: crate::away::answers(st),
         session: Session {
             holder: st.session.clone(),
             open: open_session,
@@ -525,6 +527,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
             finished: None,
         },
         questions: vec![],
+        away_answers: vec![],
         handover: None,
         session: Session {
             holder: String::new(),
