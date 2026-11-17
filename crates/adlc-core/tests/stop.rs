@@ -66,6 +66,8 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         id: "handover-stub-one".into(),
         text: "Retry?".into(),
         options: vec!["retry".into(), "stop".into()],
+        recommended: None,
+        reason: None,
     });
     state::save_atomic(&dir, &before).unwrap();
     let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
@@ -241,6 +243,8 @@ fn refuses_state_closed_by_the_lock_holder_while_stop_waits() {
                 id: "concurrent-question".into(),
                 text: "Keep this?".into(),
                 options: vec![],
+                recommended: None,
+                reason: None,
             });
             state::save_atomic(&dir, &st).unwrap();
             let saved = std::fs::read(dir.join("state.json")).unwrap();
@@ -323,6 +327,8 @@ fn stopped_run_cannot_finish_or_answer_and_start_begins_again() {
         id: "handover-stub-one".into(),
         text: "Retry?".into(),
         options: vec!["retry".into(), "stop".into()],
+        recommended: None,
+        reason: None,
     });
     state::save_atomic(&dir, &st).unwrap();
     stop::stop(&repo, None, &mut Choice(true)).unwrap();

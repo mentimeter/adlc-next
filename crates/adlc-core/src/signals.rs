@@ -638,6 +638,8 @@ fn missing(
                 id,
                 text: format!("{}. Continue without it, or stop the run?", not_run.reason),
                 options: vec!["continue".into(), "stop".into()],
+                recommended: None,
+                reason: None,
             });
         }
     }

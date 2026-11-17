@@ -32,6 +32,10 @@ pub struct Question {
     pub id: String,
     pub text: String,
     pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// An answer, kept word for word.
@@ -424,6 +428,8 @@ mod tests {
                 id: "q-1".into(),
                 text: "Which?".into(),
                 options: vec!["a".into(), "b".into()],
+                recommended: None,
+                reason: None,
             }],
             answers: vec![Answer {
                 question: "q-0".into(),

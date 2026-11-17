@@ -1145,7 +1145,7 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     .unwrap();
     std::fs::write(
         dir.join("questions.json"),
-        json!([{"id":"D1","text":"Which security boundary?","options":[]}]).to_string(),
+        json!([{"id":"D1","text":"Which security boundary?","options":[],"recommended":"Isolate requests.","reason":"Keeps requests separate."}]).to_string(),
     )
     .unwrap();
     let revised = r.call(&["done"]);

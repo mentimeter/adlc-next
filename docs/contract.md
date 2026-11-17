@@ -310,7 +310,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 |---|---|---|---|
 | `minimal` (**Proposed #5**) | Makes the change | The signals of the diff; new ones add steps | No signal |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
-| `questions` | Relays the core's questions; submits the answers; commits plan files | Every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
+| `questions` | Relays the core's questions, recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; commits any changed plan files | A person's `plan-approval` statement, from the terminal or the chat prompt, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
@@ -773,7 +773,12 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   An unmappable field is `null`; `unmapped` lists `{field, reason, next}` for each missing `model` or `agent`.
   When both map, `unmapped` is `null`. Repair the named mapping before dispatching. Without `modelPerDispatch`,
   `gatewayModel` and `model` are `null`, with an explicit unmapped-model action, not a silent default.
-- `questions`, when present, is a list of `{ id, text, options }`. The agent relays them and submits each answer with
+- `questions`, when present, is a list of `{ id, text, options, recommended?, reason? }`. Planner entries in
+  `questions.json` require `recommended`, one non-empty string, and `reason`, one non-empty line. With options,
+  the recommendation must match exactly one option byte for byte; options cannot repeat. With `options: []`,
+  it is a suggested free-text answer. Invalid recommendations are refused to the planner, naming the question
+  and the fix. Core-owned intent, approval, handover and `not-run-*` questions have no recommendation.
+  The agent shows each recommendation and reason and submits each answer with
   `answer`. A reply that is not an answer keeps the question open (**decided**).
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`.
 - `approvalPrompt` (**proposed**, #276) is present only in `plan-approval`, only while the approval question of the

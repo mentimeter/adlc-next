@@ -149,6 +149,8 @@ pub fn first_done(repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
             id: "D1".into(),
             text: question(&work["commitCount"]),
             options: vec![],
+            recommended: None,
+            reason: None,
         });
         st.waiting_for = WaitingFor::Owner;
     }

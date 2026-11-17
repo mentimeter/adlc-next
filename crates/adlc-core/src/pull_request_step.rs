@@ -289,6 +289,8 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                         pr.number
                     ),
                     options: vec!["stop".into()],
+                    recommended: None,
+                    reason: None,
                 }],
             });
         }

@@ -7,6 +7,31 @@ use support::model::{Call, Model, assert_packet, assert_refusal};
 const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
 const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
+#[test]
+fn planner_brief_asks_for_one_recommended_option() {
+    let (mut model, _) = start("planning-recommended-brief");
+    let reply = model.one(Call::send("next"));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains("exactly one recommended option"));
+    assert!(brief.contains("one-line reason"));
+    assert!(brief.split_whitespace().count() <= 300);
+}
+
+#[test]
+fn packet_shows_the_recommended_option_and_reason() {
+    let (mut model, run) = start("planning-recommended-packet");
+    questions(&mut model, &run);
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["questions"][0]["recommended"], "CSV");
+    assert_eq!(reply["questions"][0]["reason"], "Keeps rows portable.");
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("recommended answer and reason")
+    );
+}
+
 fn plan_with_check(label: &str, check: &str) -> Value {
     let (mut model, run) = start(label);
     model.replay(vec![Call::write(
@@ -210,7 +235,7 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         &mut model,
         &run,
         "questions.json",
-        r#"[{"id":"D1","text":"Which format?","options":[]}]"#,
+        r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
     );
     support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
     let state_path = model
@@ -503,7 +528,7 @@ fn questions(model: &mut Model, run: &str) {
         model,
         run,
         "questions.json",
-        r#"[{"id":"D1","text":"Which format?","options":[]}]"#,
+        r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
     );
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["step"], "questions", "{reply}");

@@ -728,6 +728,8 @@ impl Engine {
             id: id.clone(),
             text: text.clone(),
             options: vec!["retry".into(), "stop".into()],
+            recommended: None,
+            reason: None,
         });
         Refusal::new(
             code,
@@ -1193,6 +1195,8 @@ mod tests {
                 id: "D1".into(),
                 text: "Format?".into(),
                 options: vec![],
+                recommended: None,
+                reason: None,
             }],
         }
     }

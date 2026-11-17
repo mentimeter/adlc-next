@@ -207,6 +207,8 @@ fn merged_pull_request_stop_stops_the_run() {
                     id: "pull-request-merged".into(),
                     text: "The pull request was merged. Stop?".into(),
                     options: vec!["stop".into()],
+                    recommended: None,
+                    reason: None,
                 }],
             },
             dispatch: None,

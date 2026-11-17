@@ -278,7 +278,7 @@ fn answer_sync_uses_the_before_hooks_digest_and_keeps_the_typed_refusal() {
     .unwrap();
     std::fs::write(
         change.join("questions.json"),
-        json!([{"id":"D1","text":"Keep the plan?","options":[]}]).to_string(),
+        json!([{"id":"D1","text":"Keep the plan?","options":[],"recommended":"yes","reason":"Meets the request."}]).to_string(),
     )
     .unwrap();
     let expected = format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()));
