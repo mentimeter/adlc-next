@@ -61,6 +61,7 @@ pub fn set_run_fields(
             "Fix ticket.json: it must hold an object.",
         ));
     }
+    let draft = ticket.clone();
     let reject = |requirement: String| {
         std::io::Error::other(format!(
             "Core rewrite would remove {requirement}. Restore the last core-sealed run fields; keep all scheduled steps, signals and required tests."
@@ -104,6 +105,11 @@ pub fn set_run_fields(
     let mut fields = serde_json::json!({"signals":ticket["signals"],"steps":ticket["steps"],"tests":{"required":behavior}});
     if let Some(existing_work) = ticket.get("existingWork") {
         fields["existingWork"] = existing_work.clone();
+    }
+    if ticket == draft {
+        return Ok(Some(
+            ticket::Write::unchanged(bytes).with_run_fields(fields),
+        ));
     }
     ticket::write_ticket(path, &ticket, &bytes).map(|written| Some(written.with_run_fields(fields)))
 }

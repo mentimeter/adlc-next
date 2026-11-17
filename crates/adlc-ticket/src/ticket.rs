@@ -22,6 +22,16 @@ pub struct Write {
     run_fields: Option<Value>,
 }
 impl Write {
+    pub(crate) fn unchanged(bytes: Vec<u8>) -> Self {
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        Self {
+            previous_sha256: sha256.clone(),
+            sha256,
+            bytes,
+            run_fields: None,
+        }
+    }
+
     pub fn previous_sha256(&self) -> &str {
         &self.previous_sha256
     }

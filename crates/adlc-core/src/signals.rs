@@ -564,6 +564,69 @@ fn available(
         .collect())
 }
 
+fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Value {
+    let tests = run.signals.contains(SignalId::BehaviorChange)
+        || baseline.is_some_and(|fields| fields["tests"]["required"] == true);
+    let steps: Vec<_> = run
+        .derived
+        .steps
+        .iter()
+        .filter(|step| step.as_str() != "pull-request")
+        .collect();
+    let mut fields = json!({
+        "id": st.run,
+        "signals": run.signals,
+        "steps": steps,
+        "size": run.derived.size,
+        "tests": {
+            "required": tests,
+            "skipReason": if tests { Value::Null } else { json!("No behavior-change signal") }
+        }
+    });
+    if let Some(work) = &st.existing_work {
+        fields["existingWork"] = crate::existing_work::ticket::for_ticket(work);
+    }
+    fields
+}
+
+pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal> {
+    let mut ticket = json!({
+        "id": st.run,
+        "title": "<title>",
+        "request": {"text": "<request text>", "source": {"kind": "text", "ref": null}},
+        "scope": ["<path>"],
+        "signals": [],
+        "steps": ["plan"],
+        "size": "standard",
+        "decisions": [],
+        "tests": {"required": true, "skipReason": null},
+        "links": {"issue": null, "stack": {"parent": null}}
+    });
+    if let Some(run) = load(dir)? {
+        let baseline = adlc_packs::freeze::core_run_fields(dir)
+            .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
+        ticket.as_object_mut().unwrap().extend(
+            run_fields(&run, st, baseline.as_ref())
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+    }
+    // Keep schema first so the inline shape is easy to find. Escape string
+    // whitespace so signal reasons keep their values without spending brief words.
+    let compact = ticket.to_string();
+    Ok(format!(r#"{{"schema":"adlc.ticket/1",{}"#, &compact[1..])
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() {
+                format!(r"\u{:04x}", c as u32)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect())
+}
+
 pub fn start(
     repo: &Repo,
     st: &mut RunState,
@@ -724,14 +787,7 @@ pub(crate) fn after_with_eval(
     verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
     let sealed = adlc_packs::freeze::core_run_fields(&dir)
         .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
-    let mut baseline = json!({"signals":run.signals,"steps":run.derived.steps,"tests":{"required":run.signals.contains(SignalId::BehaviorChange)}});
-    if let Some(work) = &st.existing_work {
-        baseline["existingWork"] = crate::existing_work::ticket::for_ticket(work);
-    }
-    baseline["steps"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|step| step != "pull-request");
+    let mut baseline = run_fields(&run, st, None);
     if let Some(fields) = &sealed {
         baseline["tests"] = fields["tests"].clone();
         // These are trusted core records, never fields read from a planner draft.
@@ -842,19 +898,17 @@ pub(crate) fn after_with_eval(
         verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         let expected = adlc_packs::freeze::sealed_ticket_digest(&dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+        let fields = run_fields(&run, st, Some(&baseline));
+        let steps: Vec<String> =
+            serde_json::from_value(fields["steps"].clone()).map_err(failure)?;
         let written = adlc_ticket::set_run_fields(
             &repo
                 .top
                 .join(format!(".adlc/changes/{}/ticket.json", st.run)),
-            &json!(run.signals),
-            &run.derived
-                .steps
-                .iter()
-                .filter(|step| step.as_str() != "pull-request")
-                .cloned()
-                .collect::<Vec<_>>(),
-            &run.derived.size,
-            run.signals.contains(SignalId::BehaviorChange) || baseline["tests"]["required"] == true,
+            &fields["signals"],
+            &steps,
+            fields["size"].as_str().unwrap(),
+            fields["tests"]["required"] == true,
             Some(&baseline),
             expected.as_deref(),
         )

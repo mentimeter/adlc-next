@@ -903,9 +903,12 @@ Rules for `done` (**decided**, spike 6):
   and saves signals before requiring `.adlc/changes/<run>/` to be clean. A dirty folder refuses with
   `uncommitted-changes`, leaves the step open and does not count as a flail. The next action names
   `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`, run separately from the
-  repository root, then `done` again. Repeating `done` produces the same ticket and signals bytes. Two calls are
-  normal when the first writes run fields. The agent commits, never the core. The approval digest covers the spec's
-  covered sections and decision answers, not HEAD or ordinary run fields, so this commit does not void approval.
+  repository root, then `done` again. Repeating `done` produces the same ticket and signals bytes. The core rewrites
+  `ticket.json` only when a run field differs in value from its own; equal values keep the planner's bytes, and the
+  core seals those bytes. The brief's ticket shape holds the core's current run fields.
+  A committed draft that keeps them passes on the first `done`. Two calls are normal when the first writes run fields,
+  such as after the planner adds a signal or a question. The agent commits, never the core. The approval digest covers
+  the spec's covered sections and decision answers, not HEAD or ordinary run fields, so this commit does not void approval.
   **Proposed (#324).** The added `existingWork` binding in §4 is covered too.
 - `uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree. Its message lists up to
   five changed paths and the remaining count. Its next action is "Commit or remove these changes, then retry done."
@@ -2421,6 +2424,7 @@ their sort key. A state change invalidates a saved position even within the same
   core-owned `runFields`. Owner-answer recording and draft acceptance preserve that core-owned baseline. Only a core
   run-field update replaces it. The digest is enforced before every non-planning check, not only after the freeze.
   Once frozen it must also agree with the ticket entry in `frozen.json`.
+  An update with equal values keeps the ticket bytes and still records `runFields`.
 - `ticket-sealed.json` holds the exact last sealed ticket bytes. The core replaces it atomically before updating
   `ticket-seal.json`. It is a restore copy only when its digest matches that seal; a missing or torn copy requires
   restoring run state or starting a new run. Neither file is rewritten after the freeze boundary.

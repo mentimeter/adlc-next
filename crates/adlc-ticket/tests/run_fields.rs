@@ -27,6 +27,91 @@ fn strings(value: &Value) -> Vec<String> {
         .map(|v| v.as_str().unwrap().into())
         .collect()
 }
+
+#[test]
+fn equal_run_fields_in_other_formatting_are_not_rewritten() {
+    let path = ticket();
+    let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let steps = strings(&value["steps"]);
+    adlc_ticket::set_run_fields(
+        &path,
+        &value["signals"],
+        &steps,
+        "standard",
+        true,
+        None,
+        None,
+    )
+    .unwrap();
+    let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut entries: Vec<_> = value.as_object().unwrap().iter().collect();
+    entries.reverse();
+    let bytes = format!(
+        "{{{}}}",
+        entries
+            .iter()
+            .map(|(key, value)| format!("{}:{value}", json!(key)))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+    .into_bytes();
+    std::fs::write(&path, &bytes).unwrap();
+    let written = adlc_ticket::set_run_fields(
+        &path,
+        &value["signals"],
+        &steps,
+        "standard",
+        true,
+        Some(&value),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(written.bytes(), bytes);
+    assert_eq!(written.previous_sha256(), written.sha256());
+    assert_eq!(written.run_fields().unwrap()["signals"], value["signals"]);
+    assert!(!path.with_extension("json.tmp").exists());
+}
+
+#[test]
+fn one_differing_field_rewrites() {
+    let path = ticket();
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let steps = strings(&value["steps"]);
+    adlc_ticket::set_run_fields(
+        &path,
+        &value["signals"],
+        &steps,
+        "standard",
+        true,
+        None,
+        None,
+    )
+    .unwrap();
+    value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["tests"]["skipReason"] = json!("A different reason");
+    let before = value.to_string().into_bytes();
+    std::fs::write(&path, &before).unwrap();
+    let written = adlc_ticket::set_run_fields(
+        &path,
+        &value["signals"],
+        &steps,
+        "standard",
+        true,
+        Some(&value),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_ne!(written.previous_sha256(), written.sha256());
+    assert_ne!(std::fs::read(&path).unwrap(), before);
+    value["tests"]["skipReason"] = Value::Null;
+    assert_eq!(
+        serde_json::from_slice::<Value>(written.bytes()).unwrap(),
+        value
+    );
+}
 fn core_baseline(path: &std::path::Path) -> Value {
     let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let state = path.parent().unwrap().join("core-run-fields.json");

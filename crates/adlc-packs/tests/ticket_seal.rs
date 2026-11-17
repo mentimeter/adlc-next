@@ -5,6 +5,81 @@ use std::path::PathBuf;
 
 const RUN: &str = "T-00000000000000000000000000";
 
+fn equal_fields_draft(label: &str) -> (PathBuf, PathBuf, PathBuf, Vec<u8>) {
+    let (top, state, path) = setup(label);
+    let bytes = br#"{"tests":{"skipReason":"No behavior-change signal","required":false},"size":"small","steps":["plan"],"signals":[],"decisions":[],"title":"Synthetic plan"}"#.to_vec();
+    std::fs::write(&path, &bytes).unwrap();
+    freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
+    (top, state, path, bytes)
+}
+
+#[test]
+fn unchanged_run_fields_seal_the_planner_bytes() {
+    let (top, state, path, bytes) = equal_fields_draft("unchanged-planner-bytes");
+    let digest = freeze::sealed_ticket_digest(&state).unwrap();
+    let written = adlc_ticket::set_run_fields(
+        &path,
+        &json!([]),
+        &["plan".into()],
+        "small",
+        false,
+        None,
+        digest.as_deref(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(written.previous_sha256(), written.sha256());
+    freeze::seal_ticket(&top, RUN, &state, &written).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        std::fs::read(state.join("ticket-sealed.json")).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        freeze::core_run_fields(&state).unwrap(),
+        written.run_fields().cloned()
+    );
+    for dir in [state.as_path(), path.parent().unwrap()] {
+        assert!(std::fs::read_dir(dir).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        }));
+    }
+    freeze::verify_ticket(&top, RUN, &state).unwrap();
+}
+
+#[test]
+fn unchanged_write_cannot_bless_an_unsealed_edit() {
+    let (top, state, path, bytes) = equal_fields_draft("unchanged-unsealed-edit");
+    let seal = std::fs::read(state.join("ticket-seal.json")).unwrap();
+    let copy = std::fs::read(state.join("ticket-sealed.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let edit = serde_json::to_vec_pretty(&value).unwrap();
+    std::fs::write(&path, &edit).unwrap();
+    let written = adlc_ticket::set_run_fields(
+        &path,
+        &json!([]),
+        &["plan".into()],
+        "small",
+        false,
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(written.previous_sha256(), written.sha256());
+    assert!(freeze::seal_ticket(&top, RUN, &state, &written).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), edit);
+    assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
+    assert_eq!(
+        std::fs::read(state.join("ticket-sealed.json")).unwrap(),
+        copy
+    );
+}
+
 fn setup(label: &str) -> (PathBuf, PathBuf, PathBuf) {
     let top = support::scratch(label);
     let path = top.join(format!(".adlc/changes/{RUN}/ticket.json"));
