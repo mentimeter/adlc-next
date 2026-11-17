@@ -238,25 +238,28 @@ fn check_with_ticket_write(
                 })
                 .collect(),
         },
-        Err(problems) => Outcome::NotReady {
-            message: problems
-                .iter()
-                .map(|p| {
-                    format!(
-                        "{}{}: {}",
-                        p.file,
-                        p.line.map_or(String::new(), |n| format!(":{n}")),
-                        p.message
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            next: problems
-                .iter()
-                .map(|p| p.next.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        },
+        Err(problems) => {
+            adlc_packs::trace::cause("plan-rules");
+            Outcome::NotReady {
+                message: problems
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{}{}: {}",
+                            p.file,
+                            p.line.map_or(String::new(), |n| format!(":{n}")),
+                            p.message
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                next: problems
+                    .iter()
+                    .map(|p| p.next.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            }
+        }
     }
 }
 
@@ -336,6 +339,7 @@ pub(crate) fn ticket_write_error(
 }
 
 pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> crate::refusal::Refusal {
+    adlc_packs::trace::cause("plan-rules");
     crate::refusal::Refusal::new(
         "not-ready",
         problems

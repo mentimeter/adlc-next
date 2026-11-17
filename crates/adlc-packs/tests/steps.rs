@@ -14,6 +14,47 @@ use std::{
 };
 
 const RUN: &str = "T-00000000000000000000000000";
+
+#[test]
+fn build_records_the_test_and_each_check() {
+    let s = Scenario::new("trace-build", false, &support::file_check("Cargo.toml"));
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+    assert_eq!(verdict, Verdict::Pass);
+    let records: Vec<_> = trace
+        .commands
+        .iter()
+        .map(|command| (&command["kind"], &command["id"]))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (&json!("test"), &json!("test")),
+            (&json!("check"), &json!("check-1")),
+            (&json!("check"), &json!("check-2")),
+        ]
+    );
+    assert!(trace.causes.is_empty());
+}
+
+#[test]
+fn failed_check_and_failed_test_note_both_causes() {
+    let s = Scenario::new(
+        "trace-build-failures",
+        false,
+        &support::file_check("missing-test"),
+    );
+    s.spec(
+        &support::file_check("missing-check"),
+        &support::file_check("Cargo.toml"),
+    );
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+    assert!(matches!(verdict, Verdict::NotReady { .. }));
+    assert_eq!(trace.causes, ["test-failed", "check-failed"]);
+    assert_eq!(trace.commands.len(), 3);
+}
+
 struct Scenario {
     top: PathBuf,
     state: PathBuf,
@@ -185,6 +226,32 @@ fn test_first_uses_the_format_replacement() {
             assert_eq!(verdict, Verdict::Pass);
         }
     }
+}
+
+#[test]
+fn tolerated_missing_format_program_notes_no_cause() {
+    let s = Scenario::new(
+        "format-missing-cause",
+        true,
+        &support::file_check("missing"),
+    );
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":support::file_check("missing")},"staticChecks":{"rust/format":"missing-synthetic-formatter"}}).to_string(),
+    ).unwrap();
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test] fn missing( ){panic!(\"missing\");}\n",
+    )
+    .unwrap();
+    let (verdict, trace) = adlc_packs::trace::recording(|| steps::test_first(&s.ctx()));
+    assert_eq!(verdict, Verdict::Pass);
+    assert!(trace.causes.is_empty(), "{:?}", trace.causes);
+    assert!(
+        trace.commands.iter().any(|c| c["exit"] == "not-run"),
+        "{:?}",
+        trace.commands
+    );
 }
 
 #[test]

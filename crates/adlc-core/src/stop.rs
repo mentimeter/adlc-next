@@ -57,25 +57,30 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
             "Run adlc-next stop again and type stop to confirm.",
         ));
     }
+    // Time only the core's work, not the person's confirmation.
+    crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run))
+}
+
+fn stop_confirmed(repo: &Repo, dir: &std::path::Path, run: &str) -> Result<Value, Refusal> {
     // Never hold the lock while the person reads. Reload under the engine's
     // lock so a concurrent operation cannot be overwritten by stale state.
-    let _lock = match state::try_lock(&dir) {
+    let _lock = match state::try_lock(dir) {
         Ok(lock) => lock,
         Err(error) if error.code == "run-busy" => {
             eprintln!("Waiting for the running operation to finish…");
-            state::lock(&dir)?
+            state::lock(dir)?
         }
         Err(error) => return Err(error),
     };
-    let mut st = state::load(&repo.common_dir, &st.run)?;
+    let mut st = state::load(&repo.common_dir, run)?;
     require_open(&st)?;
-    let step = state::step_id(&dir, st.open);
+    let step = state::step_id(dir, st.open);
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     st.status = RunStatus::Stopped;
     st.questions.clear();
     let reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions});
     let request = json!({"op":"stop","session":"cli","run":st.run,"source":"terminal"});
-    persist(&dir, &st, &request, &reply, None)?;
+    persist(dir, &st, &request, &reply, None)?;
     Ok(reply)
 }
 

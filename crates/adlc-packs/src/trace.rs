@@ -1,0 +1,112 @@
+//! Request-local command metadata. Command text is never recorded.
+use crate::command::{Exit, Limits};
+use serde_json::{Value, json};
+use std::{cell::RefCell, time::Duration};
+
+pub const COMMAND_LIMIT: usize = 1000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kind {
+    Test,
+    Check,
+    Static,
+    Format,
+    Baseline,
+    Mutant,
+    Syntax,
+    #[default]
+    Other,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Test => "test",
+            Self::Check => "check",
+            Self::Static => "static",
+            Self::Format => "format",
+            Self::Baseline => "baseline",
+            Self::Mutant => "mutant",
+            Self::Syntax => "syntax",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Trace {
+    pub commands: Vec<Value>,
+    pub commands_dropped: u64,
+    pub causes: Vec<&'static str>,
+}
+
+thread_local! {
+    static ACTIVE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+}
+
+pub fn recording<T>(f: impl FnOnce() -> T) -> (T, Trace) {
+    struct Restore(Option<Trace>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTIVE.with(|active| *active.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(ACTIVE.with(|active| active.replace(Some(Trace::default()))));
+    let result = f();
+    (result, take())
+}
+
+pub fn take() -> Trace {
+    ACTIVE.with(|active| {
+        active
+            .borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    })
+}
+
+/// Run `f` and drop any cause it notes; the caller notes the cause it keeps.
+pub fn without_causes<T>(f: impl FnOnce() -> T) -> T {
+    let kept = ACTIVE.with(|active| active.borrow().as_ref().map(|trace| trace.causes.len()));
+    let result = f();
+    if let Some(kept) = kept {
+        ACTIVE.with(|active| {
+            if let Some(trace) = active.borrow_mut().as_mut() {
+                trace.causes.truncate(kept);
+            }
+        });
+    }
+    result
+}
+
+pub fn cause(cause: &'static str) {
+    ACTIVE.with(|active| {
+        if let Some(trace) = active.borrow_mut().as_mut()
+            && !trace.causes.contains(&cause)
+        {
+            trace.causes.push(cause);
+        }
+    });
+}
+
+pub(crate) fn command(limits: &Limits, took: Duration, exit: Option<Exit>) {
+    ACTIVE.with(|active| {
+        let mut active = active.borrow_mut();
+        let Some(trace) = active.as_mut() else { return };
+        if trace.commands.len() == COMMAND_LIMIT {
+            trace.commands_dropped += 1;
+            return;
+        }
+        let exit = match exit {
+            Some(Exit::Code(code)) => json!(code),
+            Some(Exit::Signal) => json!("signal"),
+            Some(Exit::TimedOut) => json!("timeout"),
+            None => json!("not-run"),
+        };
+        trace.commands.push(json!({
+            "id": limits.id, "kind": limits.kind.as_str(),
+            "ms": took.as_millis().min(u64::MAX as u128) as u64, "exit": exit
+        }));
+    });
+}

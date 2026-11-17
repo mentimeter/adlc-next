@@ -639,6 +639,11 @@ Four verbs (**decided**), on the command line or over the adapter:
 
 Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
 
+**Proposed (#234, S0).** `status` adds `timing`, per-step `wallMs`, `coreMs`, `done`, `refused`, `causes` and
+commands by kind, derived from the log. `wallMs` runs from the first accepted packet naming the step to the first
+accepted reply naming a later step (or finishing or stopping the run); an open step runs to now. This is the dashboard's
+`stepSince` anchor and includes agent and owner time. An unreadable log gives `timing: null`.
+
 The adapter waits up to 600 s for a `done` reply. Each step check's commands share the hard 540 s step budget,
 leaving 60 s for output draining, state checks and the reply. This margin is pinned by
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in
@@ -2127,6 +2132,31 @@ their sort key. A state change invalidates a saved position even within the same
 
 - Kept under the git directory shared by all worktrees: `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`
   (**decided**). The log holds every request and its answer.
+- **Proposed (#234, S0).** Each request line also has `ms`, the core's time from receipt to the log write. For a
+  terminal stop it starts after the person confirms.
+  A `done` line has `phases`, phase names with milliseconds, and `commands`, one `{step, id, kind, ms, exit}`
+  for each command its check started or refused, at most 1000, with `commandsDropped` above that. Phases are
+  `lock`, `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and `packet`;
+  phases that did not run are absent. Command kinds are `test`, `check`, `static`, `format`, `baseline`, `mutant`,
+  `syntax` and `other`. Exit is a code, `"signal"`, `"timeout"` or `"not-run"`.
+  A refused line has `cause`, a stable short id, and `causes` when there are several. The reply does not carry them.
+  Causes are listed in [`timing.rs`](../crates/adlc-core/src/timing.rs). Adding one is additive; renaming one is a
+  contract change. Readers ignore fields they do not know. A field missing from an older line is unknown, not zero.
+  Command text is never copied into these fields.
+  [`lifecycle.rs`](../crates/adlc-core/tests/lifecycle.rs)'s `every_logged_request_has_ms`,
+  `done_line_has_phases_and_commands`, `refusal_cause_is_logged_and_the_reply_is_unchanged` and
+  `status_reports_step_timing_and_old_logs_are_unknown` pin these additions.
+  [`command.rs`](../crates/adlc-packs/tests/command.rs)'s
+  `recording_lists_each_command_with_kind_id_ms_and_exit`, `refused_command_is_recorded_as_not_run_with_cause`
+  and `commands_outside_a_recording_are_not_kept` pin command recording.
+  [`steps.rs`](../crates/adlc-packs/tests/steps.rs)'s `build_records_the_test_and_each_check` and
+  `failed_check_and_failed_test_note_both_causes`, plus
+  [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs)'s
+  `mutation_records_baseline_mutant_and_syntax_kinds`, pin command kinds and causes.
+  [`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs)'s
+  `run_field_rewrite_refusal_has_cause_run_fields_updated` pins the run-field refusal.
+  [`dashboard.rs`](../crates/adlc-core/tests/dashboard.rs)'s `timing_fields_do_not_change_the_snapshot` pins
+  reader compatibility.
 - **Proposed (#240).** A confirmed stop appends `{"ts":…, "request":{"op":"stop","session":"cli","run":"T-…","source":"terminal"}, "reply":{…}}`
   with the stop reply from §7.1. Cancelled or refused stops leave state and log unchanged.
 - Build and static checks take frozen tests and config from the last passing test-first or base-proof (**Proposed #324**) statement's subject commit,

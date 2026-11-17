@@ -4,6 +4,68 @@ use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, time::Duration};
 
+#[test]
+fn run_field_rewrite_refusal_has_cause_run_fields_updated() {
+    let last = first_plan_done("timing-plan-rewrite", true);
+    assert_eq!(last["cause"], "run-fields-updated", "{last}");
+}
+
+#[test]
+fn uncommitted_plan_files_keep_the_uncommitted_changes_cause() {
+    let last = first_plan_done("timing-plan-uncommitted", false);
+    assert_eq!(last["cause"], "uncommitted-changes", "{last}");
+}
+
+fn first_plan_done(name: &str, commit: bool) -> Value {
+    let repo = support::scratch_repo(name);
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"}}"#,
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "Synthetic base"]);
+    let verdict = json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"add","reason":"New behavior"},
+        {"signal":"unclear-request","verdict":"add","reason":"Owner checks plan"}
+    ]});
+    let stub = Stub::start(vec![Response::json(
+        200,
+        json!({
+            "model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}
+        }),
+    )]);
+    let key = ["synthetic", "key"].join("-");
+    let mut serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (adlc_models::ApiKey::ENV, &key),
+        ],
+    )
+    .unwrap();
+    let started = ask(
+        &mut serve,
+        "start",
+        json!({"request":"Record synthetic planning fields"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    assert_eq!(started["step"], "plan", "{started}");
+    support::planning::write_plan(&repo, run);
+    if commit {
+        support::planning::commit(&repo, &format!(".adlc/changes/{run}"));
+    }
+    let reply = ask(&mut serve, "done", json!({}));
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    let path = repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl"));
+    let text = std::fs::read_to_string(path).unwrap();
+    serde_json::from_str(text.lines().last().unwrap()).unwrap()
+}
+
 fn ask(serve: &mut Serve, op: &str, mut fields: Value) -> Value {
     fields["id"] = json!(op);
     fields["op"] = json!(op);

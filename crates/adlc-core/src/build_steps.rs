@@ -56,8 +56,12 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
                         "Restore the run's base or ask the owner to restart the run.",
                     )
                 })?;
-            let proof = adlc_packs::base_proof::check(pack, &base)
-                .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+            let proof = adlc_packs::base_proof::check(pack, &base).map_err(|e| {
+                if let Some(cause) = e.cause {
+                    adlc_packs::trace::cause(cause);
+                }
+                Refusal::new("not-ready", e.message, e.next)
+            })?;
             let bytes = serde_json::to_vec(&proof.evidence()).map_err(|e| {
                 Refusal::new(
                     "evidence",
