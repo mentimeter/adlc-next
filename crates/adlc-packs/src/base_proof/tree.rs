@@ -36,12 +36,14 @@ pub(super) fn resolve(top: &Path, commit: &str) -> Result<String, PackError> {
 }
 struct Temp(PathBuf);
 fn private_dir(path: &Path) -> Result<(), PackError> {
-    let mut builder = std::fs::DirBuilder::new();
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     builder
         .create(path)
         .map_err(|e| error(format!("Cannot create the base-proof folder: {e}.")))
@@ -71,6 +73,22 @@ impl Temp {
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{Temp, private_dir};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn private_dir_creates_folder_with_mode_0700() {
+        let temp = Temp::new().unwrap();
+        let path = temp.0.join("private");
+        private_dir(&path).unwrap();
+        let metadata = std::fs::metadata(path).unwrap();
+        assert!(metadata.is_dir());
+        assert_eq!(metadata.permissions().mode() & 0o7777, 0o700);
     }
 }
 
