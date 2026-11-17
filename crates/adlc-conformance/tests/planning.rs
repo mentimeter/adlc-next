@@ -47,7 +47,7 @@ pub fn recommendation_rule_and_status(bin: &Path) {
             bin,
             &repo.0,
             &[
-                ("ADLC_NEXT_STEP_TABLE", "planning"),
+                ("ADLC_NEXT_STEP_TABLE", "builtin"),
                 ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
             ],
         )
