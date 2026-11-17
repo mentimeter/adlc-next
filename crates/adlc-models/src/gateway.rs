@@ -89,18 +89,14 @@ impl GatewayProvider {
             next: "Check ADLC_AI_GATEWAY_URL and the gateway's /models response.",
         };
         let value: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
-        value["data"]
-            .as_array()
-            .ok_or_else(invalid)?
-            .iter()
-            .map(|item| {
-                item["id"]
-                    .as_str()
-                    .filter(|id| ModelId::parse(id).is_ok())
-                    .map(|id| self.key.scrub(id))
-                    .ok_or_else(invalid)
-            })
-            .collect()
+        let mut ids = BTreeSet::new();
+        for item in value["data"].as_array().ok_or_else(invalid)? {
+            let id = item["id"].as_str().ok_or_else(invalid)?;
+            if ModelId::parse(id).is_ok() {
+                ids.insert(self.key.scrub(id));
+            }
+        }
+        Ok(ids)
     }
 }
 

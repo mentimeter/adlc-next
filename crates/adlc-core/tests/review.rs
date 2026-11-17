@@ -161,6 +161,43 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
     }
 }
 
+#[test]
+fn keyed_pinned_same_family_reviewers_show_one_advisory_note() {
+    let repo = Repo::default();
+    repo.write(".adlc/config.json", &json!({"signing":{"mode":"unsigned"},"models":{"strengths":{"mid":["acme/mid","other/mid"]},"roles":{"reviewer":{"model":"acme/pinned"}}}}).to_string());
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: |ctx| {
+                adlc_core::review_step::check_with_provider(ctx, Some(&StandIn::default()))
+            },
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let note = reply["notice"].as_str().unwrap();
+    for expected in ["Kept pinned acme/pinned", "family (acme)", "use a strength"] {
+        assert!(note.contains(expected), "{note}");
+    }
+    assert_eq!(note.matches("Kept pinned").count(), 1, "{note}");
+    let state = adlc_review::state::load(&repo.top.join(format!(".git/adlc-next/runs/{run}")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.notice().as_deref(), Some(note));
+    assert_eq!(state.results.len(), 3);
+    assert!(
+        state
+            .results
+            .iter()
+            .all(|r| r.model == "acme/pinned" && r.same_family)
+    );
+}
+
 fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expected: &str) {
     let repo = Repo::default();
     repo.write(".adlc/config.json", &json!({"signing":{"mode":"unsigned"},"models":{"strengths":{"mid":["acme/mid","other/mid"]}}}).to_string());

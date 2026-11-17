@@ -7,6 +7,43 @@ use serde_json::{Value, json};
 use std::io::Write;
 
 #[test]
+fn catalogue_skips_malformed_ids_without_hiding_jev() {
+    let stub = Stub::with_catalogue(
+        vec![],
+        Response::json(200, json!({"data":[{"id":"malformed"},{"id":JEV}]})),
+    );
+    let provider =
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    assert_eq!(
+        provider.catalogue().unwrap(),
+        std::collections::BTreeSet::from([JEV.to_string()])
+    );
+    assert_eq!(provider.lists(&ModelId::parse(JEV).unwrap()), Some(true));
+    assert_eq!(stub.catalogue_requests().len(), 1);
+}
+
+#[test]
+fn catalogue_rejects_invalid_structure() {
+    for body in [
+        json!({}),
+        json!({"data":null}),
+        json!({"data":{}}),
+        json!({"data":[{"notId":true}]}),
+        json!({"data":[{"id":42}]}),
+        json!({"data":[null]}),
+    ] {
+        let stub = Stub::with_catalogue(vec![], Response::json(200, body));
+        let provider =
+            GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+        assert!(matches!(
+            provider.catalogue(),
+            Err(ProviderError::Transport { .. })
+        ));
+        assert_eq!(stub.catalogue_requests().len(), 1);
+    }
+}
+
+#[test]
 fn catalogue_get_shares_post_transport_without_a_body_or_argv_secret() {
     let raw = support::secret();
     let key = ApiKey::new(raw.clone()).unwrap();
