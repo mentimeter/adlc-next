@@ -97,3 +97,25 @@ fn start_state_persistence_failure_leaves_no_run_directory() {
 fn start_log_persistence_failure_leaves_no_run_directory() {
     persistence_failure_leaves_no_run_directory(block_log);
 }
+
+#[test]
+fn failed_start_does_not_list_the_repository_on_the_dashboard() {
+    let repo = repo_fixture::Repo::new();
+    let list = repo.0.join(".git/personal-state/repos.json");
+    let request = json!({"op":"start", "session":"s-1", "request":"Export rows"});
+
+    let reply = engine(&repo.0, Some(block_state))
+        .with_repo_list(Some(list.clone()))
+        .handle(&request);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        !list.exists(),
+        "a failed start must not list the repository"
+    );
+
+    let reply = engine(&repo.0, None)
+        .with_repo_list(Some(list.clone()))
+        .handle(&request);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(list.is_file(), "a persisted start lists the repository");
+}
