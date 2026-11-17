@@ -256,21 +256,39 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
     }
 }
 
+/// Items with their zero-based starting line offsets. Indented lines continue
+/// the item above, even across blank lines; item text keeps markers but joins whitespace.
+pub fn items(text: &str) -> Vec<(usize, String)> {
+    let mut items: Vec<(usize, String)> = Vec::new();
+    for (offset, line) in text.lines().enumerate() {
+        let text = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        if line.starts_with([' ', '\t'])
+            && let Some((_, item)) = items.last_mut()
+        {
+            item.push(' ');
+            item.push_str(&text);
+        } else {
+            items.push((offset, text));
+        }
+    }
+    items
+}
+
 impl Spec {
     pub fn section(&self, s: Section) -> Option<&str> {
         self.sections.get(&s).map(String::as_str)
     }
     pub fn done_when(&self) -> Vec<DoneLine> {
-        self.section(Section::DoneWhen)
-            .unwrap_or_default()
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| !line.trim().is_empty())
+        items(self.section(Section::DoneWhen).unwrap_or_default())
+            .into_iter()
             .enumerate()
             .map(|(n, (offset, text))| DoneLine {
                 number: n + 1,
                 line: self.starts[&Section::DoneWhen] + offset,
-                text: text.into(),
+                text,
             })
             .collect()
     }

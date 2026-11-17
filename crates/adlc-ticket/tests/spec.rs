@@ -298,3 +298,87 @@ fn committed_specs_use_the_current_shape() {
     }
     assert!(count > 0, "no committed spec found");
 }
+
+#[test]
+fn wrapped_numbered_done_when_is_one_item() {
+    let spec = spec::parse(&fixture("wrapped-numbered")).unwrap();
+    let outcomes = spec.done_when();
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    assert_eq!((outcomes[0].number, outcomes[0].line), (1, 7));
+    assert_eq!(
+        outcomes[0].text,
+        "7. Rows are exported with the same message as a single row."
+    );
+    assert_eq!((outcomes[1].number, outcomes[1].line), (2, 9));
+    let problems = spec.check(&lookup(Path::new(".")));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn wrapped_bulleted_done_when_is_one_item() {
+    let spec = spec::parse(&fixture("wrapped-bulleted")).unwrap();
+    let outcomes = spec.done_when();
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    assert_eq!(outcomes[0].text, "- Rows are exported. Even long ones.");
+    let problems = spec.check(&lookup(Path::new(".")));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn three_line_wrap_and_indented_paragraph_stay_one_item() {
+    let spec = spec::parse(&fixture("wrapped-paragraph")).unwrap();
+    let outcomes = spec.done_when();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    assert_eq!(outcomes[0].line, 7);
+    assert_eq!(
+        outcomes[0].text,
+        "Rows are exported with their order kept intact. Empty rows stay visible."
+    );
+    let problems = spec.check(&lookup(Path::new(".")));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn missing_check_quotes_the_whole_wrapped_item_at_its_first_line() {
+    let problems = spec::parse(&fixture("wrapped-missing-check"))
+        .unwrap()
+        .check(&lookup(Path::new(".")));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(8));
+    assert_eq!(
+        problems[0].message,
+        "Done-when line 2 (`2. Empty input works with the same message as an empty file.`) needs exactly one check."
+    );
+    assert!(problems[0].next.contains("Check 2:"), "{problems:?}");
+}
+
+#[test]
+fn unindented_second_line_is_its_own_item() {
+    let problems = spec::parse(&fixture("unindented-second-line"))
+        .unwrap()
+        .check(&lookup(Path::new(".")));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(8));
+    assert_eq!(
+        problems[0].message,
+        "Done-when line 2 (`B`) needs exactly one check."
+    );
+    assert!(problems[0].next.contains("Check 2:"), "{problems:?}");
+}
+
+#[test]
+fn items_keep_offsets_and_join_tabs_nested_lists_and_indented_fences() {
+    assert_eq!(
+        spec::items(
+            "\n  First outcome.\n\tContinued.\n\n  - Nested detail.\n  ```text\n  Example.\n  ```\nNext outcome.\n"
+        ),
+        vec![
+            (
+                1,
+                "First outcome. Continued. - Nested detail. ```text Example. ```".into()
+            ),
+            (8, "Next outcome.".into()),
+        ]
+    );
+    assert!(spec::items("\n \t\n").is_empty());
+}

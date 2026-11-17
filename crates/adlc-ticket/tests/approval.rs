@@ -161,3 +161,15 @@ fn an_older_saved_request_shows_the_full_text() {
     };
     assert!(text.contains(&now.text()), "{text}");
 }
+
+#[test]
+fn wrapped_done_when_keeps_its_digest_text() {
+    let text = SPEC.replace(
+        "Rows are exported.",
+        "Rows are exported.\n   Even long ones.",
+    );
+    assert_eq!(
+        covered(&text).done_when,
+        "Rows are exported.\n   Even long ones.\nEmpty input works."
+    );
+}

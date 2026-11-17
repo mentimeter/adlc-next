@@ -13,6 +13,7 @@ use adlc_ticket::{
     approval::{self, Covered},
     plan,
     program::Lookup,
+    spec,
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,7 +32,7 @@ pub fn covered_text(covered: &Covered) -> String {
     covered.text()
 }
 
-/// A covered section as a Markdown list, so each line stays a line in the chat.
+/// A covered section as a Markdown list. Numbered outcomes join indented wraps.
 /// A section that already holds list items or a code fence stays as written.
 fn listed(text: &str, numbered: bool) -> String {
     let item = |line: &str| {
@@ -45,17 +46,18 @@ fn listed(text: &str, numbered: bool) -> String {
     if text.lines().any(item) {
         return text.to_string();
     }
+    if numbered {
+        return spec::items(text)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (_, text))| format!("{}. {text}", index + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .enumerate()
-        .map(|(index, line)| {
-            if numbered {
-                format!("{}. {line}", index + 1)
-            } else {
-                format!("- {line}")
-            }
-        })
+        .map(|line| format!("- {line}"))
         .collect::<Vec<_>>()
         .join("\n")
 }
