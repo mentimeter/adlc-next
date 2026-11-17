@@ -19,6 +19,23 @@ pub fn write_plan(repo: &Path, run: &str) {
     std::fs::write(repo.join(".adlc/changes").join(run).join("spec.md"), SPEC).unwrap();
 }
 
+pub fn waiting_away(label: &str, setting: &str) -> (super::model::Model, String, Value) {
+    use super::model::{Call, Model};
+    let mut model = Model::builtin(label).with_personal_settings();
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        json!({"owner":{"away":setting}}).to_string(),
+    )]);
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = started["run"].as_str().unwrap().to_string();
+    write_plan(&model.repo, &run);
+    std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")),
+        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string()).unwrap();
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    (model, run, reply)
+}
+
 /// Existing scenarios that cross planning must commit the core's final run
 /// fields before their second done. The dedicated commit lifecycle checks the
 /// refusal and governed shell commands itself, without this helper.

@@ -22,6 +22,8 @@ pub struct Question {
     pub id: String,
     pub text: String,
     pub options: Vec<String>,
+    pub recommended: Option<String>,
+    pub reason: Option<String>,
 }
 pub enum Progress {
     Pass,
@@ -101,6 +103,25 @@ fn baselines(state_dir: &Path) -> Result<Value, Vec<Problem>> {
     }
 }
 
+/// A late owner answer must be linked against the spec as it stands now.
+pub fn reset_answer_baseline(
+    top: &Path,
+    run: &str,
+    state_dir: &Path,
+    id: &str,
+) -> Result<(), Vec<Problem>> {
+    let plan = check_plan(top, run, &program::Lookup::from_env(top))?;
+    let mut saved = baselines(state_dir)?;
+    saved[id] = Value::Object(
+        Section::ALL
+            .into_iter()
+            .map(|s| (s.name().into(), json!(section_hash(&plan.spec, s))))
+            .collect(),
+    );
+    ticket::write_json(&state_dir.join("decisions.json"), &saved)
+        .map_err(|e| io_problem("decisions.json", e))
+}
+
 pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) -> Vec<Problem> {
     let saved = match baselines(state_dir) {
         Ok(v) => v,
@@ -173,7 +194,7 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
     problems
 }
 
-fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
+pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let path = plan.change_dir.join("questions.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -184,7 +205,7 @@ fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let invalid = || {
         io_problem(
             "questions.json",
-            "Use an array of unique {id: D1, text, options: []} questions",
+            "Use an array of unique {id: D1, text, options: [], recommended, reason} questions",
         )
     };
     let entries = value.as_array().ok_or_else(invalid)?;
@@ -195,7 +216,7 @@ fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
         let obj = entry.as_object().ok_or_else(invalid)?;
         if obj
             .keys()
-            .any(|key| !["id", "text", "options"].contains(&key.as_str()))
+            .any(|key| !["id", "text", "options", "recommended", "reason"].contains(&key.as_str()))
         {
             return Err(invalid());
         }
@@ -210,7 +231,7 @@ fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(invalid)?;
-        let options = entry["options"]
+        let options: Vec<String> = entry["options"]
             .as_array()
             .ok_or_else(invalid)?
             .iter()
@@ -221,10 +242,44 @@ fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                     .ok_or_else(invalid)
             })
             .collect::<Result<_, _>>()?;
+        let recommendation_problem = |message: &str| {
+            vec![problem(
+                "questions.json",
+                format!("Question {id}: {message}"),
+                format!(
+                    "For {id}, set recommended to one non-empty string matching exactly one option (or a suggested free-text answer), remove repeated options, and give reason as one non-empty line. Call done again."
+                ),
+            )]
+        };
+        let recommended = entry["recommended"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                recommendation_problem(if entry["recommended"].is_array() {
+                    "more than one recommended answer is not allowed; use one string."
+                } else {
+                    "recommended is missing or is not a non-empty string."
+                })
+            })?;
+        if !options.is_empty() && options.iter().filter(|o| o.as_str() == recommended).count() != 1
+        {
+            return Err(recommendation_problem(
+                "recommended must match exactly one option, byte for byte.",
+            ));
+        }
+        if options.iter().collect::<BTreeSet<_>>().len() != options.len() {
+            return Err(recommendation_problem("options repeat."));
+        }
+        let reason = entry["reason"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && !s.contains(['\n', '\r']))
+            .ok_or_else(|| recommendation_problem("reason must be one non-empty line."))?;
         questions.push(Question {
             id: id.into(),
             text: text.into(),
             options,
+            recommended: Some(recommended.into()),
+            reason: Some(reason.into()),
         });
     }
     Ok(questions)
@@ -318,6 +373,8 @@ pub fn check_step(
                 id,
                 text,
                 options: vec!["approve".into(), "change".into()],
+                recommended: None,
+                reason: None,
             }])),
             approval::State::ChangeAsked => {
                 let id = approval::change_id(&covered);
@@ -326,6 +383,8 @@ pub fn check_step(
                         id,
                         text: "What should change in the plan?".into(),
                         options: vec![],
+                        recommended: None,
+                        reason: None,
                     }]));
                 };
                 approval::record_change(state_dir, &covered, text)

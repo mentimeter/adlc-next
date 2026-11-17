@@ -66,6 +66,8 @@ fn accepted_answer_starts_a_new_wait_window() {
         id: "q".into(),
         text: "Which?".into(),
         options: vec![],
+        recommended: None,
+        reason: None,
     });
     let facts = derive::LogFacts::from_entries(
         &st,
@@ -86,6 +88,8 @@ fn remaining_question_wait_does_not_move_with_refused_done() {
         id: "B".into(),
         text: "Which?".into(),
         options: vec![],
+        recommended: None,
+        reason: None,
     });
     let entries = vec![
         json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"questions":[{"id":"A"},{"id":"B"}]}}),
@@ -111,6 +115,8 @@ fn question_saved_by_refused_call_has_a_fixed_wait_fallback() {
         id: "not-run-build".into(),
         text: "Why not?".into(),
         options: vec![],
+        recommended: None,
+        reason: None,
     });
     let mut entries = vec![
         json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true}}),

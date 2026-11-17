@@ -28,11 +28,13 @@ fn settings_lists_both_defaults_and_matching_questions() {
     let (code, reply) = command(&repo, &["settings"]);
     assert_eq!(code, 0, "{reply}");
     let settings = reply["settings"].as_array().unwrap();
-    assert_eq!(settings.len(), 2);
+    assert_eq!(settings.len(), 3);
     assert_eq!(settings[0]["key"], "pullRequest.hold");
     assert_eq!(settings[0]["current"], false);
     assert_eq!(settings[1]["key"], "worktree.mode");
     assert_eq!(settings[1]["current"], "reuse");
+    assert_eq!(settings[2]["key"], "owner.away");
+    assert_eq!(settings[2]["current"], "off");
     assert_eq!(
         reply["questions"]["select"]["questions"][0]["multiple"],
         true
@@ -49,6 +51,49 @@ fn settings_lists_both_defaults_and_matching_questions() {
             setting["options"].as_array().unwrap().len()
         );
     }
+}
+
+#[test]
+fn owner_away_is_a_personal_setting() {
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    config(&repo, json!({"owner":{"away":"5m"}}));
+    let (_, listed) = command(&repo, &["settings"]);
+    assert_eq!(listed["settings"][2]["current"], "off");
+    for setting in ["off", "5m", "10m", "30m", "1h"] {
+        let (code, result) = command(&repo, &["settings", "set", "owner.away", setting]);
+        assert_eq!(code, 0, "{result}");
+        assert_eq!(Settings::read(&path).unwrap().owner_away, setting);
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["owner"]["away"], setting);
+    }
+    for value in [
+        json!({"owner":{"away":"2m"}}),
+        json!({"owner":{"away":true}}),
+    ] {
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert_eq!(Settings::read(&path).unwrap_err().code, "settings-invalid");
+    }
+}
+
+#[test]
+fn open_run_cannot_change_owner_away() {
+    use adlc_core::{engine::Engine, steps};
+    let repo = fixture::Repo::new();
+    let engine = Engine::new(repo.0.clone(), steps::stubs());
+    assert_eq!(
+        engine.handle(&json!({"op":"start","session":"s","request":"Synthetic change"}))["ok"],
+        true
+    );
+    let command = format!(
+        "'{}' settings set owner.away 10m",
+        std::env::current_exe().unwrap().display()
+    );
+    let reply = engine.handle(
+        &json!({"op":"tool-before","session":"s","tool":"bash","args":{"command":command}}),
+    );
+    assert_eq!(reply["decision"], "deny");
+    assert!(reply["reason"].as_str().unwrap().contains("owner.away"));
 }
 #[test]
 fn sources_and_organisation_lock() {
@@ -82,7 +127,7 @@ fn sources_and_organisation_lock() {
             .as_array()
             .unwrap()
             .len(),
-        1
+        2
     );
     let (code, reply) = command(&repo, &["settings", "set", "worktree.mode", "reuse"]);
     assert_eq!(code, 1);
@@ -291,7 +336,11 @@ fn runs_ignore_working_tree_policy_and_repository_settings() {
 fn explicit_personal_choices_are_written_even_when_effective_values_match() {
     let repo = fixture::Repo::new();
     config(&repo, json!({"worktree":{"mode":"new"}}));
-    for (key, value) in [("worktree.mode", "new"), ("pullRequest.hold", "false")] {
+    for (key, value) in [
+        ("worktree.mode", "new"),
+        ("pullRequest.hold", "false"),
+        ("owner.away", "off"),
+    ] {
         let (code, reply) = command(&repo, &["settings", "set", key, value]);
         assert_eq!(code, 0, "{reply}");
         assert_ne!(reply["unchanged"], true, "{reply}");

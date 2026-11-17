@@ -76,6 +76,7 @@ published JSON Schema.
   are shown the steps and the reasons, not the size (**decided**).
 - `decisions` holds each owner question with the answer word for word, and the spec section it changed, or `null` with
   `"noChange": true`. Planning cannot finish while an answer has neither (**decided**).
+  `by` is `owner` or `away`; the latter records a recommendation taken under personal `owner.away` (§7.2).
 - `tests.skipReason` is filled when no failing test is required (styling, copy, config, a dependency bump, generated
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
@@ -310,7 +311,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 |---|---|---|---|
 | `minimal` (**Proposed #5**) | Makes the change | The signals of the diff; new ones add steps | No signal |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
-| `questions` | Relays the core's questions; submits the answers; commits plan files | Every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
+| `questions` | Relays the core's questions, recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; commits any changed plan files | A person's `plan-approval` statement, from the terminal or the chat prompt, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
@@ -482,12 +483,18 @@ Each option supplies `apply.args` (`["settings","set","<key>","<value>"]`) and `
 absolute path of the running core. The flow tells the agent to run that command word for word, not a binary from PATH.
 The shell guard's allowance requires that exact core path (quoted or unquoted), a known key, and a case-insensitive
 value or label matching the CLI; multiword labels require quotes. `worktree.mode` is allowed with or without an open
-run. `pullRequest.hold` is allowed only when neither the session nor any ancestor holds an open run. A session with a
-parent cannot change either setting, including when no run is open. These denials tell the person to run the command
+run. `pullRequest.hold` and `owner.away off` are allowed only when neither the session nor any ancestor holds an open run.
+The guard denies an agent's `settings set owner.away` to any value but `off`, including without an open run; the denial
+names the person's terminal command. This guard reads the command text. The agent runs as the same user, so it is not a
+trust boundary: an away answer is marked `by: away` and is listed in the approval request, which a person still signs.
+The same check covers shell wrappers and command-like arguments of unmapped tools. A session with a
+parent cannot change any personal setting, including when no run is open. These denials tell the person to run the command
 in a terminal, or retry without an open run. Bare binary names, assignments, wrappers and chained commands keep the usual guard.
 
 A person approves the open plan in one of two places. Both show the same covered plan, and both write the same
 signed `plan-approval` statement. Both work only while `plan-approval` is open.
+Both also show an “Answered while you were away” block listing each current away answer and its time.
+The chat prompt check requires this block inside the shown plan text.
 
 - **Terminal:** `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the person to
   type `approve`.
@@ -524,6 +531,9 @@ The dashboard writes nothing and needs no terminal. A pipe has no colour or term
 read failures do not hide the current repository: `warnings` contains `{code:"repos-unreadable",message,next}`, and
 table output prints the warning before its header, wrapping to the available width. A successful snapshot without
 warnings has `warnings:[]`.
+
+Each run's JSON includes `awayAnswers`: `{question, text, by: "away", at}` entries, with `at` in Unix milliseconds.
+The table adds one footer line per run with current away answers and their times, within the terminal width.
 
 The columns are a state symbol, `#`, Repo, Branch, Request, Progress and In step. Headers are capitalised and bold
 only on a capable terminal. All rows use column widths from `COLUMNS` (a positive integer), else `tput cols`
@@ -638,6 +648,26 @@ leaving 60 s for output draining, state checks and the reply. This margin is pin
 
 No verb or serve op writes a `plan-approval` statement. `answer` with `approve` is refused; its next action names the
 chat prompt and `adlc-next approve`.
+
+**Away answers (#372).** Personal `owner.away` is `off` by default, or `5m`, `10m`, `30m`, `1h`.
+Only unanswered planner questions in `questions` qualify. The core records the first asked time by id;
+a question is due at that time plus the wait, even if away is enabled later. An already elapsed wait is due on the
+next request. Only a person in a terminal can enable away; an agent may only turn it off.
+At the start of `next`, `done`, `answer`, `status` and `turn-ended`,
+the core takes due recommendations through the same answer path as the owner, with `by: away`.
+An `answer` for a due question wins in that request. There is no core timer; without `turnEnded`, another
+run request must arrive. Plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
+Eligibility requires a matching planner question from validated `questions.json`, not just a recommendation in state.
+While questions are open, the packet tells the agent to show them in chat and end its turn, not call a blocking
+question tool. That turn end arms the wake. Irrelevant questions do not load settings; a broken settings file never
+blocks the owner's own answer.
+`status` exposes current `awayAnswers`, including each answer's time.
+
+Before a person approves the plan, a late `answer <id> <text>` replaces an away answer, sets `by: owner`
+and resets its spec link. It must match the original options, using the normal answer check. A failed replacement
+keeps the state, ticket and approval files unchanged. In `questions`, the planner links it again. In `plan-approval`, it opens the normal
+change path with `The owner answered ` followed by the quoted id and answer; the planner revises, and the next
+approval request shows the difference. After approval, replacement is refused.
 
 For signal-driven step tables (`builtin` and `signals-fixture`), `start` requires a clean working tree under §9.2's
 rules. After checking for detached HEAD and an open run, it refuses `uncommitted-changes` before creating a run folder
@@ -773,7 +803,12 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   An unmappable field is `null`; `unmapped` lists `{field, reason, next}` for each missing `model` or `agent`.
   When both map, `unmapped` is `null`. Repair the named mapping before dispatching. Without `modelPerDispatch`,
   `gatewayModel` and `model` are `null`, with an explicit unmapped-model action, not a silent default.
-- `questions`, when present, is a list of `{ id, text, options }`. The agent relays them and submits each answer with
+- `questions`, when present, is a list of `{ id, text, options, recommended?, reason? }`. Planner entries in
+  `questions.json` require `recommended`, one non-empty string, and `reason`, one non-empty line. With options,
+  the recommendation must match exactly one option byte for byte; options cannot repeat. With `options: []`,
+  it is a suggested free-text answer. Invalid recommendations are refused to the planner, naming the question
+  and the fix. Core-owned intent, approval, handover and `not-run-*` questions have no recommendation.
+  The agent shows each recommendation and reason and submits each answer with
   `answer`. A reply that is not an answer keeps the question open (**decided**).
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`.
 - `approvalPrompt` (**proposed**, #276) is present only in `plan-approval`, only while the approval question of the
@@ -924,8 +959,8 @@ tools. The core calls it, not the main agent, at three points:
 
 - before `plan-approval`, to check the plan against the request, when an approval signal applies;
 - when the flail counter trips, before the run hands over to a person;
-- when the owner is away and a setting allows a stand-in to answer a question. Its answer is logged, and it may answer
-  "wait for the owner".
+- when the owner is away and personal `owner.away` allows a stand-in to answer a planning question. This planned
+  advisor call is not built here. It uses the same setting and may answer "wait for the owner".
 
 **Rules for every handoff:**
 
@@ -1354,6 +1389,12 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   runs, a denial names the run that denied it. A loop or more than 32 parent links denies the call.
 - "A turn ended" is a capability, not an event name. The adapter maps it per harness version (**decided**, spike 4:
   OpenCode lists an idle event and never emits it).
+  A `turn-ended` reply may include `wakeAfterMs`, the remaining wait for the earliest eligible planning question.
+  The adapter calls `turn-ended` with `wake: true` after that interval, with no policy of its own.
+  A scheduled wake never falls through to ordinary step nudges or uses their budget, including after an owner answer.
+  Away-off or irrelevant requests keep the normal silent or step-nudge behaviour, including with unreadable settings.
+  When the core takes an away
+  answer, `nudge` lists the answers and asks the agent to call `next`. This nudge does not use the three-nudge budget.
 - **When the binary is missing, reads pass and writes are blocked**, with a message that says how to install it
   (**decided**).
 - **Proposed (#276).** `approvalPrompt` means the adapter gives every completed `question` call, with its arguments
@@ -1958,20 +1999,22 @@ Three levels (**decided**). A lower level cannot change what a higher level lock
 |---|---|---|
 | Organisation | A policy file, named by `policy` in the repository's `.adlc/config.json` (**decided**) | Release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate mode |
 | Repository | `.adlc/config.json` | Language packs and test commands, signals added or relaxed per directory, review rounds, rule packs, gate mode, `signing: { mode: "git" \| "unsigned", emailDomain }` |
-| Personal | `~/.config/adlc/settings.json` (`USERPROFILE` replaces `~` off Unix); `ADLC_NEXT_SETTINGS` overrides the path, with an empty value selecting personal defaults for reads and refusing writes | `pullRequest.hold` (boolean, default false) finishes after certification without a pull request; `worktree.mode` (`reuse` by default, `new`, `ask` or `off`) is read but its behaviour belongs to #325 |
+| Personal | `~/.config/adlc/settings.json` (`USERPROFILE` replaces `~` off Unix); `ADLC_NEXT_SETTINGS` overrides the path, with an empty value selecting personal defaults for reads and refusing writes | `pullRequest.hold` (boolean, default false) finishes after certification without a pull request; `worktree.mode` (`reuse` by default, `new`, `ask` or `off`) is read but its behaviour belongs to #325; `owner.away` (`off` by default, `5m`, `10m`, `30m` or `1h`) takes due planning recommendations |
 
-A missing personal settings file uses defaults. The settings JSON lists only these two keys, with title, meaning,
+A missing personal settings file uses defaults. The settings JSON lists these three keys, with title, meaning,
 labelled and described options, default, current, source and `lockedBy`. Sources are `default`, `repository`, `personal`
 and `organisation`, in increasing precedence. The working tree's `.adlc/config.json` may set `{"worktree":{"mode":"new"}}`.
 Its `policy` names a repository-relative JSON object; `{"lock":{"worktree.mode":"off"}}` locks that choice.
 `lockedBy` is null or `{"level":"organisation","file":"<policy path>"}`. Locked settings stay in the list but are
 omitted from both `questions.select` and `questions.ask`. These working-tree defaults and locks are used only by
 `settings` output and `settings set` refusals. The lock advises and never changes a run. Engine, signals and pull-request
-steps load only the personal file, validate `worktree.mode`, and read `pullRequest.hold` only there.
+steps load only the personal file, validate `worktree.mode`, and read `pullRequest.hold` and `owner.away` only there.
+`owner.away` uses `{"owner":{"away":"10m"}}`, not an object with an `after` field.
+Only a person in a terminal enables it. The wait counts from the first asked time, even when enabled later.
 No gate enforces a worktree mode. Outside git, only personal choices and defaults apply.
 
 An unreadable file, invalid JSON, duplicate key at the top level or in a touched section, non-object,
-non-boolean `pullRequest.hold` or invalid `worktree.mode` refuses
+non-boolean `pullRequest.hold`, invalid `worktree.mode` or invalid `owner.away` refuses
 `settings-invalid`, naming the file and key to fix. Setting an unknown key refuses `setting-unknown` with the known keys;
 an invalid value refuses `setting-value` with allowed values; a locked key refuses `setting-locked`, naming the level,
 policy file and who to ask. A missing policy file names `.adlc/config.json` and tells the person to create the file or
@@ -2006,6 +2049,12 @@ strength to a model per provider and may set an effort level. Each step that onl
 provider (in parallel, with its cost counted) or through the harness, so that plan credits can be used.
 
 ## 13. A run's state
+
+- `state.json` keeps `asked`, first asked Unix milliseconds by planning question id. Answers hold `by`
+  (`owner` or `away`, defaulting to `owner` for older state) and `at` (Unix milliseconds).
+  `away-answer` log events record `ts`, `question`, `answer` and `setting`.
+  `away-answer-replaced` records the time, question and replacement answer.
+  `planning_questions` retains each original planner question, including the options checked for a late answer.
 
 - **Proposed (#324).** `state.json` stores `existingWork` for these runs. Before the first `done` of `plan`, it has
   only the local binding and commit list; that `done` adds owner and intent. State also keeps the starting `tree`,

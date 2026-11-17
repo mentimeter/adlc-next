@@ -76,6 +76,8 @@ pub(crate) fn handover(ctx: &CheckCtx, id: &str, text: String) -> Outcome {
             id: handover_id(id),
             text,
             options,
+            recommended: None,
+            reason: None,
         }],
     }
 }
@@ -158,6 +160,8 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                     id: "not-run-second-opinion".into(),
                     text: format!("{reason} Continue without second-opinion, or stop?"),
                     options: vec!["continue".into(), "stop".into()],
+                    recommended: None,
+                    reason: None,
                 }],
             }
         }

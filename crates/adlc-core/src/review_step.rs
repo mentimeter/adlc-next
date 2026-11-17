@@ -70,7 +70,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         Ok(Action::Continue) => Outcome::Continue,
         Ok(Action::Owner(text)) => crate::second_opinion_step::handover(ctx, "review", text),
         Ok(Action::NotRun) if ctx.answers.iter().any(|a| a.question == "not-run-review" && a.text.trim().eq_ignore_ascii_case("continue")) => Outcome::Pass,
-        Ok(Action::NotRun) => Outcome::Ask { questions: vec![Question { id: "not-run-review".into(), text: "Review could not run without a provider key. Continue without review, or stop and configure the provider?".into(), options: vec!["continue".into(), "stop".into()] }] },
+        Ok(Action::NotRun) => Outcome::Ask { questions: vec![Question { id: "not-run-review".into(), text: "Review could not run without a provider key. Continue without review, or stop and configure the provider?".into(), options: vec!["continue".into(), "stop".into()], recommended: None, reason: None }] },
         Ok(Action::Failed) => {
             let errors = adlc_review::state::load(ctx.state_dir).ok().flatten().map(|state| state.results.into_iter().filter_map(|r| r.error.map(|error| format!("{}: {error}", r.id))).collect::<Vec<_>>().join(" ")).unwrap_or_default();
             not_ready(format!("Reviewers failed: {errors} Successful reviewers are saved. Call done to retry only failed reviewers."))

@@ -430,6 +430,26 @@ pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
             output.push('\n');
         }
     }
+    for row in &view.runs {
+        if row.away_answers.is_empty() {
+            continue;
+        }
+        let line = format!(
+            "#{} Answered while away: {}",
+            row.n,
+            row.away_answers
+                .iter()
+                .map(|a| format!("{}: {} (at {})", a.question, a.text, a.at))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        output.push_str(&width::cut_end_with(
+            &width::clean(&line),
+            cols,
+            style.ellipsis(),
+        ));
+        output.push('\n');
+    }
     let footer = format!(
         "Hidden: {} done, {} abandoned | {} runs",
         view.hidden.done,

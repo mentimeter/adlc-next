@@ -10,7 +10,7 @@ use adlc_ticket::{
 };
 
 const BRIEF: &str = r#"Plan run {run}. Read the full request verbatim in `{requestFile}`. The owner's request: {request}
-Write .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md using the shapes below. Write needed owner questions in questions.json as [{id, text, options}], using D1, D2 and so on. To flag low confidence, add {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve every answer exactly. Link each decision to the section above the --- line that it changed, or mark noChange true with specSection null. Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.
+Write .adlc/changes/{run}/ticket.json against adlc.ticket/1 and spec.md using the shapes below. Write needed owner questions in questions.json as [{id, text, options, recommended, reason}], using D1, D2 and so on. Give exactly one recommended option, matching byte for byte, and a one-line reason; with options: [] suggest a free-text answer. Never repeat options. To flag low confidence, add {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve every answer exactly. Link each decision to the section above the --- line that it changed, or mark noChange true with specSection null. Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.
 Use this ticket shape; replace <placeholders>. The core owns steps/size/tests and adds its own signals.
 {"schema":"adlc.ticket/1","id":"{run}","title":"<title>","request":{"text":"<request text>","source":{"kind":"text","ref":null}},"scope":["<path>"],"signals":[],"steps":["plan"],"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}}
 Above the --- line, write for a product manager: plain words, no paths, code or commands. Done-when line N gets exactly one Check N: `<command>` line. Each command must run in this repo. The core runs the test command itself, so a check must not repeat it or a part of it; name a narrower command, such as one test by name. Only Intent, Done when, Out of scope and Checks are required; delete empty optional sections.
@@ -46,7 +46,7 @@ pub(crate) fn commit_next(run: &str) -> String {
 pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: "Dispatch the planner. Write .adlc/changes/{run}/ticket.json and spec.md. Give every Done-when outcome a runnable check under ### Checks. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
-        Step { id: "questions", instruction: "Relay the core's questions. Submit each owner's answer word for word with answer. Dispatch the planner to link each answer to a changed specSection or noChange: true. Commit .adlc/changes/{run}/ with `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
+        Step { id: "questions", instruction: "Relay the core's questions, recommended answer and reason. Submit each owner's answer word for word with answer. Dispatch the planner to link each answer to a changed specSection or noChange: true. Commit .adlc/changes/{run}/ with `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
         Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPrompt, call its tool once with its args exactly, so the owner can approve in this chat. Never answer that prompt yourself. Otherwise, or if the owner prefers, ask the owner to run adlc-next approve in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, then call done for a new approval request. Commit .adlc/changes/{run}/ with `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. After the owner approves, call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
@@ -199,6 +199,12 @@ fn check_with_ticket_write(
         Err(plan::CheckError::Problems(problems)) => Err(problems),
         Ok(progress) => Ok(progress),
     };
+    if let Err(error) = check_answer_sources(ctx.top, ctx.run, ctx.answers) {
+        return Outcome::NotReady {
+            message: error.message,
+            next: error.next,
+        };
+    }
     if editable
         && let Err(error) =
             adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
@@ -227,6 +233,8 @@ fn check_with_ticket_write(
                     id: q.id,
                     text: q.text,
                     options: q.options,
+                    recommended: q.recommended,
+                    reason: q.reason,
                 })
                 .collect(),
         },
@@ -341,6 +349,37 @@ pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> crate::refusal::R
             .collect::<Vec<_>>()
             .join("\n"),
     )
+}
+
+pub(crate) fn check_answer_sources(
+    top: &std::path::Path,
+    run: &str,
+    answers: &[crate::state::Answer],
+) -> Result<(), crate::refusal::Refusal> {
+    let path = top.join(format!(".adlc/changes/{run}/ticket.json"));
+    // Ordinary schema and missing-file feedback belongs to check_plan.
+    let Ok(ticket) = adlc_ticket::ticket::load(&path, run) else {
+        return Ok(());
+    };
+    for decision in adlc_ticket::ticket::decisions(&ticket) {
+        if let Some(answer) = answers.iter().find(|a| a.question == decision.id) {
+            let by = match answer.by {
+                crate::state::AnswerBy::Owner => "owner",
+                crate::state::AnswerBy::Away => "away",
+            };
+            if decision.by != by {
+                return Err(crate::refusal::Refusal::new(
+                    "not-ready",
+                    format!(
+                        "Decision {}: by differs from the core's recorded answer source.",
+                        decision.id
+                    ),
+                    format!("Restore by to {by} for {}, then call done.", decision.id),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn covered_plan(
@@ -507,12 +546,14 @@ mod tests {
         std::fs::write(change.join("ticket.json"), &draft).unwrap();
         std::fs::write(
             change.join("questions.json"),
-            json!([{"id":"D1","text":"Which format?","options":["CSV"]}]).to_string(),
+            json!([{"id":"D1","text":"Which format?","options":["CSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
         )
         .unwrap();
         let answers = [crate::state::Answer {
             question: "D1".into(),
             text: "CSV".into(),
+            by: crate::state::AnswerBy::Owner,
+            at: 0,
         }];
         let ctx = CheckCtx {
             top: &top,

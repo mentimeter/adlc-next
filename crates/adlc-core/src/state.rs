@@ -32,6 +32,10 @@ pub struct Question {
     pub id: String,
     pub text: String,
     pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// An answer, kept word for word.
@@ -39,6 +43,18 @@ pub struct Question {
 pub struct Answer {
     pub question: String,
     pub text: String,
+    #[serde(default)]
+    pub by: AnswerBy,
+    #[serde(default)]
+    pub at: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnswerBy {
+    #[default]
+    Owner,
+    Away,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,6 +88,12 @@ pub struct RunState {
     /// Open questions only; an answered question moves to `answers`.
     pub questions: Vec<Question>,
     pub answers: Vec<Answer>,
+    /// First presentation time, in Unix milliseconds, by planning question id.
+    #[serde(default)]
+    pub asked: BTreeMap<String, u64>,
+    /// Original planner questions, including the options of answers taken while away.
+    #[serde(default)]
+    pub planning_questions: BTreeMap<String, Question>,
     #[serde(default)]
     pub capabilities: BTreeMap<String, bool>,
     #[serde(default)]
@@ -424,11 +446,17 @@ mod tests {
                 id: "q-1".into(),
                 text: "Which?".into(),
                 options: vec!["a".into(), "b".into()],
+                recommended: None,
+                reason: None,
             }],
             answers: vec![Answer {
                 question: "q-0".into(),
                 text: "  word for word  ".into(),
+                by: AnswerBy::Owner,
+                at: 0,
             }],
+            asked: BTreeMap::new(),
+            planning_questions: BTreeMap::new(),
             capabilities: BTreeMap::new(),
             harness: None,
             nudges: BTreeMap::new(),

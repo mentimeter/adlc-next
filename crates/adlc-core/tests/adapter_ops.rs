@@ -46,6 +46,154 @@ fn settings_command_embeds_core_questions() {
 }
 
 #[test]
+fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
+    use support::model::{Call, Model};
+    let mut model = Model::builtin("away-wake").with_personal_settings();
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        r#"{"owner":{"away":"5m"}}"#,
+    )]);
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_plan(&model.repo, run);
+    std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")),
+        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string()).unwrap();
+    assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
+    let reply = model.one(Call::send("turn-ended"));
+    assert!(reply["nudge"].is_null(), "{reply}");
+    let wake = reply["wakeAfterMs"].as_u64().unwrap();
+    assert!(wake > 0 && wake <= 300_000, "{reply}");
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["asked"]["D1"] = json!(1);
+    st["nudges"]["questions"] = json!(3);
+    std::fs::write(&path, st.to_string()).unwrap();
+    let reply = model.one(Call::send("turn-ended"));
+    let nudge = reply["nudge"].as_str().unwrap();
+    assert!(
+        nudge.contains("D1: CSV") && nudge.contains("action next"),
+        "{reply}"
+    );
+    assert!(reply.get("wakeAfterMs").is_none());
+    let st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        st["nudges"]["questions"], 3,
+        "away nudges have a separate budget"
+    );
+    assert_eq!(st["answers"][0]["by"], "away");
+    assert_eq!(st["waiting_for"], "agent");
+    assert!(model.one(Call::send("turn-ended"))["nudge"].is_null());
+}
+
+#[test]
+fn a_stale_wake_after_the_owner_answer_is_silent_and_spends_no_nudge() {
+    use support::model::Call;
+    let (mut model, run, _) = support::planning::waiting_away("stale-away-wake", "5m");
+    assert!(
+        model.one(Call::send("turn-ended"))["wakeAfterMs"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        model.one(Call::send_with(
+            "answer",
+            json!({"question":"D1","text":"TSV"})
+        ))["ok"],
+        true
+    );
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&path).unwrap();
+    let reply = model.one(Call::send_with("turn-ended", json!({"wake":true})));
+    assert_eq!(reply, json!({"id":reply["id"],"ok":true,"nudge":null}));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
+    use support::model::Call;
+    for setting in ["off", "5m", "broken"] {
+        let (mut model, run, _) =
+            support::planning::waiting_away(&format!("irrelevant-away-{setting}"), "off");
+        let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+        let mut st: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+        let original_questions = st["questions"].clone();
+        st["questions"] =
+            json!([{"id":"handover-questions","text":"Retry?","options":["retry","stop"]}]);
+        std::fs::write(dir.join("state.json"), st.to_string()).unwrap();
+        model.replay(vec![Call::write(
+            ".git/personal/settings.json",
+            if setting == "broken" {
+                "{".to_string()
+            } else {
+                json!({"owner":{"away":setting}}).to_string()
+            },
+        )]);
+        // A mismatched table used to be irrelevant to a silent owner wait.
+        std::fs::write(dir.join("step-table.json"), r#"{"steps":["build"]}"#).unwrap();
+        for wake in [false, true] {
+            let reply = model.one(Call::send_with("turn-ended", json!({"wake":wake})));
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(reply["nudge"].is_null(), "{reply}");
+        }
+        if setting != "5m" {
+            st["questions"] = original_questions;
+            std::fs::write(dir.join("state.json"), st.to_string()).unwrap();
+            let reply = model.one(Call::send("turn-ended"));
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(reply["nudge"].is_null(), "{reply}");
+        }
+    }
+    let (mut model, _, _) = support::planning::waiting_away("bad-settings-nudge", "off");
+    assert_eq!(
+        model.one(Call::send_with(
+            "answer",
+            json!({"question":"D1","text":"CSV"})
+        ))["ok"],
+        true
+    );
+    model.replay(vec![Call::write(".git/personal/settings.json", "{")]);
+    assert!(
+        model.one(Call::send("turn-ended"))["nudge"]
+            .as_str()
+            .unwrap()
+            .contains("The open step is")
+    );
+}
+
+#[test]
+fn an_agent_cannot_enable_away_without_an_open_run() {
+    let (_, engine) = engine();
+    let exe = std::env::current_exe().unwrap();
+    for command in [
+        format!("'{}' settings set owner.away 10m", exe.display()),
+        "adlc-next settings set owner.away 10m".into(),
+        "env adlc-next settings set owner.away 5m".into(),
+    ] {
+        let reply = ask(
+            &engine,
+            "unbound",
+            "tool-before",
+            json!({"tool":"bash","args":{"command":command}}),
+        );
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(reply["next"].as_str().unwrap().contains("terminal"));
+    }
+    let reply = ask(
+        &engine,
+        "unbound",
+        "tool-before",
+        json!({"tool":"execute","args":{"code":format!("shell({{command: {:?}}})", format!("'{}' settings set owner.away 10m", exe.display()))}}),
+    );
+    assert_eq!(reply["decision"], "deny", "{reply}");
+}
+
+#[test]
 fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes() {
     let (_, e) = engine();
     started(&e);
@@ -57,6 +205,7 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         ("worktree.mode NEW", "allow"),
         ("worktree.mode 'NeW'", "allow"),
         ("pullRequest.hold true", "deny"),
+        ("owner.away 5m", "deny"),
         ("pullRequest.hold 'Hold pull request'", "deny"),
         ("worktree.mode new; touch src/lib.rs", "deny"),
         ("worktree.mode $(touch src/lib.rs)", "deny"),
@@ -83,7 +232,12 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         );
         assert_eq!(reply["decision"], "deny", "{reply}");
     }
-    for key in ["worktree.mode new", "pullRequest.hold true"] {
+    for (key, expected) in [
+        ("worktree.mode new", "allow"),
+        ("pullRequest.hold true", "allow"),
+        ("owner.away 5m", "deny"),
+        ("owner.away off", "allow"),
+    ] {
         let command = format!("'{exe}' settings set {key}");
         let reply = ask(
             &e,
@@ -91,7 +245,7 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
             "tool-before",
             json!({"tool":"bash", "args":{"command":command}}),
         );
-        assert_eq!(reply["decision"], "allow", "{reply}");
+        assert_eq!(reply["decision"], expected, "{reply}");
         let reply = ask(
             &e,
             "child",
