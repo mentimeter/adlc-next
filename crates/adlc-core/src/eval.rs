@@ -553,6 +553,15 @@ impl crate::engine::Engine {
                 let (policy, answer) = mode.answer(&q, st);
                 if let Some(answer) = answer {
                     self.record_owner_answer(st, repo, 0, answer, AnswerBy::Eval)?;
+                    if st.status == RunStatus::Stopped {
+                        stop(
+                            repo,
+                            st,
+                            &q,
+                            policy,
+                            "The simulated answer stopped the run.",
+                        )?;
+                    }
                     let at = st.answers.last().expect("recorded eval answer").at;
                     state::append_log(&state::run_dir(&repo.common_dir, &st.run),
                         &serde_json::json!({"ts":at,"event":"eval-answer","moment":moment(&q),"policy":policy,"question":q.id,"answer":answer}))

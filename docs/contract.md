@@ -1110,6 +1110,8 @@ the loop is bounded to 128 answers per request and stops terminally if that limi
 `eval-owner-answers` in eval runs; it cannot approve or impersonate the owner.
 Each simulated answer uses the shared owner-answer path with `by: eval` (approval uses the engine-only
 approval path). The ticket preserves that provenance. No eval reply leaves a question waiting for a person.
+This includes a scripted answer to the existing-work intent question: its decision stays `by: eval`,
+and a scripted `stop` records an eval stop, not a person's stop.
 
 A stop is terminal: `status: stopped`, no open questions, and
 `stopped: {by, moment, policy, question, reason}`. `by` is `eval`, or `owner` for a person's stop.

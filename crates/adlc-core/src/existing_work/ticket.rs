@@ -61,10 +61,15 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
         && let Some(answer) = st.answers.iter().find(|a| a.question == "D1")
     {
         let expected = adlc_packs::freeze::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
-        let written = adlc_ticket::ticket::record_intent_answer(
+        let written = adlc_ticket::ticket::record_intent_answer_from(
             &path,
             &super::planning_read::question(&work["commitCount"]),
             &answer.text,
+            match answer.by {
+                state::AnswerBy::Owner => "owner",
+                state::AnswerBy::Away => "away",
+                state::AnswerBy::Eval => "eval",
+            },
             expected.as_deref(),
         )
         .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &e))?;

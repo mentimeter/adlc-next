@@ -99,6 +99,7 @@ No new dependency is needed for this boundary.
 - `pullRequest: hold` ends after the certificate; `open` keeps the pull-request step.
   Both override the personal setting. Neither merges.
 - Simulated answers use the shared answer path with `by: eval`, including sealed ticket decisions.
+  A scripted existing-work intent answer keeps that source too; a scripted `stop` is an eval stop.
   Each logs `eval-answer` with time, moment, policy, question and answer. Replies name the answers
   in `notice`. Approval retains its engine-only signing path.
 - Settlement follows newly exposed questions, up to 128 answers per request. Hitting that bound
