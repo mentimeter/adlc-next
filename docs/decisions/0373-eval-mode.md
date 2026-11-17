@@ -74,6 +74,12 @@ a sandbox or a separate operating-system user, outside this change.
 - The plan's real-state omission rule has an explicit exception: real stopped runs store
   `stopped` with `by: owner`. Open and finished real runs still omit it. A person stops an eval run
   in a terminal with `ADLC_NEXT_EVAL` set to the original config.
+- The allowed-signers file for the derived key lives in the system temp folder while the process runs.
+  The same user can edit it and so sign eval approvals without the key. This stays inside the
+  same-user limit above: the result is still marked eval and never certified.
+- The full gate does not check eval signatures; it has no eval key. With `gate.allowEval: true` it
+  reports `Eval`, never a pass. Only `verify --chain` in the original eval environment checks them.
+- A refused or failed eval chain still replaces the status comment, so an earlier pass never stays.
 
 ## Remaining work
 

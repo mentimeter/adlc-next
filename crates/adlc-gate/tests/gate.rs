@@ -703,6 +703,14 @@ fn gate_refuses_an_eval_certificate() {
         assert_eq!(report.verdict, Verdict::Refused, "{}", report.text);
         assert_eq!(report.exit_code(), 1);
         assert!(report.text.contains("--allow-eval"), "{}", report.text);
+        // The refusal replaces any earlier status comment, so a stale pass never stays.
+        let entries = f.comments.entries.borrow();
+        assert_eq!(entries.len(), 1);
+        assert!(
+            entries[0].body.contains("verify: Refused"),
+            "{}",
+            entries[0].body
+        );
     }
     assert_eq!(f.report(Mode::Off).verdict, Verdict::Off);
 }
@@ -739,6 +747,10 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
         report.text
     );
     assert!(!report.text.contains("certified"), "{}", report.text);
+    // A failed eval chain still updates the status comment.
+    assert_eq!(f.comments.entries.borrow().len(), 1);
+    assert!(f.comments.entries.borrow()[0].body.contains("verify: Fail"));
+    let calls_before_eval = f.comments.calls.borrow().len();
     git(
         &f.repo.0,
         &["update-ref", "-d", &format!("refs/adlc/cert/{ID}")],
@@ -770,8 +782,9 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
     assert_eq!(report.exit_code(), 0);
     assert!(!report.text.contains("Pass"), "{}", report.text);
     assert!(!report.text.contains("certified"), "{}", report.text);
-    assert!(f.comments.calls.borrow().is_empty());
-    assert!(f.comments.entries.borrow().is_empty());
+    // An eval verdict never posts or edits a status comment.
+    assert_eq!(f.comments.calls.borrow().len(), calls_before_eval);
+    assert!(f.comments.entries.borrow()[0].body.contains("verify: Fail"));
 }
 
 #[test]

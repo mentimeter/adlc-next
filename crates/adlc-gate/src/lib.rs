@@ -138,7 +138,10 @@ fn verify_scoped(
     }
     text.push_str("Statement removal protection (9.5): not-checked.\n");
     text = input.secret.scrub(&text);
-    if !eval_seen && let Err(e) = comment::upsert(comments, input.pr, &text) {
+    // A refused or failed eval chain still replaces any earlier status comment.
+    if verdict != Verdict::Eval
+        && let Err(e) = comment::upsert(comments, input.pr, &text)
+    {
         text.push_str(
             &input
                 .secret
