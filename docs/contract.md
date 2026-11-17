@@ -1091,6 +1091,13 @@ These forms run repository hooks (`git commit`) and clean filters (`git add`), s
 calls in these steps does not cover them.
 In the build steps they add no new reach: those steps already run project code through the test command and checks,
 `.git` stays frozen, and the gate checks frozen files and plan approval itself.
+`minimal` runs no project code otherwise. There, these forms and the plain commits are accepted only when the hooks
+folder git would use (`git rev-parse --git-path hooks`) holds no hook, or when the command starts with
+`git -c core.hooksPath=/dev/null`. Every command in a chain must use that prefix when hooks are present.
+Any entry not ending in `.sample` counts as a hook. The guard refuses when git names a hooks folder it cannot list,
+unless that folder does not exist. When git cannot read the repository at all, no hook can run.
+Clean filters still run; their commands come from git config, which the step cannot write.
+In a linked worktree `minimal` is broad and keeps the broad rule.
 
 Otherwise, in `questions` and `plan-approval`, shell calls may run only programs from the core's read-only
 list, with no git and no leading `NAME=value` assignments. Their working directory must resolve to the repository
@@ -1371,6 +1378,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   With a Windows root, a drive-relative path (`C:tests`, `C:..\x`, `D:x`) is denied in every check, because the core does
   not know each drive's current folder. A second colon after `X:` makes it ordinary text, so `cargo test a::b` stays allowed.
   With a Windows root, frozen patterns match a path in any ASCII case; `mayWrite` keeps its case.
+  A root on a case-insensitive file system, such as the macOS default, folds ASCII letter case the same way.
+  Other Unicode case and normalisation differences are not folded; the gate's frozen-file check still covers them.
   Any unquoted `\` escape in a shell command is denied on a Windows root, because bash and cmd read it differently.
   Quoted `\` paths and `\` followed by LF stay allowed. Only LF continues a line; with CRLF, bash escapes the CR and
   starts a new command after LF. If tokenisation fails, any visible `\` not followed by LF still triggers this rule.

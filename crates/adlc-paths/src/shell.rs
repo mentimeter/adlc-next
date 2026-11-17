@@ -2017,7 +2017,7 @@ pub(crate) fn read_only_programs(command: &str) -> bool {
 
 /// Planning alone may stage and commit literal pathspecs. Keep this separate
 /// from git(): ordinary commits still have unknown writes in other steps.
-pub(crate) fn planning_commit(command: &str) -> Option<Vec<String>> {
+pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
     let tokens = tokenise(command).ok()?;
     let words: Vec<_> = tokens
         .into_iter()
@@ -2033,6 +2033,7 @@ pub(crate) fn planning_commit(command: &str) -> Option<Vec<String>> {
     if program.literal().ok()? != "git" || program.assignment {
         return None;
     }
+    let (args, hooks_off) = commit_hooks_prefix(args);
     let paths = match args {
         [add, end, paths @ ..] if add.text == "add" && end.text == "--" => paths,
         [commit, message_flag, message, end, paths @ ..]
@@ -2048,12 +2049,15 @@ pub(crate) fn planning_commit(command: &str) -> Option<Vec<String>> {
     if paths.is_empty() {
         return None;
     }
-    literal_commit_paths(paths)
+    Some((literal_commit_paths(paths)?, hooks_off))
 }
 
 pub(crate) struct CommitPlan {
     pub added: Vec<String>,
     pub commit: Option<PlainCommit>,
+    /// Every staging and commit command in the chain disables hooks.
+    pub hooks_off: bool,
+    pub has_hooks_prefix: bool,
 }
 
 pub(crate) struct PlainCommit {
@@ -2082,14 +2086,22 @@ pub(crate) fn plain_commit(command: &str) -> Option<CommitPlan> {
     let mut plan = CommitPlan {
         added: Vec::new(),
         commit: None,
+        hooks_off: true,
+        has_hooks_prefix: false,
     };
     for words in segments {
-        let [program, verb, args @ ..] = words.as_slice() else {
+        let [program, rest @ ..] = words.as_slice() else {
             return None;
         };
         if program.text != "git" || plan.commit.is_some() {
             return None;
         }
+        let (rest, hooks_off) = commit_hooks_prefix(rest);
+        plan.hooks_off &= hooks_off;
+        plan.has_hooks_prefix |= hooks_off;
+        let [verb, args @ ..] = rest else {
+            return None;
+        };
         match verb.text.as_str() {
             "add" => {
                 let paths = if args.first().is_some_and(|word| word.text == "--") {
@@ -2136,6 +2148,17 @@ pub(crate) fn plain_commit(command: &str) -> Option<CommitPlan> {
         }
     }
     Some(plan)
+}
+
+fn commit_hooks_prefix(words: &[Word]) -> (&[Word], bool) {
+    match words {
+        [flag, value, rest @ ..]
+            if flag.literal() == Ok("-c") && value.literal() == Ok("core.hooksPath=/dev/null") =>
+        {
+            (rest, true)
+        }
+        _ => (words, false),
+    }
 }
 
 fn literal_commit_paths(words: &[Word]) -> Option<Vec<String>> {

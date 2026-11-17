@@ -113,14 +113,24 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
     if scoped_commit_step(&ctx.step)
         && needs_scoped_commit
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && let Some(paths) = args["command"].as_str().and_then(shell::planning_commit)
+        && let Some((paths, hooks_off)) = args["command"].as_str().and_then(shell::planning_commit)
+        && (!hooks_off || ctx.step == "minimal")
     {
+        if ctx.step == "minimal"
+            && let Some(denial) = check_minimal_hooks(ctx, hooks_off)
+        {
+            return denial;
+        }
         return decide_scoped_commit(ctx, args, &paths);
     }
     if ctx.step == "minimal"
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(plan) = args["command"].as_str().and_then(shell::plain_commit)
+        && (!plan.has_hooks_prefix || needs_scoped_commit)
     {
+        if needs_scoped_commit && let Some(denial) = check_minimal_hooks(ctx, plan.hooks_off) {
+            return denial;
+        }
         return decide_minimal_commit(ctx, args, &plan);
     }
     if matches!(ctx.step.as_str(), "questions" | "plan-approval")
@@ -648,6 +658,21 @@ fn scoped_commit_step(step: &str) -> bool {
     )
 }
 
+fn check_minimal_hooks(ctx: &StepContext, hooks_off: bool) -> Option<Decision> {
+    if hooks_off {
+        return None;
+    }
+    let reason = match crate::hooks::hooks_would_run(&ctx.root) {
+        Ok(false) => return None,
+        Ok(true) => "This repository runs git hooks, and `minimal` runs no project code.".into(),
+        Err(reason) => reason,
+    };
+    Some(deny(
+        reason,
+        "Run the same command as `git -c core.hooksPath=/dev/null add …` or `git -c core.hooksPath=/dev/null commit -m \"<message>\" …` from the repository root.".into(),
+    ))
+}
+
 fn decide_scoped_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> Decision {
     let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths>, separately from the repository root, using only unfrozen paths in this step's mayWrite. Name changed files, not a folder that holds a frozen file.";
     if !root_workdir(&ctx.root, args) {
@@ -816,7 +841,7 @@ fn frozen_spellings(ctx: &StepContext, include_git: bool) -> Vec<String> {
             patterns.push(folded);
         }
     }
-    if windows_root(&ctx.root) {
+    if case_folding_root(&ctx.root) {
         let lower: Vec<_> = patterns.iter().map(|p| p.to_ascii_lowercase()).collect();
         patterns.extend(lower);
     }
@@ -827,10 +852,39 @@ fn windows_root(root: &str) -> bool {
     root.starts_with("\\\\") || crate::shell::has_drive(root)
 }
 
-/// Windows frozen checks also try the lower-case spelling; mayWrite stays as written.
+fn case_folding_root(root: &str) -> bool {
+    windows_root(root) || case_insensitive_disk(root)
+}
+
+fn case_insensitive_disk(root: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::path::Path::new(root);
+        if let (Ok(lower), Ok(upper)) = (
+            std::fs::metadata(root.join(".git")),
+            std::fs::metadata(root.join(".GIT")),
+        ) {
+            return lower.dev() == upper.dev() && lower.ino() == upper.ino();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = root;
+    false
+}
+
+#[cfg(test)]
+mod case_tests {
+    #[test]
+    fn case_folding_off_for_synthetic_roots() {
+        assert!(!super::case_folding_root("/synthetic-missing-repo/root"));
+    }
+}
+
+/// Windows and case-insensitive disk roots also try lower case; mayWrite stays as written.
 fn frozen_paths(ctx: &StepContext, paths: &crate::resolve::Paths) -> Vec<String> {
     let mut all: Vec<String> = paths.text.iter().chain(&paths.written).cloned().collect();
-    if windows_root(&ctx.root) {
+    if case_folding_root(&ctx.root) {
         let lower: Vec<_> = all.iter().map(|p| p.to_ascii_lowercase()).collect();
         all.extend(lower);
     }

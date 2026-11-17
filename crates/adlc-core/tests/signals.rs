@@ -409,6 +409,99 @@ fn minimal_plain_commit_reaches_certificate() {
 }
 
 #[test]
+fn minimal_chained_commit_reaches_certificate_without_running_hooks() {
+    if signing_fixture::isolated("minimal_chained_commit_reaches_certificate_without_running_hooks")
+    {
+        return;
+    }
+    for hooks in [false, true] {
+        let r = Run::new(if hooks {
+            "signals-minimal-hooks-off"
+        } else {
+            "signals-minimal-chain"
+        });
+        if hooks {
+            signing_fixture::git(&r.repo, &["config", "core.hooksPath", ".husky"]);
+            std::fs::create_dir(r.repo.join(".husky")).unwrap();
+            let hook = r.repo.join(".husky/pre-commit");
+            std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            signing_fixture::git(&r.repo, &["add", ".husky/pre-commit"]);
+            signing_fixture::git(
+                &r.repo,
+                &[
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "commit",
+                    "-m",
+                    "Hook fixture",
+                ],
+            );
+        }
+        let started = r.call(&["start", "Edit README.md"]);
+        assert_eq!(started["step"], "minimal", "{started}");
+        assert!(
+            started["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("-c core.hooksPath=/dev/null"),
+            "{started}"
+        );
+        let id = started["run"].as_str().unwrap();
+        std::fs::write(r.repo.join("README.md"), "Updated docs\n").unwrap();
+        let next = r.call(&["next"]);
+        assert!(
+            next["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("-c core.hooksPath=/dev/null"),
+            "{next}"
+        );
+        let command = if hooks {
+            "git -c core.hooksPath=/dev/null add README.md && git -c core.hooksPath=/dev/null commit -m \"Docs\""
+        } else {
+            "git add README.md && git commit -m \"Docs\""
+        };
+        let request = json!({
+            "op":"tool-before", "session":"signals-test",
+            "tool":"bash", "args":{"command":command,"workdir":r.repo}
+        });
+        let output = support::command()
+            .arg("serve")
+            .current_dir(&r.repo)
+            .env("ADLC_NEXT_STEP_TABLE", r.table)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                writeln!(child.stdin.take().unwrap(), "{request}")?;
+                child.wait_with_output()
+            })
+            .unwrap();
+        let allowed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
+        let committed = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        assert!(committed.status.success(), "{committed:?}");
+        assert!(!r.repo.join("hook-ran").exists());
+        let done = r.call(&["done"]);
+        assert_eq!(done["ok"], true, "{done}");
+        assert!(done["step"].is_null(), "{done}");
+        let chain = r.chain(id);
+        assert_eq!(chain.len(), 1);
+        assert_eq!(chain[0]["predicate"]["step"], "minimal");
+    }
+}
+
+#[test]
 fn minimal_refuses_uncommitted_changes_without_a_closing_statement() {
     if signing_fixture::isolated("minimal_refuses_uncommitted_changes_without_a_closing_statement")
     {
