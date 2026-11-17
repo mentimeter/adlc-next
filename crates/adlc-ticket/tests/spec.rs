@@ -382,3 +382,61 @@ fn items_keep_offsets_and_join_tabs_nested_lists_and_indented_fences() {
     );
     assert!(spec::items("\n \t\n").is_empty());
 }
+
+#[test]
+fn quoted_check_arguments_pass_the_plan_check() {
+    let top = scratch();
+    let checker = fake(&top);
+    let node = top.join(if cfg!(windows) { "node.CMD" } else { "node" });
+    std::fs::rename(checker, node).unwrap();
+    let lookup = Lookup {
+        top: &top,
+        path: Some(top.clone().into()),
+        pathext: Some(".CMD".into()),
+    };
+    let text = format!(
+        "{HUMAN}\n---\n\n## Appendix\n### Checks\nCheck 1: `node --test --test-name-pattern=\"invalid input\" x.test.mjs`\n"
+    );
+    let problems = spec::parse(&text).unwrap().check(&lookup);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn shell_operators_in_a_check_are_refused_at_plan() {
+    let text = format!("{HUMAN}\n---\n\n## Appendix\n### Checks\nCheck 1: `checker | other`\n");
+    let problems = spec::parse(&text).unwrap().check(&lookup(Path::new(".")));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(16));
+    assert!(
+        problems[0].message.contains("shell character '|'"),
+        "{problems:?}"
+    );
+    assert_eq!(
+        problems[0].next,
+        "Fix Check 1: `checker | other` so it runs without a shell: quotes are fine; put pipes, redirects, ;, && and $ in a repository script, then call done."
+    );
+}
+
+#[test]
+fn unclosed_quotes_and_leading_comments_name_the_syntax_fix() {
+    for (command, message) in [
+        ("checker 'open", "unclosed ' quote"),
+        ("checker \"open", "unclosed \" quote"),
+        ("checker # comment", "word cannot start with #"),
+    ] {
+        let text = format!("{HUMAN}\n---\n\n## Appendix\n### Checks\nCheck 1: `{command}`\n");
+        let problems = spec::parse(&text).unwrap().check(&lookup(Path::new(".")));
+        assert_eq!(problems.len(), 1, "{command}: {problems:?}");
+        assert!(problems[0].message.contains(message), "{problems:?}");
+        assert_eq!(
+            problems[0].next,
+            format!(
+                "Fix Check 1: `{command}` so its quotes close and no word starts with #, then call done."
+            )
+        );
+        assert!(
+            !problems[0].next.contains("quotes are fine"),
+            "{problems:?}"
+        );
+    }
+}

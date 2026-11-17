@@ -154,6 +154,14 @@ likely run the same tests again. The rule compares words only: it also refuses a
 and it does not catch extra words such as `-- --nocapture`. A test config that cannot be read skips this rule; build
 refuses that config.
 
+A check runs without a shell. The core splits it into words with POSIX shell quoting rules. Single quotes keep
+their contents literal. Double quotes keep their contents literal but refuse `$`, a backtick and `\`. Parts next to
+each other join into one word. `""` is an empty word. Unquoted `[` and `]` pass as written; the core never expands
+file names. Outside quotes, `|`, `&`, `;`, `<`, `>`, `(`, `)`, `$`, a backtick, `\`, `*`, `?` and `~` are refused.
+A line break is refused anywhere, even inside quotes. An unclosed quote or a word starting with an unquoted `#` is
+refused too. A leading `NAME=value` sets an environment variable only when `NAME=` is unquoted.
+`plan`, `questions` and `plan-approval` refuse these checks, and so does `build`, before any command runs.
+
 Only blank lines may sit between the `---` line and `## Appendix`. The core reads `Check N:` lines only under
 `### Checks`. A heading or a `---` line inside a code fence is prose. Any other shape is refused, and the refusal names
 the fix. A spec in the shape before #293, with `## Behavior` and no `---` line, is refused too.
@@ -2053,12 +2061,14 @@ The manifest:
   `.adlc/config.json` always runs `test.command`, even if a scope covers it. Do not save the choice
   in run state. Mutation selects from the same snapshot its cache key hashes; the selected command is in that key.
   The whole config still freezes at test-first, or base-proof (**Proposed #324**). Done-when checks, budgets and limits do not change. Commands run
-  without a shell. See [the decision and limits](decisions/0202-scoped-test-commands.md).
+  without a shell. They split their words as checks do (§4).
+  See [the decision and limits](decisions/0202-scoped-test-commands.md).
 - A static check names exactly one of `command` and `lint`. A command check may set `"kind": "format"`; a lint check cannot.
   A `lint` check runs inside the core with the pack's embedded rule data and grammars. It can be replaced like any check;
   its command label is `adlc-lint <file>`.
-- Static commands run without a shell. A standalone `{files}` argument expands to that pack's changed files that still
-  exist, one argument per path. Without it, the command runs once for the project. Repository `.adlc/config.json`
+- Static commands run without a shell. They split their words as checks do (§4). An unquoted standalone `{files}`
+  argument expands to that pack's changed files that still exist, one argument per path. Without it, the command runs
+  once for the project. Repository `.adlc/config.json`
   `staticChecks` maps `pack/check-id` to replacement commands; unknown keys are refused. This config freezes after `test-first` or `base-proof` (**Proposed #324**).
   Each check that runs with a replacement is named in the `static-checks` statement (§9.2), even if the replacement
   equals the shipped command. Overrides for packs with no changed files are not recorded. Static checks delete the

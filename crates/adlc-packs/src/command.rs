@@ -1,7 +1,7 @@
-//! No shell: whitespace arguments, leading environment assignments, bounded output.
+//! No shell: literal quoted arguments, leading environment assignments, bounded output.
 use crate::PackError;
 pub use crate::trace::Kind;
-use adlc_ticket::program::Lookup;
+use adlc_ticket::program::{self, Lookup};
 use std::{
     collections::VecDeque,
     fs::File,
@@ -61,20 +61,12 @@ fn unavailable(message: impl Into<String>) -> PackError {
     error.kind = crate::ErrorKind::ProgramUnavailable;
     error
 }
-fn assignment(word: &str) -> Option<(&str, &str)> {
-    word.split_once('=').filter(|(name, _)| {
-        !name.is_empty()
-            && name
-                .chars()
-                .enumerate()
-                .all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
-    })
-}
-
-pub fn words(command: &str) -> Vec<&str> {
-    command
-        .split_whitespace()
-        .skip_while(|word| assignment(word).is_some())
+pub fn words(command: &str) -> Vec<String> {
+    program::words(command)
+        .unwrap_or_default()
+        .into_iter()
+        .skip_while(|word| word.assignment_ok)
+        .map(|word| word.text)
         .collect()
 }
 
@@ -201,32 +193,19 @@ fn execute(
     env: &[(&str, &std::ffi::OsStr)],
     did_start: &mut bool,
 ) -> Result<Ran, PackError> {
-    if let Some(character) = command
-        .chars()
-        .find(|c| "|&;<>()$`'\"\\*?~\n\r".contains(*c))
-    {
-        return Err(error(format!(
-            "Command contains shell character {character:?}; no command was run."
-        ))
-        .with_cause("command-refused"));
-    }
-    if command.trim_start().starts_with('#') {
-        return Err(error("A command cannot start with #; no command was run.")
-            .with_cause("command-refused"));
-    }
-    if command
-        .split_whitespace()
-        .all(|word| assignment(word).is_some())
-    {
+    let parsed =
+        program::words(command).map_err(|message| error(message).with_cause("command-refused"))?;
+    if parsed.iter().all(|word| word.assignment_ok) {
         return Err(
             error("The check has no program. Add a program after any NAME=value words.")
                 .with_cause("command-refused"),
         );
     }
     let program = Lookup::from_env(top).find(command).map_err(unavailable)?;
-    let mut words = command.split_whitespace().peekable();
+    let mut words = parsed.into_iter().peekable();
     let mut child = Command::new(program);
-    while let Some((name, value)) = words.peek().and_then(|word| assignment(word)) {
+    while let Some(word) = words.peek().filter(|word| word.assignment_ok) {
+        let (name, value) = word.text.split_once('=').expect("assignment has =");
         child.env(name, value);
         words.next();
     }
@@ -234,13 +213,14 @@ fn execute(
     // Caller-owned isolation settings override leading command assignments.
     child.envs(env.iter().copied());
     for word in words {
-        if word == "{files}"
+        if word.unquoted
+            && word.text == "{files}"
             && let Some(files) = files
         {
             child.args(files);
             continue;
         }
-        child.arg(word);
+        child.arg(word.text);
     }
     child
         .current_dir(top)

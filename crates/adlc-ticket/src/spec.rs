@@ -351,16 +351,33 @@ impl Spec {
             }
         }
         for check in checks {
-            if let Err(message) = lookup.find(&check.command) {
-                problems.push(problem(
-                    Some(check.line),
-                    message,
-                    format!(
-                        "Install the program or fix Check {}: `{}`, then call done.",
-                        check.number, check.command
+            let (message, next) = match program::words(&check.command) {
+                Err(message) => {
+                    let next = if message.starts_with("Command contains shell character") {
+                        format!(
+                            "Fix Check {}: `{}` so it runs without a shell: quotes are fine; put pipes, redirects, ;, && and $ in a repository script, then call done.",
+                            check.number, check.command
+                        )
+                    } else {
+                        format!(
+                            "Fix Check {}: `{}` so its quotes close and no word starts with #, then call done.",
+                            check.number, check.command
+                        )
+                    };
+                    (message, next)
+                }
+                Ok(_) => match lookup.find(&check.command) {
+                    Ok(_) => continue,
+                    Err(message) => (
+                        message,
+                        format!(
+                            "Install the program or fix Check {}: `{}`, then call done.",
+                            check.number, check.command
+                        ),
                     ),
-                ));
-            }
+                },
+            };
+            problems.push(problem(Some(check.line), message, next));
         }
         problems
     }
