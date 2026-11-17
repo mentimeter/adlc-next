@@ -1,0 +1,26 @@
+
+ RUN  v3.2.7 /synthetic/vitest
+
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  source.test.ts [ source.test.ts ]
+Error: Cannot find module './missing' imported from '/synthetic/vitest/source.test.ts'
+ ❯ source.test.ts:2:1
+      1| import { expect, test } from 'vitest';
+      2| import { double } from './missing';
+       | ^
+      3| 
+      4| test('doubles the value', () => {
+
+Caused by: Error: Failed to load url ./missing (resolved id: ./missing) in /synthetic/vitest/source.test.ts. Does the file exist?
+ ❯ loadAndTransform node_modules/vite/dist/node/chunks/config.js:22907:33
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  no tests
+   Start at  00:00:00
+   Duration  0ms (transform 0ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 0ms)
+

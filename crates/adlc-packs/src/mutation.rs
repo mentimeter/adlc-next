@@ -115,7 +115,7 @@ impl CommandRunner<'_> {
                 .into(),
                 timeout,
                 log: self.log.clone(),
-                ..Limits::default()
+                tail_bytes: 64 * 1024,
             },
         )
         .map_err(|e| MutatorError {

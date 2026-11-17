@@ -132,6 +132,23 @@ fn main() {
         "tap-truncated" => println!("not ok 1 - assertion\n  ---\n  failureType: 'testCodeFailure'\n  code: 'ERR_ASSERTION'"),
         "tap-outside" => println!("not ok 1 - load\n  ---\n  failureType: 'testCodeFailure'\n  ...\n  code: 'ERR_ASSERTION'"),
         "assertion-only" => println!("AssertionError [ERR_ASSERTION]: unequal"),
+        "vitest" => println!(" RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > assertion\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  1 failed | 2 passed (3)"),
+        "vitest-color" => println!("\x1b[7m RUN \x1b[27m \x1b[36mv3.2.4\x1b[39m /synthetic\n Failed Tests 1\n FAIL  example.test.ts > assertion\n\x1b[31mAssertionError:\x1b[39m unequal\n Test Files  \x1b[31m1 failed\x1b[39m (1)\n      Tests  \x1b[31m1 failed\x1b[39m | 2 passed (3)"),
+        "vitest-load" => println!(" RUN  v3.2.4 /synthetic\n⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯\n Test Files  1 failed (1)\n      Tests  no tests"),
+        "vitest-mixed" => println!(" RUN  v3.2.4 /synthetic\n⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯\n Test Files  2 failed (2)\n      Tests  1 failed (1)"),
+        "vitest-errors" => println!(" RUN  v3.2.4 /synthetic\n Test Files  1 failed (1)\n      Tests  1 failed (1)\n     Errors  1 error"),
+        "vitest-truncated" => println!(" Test Files  1 failed (1)\n      Tests  1 failed (1)"),
+        "vitest-dynamic" => println!(" RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > dynamic\nError: Transform failed with 1 error:\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
+        "vitest-summary-only" => println!(" RUN  v3.2.4 /synthetic\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
+        "vitest-grouped" => println!(" RUN  v3.2.4 /synthetic\n Failed Tests 2\n FAIL  example.test.ts > first\n FAIL  example.test.ts > second\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  2 failed (2)"),
+        "vitest-two-banners" => println!(" RUN  v3.2.4 /synthetic\n RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > assertion\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
+        "vitest-before-banner" => println!("earlier output\n RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > assertion\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
+        "vitest-long" | "vitest-huge" => {
+            println!(" RUN  v3.2.4 /synthetic");
+            let size = if std::env::args().nth(1).as_deref() == Some("vitest-long") { 10 * 1024 } else { 70 * 1024 };
+            println!("{}", "x".repeat(size));
+            println!(" Failed Tests 1\n FAIL  example.test.ts > assertion\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  1 failed (1)");
+        }
         "syntax" => std::fs::write("syntax-started", "yes").unwrap(),
         _ => unreachable!(),
     }
@@ -164,6 +181,19 @@ fn main() {
         ("tap-truncated", false),
         ("tap-outside", false),
         ("assertion-only", false),
+        ("vitest", true),
+        ("vitest-color", true),
+        ("vitest-load", false),
+        ("vitest-mixed", false),
+        ("vitest-errors", false),
+        ("vitest-truncated", false),
+        ("vitest-long", true),
+        ("vitest-huge", false),
+        ("vitest-dynamic", false),
+        ("vitest-summary-only", false),
+        ("vitest-grouped", true),
+        ("vitest-two-banners", false),
+        ("vitest-before-banner", false),
     ] {
         let marker = top.join("syntax-started");
         if marker.exists() {
@@ -189,6 +219,47 @@ fn main() {
             "{report}"
         );
         assert_eq!(marker.exists(), !proves_assertion, "{report}");
+    }
+}
+
+#[test]
+fn vitest_captured_reports_are_classified() {
+    // Real vitest 3.2.7 output from a synthetic project.
+    // NO_COLOR=1 except the FORCE_COLOR=1 capture.
+    // Only the project root, timestamps and durations have been normalized.
+    for (name, report, failed) in [
+        (
+            "assertion",
+            include_str!("../../tests/fixtures/vitest-3.2.7-assertion.txt"),
+            true,
+        ),
+        (
+            "missing-import",
+            include_str!("../../tests/fixtures/vitest-3.2.7-missing-import.txt"),
+            false,
+        ),
+        (
+            "syntax",
+            include_str!("../../tests/fixtures/vitest-3.2.7-syntax.txt"),
+            false,
+        ),
+        (
+            "dynamic-import",
+            include_str!("../../tests/fixtures/vitest-3.2.7-dynamic-import.txt"),
+            false,
+        ),
+        (
+            "two-failures",
+            include_str!("../../tests/fixtures/vitest-3.2.7-two-failures.txt"),
+            true,
+        ),
+        (
+            "color",
+            include_str!("../../tests/fixtures/vitest-3.2.7-color.txt"),
+            true,
+        ),
+    ] {
+        assert_eq!(test_report::reports_failed_test(report), failed, "{name}");
     }
 }
 
