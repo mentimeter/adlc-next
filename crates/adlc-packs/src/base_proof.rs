@@ -206,9 +206,10 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     proof.kind = decide(true, proof.tests.len(), a, b).accepted()?;
     tree.validate_tests(&proof.tests)?;
     if !freeze::drift(ctx.top, &frozen).is_empty() {
-        return Err(error(
-            "Frozen tests or config changed while base-proof ran.",
-        ));
+        return Err(
+            error("Frozen tests or config changed while base-proof ran.")
+                .with_cause("frozen-changed"),
+        );
     }
     frozen.save(ctx.top, ctx.run_dir)?;
     proof.run_a = match a.exit {

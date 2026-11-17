@@ -7,6 +7,7 @@ pub mod config;
 pub mod freeze;
 pub mod manifest;
 pub mod steps;
+pub mod trace;
 
 pub(crate) const BINARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -14,6 +15,7 @@ pub(crate) const BINARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct PackError {
     pub message: String,
     pub next: String,
+    pub cause: Option<&'static str>,
     pub(crate) kind: ErrorKind,
 }
 
@@ -29,8 +31,14 @@ impl PackError {
         Self {
             message: message.into(),
             next: next.into(),
+            cause: None,
             kind: ErrorKind::Other,
         }
+    }
+
+    pub fn with_cause(mut self, cause: &'static str) -> Self {
+        self.cause = Some(cause);
+        self
     }
 }
 

@@ -6,6 +6,133 @@ mod support;
 use serde_json::{Value, json};
 use support::model::{Call, Model, assert_packet, assert_refusal, note_path};
 
+#[test]
+fn every_logged_request_has_ms() {
+    let mut model = Model::new("timing-every-request");
+    let run = start(&mut model);
+    model.one(Call::send("next"));
+    finish(&mut model, &run, "stub-one");
+    model.one(Call::send("status"));
+    let entries: Vec<_> = model
+        .log(&run)
+        .into_iter()
+        .filter(|entry| entry.get("request").is_some())
+        .collect();
+    assert_eq!(entries.len(), 4);
+    for entry in entries {
+        assert!(entry["ms"].as_u64().is_some(), "{entry}");
+    }
+}
+
+#[test]
+fn done_line_has_phases_and_commands() {
+    let mut s =
+        support::scenario::Scenario::new("timing-build", false, "Synthetic metadata-only change");
+    s.spec(
+        &support::file_check("Cargo.toml"),
+        &support::file_check("Cargo.lock"),
+    );
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let text = std::fs::read_to_string(s.state().join("log.jsonl")).unwrap();
+    let entries: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let line = entries
+        .iter()
+        .rev()
+        .find(|line| line["request"]["op"] == "done")
+        .unwrap();
+    assert!(line["phases"]["lock"].as_u64().is_some(), "{line}");
+    assert!(line["phases"]["check"].as_u64().is_some(), "{line}");
+    assert!(line["phases"]["packet"].as_u64().is_some(), "{line}");
+    assert_eq!(line["commandsDropped"], 0);
+    let commands = line["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), 3);
+    for (command, kind, id) in [
+        (&commands[0], "test", "test"),
+        (&commands[1], "check", "check-1"),
+        (&commands[2], "check", "check-2"),
+    ] {
+        assert_eq!(command["step"], "build");
+        assert_eq!(command["kind"], kind);
+        assert_eq!(command["id"], id);
+        assert_eq!(command["exit"], 0);
+        assert!(command["ms"].as_u64().is_some());
+        assert_eq!(command.as_object().unwrap().len(), 5);
+    }
+}
+
+#[test]
+fn refusal_cause_is_logged_and_the_reply_is_unchanged() {
+    let mut model = Model::new("timing-refusal");
+    let run = start(&mut model);
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    let keys: Vec<_> = reply["refusal"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, ["code", "message", "next"]);
+    let log = model.log(&run);
+    assert_eq!(log.last().unwrap()["cause"], "unclassified");
+    let reply = model.one(Call::send_with("done", json!({"step":"stub-three"})));
+    assert_refusal(&reply, "wrong-step");
+    assert_eq!(model.log(&run).last().unwrap()["cause"], "wrong-step");
+}
+
+#[test]
+fn status_reports_step_timing_and_old_logs_are_unknown() {
+    let mut s =
+        support::scenario::Scenario::new("timing-status", false, "Synthetic metadata-only change");
+    s.spec(
+        &support::file_check("Cargo.toml"),
+        &support::file_check("Cargo.lock"),
+    );
+    assert_eq!(s.done()["step"], "build");
+    assert_eq!(s.done()["step"], "static-checks");
+    let status = s.ask("status", json!({}));
+    let timing = &status["timing"]["build"];
+    assert_eq!(timing["done"], 1, "{status}");
+    assert_eq!(timing["refused"], 0);
+    assert_eq!(timing["causes"], json!({}));
+    assert_eq!(timing["commands"], json!({"test":1,"check":2}));
+    assert!(timing["coreMs"].as_u64().is_some());
+    assert!(timing["wallMs"].as_u64().is_some());
+    let path = s.state().join("log.jsonl");
+    let old = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut entry: Value = serde_json::from_str(line).unwrap();
+            if let Some(object) = entry.as_object_mut() {
+                for key in [
+                    "ms",
+                    "phases",
+                    "commands",
+                    "commandsDropped",
+                    "cause",
+                    "causes",
+                ] {
+                    object.remove(key);
+                }
+            }
+            entry.to_string() + "\n"
+        })
+        .collect::<String>();
+    std::fs::write(&path, old).unwrap();
+    let status = s.ask("status", json!({}));
+    assert_eq!(status["timing"]["build"]["done"], 1);
+    assert!(status["timing"]["build"]["coreMs"].is_null(), "{status}");
+    assert!(status["timing"]["build"]["commands"].is_null(), "{status}");
+    std::fs::remove_file(&path).unwrap();
+    assert!(s.ask("status", json!({}))["timing"].is_null());
+}
+
 fn start(model: &mut Model) -> String {
     let reply = model.one(Call::send_with(
         "start",

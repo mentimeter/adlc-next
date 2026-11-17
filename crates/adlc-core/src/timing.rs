@@ -1,0 +1,294 @@
+//! Additive run measurements, never evidence or a reason to accept a request.
+// Stable causes: run-fields-updated, plan-rules, command-refused,
+// program-unavailable, test-passed, no-test-file, format-failed, test-failed,
+// check-failed, spec-invalid, static-check-failed, lint-failed, code-changed,
+// frozen-changed, budget-exhausted, baseline-failed, mutants-pending,
+// mutants-survived, unclassified. Other refusal codes are their own causes.
+use adlc_packs::trace;
+use serde_json::{Map, Value, json};
+use std::{cell::RefCell, collections::BTreeMap, time::Instant};
+
+struct Timing {
+    started: Instant,
+    phases: BTreeMap<&'static str, u64>,
+    step: Option<String>,
+}
+
+thread_local! {
+    static ACTIVE: RefCell<Option<Timing>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Timing>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTIVE.with(|active| *active.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(ACTIVE.with(|active| {
+        active.replace(Some(Timing {
+            started: Instant::now(),
+            phases: BTreeMap::new(),
+            step: None,
+        }))
+    }));
+    trace::recording(f).0
+}
+
+pub(crate) fn step(step: Option<&str>) {
+    ACTIVE.with(|active| {
+        if let Some(timing) = active.borrow_mut().as_mut() {
+            timing.step = step.map(str::to_owned);
+        }
+    });
+}
+
+pub(crate) fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = f();
+    ACTIVE.with(|active| {
+        if let Some(timing) = active.borrow_mut().as_mut() {
+            let elapsed = millis(start);
+            let total = timing.phases.entry(name).or_default();
+            *total = total.saturating_add(elapsed);
+        }
+    });
+    result
+}
+
+fn millis(start: Instant) -> u64 {
+    start.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
+pub(crate) fn log_fields(request: &Value, reply: &Value) -> Map<String, Value> {
+    let mut fields = Map::new();
+    let mut trace = trace::take();
+    ACTIVE.with(|active| {
+        let mut active = active.borrow_mut();
+        let (ms, phases, step) = match active.as_mut() {
+            Some(timing) => (
+                millis(timing.started),
+                std::mem::take(&mut timing.phases),
+                timing.step.as_deref(),
+            ),
+            None => (0, BTreeMap::new(), None),
+        };
+        fields.insert("ms".into(), json!(ms));
+        if request["op"] == "done" {
+            for command in &mut trace.commands {
+                command["step"] = json!(step);
+            }
+            fields.insert("phases".into(), json!(phases));
+            fields.insert("commands".into(), json!(trace.commands));
+            fields.insert("commandsDropped".into(), json!(trace.commands_dropped));
+        }
+    });
+    if let Some(code) = reply["refusal"]["code"].as_str() {
+        let causes: Vec<_> = if trace.causes.contains(&"run-fields-updated") {
+            vec!["run-fields-updated"]
+        } else if code != "not-ready" {
+            vec![code]
+        } else if trace.causes.is_empty() {
+            vec!["unclassified"]
+        } else {
+            trace.causes
+        };
+        fields.insert("cause".into(), json!(causes[0]));
+        if causes.len() > 1 {
+            fields.insert("causes".into(), json!(causes));
+        }
+    }
+    fields
+}
+
+#[derive(Default)]
+struct StepTiming {
+    entered: bool,
+    since: Option<u64>,
+    until: Option<Option<u64>>,
+    core: u64,
+    core_unknown: bool,
+    done: u64,
+    refused: u64,
+    causes: BTreeMap<String, u64>,
+    causes_unknown: bool,
+    commands: BTreeMap<String, u64>,
+    commands_unknown: bool,
+}
+
+pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
+    let mut steps = BTreeMap::<String, StepTiming>::new();
+    let mut current: Option<String> = None;
+    for entry in entries {
+        let Some(op) = entry["request"]["op"].as_str() else {
+            continue;
+        };
+        let reply = &entry["reply"];
+        let counted = matches!(
+            op,
+            "start" | "next" | "done" | "answer" | "turn-ended" | "stop"
+        );
+        let accepted_step = (counted && reply["ok"] == true)
+            .then(|| reply["step"].as_str())
+            .flatten();
+        let step = current.as_deref().or(accepted_step);
+        if let Some(step) = step {
+            let timing = steps.entry(step.into()).or_default();
+            match entry["ms"].as_u64() {
+                Some(ms) => timing.core = timing.core.saturating_add(ms),
+                None => timing.core_unknown = true,
+            }
+            if op == "done" {
+                timing.done += 1;
+                if let Some(commands) = entry["commands"].as_array() {
+                    for command in commands {
+                        if let Some(kind) = command["kind"].as_str() {
+                            *timing.commands.entry(kind.into()).or_default() += 1;
+                        } else {
+                            timing.commands_unknown = true;
+                        }
+                    }
+                    if entry["commandsDropped"].as_u64().unwrap_or(0) > 0 {
+                        timing.commands_unknown = true;
+                    }
+                } else {
+                    timing.commands_unknown = true;
+                }
+            }
+            if reply.get("refusal").is_some() {
+                timing.refused += 1;
+                if let Some(causes) = entry["causes"].as_array() {
+                    for cause in causes {
+                        if let Some(cause) = cause.as_str() {
+                            *timing.causes.entry(cause.into()).or_default() += 1;
+                        }
+                    }
+                } else if let Some(cause) = entry["cause"].as_str() {
+                    *timing.causes.entry(cause.into()).or_default() += 1;
+                } else {
+                    timing.causes_unknown = true;
+                }
+            }
+        }
+        if let Some(step) = accepted_step {
+            if current.as_deref() != Some(step) {
+                if let Some(previous) = current.as_deref() {
+                    steps
+                        .entry(previous.into())
+                        .or_default()
+                        .until
+                        .get_or_insert(entry["ts"].as_u64());
+                }
+                let timing = steps.entry(step.into()).or_default();
+                if !timing.entered {
+                    timing.entered = true;
+                    timing.since = entry["ts"].as_u64();
+                }
+                current = Some(step.into());
+            }
+        } else if counted
+            && reply["ok"] == true
+            && (reply["finished"] == true
+                || reply["status"] == "finished"
+                || (reply.get("step") == Some(&Value::Null)
+                    && reply["position"]
+                        .as_array()
+                        .is_some_and(|p| p.len() == 2 && p[0] == p[1])))
+            && let Some(previous) = current.take()
+        {
+            steps
+                .entry(previous)
+                .or_default()
+                .until
+                .get_or_insert(entry["ts"].as_u64());
+        }
+    }
+    Value::Object(steps.into_iter().map(|(step, timing)| {
+        let wall = timing.since.zip(timing.until.unwrap_or(Some(now)))
+            .map(|(since, until)| until.saturating_sub(since));
+        (step, json!({
+            "wallMs": wall,
+            "coreMs": if timing.core_unknown { None } else { Some(timing.core) },
+            "done": timing.done, "refused": timing.refused,
+            "causes": if timing.causes_unknown { Value::Null } else { json!(timing.causes) },
+            "commands": if timing.commands_unknown { Value::Null } else { json!(timing.commands) },
+        }))
+    }).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_summary_keeps_the_first_packet_anchor_and_attributes_done_to_its_open_step() {
+        let entries = vec![
+            json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"build"},"ms":2}),
+            json!({"ts":15,"request":{"op":"next"},"reply":{"ok":true,"step":"build"},"ms":3}),
+            json!({"ts":20,"request":{"op":"done","step":"review"},"reply":{"ok":false,"refusal":{"code":"not-ready"}},"ms":4,"commands":[],"cause":"test-failed","causes":["test-failed","check-failed"]}),
+            json!({"ts":30,"request":{"op":"status"},"reply":{"ok":true,"step":"review"},"ms":1}),
+            json!({"ts":40,"request":{"op":"done"},"reply":{"ok":true,"step":"review"},"ms":5,"commands":[{"kind":"test"},{"kind":"check"}],"commandsDropped":0}),
+            json!({"ts":50,"request":{"op":"done"},"reply":{"ok":true,"step":null,"position":[2,2]},"ms":6,"commands":[]}),
+            json!({"ts":90,"request":{"op":"next"},"reply":{"ok":true,"step":null,"finished":true},"ms":1}),
+        ];
+        assert_eq!(
+            summary(&entries, 100),
+            json!({
+                "build":{"wallMs":30,"coreMs":15,"done":2,"refused":1,
+                    "causes":{"test-failed":1,"check-failed":1},"commands":{"test":1,"check":1}},
+                "review":{"wallMs":10,"coreMs":6,"done":1,"refused":0,"causes":{},"commands":{}}
+            })
+        );
+    }
+
+    #[test]
+    fn missing_measurements_and_dropped_commands_stay_unknown() {
+        let entries = vec![
+            json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}}),
+            json!({"ts":20,"request":{"op":"done"},"reply":{"ok":false,"refusal":{"code":"not-ready"}},"ms":1,"commands":[],"commandsDropped":1}),
+            json!({"request":{"op":"done"},"reply":{"ok":true,"step":"review"},"ms":1,"commands":[]}),
+        ];
+        let summary = summary(&entries, 100);
+        assert_eq!(summary["build"]["done"], 2);
+        for field in ["wallMs", "coreMs", "causes", "commands"] {
+            assert!(summary["build"][field].is_null(), "{field}: {summary}");
+        }
+        assert!(summary["review"]["wallMs"].is_null());
+    }
+
+    #[test]
+    fn request_scopes_clear_phases_commands_and_causes_even_after_unwinding() {
+        let _ = std::panic::catch_unwind(|| {
+            scope(|| {
+                phase("check", || trace::cause("test-failed"));
+                panic!("Synthetic request unwind");
+            })
+        });
+        scope(|| {
+            let fields = log_fields(
+                &json!({"op":"done"}),
+                &json!({"ok":false,"refusal":{"code":"not-ready"}}),
+            );
+            assert_eq!(fields["phases"], json!({}));
+            assert_eq!(fields["commands"], json!([]));
+            assert_eq!(fields["cause"], "unclassified");
+        });
+        scope(|| {
+            phase("check", || trace::cause("check-failed"));
+            trace::cause("test-failed");
+            trace::cause("check-failed");
+            let fields = log_fields(
+                &json!({"op":"done"}),
+                &json!({"ok":false,"refusal":{"code":"not-ready"}}),
+            );
+            assert_eq!(fields["cause"], "check-failed");
+            assert_eq!(fields["causes"], json!(["check-failed", "test-failed"]));
+        });
+        scope(|| {
+            assert_eq!(
+                log_fields(&json!({"op":"done"}), &json!({"ok":true}))["phases"],
+                json!({})
+            );
+        });
+    }
+}

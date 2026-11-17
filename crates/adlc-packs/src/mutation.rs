@@ -1,7 +1,7 @@
 //! Pack loading and workflow policy; parsing and mutation stay in the engine.
 use crate::{
     PackError, changes,
-    command::{self, Exit, Limits},
+    command::{self, Exit, Kind, Limits},
     config,
     freeze::{self, Record},
     manifest::{self, Pack},
@@ -99,10 +99,20 @@ pub(crate) mod test_report;
 
 impl CommandRunner<'_> {
     fn run_tests(&self, timeout: Duration) -> Result<command::Ran, MutatorError> {
+        self.run_tests_kind(timeout, Kind::Mutant)
+    }
+
+    fn run_tests_kind(&self, timeout: Duration, kind: Kind) -> Result<command::Ran, MutatorError> {
         command::run(
             self.top,
             self.command,
             &Limits {
+                kind,
+                id: match kind {
+                    Kind::Baseline => "baseline",
+                    _ => "mutant",
+                }
+                .into(),
                 timeout,
                 log: self.log.clone(),
                 ..Limits::default()
@@ -154,6 +164,8 @@ impl Runner for CommandRunner<'_> {
             syntax,
             &[file.into()],
             &Limits {
+                kind: Kind::Syntax,
+                id: "syntax".into(),
                 timeout: left,
                 log: self
                     .log
@@ -191,27 +203,31 @@ fn baseline(
                 "The test command may hang. A fresh mutation step has a budget of {} seconds. Check the new test files for hangs; fix or remove those files. If it still hangs with no new tests, restore the implementation from build. Call done to continue once the command can finish within the budget.",
                 crate::steps::STEP_BUDGET.as_secs()
             ),
-        )
+        ).with_cause("budget-exhausted")
     };
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(budget_cut());
     }
     let started = Instant::now();
-    let mut runner = CommandRunner {
+    let runner = CommandRunner {
         top,
         command,
         packs: &[],
         log: None,
     };
-    match runner.run(left).map_err(engine_error)? {
-        RunResult::Passed => {}
-        RunResult::TimedOut => return Err(budget_cut()),
-        RunResult::Failed | RunResult::Unviable => {
+    match runner
+        .run_tests_kind(left, Kind::Baseline)
+        .map_err(engine_error)?
+        .exit
+    {
+        Exit::Code(0) => {}
+        Exit::TimedOut => return Err(budget_cut()),
+        _ => {
             return Err(PackError::new(
                 "The test command fails without mutants.",
                 "Fix or remove the new test files, then call done. If it fails with no new tests, restore the implementation from build, then retry.",
-            ));
+            ).with_cause("baseline-failed"));
         }
     }
     Ok(started.elapsed())
@@ -233,13 +249,16 @@ fn baseline_syntax(
             return Err(PackError::new(
                 "The mutation step budget ran out before the baseline syntaxCheck could finish.",
                 "Make the pack's syntaxCheck finish within the step budget, then call done again.",
-            ));
+            )
+            .with_cause("budget-exhausted"));
         }
         let ran = command::run_args(
             top,
             syntax,
             files,
             &Limits {
+                kind: Kind::Syntax,
+                id: "syntax".into(),
                 timeout: left,
                 ..Limits::default()
             },
@@ -251,7 +270,7 @@ fn baseline_syntax(
                     pack.id, ran.exit, ran.tail
                 ),
                 "Fix the unmutated source or install the pack's syntaxCheck tools, then call done again.",
-            ));
+            ).with_cause("baseline-failed"));
         }
     }
     Ok(())
@@ -539,6 +558,7 @@ pub(crate) fn pending_result(
     if pending == 0 {
         return Ok(());
     }
+    crate::trace::cause("mutants-pending");
     if mutants.len() - pending <= completed_before {
         let mutant = mutants
             .iter()
@@ -618,7 +638,7 @@ fn check_inner(
             return Err(PackError::new(
                 "Restore the implementation; in this step only new test files and mutation.json may change.",
                 "Restore the changed implementation and frozen files, then add tests in new test files or explain each survivor in mutation.json.",
-            ));
+            ).with_cause("code-changed"));
         }
     }
     let files = before["files"]
@@ -682,7 +702,7 @@ fn check_inner(
         if changed.snapshot()? != before {
             return Err(error(
                 "The baseline test command changed files. Restore them and stop the command from editing files.",
-            ));
+            ).with_cause("code-changed"));
         }
         let paths = changed.paths.clone();
         let lines = paths
@@ -731,7 +751,7 @@ fn check_inner(
                 if changes::snapshot(ctx.top, ctx.run_dir)? != before {
                     return Err(error(
                         "The baseline syntaxCheck changed files. Restore them and stop the command from editing files.",
-                    ));
+                    ).with_cause("code-changed"));
                 }
             }
         }
@@ -778,7 +798,7 @@ fn check_inner(
     if changes::snapshot(ctx.top, ctx.run_dir)? != before {
         return Err(error(
             "The test command changed files while running mutants. Restore them and stop it from editing files.",
-        ));
+        ).with_cause("code-changed"));
     }
     pending_result(&result, reuse, completed_before)?;
     let mutants = result["mutants"].as_array().expect("checked mutants");
@@ -807,7 +827,7 @@ fn check_inner(
             format!(
                 "Dispatch the builder to add tests in new test files that kill the survivors, or write a reason for each in mutation.json. Use {NOTES_EXAMPLE} with {{mutant, reason}} entries. Reasons must be non-blank and at most 2000 characters. Then call done again."
             ),
-        ));
+        ).with_cause("mutants-survived"));
     }
     let mut paths = freeze::frozen_paths(ctx.run_dir)?;
     paths.extend(

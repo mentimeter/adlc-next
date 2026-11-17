@@ -211,10 +211,12 @@ impl Record {
                     boundary(run_dir)
                 ),
                 "Restore the frozen files (see git diff) and change the code instead, then call done.",
-            ));
+            ).with_cause("frozen-changed"));
         }
         if std::fs::read(run_dir.join("frozen.json")).ok().as_ref() != Some(&self.bytes) {
-            return Err(error("frozen.json changed while commands ran."));
+            return Err(
+                error("frozen.json changed while commands ran.").with_cause("frozen-changed")
+            );
         }
         Ok(())
     }
@@ -370,6 +372,7 @@ fn ticket_changed(top: &Path, run_dir: &Path, path: &str) -> PackError {
             ticket_restore_next(top, run_dir, path).trim_end_matches('.')
         ),
     )
+    .with_cause("frozen-changed")
 }
 /// Every non-planner check requires the latest seal, including before test-first.
 pub fn verify_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
@@ -407,6 +410,7 @@ fn sealed_ticket_changed(top: &Path, run_dir: &Path, path: &str) -> PackError {
         format!("Sealed ticket `{path}` changed outside a planner-writing step."),
         ticket_restore_next(top, run_dir, path),
     )
+    .with_cause("frozen-changed")
 }
 fn ticket_locked(run_dir: &Path, path: &str) -> Result<bool, PackError> {
     let bytes = match std::fs::read(run_dir.join("ticket-lock.json")) {

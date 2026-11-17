@@ -10,6 +10,7 @@ use crate::lookup::StoreLookup;
 use crate::refusal::Refusal;
 use crate::state::{self, Answer, AnswerBy, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
+use crate::timing;
 use adlc_paths::decide::{RunLookup, decide_for_session};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -69,9 +70,11 @@ impl Engine {
         // One request reads each statement object once, by full object id.
         // Without replace objects or grafts, those bytes cannot change.
         // Refs are resolved again on every read.
-        adlc_evidence::reuse_object_reads(|| match self.dispatch(req) {
-            Ok(reply) => reply,
-            Err(refusal) => refusal.to_json(),
+        timing::scope(|| {
+            adlc_evidence::reuse_object_reads(|| match self.dispatch(req) {
+                Ok(reply) => reply,
+                Err(refusal) => refusal.to_json(),
+            })
         })
     }
 
@@ -132,7 +135,7 @@ impl Engine {
         }
         let st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        let _lock = state::lock(&dir)?;
+        let _lock = timing::phase("lock", || state::lock(&dir))?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
         self.table.check_binding(&dir)?;
         crate::signals::ids(&dir, &self.table)?;
@@ -170,6 +173,7 @@ impl Engine {
             st.waiting_for = WaitingFor::Agent;
             self.probe(&mut st, &repo);
         }
+        timing::step(self.open_step(&st, &repo).map(|step| step.id));
         let result = match op {
             "next" => self.packet(&st, &repo),
             "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
@@ -533,8 +537,14 @@ impl Engine {
             && (crate::statements::checked(open.id) || open.id == "minimal"))
             || crate::second_opinion_step::review_like(open.id)
         {
-            crate::statements::require_clean(repo, open.id, crate::statements::DONE_CLEAN_NEXT)?;
-            Some(crate::statements::head(repo)?)
+            Some(timing::phase("clean-before", || {
+                crate::statements::require_clean(
+                    repo,
+                    open.id,
+                    crate::statements::DONE_CLEAN_NEXT,
+                )?;
+                crate::statements::head(repo)
+            })?)
         } else {
             None
         };
@@ -554,14 +564,23 @@ impl Engine {
             adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
         };
         let outcome = match verified {
-            Ok(()) => adlc_evidence::check_boundary(|| (open.check)(&ctx)),
-            Err(error) => Outcome::NotReady {
-                message: error.message,
-                next: error.next,
-            },
+            Ok(()) => timing::phase("check", || {
+                adlc_evidence::check_boundary(|| (open.check)(&ctx))
+            }),
+            Err(error) => {
+                if let Some(cause) = error.cause {
+                    adlc_packs::trace::cause(cause);
+                }
+                Outcome::NotReady {
+                    message: error.message,
+                    next: error.next,
+                }
+            }
         };
         let clean = if let Some(head) = checked_head {
-            let clean = crate::statements::clean_head(repo, open.id)?;
+            let clean = timing::phase("clean-after", || {
+                crate::statements::clean_head(repo, open.id)
+            })?;
             if clean.head() != head {
                 return Err(Refusal::new(
                     "uncommitted-changes",
@@ -580,7 +599,9 @@ impl Engine {
             && crate::second_opinion_step::terminal(&dir, open.id)
                 .is_ok_and(|result| result.is_some());
         let review_record = if terminal_review {
-            crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())?
+            timing::phase("statement", || {
+                crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())
+            })?
         } else {
             crate::statements::Recorded::default()
         };
@@ -588,14 +609,14 @@ impl Engine {
         match outcome {
             Outcome::Continue => {
                 if crate::second_opinion_step::review_like(open.id) {
-                    crate::publication::publish(repo, st)?;
+                    timing::phase("publish", || crate::publication::publish(repo, st))?;
                 }
                 st.flail.remove(open.id);
                 self.packet(st, repo)
             }
             Outcome::Ask { questions } => {
                 if terminal_review {
-                    crate::publication::publish(repo, st)?;
+                    timing::phase("publish", || crate::publication::publish(repo, st))?;
                 }
                 self.apply_questions(st, questions);
                 let mut packet = self.packet(st, repo)?;
@@ -613,7 +634,7 @@ impl Engine {
             }
             Outcome::NotReady { message, next } | Outcome::Progressed { message, next } => {
                 if crate::second_opinion_step::review_like(open.id) {
-                    crate::publication::publish(repo, st)?;
+                    timing::phase("publish", || crate::publication::publish(repo, st))?;
                 }
                 let message = review_notice
                     .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
@@ -632,7 +653,7 @@ impl Engine {
                 if review_record.review_pending {
                     // A clean but different HEAD cannot use the cached pass.
                     // The notice names how to restore the reviewed snapshot.
-                    crate::publication::publish(repo, st)?;
+                    timing::phase("publish", || crate::publication::publish(repo, st))?;
                     st.flail.remove(open.id);
                     let mut packet = self.packet(st, repo)?;
                     packet["notice"] = json!(review_notice);
@@ -645,13 +666,17 @@ impl Engine {
                 {
                     // Even fixed review-only tables must use the same writer.
                     // record() refuses a Pass without a terminal review payload.
-                    crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())?
-                        .notice
+                    timing::phase("statement", || {
+                        crate::statements::record(repo, st, open.id, &self.table, clean.as_ref())
+                    })?
+                    .notice
                 } else {
                     None
                 };
                 let closing = closes_before_tail(&steps, st.open);
-                crate::signals::after(repo, st, &self.table, open.id, closing)?;
+                timing::phase("signals", || {
+                    crate::signals::after(repo, st, &self.table, open.id, closing)
+                })?;
                 if matches!(open.id, "plan" | "questions" | "plan-approval") {
                     let prefix = format!(".adlc/changes/{}", st.run);
                     crate::statements::require_clean_under(
@@ -659,7 +684,12 @@ impl Engine {
                         open.id,
                         &prefix,
                         &crate::planning::commit_next(&st.run),
-                    )?;
+                    )
+                    .inspect_err(|refusal| {
+                        if refusal.code == "uncommitted-changes" {
+                            adlc_packs::trace::cause("run-fields-updated");
+                        }
+                    })?;
                 }
                 let packet = |st: &RunState| -> Result<Value, Refusal> {
                     let mut packet = self.packet(st, repo)?;
@@ -681,7 +711,7 @@ impl Engine {
                         || pending
                         || st.waiting_for == WaitingFor::Owner)
                 {
-                    crate::publication::publish(repo, st)?;
+                    timing::phase("publish", || crate::publication::publish(repo, st))?;
                 }
                 if st.waiting_for == WaitingFor::Owner && last {
                     return packet(st);
@@ -691,16 +721,20 @@ impl Engine {
                         crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
                     let evidence = crate::statements::existing_work_evidence(repo, st)?;
-                    let report = adlc_evidence::close_run_with_evidence(
-                        &adlc_evidence::CloseRun {
-                            repo: &repo.top,
-                            ticket: &st.run,
-                            branch: st.branch.as_deref(),
-                            signals: &crate::signals::signal_ids(&dir, &self.table)?,
-                            signer: &crate::signing::load_for_approval(&repo.top)?.signer,
-                        },
-                        &evidence,
-                    );
+                    let signals = crate::signals::signal_ids(&dir, &self.table)?;
+                    let signing = crate::signing::load_for_approval(&repo.top)?;
+                    let report = timing::phase("certificate", || {
+                        adlc_evidence::close_run_with_evidence(
+                            &adlc_evidence::CloseRun {
+                                repo: &repo.top,
+                                ticket: &st.run,
+                                branch: st.branch.as_deref(),
+                                signals: &signals,
+                                signer: &signing.signer,
+                            },
+                            &evidence,
+                        )
+                    });
                     let mut certificate = json!(report);
                     certificate["ts"] = json!(now_millis());
                     state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
@@ -990,6 +1024,11 @@ impl Engine {
             "handover": handover,
             "awayAnswers": crate::away::answers(st),
             "finished": st.status == RunStatus::Finished,
+            "timing": std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
+                .ok().map(|log| {
+                    let entries: Vec<Value> = log.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+                    timing::summary(&entries, now_millis())
+                }),
         })
     }
 
@@ -1017,6 +1056,10 @@ impl Engine {
 
     /// The step packet of contract 7.2, with `ok: true`.
     pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
+        timing::phase("packet", || self.packet_inner(st, repo))
+    }
+
+    fn packet_inner(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
@@ -1250,10 +1293,11 @@ pub(crate) fn persist(
                 &json!({ "ts": now_millis(), "event": "session-adopted", "from": from, "to": to }),
             )?;
         }
-        state::append_log(
-            dir,
-            &json!({ "ts": now_millis(), "request": request, "reply": reply }),
-        )
+        let mut line = json!({ "ts": now_millis(), "request": request, "reply": reply });
+        line.as_object_mut()
+            .expect("log object")
+            .extend(timing::log_fields(request, reply));
+        state::append_log(dir, &line)
     };
     write().map_err(|e| state_io(dir, &e))
 }

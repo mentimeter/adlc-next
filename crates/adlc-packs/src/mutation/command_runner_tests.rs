@@ -1,5 +1,70 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn mutation_records_baseline_mutant_and_syntax_kinds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch =
+        adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), "trace-mutation")
+            .unwrap();
+    let top = &scratch.path;
+    let script = top.join("check");
+    fs::write(&script, "#!/bin/sh\nif test \"$1\" = syntax; then exit 0; fi\nif grep -q 'let _ = 1;' source.rs; then exit 0; fi\nexit 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut pack = manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|p| p.id == "rust")
+        .unwrap()
+        .clone();
+    pack.syntax_check = Some("./check syntax".into());
+    let packs = [pack];
+    fs::write(top.join("source.rs"), "fn main() { let _ = 1; }\n").unwrap();
+    let mut mutants = builtin("rust")
+        .unwrap()
+        .generate(vec![Input {
+            file: "source.rs".into(),
+            bytes: fs::read(top.join("source.rs")).unwrap(),
+            lines: None,
+        }])
+        .unwrap()
+        .mutants;
+    mutants.truncate(1);
+    assert_eq!(mutants.len(), 1);
+    let ((), trace) = crate::trace::recording(|| {
+        baseline(
+            top,
+            "./check",
+            Instant::now() + Duration::from_secs(30),
+            &[(&packs[0], vec!["source.rs".into()])],
+        )
+        .unwrap();
+        let mut runner = CommandRunner {
+            top,
+            command: "./check",
+            packs: &packs,
+            log: None,
+        };
+        adlc_mutator::run(
+            top,
+            &top.join("state"),
+            &mut mutants,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_secs(10),
+            &mut runner,
+        )
+        .unwrap();
+    });
+    assert_eq!(mutants[0].outcome, "killed");
+    let kinds: Vec<_> = trace
+        .commands
+        .iter()
+        .map(|command| command["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["syntax", "baseline", "mutant", "syntax"]);
+}
+
 #[test]
 fn no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance() {
     let refusal = no_progress(

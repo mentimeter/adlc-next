@@ -1,5 +1,6 @@
 //! No shell: whitespace arguments, leading environment assignments, bounded output.
 use crate::PackError;
+pub use crate::trace::Kind;
 use adlc_ticket::program::Lookup;
 use std::{
     collections::VecDeque,
@@ -14,6 +15,8 @@ use std::{
 
 const LOG_BYTES: usize = 1024 * 1024;
 pub struct Limits {
+    pub kind: Kind,
+    pub id: String,
     pub timeout: Duration,
     pub tail_bytes: usize,
     pub log: Option<PathBuf>,
@@ -21,6 +24,8 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
+            kind: Kind::Other,
+            id: "other".into(),
             timeout: Duration::from_secs(600),
             tail_bytes: 4096,
             log: None,
@@ -52,7 +57,7 @@ fn error(message: impl Into<String>) -> PackError {
     )
 }
 fn unavailable(message: impl Into<String>) -> PackError {
-    let mut error = error(message);
+    let mut error = error(message).with_cause("program-unavailable");
     error.kind = crate::ErrorKind::ProgramUnavailable;
     error
 }
@@ -175,24 +180,48 @@ pub(crate) fn run_with_env(
     limits: &Limits,
     env: &[(&str, &std::ffi::OsStr)],
 ) -> Result<Ran, PackError> {
+    let mut started = false;
+    let result = execute(top, command, files, limits, env, &mut started);
+    if let Err(error) = &result {
+        if let Some(cause) = error.cause {
+            crate::trace::cause(cause);
+        }
+        if !started {
+            crate::trace::command(limits, Duration::ZERO, None);
+        }
+    }
+    result
+}
+
+fn execute(
+    top: &Path,
+    command: &str,
+    files: Option<&[String]>,
+    limits: &Limits,
+    env: &[(&str, &std::ffi::OsStr)],
+    did_start: &mut bool,
+) -> Result<Ran, PackError> {
     if let Some(character) = command
         .chars()
         .find(|c| "|&;<>()$`'\"\\*?~\n\r".contains(*c))
     {
         return Err(error(format!(
             "Command contains shell character {character:?}; no command was run."
-        )));
+        ))
+        .with_cause("command-refused"));
     }
     if command.trim_start().starts_with('#') {
-        return Err(error("A command cannot start with #; no command was run."));
+        return Err(error("A command cannot start with #; no command was run.")
+            .with_cause("command-refused"));
     }
     if command
         .split_whitespace()
         .all(|word| assignment(word).is_some())
     {
-        return Err(error(
-            "The check has no program. Add a program after any NAME=value words.",
-        ));
+        return Err(
+            error("The check has no program. Add a program after any NAME=value words.")
+                .with_cause("command-refused"),
+        );
     }
     let program = Lookup::from_env(top).find(command).map_err(unavailable)?;
     let mut words = command.split_whitespace().peekable();
@@ -254,6 +283,28 @@ pub(crate) fn run_with_env(
     let mut child = child
         .spawn()
         .map_err(|e| unavailable(format!("Cannot start `{command}`: {e}.")))?;
+    *did_start = true;
+    struct Record<'a> {
+        limits: &'a Limits,
+        started: Instant,
+        exit: Exit,
+        took: Option<Duration>,
+    }
+    impl Drop for Record<'_> {
+        fn drop(&mut self) {
+            crate::trace::command(
+                self.limits,
+                self.took.unwrap_or_else(|| self.started.elapsed()),
+                Some(self.exit),
+            );
+        }
+    }
+    let mut record = Record {
+        limits,
+        started,
+        exit: Exit::Signal,
+        took: None,
+    };
     let stdout = reader(child.stdout.take().expect("piped stdout"), capture.clone());
     let stderr = reader(child.stderr.take().expect("piped stderr"), capture.clone());
     let exit = loop {
@@ -281,6 +332,7 @@ pub(crate) fn run_with_env(
         }
         thread::sleep(Duration::from_millis(50));
     };
+    record.exit = exit;
     // A descendant can leave the process group and keep a pipe open even after
     // kill. Drain for a bounded grace period on both normal exit and timeout;
     // unfinished readers are detached, never joined without a deadline.
@@ -313,9 +365,7 @@ pub(crate) fn run_with_env(
     while tail.len() > limits.tail_bytes {
         tail.drain(..tail.chars().next().unwrap().len_utf8());
     }
-    Ok(Ran {
-        exit,
-        tail,
-        took: started.elapsed(),
-    })
+    let took = started.elapsed();
+    record.took = Some(took);
+    Ok(Ran { exit, tail, took })
 }

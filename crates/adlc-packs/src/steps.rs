@@ -1,7 +1,7 @@
 //! Build-step logic. The workflow engine calls these only for `done`.
 use crate::{
     PackError, changes,
-    command::{self, Exit, Limits},
+    command::{self, Exit, Kind, Limits},
     config,
     freeze::{self, Record},
     manifest,
@@ -97,6 +97,9 @@ pub fn statement_test_scope(
 }
 impl From<PackError> for Verdict {
     fn from(e: PackError) -> Self {
+        if let Some(cause) = e.cause {
+            crate::trace::cause(cause);
+        }
         match e.kind {
             crate::ErrorKind::Progressed => Self::Progressed {
                 message: e.message,
@@ -153,15 +156,19 @@ fn verify_config_freeze(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     Ok(())
 }
 pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
-    let remaining = ctx.deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(PackError::new(
-            "The step time budget ran out; this command was not run.",
-            "Reduce the check's runtime or split the change, then call done to retry the checks.",
-        ));
-    }
-    Ok(Limits {
-        timeout: remaining.min(Limits::default().timeout),
+    let mut limits = Limits {
+        id: id.into(),
+        kind: if step == "static-checks" {
+            Kind::Static
+        } else if id == "test" || step == "base-proof" {
+            Kind::Test
+        } else if step == "test-first" {
+            Kind::Format
+        } else if id.starts_with("check-") {
+            Kind::Check
+        } else {
+            Kind::Other
+        },
         log: Some(
             ctx.run_dir
                 .join("output")
@@ -169,7 +176,18 @@ pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackErro
                 .join(format!("{id}.log")),
         ),
         ..Limits::default()
-    })
+    };
+    let remaining = ctx.deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        crate::trace::command(&limits, Duration::ZERO, None);
+        return Err(PackError::new(
+            "The step time budget ran out; this command was not run.",
+            "Reduce the check's runtime or split the change, then call done to retry the checks.",
+        )
+        .with_cause("budget-exhausted"));
+    }
+    limits.timeout = remaining.min(limits.timeout);
+    Ok(limits)
 }
 pub(crate) fn selected_test(
     top: &Path,
@@ -203,7 +221,8 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
         return Err(PackError::new(
             "No test file changed since the run started.",
             "Write a test under a built-in pack's testFiles globs, then call done.",
-        ));
+        )
+        .with_cause("no-test-file"));
     }
     let command = selected_test(ctx.top, &files)?.command;
     tests.extend(config_freeze(ctx));
@@ -214,7 +233,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
         return Err(PackError::new(
             "Test files changed while the test command ran (or its config changed).",
             "Restore the tests and config, remove the self-editing behaviour, then call done again.",
-        ));
+        ).with_cause("frozen-changed"));
     }
     let ran = ran?;
     match ran.exit {
@@ -222,7 +241,8 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
             return Err(PackError::new(
                 format!("The test command `{command}` passed; it must fail first."),
                 "Change the test so it fails for the missing behaviour, then call done.",
-            ));
+            )
+            .with_cause("test-passed"));
         }
         Exit::Code(_) => {}
         _ => {
@@ -232,7 +252,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
                     ran.exit, ran.tail
                 ),
                 "Fix the test command so it exits with a nonzero code for the missing behaviour, then call done.",
-            ));
+            ).with_cause("test-failed"));
         }
     }
     test_file_format_checks(ctx, packs, &tests, &frozen)?;
@@ -270,7 +290,7 @@ fn test_file_format_checks(
                 return Err(PackError::new(
                     "Test files or config changed while a format check ran.",
                     "Restore the tests and config, remove the self-editing behaviour, then call done again.",
-                ));
+                ).with_cause("frozen-changed"));
             }
             let ran = match ran {
                 Ok(ran) => Some(ran),
@@ -315,7 +335,7 @@ fn test_file_format_checks(
                 format!(
                     "Format the test files named above so `{command}` passes (for cargo fmt --check, run cargo fmt and commit only the test-file changes), then call done."
                 ),
-            ));
+            ).with_cause("format-failed"));
         }
     }
     Ok(())
@@ -332,7 +352,8 @@ fn format_budget(
         return Err(PackError::new(
             format!("The step time budget ran out while `{key}` ran; nothing was frozen."),
             "Reduce the check's runtime or split the change, then call done to retry the checks.",
-        ));
+        )
+        .with_cause("budget-exhausted"));
     }
     Ok(())
 }
@@ -425,6 +446,13 @@ fn run_checks(
         }) {
             Ok(ran) if ran.passed() => {}
             Ok(ran) => {
+                crate::trace::cause(if step == "static-checks" {
+                    "static-check-failed"
+                } else if id == "test" {
+                    "test-failed"
+                } else {
+                    "check-failed"
+                });
                 let exit = match ran.exit {
                     Exit::Code(code) => format!("exit code {code}"),
                     Exit::Signal => "a signal".into(),
@@ -435,7 +463,12 @@ fn run_checks(
                     ran.tail
                 ));
             }
-            Err(e) => failures.push(format!("{label} (`{command}`): {e}")),
+            Err(e) => {
+                if let Some(cause) = e.cause {
+                    crate::trace::cause(cause);
+                }
+                failures.push(format!("{label} (`{command}`): {e}"));
+            }
         }
     }
     if failures.is_empty() {
@@ -485,8 +518,11 @@ fn build_checked<'a>(
             "Restore spec.md and its Appendix checks, then call done.",
         )
     })?;
-    let spec = spec::parse(&text).map_err(problems)?;
+    let spec = spec::parse(&text).map_err(|issues| problems(issues).with_cause("spec-invalid"))?;
     let issues = spec.check(&Lookup::from_env(ctx.top));
+    if !issues.is_empty() {
+        crate::trace::cause("spec-invalid");
+    }
     let mut checks = vec![("test".into(), label, selected.command, None)];
     checks.extend(spec.checks().into_iter().map(|c| {
         (
@@ -533,7 +569,7 @@ fn code_changed(what: &str, paths: &[String]) -> PackError {
                 .join(", ")
         ),
         "If a check creates a file such as a lock file, keep it and call done again. Otherwise stop the check from editing files, then call done again.",
-    )
+    ).with_cause("code-changed")
 }
 pub fn static_checks(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx))
@@ -650,6 +686,7 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
         )
     })?;
     if let Some(message) = crate::lint::failure(&report) {
+        crate::trace::cause("lint-failed");
         let message = if plan.lint_checks.is_empty() {
             message
         } else {

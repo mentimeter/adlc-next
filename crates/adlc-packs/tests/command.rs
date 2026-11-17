@@ -6,6 +6,90 @@ use adlc_packs::command::{Exit, Limits, run};
 use std::time::Duration;
 
 #[test]
+fn recording_lists_each_command_with_kind_id_ms_and_exit() {
+    use adlc_packs::{command::Kind, trace};
+    let top = support::scratch("trace-commands");
+    evidence_repo::write_executable(
+        &top.join("check"),
+        "#!/bin/sh\nsleep 0.1\nexit \"$1\"\n",
+        0o755,
+    );
+    let ((), trace) = trace::recording(|| {
+        for (id, kind, exit) in [("test", Kind::Test, 0), ("check-1", Kind::Check, 1)] {
+            let ran = run(
+                &top,
+                &format!("./check {exit}"),
+                &Limits {
+                    id: id.into(),
+                    kind,
+                    ..Limits::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(ran.exit, Exit::Code(exit));
+        }
+    });
+    assert_eq!(trace.commands.len(), 2);
+    for (record, id, kind, exit) in [
+        (&trace.commands[0], "test", "test", 0),
+        (&trace.commands[1], "check-1", "check", 1),
+    ] {
+        assert_eq!(record["id"], id);
+        assert_eq!(record["kind"], kind);
+        assert_eq!(record["exit"], exit);
+        assert!(record["ms"].as_u64().unwrap() >= 100);
+        assert_eq!(record.as_object().unwrap().len(), 4);
+    }
+    assert_eq!(trace.commands_dropped, 0);
+}
+
+#[test]
+fn refused_command_is_recorded_as_not_run_with_cause() {
+    use adlc_packs::trace;
+    let top = support::scratch("trace-refusal");
+    let (error, trace) =
+        trace::recording(|| run(&top, "touch marker \"", &Limits::default()).unwrap_err());
+    assert_eq!(error.cause, Some("command-refused"));
+    assert_eq!(trace.causes, ["command-refused"]);
+    assert_eq!(
+        trace.commands,
+        [serde_json::json!({"id":"other","kind":"other","ms":0,"exit":"not-run"})]
+    );
+    assert!(!top.join("marker").exists());
+}
+
+#[test]
+fn commands_outside_a_recording_are_not_kept() {
+    use adlc_packs::trace;
+    let top = support::scratch("trace-outside");
+    run(&top, "true", &Limits::default()).unwrap();
+    assert!(trace::recording(|| {}).1.commands.is_empty());
+    let _ = std::panic::catch_unwind(|| {
+        trace::recording(|| {
+            let _ = run(&top, "\"", &Limits::default());
+            panic!("Synthetic scope unwind");
+        })
+    });
+    let trace = trace::recording(|| {}).1;
+    assert!(trace.commands.is_empty());
+    assert!(trace.causes.is_empty());
+}
+
+#[test]
+fn command_recording_is_capped_and_counts_dropped_commands() {
+    use adlc_packs::trace;
+    let top = support::scratch("trace-cap");
+    let ((), trace) = trace::recording(|| {
+        for _ in 0..1003 {
+            assert!(run(&top, "\"", &Limits::default()).is_err());
+        }
+    });
+    assert_eq!(trace.commands.len(), 1000);
+    assert_eq!(trace.commands_dropped, 3);
+    assert_eq!(trace.causes, ["command-refused"]);
+}
+
+#[test]
 fn detached_descendant_cannot_hold_output_readers_past_timeout() {
     use std::{process::Command, time::Instant};
     let top = support::scratch("detached");

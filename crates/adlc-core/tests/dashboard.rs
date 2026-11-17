@@ -42,6 +42,33 @@ fn dashboard_lists_away_answers() {
     assert!(table.contains("#1 Answered while away: D1: CSV"), "{table}");
 }
 
+#[test]
+fn timing_fields_do_not_change_the_snapshot() {
+    let (path, common, st) = fixture("dashboard-timing");
+    let before = serde_json::to_value(snapshot(&path, false)).unwrap();
+    let log = state::run_dir(&common, &st.run).join("log.jsonl");
+    let mut entry: Value =
+        serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
+    for (key, value) in [
+        ("ms", json!(12)),
+        ("phases", json!({"check":10})),
+        (
+            "commands",
+            json!([{"step":"build","id":"test","kind":"test","ms":8,"exit":0}]),
+        ),
+        ("commandsDropped", json!(0)),
+        ("cause", json!("test-failed")),
+        ("causes", json!(["test-failed", "check-failed"])),
+    ] {
+        entry[key] = value;
+    }
+    std::fs::write(log, entry.to_string() + "\n").unwrap();
+    assert_eq!(
+        serde_json::to_value(snapshot(&path, false)).unwrap(),
+        before
+    );
+}
+
 fn sample() -> RunState {
     serde_json::from_value(json!({"run":RUN,"request":"Add a synthetic note","branch":"topic","session":"child","open":1,"status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]})).unwrap()
 }

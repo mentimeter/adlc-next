@@ -15,6 +15,14 @@ pub trait Confirm {
 /// Stop by id from any worktree, or stop this branch's run. Confirmation belongs
 /// to the caller, so other person-facing clients can use the same state change.
 pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result<Value, Refusal> {
+    crate::timing::scope(|| stop_scoped(repo, run, confirm))
+}
+
+fn stop_scoped(
+    repo: &Repo,
+    run: Option<&str>,
+    confirm: &mut dyn Confirm,
+) -> Result<Value, Refusal> {
     let st = match run {
         Some(id) => {
             if !crate::ids::is_ticket_id(id) {
