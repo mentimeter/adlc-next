@@ -432,6 +432,7 @@ impl Engine {
                 format!("Call next to resume {}.", open.run),
             ));
         }
+        crate::run_documents::require_committable(repo)?;
         if self.table.signal_driven() || request.is_none() {
             let clean_next = if request.is_none() {
                 (

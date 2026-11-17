@@ -51,6 +51,44 @@ fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Outpu
 }
 
 #[test]
+fn doctor_reports_ignored_run_documents() {
+    let root = scratch_repo("doctor-ignored-documents");
+    std::fs::write(root.join(".gitignore"), ".adlc/*\n").unwrap();
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let row = text
+        .lines()
+        .find(|line| line.starts_with("run-documents:"))
+        .unwrap();
+    assert!(row.contains("missing:") && row.contains("Fix:"), "{row}");
+    assert!(row.contains(".gitignore:1:.adlc/*"), "{row}");
+    assert!(
+        row.contains("`!/.adlc/changes/`") && row.contains("adlc-next init"),
+        "{row}"
+    );
+}
+
+#[test]
+fn doctor_reports_run_documents_ok() {
+    let root = scratch_repo("doctor-committable-documents");
+    // A root allow rule also overrides any excludes inherited by this helper.
+    std::fs::write(
+        root.join(".gitignore"),
+        "!/.adlc/\n!/.adlc/changes/\n!/.adlc/changes/**\n",
+    )
+    .unwrap();
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let row = text.find("run-documents: ok\n").unwrap();
+    assert!(row < text.find("model planner:").unwrap(), "{text}");
+    assert!(row < text.find("\nsigning: note:").unwrap(), "{text}");
+}
+
+#[test]
 fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
     use adlc_models::stub::Stub;
     let root = scratch_repo("doctor-model-roles");

@@ -6,6 +6,43 @@ mod support;
 use serde_json::{Value, json};
 use support::model::{Call, Model, assert_packet, assert_refusal, note_path};
 
+#[path = "support/run_documents.rs"]
+mod run_documents_fixture;
+
+#[test]
+fn start_refuses_when_run_documents_are_ignored() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-ignored-documents");
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "run-documents-ignored");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".gitignore:1:.adlc/*")
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("`!/.adlc/changes/`")
+    );
+    let runs = repo.0.join(".git/adlc-next/runs");
+    assert!(!runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none());
+    assert!(!repo.0.join(".adlc/changes").exists());
+    repo.init();
+    repo.git(&["add", ".gitignore", ".adlc/config.json"]);
+    repo.git(&[
+        "commit",
+        "--no-gpg-sign",
+        "-m",
+        "Keep run documents committable",
+    ]);
+    assert_packet(&ask(&mut serve, "start"), "stub-one", [1, 3]);
+    drop(serve);
+}
+
 #[test]
 fn every_logged_request_has_ms() {
     let mut model = Model::new("timing-every-request");

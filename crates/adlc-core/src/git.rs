@@ -1,8 +1,9 @@
 //! Finding the repository, its shared git folder and the current branch.
 
 use crate::refusal::Refusal;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 /// Where a request runs. Looked up on every request.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +83,27 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
         return Err(no_repo(cwd, why.trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Like `git`, retain the caller's git environment, with stdin and raw exit status.
+pub(crate) fn git_input(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output, Refusal> {
+    let mut child = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")))?;
+    let written = child.stdin.take().unwrap().write_all(input);
+    let output = child
+        .wait_with_output()
+        .map_err(|e| no_repo(cwd, &format!("cannot read git's answer: {e}")))?;
+    // A failed command may close stdin before reading it.
+    if output.status.success() {
+        written.map_err(|e| no_repo(cwd, &format!("cannot send paths to git: {e}")))?;
+    }
+    Ok(output)
 }
 
 fn no_repo(cwd: &Path, why: &str) -> Refusal {

@@ -475,11 +475,16 @@ A fix after the review passed stays on the same pull request and is reviewed on 
 **Proposed (#235).** `adlc-next init`, with no arguments, adds missing repository test, signing and model settings
 from root manifests and git identity (§12). It reports detected packs; pack selection has no configuration key.
 Outside a git working tree it refuses `no-repo` and names the next action. Extra arguments are a usage error.
+When git ignores files under `.adlc/changes/`, `init` appends to the root `.gitignore` the fewest lines that un-ignore
+them (`!/.adlc/changes/` and `!/.adlc/changes/**`, preceded by `!/.adlc/` and `/.adlc/*` when `.adlc/` itself is ignored),
+says so, and never stages it. When a nested ignore file decides, it warns and names that file and line.
 `adlc-next doctor` also checks git signing configuration, `AI_GATEWAY_API_KEY` and `gh auth status`, without showing
 the key or authentication output. Each prerequisite prints `<name>: ok` or `<name>: missing: <what>. Fix: <command>`.
 `gh auth status` gets five seconds; a stall prints `gh-auth: missing` (**decided**, #260).
 Missing prerequisites exit zero; plugin, config-folder and
 PATH failures still exit one. New checks appear before the signing-key limit note; `OK`, when printed, stays last.
+`run-documents` reports whether `.adlc/changes/` can be committed in the current repository, using git's own ignore
+sources, including `.git/info/exclude` and `core.excludesFile`.
 A `git-signing: note:` line follows the prerequisite checks when `commit.gpgsign` is set.
 Doctor also lists each supported role and configured reviewer: its model, strength or pin, effort, and any family
 advice. The judge line names Jev or the fallback and its reason. Without a key, Jev is unknown and the fallback
@@ -721,12 +726,16 @@ refusals, in order:
 |---|---|---|
 | `detached-head` | No branch | Check out a branch |
 | `run-open` | This branch has an open run | Call `next` |
+| `run-documents-ignored` | Git ignores `.adlc/changes/` | Add the named lines to `.gitignore` or run `adlc-next init`; commit it |
 | `uncommitted-changes` | Dirty tree | Ask the owner; commit or stash as above |
 | `existing-work-no-base` | No local `refs/remotes/origin/HEAD` | Run `git remote set-head origin --auto` |
 | `existing-work-no-base` | No merge-base with origin's default branch | Run `git fetch --unshallow origin` |
 | `existing-work-many-bases` | More than one merge-base | Merge or rebase onto the default branch |
 | `no-existing-work` | No commits ahead, or no patch id outside exempt run data | Commit a change, or start with a request for new work |
 | `existing-work-has-ticket` | The diff holds `.adlc/changes/…/ticket.json` already | Resume that run or remove its folder in a commit |
+
+The `run-documents-ignored` check applies to every step table and uses the person's ignore rules, unlike §9.2's
+clean-tree exemption.
 
 Local read failures refuse `existing-work-read` and name fetching missing history or repairing objects. Trusted
 program lookup failures keep `trusted-git`. The [entry vectors](../conformance/vectors/existing-work/entry.jsonl)
@@ -2159,7 +2168,8 @@ suggesting JSON recovery. Stored paths must round-trip exactly, so `add_at` skip
 without creating or modifying the index. Lossy path conversion is for dashboard display JSON only.
 
 **Proposed (#235).** `init` owns only top-level `test`, `signing` and `models`. A present key is kept and never changed.
-It never writes gate, policy, static checks, review or signals. It appends missing sections as text, preserving existing
+It never writes gate, policy, static checks, review or signals. It edits the root `.gitignore` only for §7.1's
+run-document lines. It appends missing sections as text, preserving existing
 members' bytes, order, indentation and line endings; a second run with nothing to add performs no write. It validates
 the kept and merged owned settings before writing and refuses invalid JSON, a non-object or symlinked/wrong-type
 config paths without changing them. It never stages or commits. The person reviews and commits `.adlc/config.json`
