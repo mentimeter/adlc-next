@@ -1,0 +1,33 @@
+
+ RUN  v3.2.7 /synthetic/vitest
+
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  source.test.ts [ source.test.ts ]
+Error: Transform failed with 1 error:
+/synthetic/vitest/source.ts:2:17: ERROR: Unexpected ";"
+  Plugin: vite:esbuild
+  File: /synthetic/vitest/source.ts:2:17
+  
+  Unexpected ";"
+  1  |  export function double(value: number): number {
+  2  |    return value * ;
+     |                   ^
+  3  |  }
+  4  |  
+  
+ ❯ failureErrorWithLog node_modules/esbuild/lib/main.js:1752:15
+ ❯ node_modules/esbuild/lib/main.js:1019:50
+ ❯ responseCallbacks.<computed> node_modules/esbuild/lib/main.js:886:9
+ ❯ handleIncomingPacket node_modules/esbuild/lib/main.js:941:12
+ ❯ Socket.readFromStdout node_modules/esbuild/lib/main.js:864:7
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  no tests
+   Start at  00:00:00
+   Duration  0ms (transform 0ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 0ms)
+

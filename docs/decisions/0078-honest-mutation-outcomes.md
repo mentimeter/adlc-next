@@ -11,6 +11,13 @@ the owning pack's `syntaxCheck`: a passing check counts as killed, a failed chec
 outcome. The unmutated source must first pass that check. Missing tools and checks that cannot decide refuse with a
 next action. This avoids rebuilding viable mutants just to confirm an assertion failure already reported by tests.
 
+For vitest, require exactly one `RUN  v` banner as the first non-empty captured line. Each failed test must show an
+`AssertionError`; grouped test headers may share that diagnostic. The header count, `Failed Tests` count and `Tests`
+failed count must agree. A failed-test count alone does not prove that the mutated file loaded: a dynamic import can
+fail to transform inside a test. Ignore colour codes, but reject load, syntax and transform diagnostics, any
+`Failed Suites` section, `Errors` summary or failed `Type Errors` summary. A mixed run with both a failed suite and
+a failed test falls back to `syntaxCheck` on purpose.
+
 Keep `invalid` for parse failures caught before execution. Keep unviable counts separate from killed counts rather
 than inventing test coverage for code that cannot compile. Unviable mutants need no survivor explanation.
 

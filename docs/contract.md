@@ -350,6 +350,9 @@ and symlinked parents refuse. On non-Unix hosts a base containing any symlink re
 | Passes | Times out or receives a signal | Refused; no proof |
 | Tests are not required | Neither run executes | `no-tests-required`; freeze ticket and config, with no test claim |
 
+The same failed-test reports described below in §6 count for `base-proof`, vitest included. `base-proof` keeps only
+the last 4 KiB of output, so a longer vitest report loses its banner and gives `no-test-report`.
+
 Before freezing, the core checks that tracked base content and overlaid tests did not change during the commands,
 and that checkout tests and config still match. The core does not write the checkout and attempts to remove the
 temporary tree on every return. Raw command logs stay under `<run dir>/output/base-proof/`; structured evidence is described in §9.2.
@@ -411,7 +414,13 @@ pending. The test command and any classification check share that limit.
 Outcomes are `killed` (tests fail and either report a test failure or the pack's `syntaxCheck` passes), `survived`
 (tests pass), `invalid` (the mutated source does not parse), `unviable` (tests fail without a reported test failure and
 `syntaxCheck` fails), and `timeout`. A reported test failure proves the mutant compiled: accept libtest's failed-test
-count above zero or Node's TAP/spec assertion diagnostic within a failing test record. A TAP `not ok` alone can be a
+count above zero, Node's TAP/spec assertion diagnostic within a failing test record, or a complete vitest summary.
+A vitest report must have exactly one `RUN  v` banner as its first non-empty captured line. Its `Tests` failed count
+must be above zero and match both the `Failed Tests` count and the number of `FAIL` test headers. Each failed test
+must show an `AssertionError`; grouped headers may share that diagnostic. A failed-test count alone does not prove
+the file loaded. Reject `Failed Suites`, `Errors`, failed `Type Errors` and load, syntax or transform diagnostics.
+Colour codes are ignored. A vitest import or transform failure falls back to `syntaxCheck`, including a dynamic import
+reported as a failed test. Mutation test runs keep the last 64 KiB of output for this. A TAP `not ok` alone can be a
 build/import failure and is not enough. Read only the current command's captured output; unknown or truncated reports
 fall back to `syntaxCheck`. This is pinned by `reported_assertions_skip_classification_but_build_failures_do_not` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs). `unviable` is counted separately,

@@ -1,0 +1,55 @@
+
+ RUN  v3.2.7 /synthetic/vitest
+
+ ❯ source.test.ts (2 tests | 2 failed) 0ms
+   × doubles the value 0ms
+     → expected 6 to be 4 // Object.is equality
+   × doubles another value 0ms
+     → expected 6 to be 4 // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  source.test.ts > doubles the value
+AssertionError: expected 6 to be 4 // Object.is equality
+
+- Expected
++ Received
+
+- 4
++ 6
+
+ ❯ source.test.ts:5:21
+      3| 
+      4| test('doubles the value', () => {
+      5|   expect(double(2)).toBe(4);
+       |                     ^
+      6| });
+      7| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  source.test.ts > doubles another value
+AssertionError: expected 6 to be 4 // Object.is equality
+
+- Expected
++ Received
+
+- 4
++ 6
+
+ ❯ source.test.ts:9:21
+      7| 
+      8| test('doubles another value', () => {
+      9|   expect(double(2)).toBe(4);
+       |                     ^
+     10| });
+     11| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed (2)
+   Start at  00:00:00
+   Duration  0ms (transform 0ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 0ms)
+
