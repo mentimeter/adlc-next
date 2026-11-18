@@ -5,6 +5,128 @@ use serde_json::{Value, json};
 use support::model::assert_refusal;
 use support::scenario::Scenario;
 
+const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
+
+fn builder_request(engine: &adlc_core::engine::Engine, session: &str, op: &str) -> Value {
+    support::handle(engine, &json!({"session":session,"op":op}))
+}
+
+fn assert_builder_dispatch_wait(packet: &Value, should_wait: bool) {
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert_eq!(
+        instruction.starts_with(BUILDER_RUNNING),
+        should_wait,
+        "{packet}"
+    );
+    assert!(
+        adlc_core::steps::word_count(instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{instruction}"
+    );
+}
+
+fn register_builder_child(s: &Scenario, engine: &adlc_core::engine::Engine) {
+    let reply = support::handle(
+        engine,
+        &json!({
+            "session":"child-builder","op":"tool-before","parentSession":"builder-scenario",
+            "tool":"read","args":{"filePath":s.top.join("src/lib.rs")}
+        }),
+    );
+    assert_eq!(reply["decision"], "allow", "{reply}");
+}
+
+#[test]
+fn main_packet_waits_for_the_builder_already_serving_build() {
+    let mut s = Scenario::new(
+        "builder-running-build",
+        false,
+        "Synthetic metadata-only change",
+    );
+    assert_eq!(s.done()["step"], "build");
+    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    register_builder_child(&s, &engine);
+    let child = builder_request(&engine, "child-builder", "next");
+    assert!(child["dispatch"].is_null(), "{child}");
+    let main = builder_request(&engine, "builder-scenario", "next");
+    assert_eq!(main["step"], "build", "{main}");
+    assert_builder_dispatch_wait(&main, true);
+    assert_builder_dispatch_wait(&builder_request(&engine, "builder-scenario", "next"), true);
+}
+
+#[test]
+fn first_builder_dispatch_does_not_say_a_builder_is_running() {
+    let mut s = Scenario::new(
+        "builder-running-first",
+        false,
+        "Synthetic metadata-only change",
+    );
+    assert_eq!(s.done()["step"], "build");
+    assert_builder_dispatch_wait(&s.ask("next", json!({})), false);
+}
+
+#[test]
+fn main_packet_does_not_wait_for_a_nonjoined_test_first_builder_at_build() {
+    let s = Scenario::new(
+        "builder-running-returned",
+        false,
+        "Synthetic metadata-only change",
+    );
+    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    register_builder_child(&s, &engine);
+    let child = builder_request(&engine, "child-builder", "next");
+    assert_eq!(child["step"], "test-first", "{child}");
+    assert!(child["dispatch"].is_null(), "{child}");
+    assert_eq!(
+        builder_request(&engine, "child-builder", "done")["step"],
+        "build"
+    );
+    let main = builder_request(&engine, "builder-scenario", "next");
+    assert_eq!(main["step"], "build", "{main}");
+    assert_builder_dispatch_wait(&main, false);
+}
+
+#[test]
+fn builder_wait_packet_follows_same_step_and_continuation_rules() {
+    let s = Scenario::new(
+        "builder-running-steps",
+        false,
+        "Synthetic metadata-only change",
+    );
+    let repo = adlc_core::git::discover(&s.top).unwrap();
+    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    let mut state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+    state.builder = Some("child-builder".into());
+    for (open, builder_step, should_wait) in [
+        (0, "test-first", true),
+        (0, "build", false),
+        (1, "test-first", false),
+        (1, "build", true),
+        (1, "static-checks", true),
+        (1, "mutation", true),
+        (3, "test-first", true),
+        (3, "build", true),
+        (3, "static-checks", true),
+        (3, "mutation", true),
+        (3, "plan", false),
+    ] {
+        state.open = open;
+        state.builder_step = Some(builder_step.into());
+        assert_builder_dispatch_wait(&engine.packet(&state, &repo).unwrap(), should_wait);
+    }
+    state.open = 2;
+    state.builder_step = Some("build".into());
+    let packet = engine.packet(&state, &repo).unwrap();
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    assert!(
+        !packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with(BUILDER_RUNNING)
+    );
+}
+
 #[cfg(unix)]
 fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
     let ticket_path = s.top.join(format!(".adlc/changes/{}/ticket.json", s.run));

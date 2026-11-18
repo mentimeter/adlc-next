@@ -1344,6 +1344,24 @@ impl Engine {
         } else {
             dispatch
         };
+        let builder_step = st.builder_step.as_deref();
+        if dispatch.as_ref().is_some_and(|d| d.role == "builder")
+            && st.builder.as_deref().is_some_and(|b| b != st.session)
+            && (builder_step == step.as_str()
+                || match step.as_str() {
+                    Some("build") => {
+                        joined
+                            || matches!(builder_step, Some("build" | "static-checks" | "mutation"))
+                    }
+                    Some("static-checks" | "mutation") => matches!(
+                        builder_step,
+                        Some("test-first" | "build" | "static-checks" | "mutation")
+                    ),
+                    _ => false,
+                })
+        {
+            instruction = format!("{} {instruction}", crate::build_steps::BUILDER_RUNNING);
+        }
         let dispatch = dispatch
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {
