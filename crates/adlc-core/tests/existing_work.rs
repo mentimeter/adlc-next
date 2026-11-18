@@ -112,6 +112,9 @@ impl Fixture {
     }
     fn write_plan(&mut self, run: &str) {
         support::planning::write_plan(&self.repo, run);
+        let spec = self.repo.join(format!(".adlc/changes/{run}/spec.md"));
+        let text = std::fs::read_to_string(&spec).unwrap();
+        std::fs::write(spec, text.replace("\n---", "\n## Known gaps\nNone.\n\n---")).unwrap();
         let path = self.repo.join(format!(".adlc/changes/{run}/ticket.json"));
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         ticket["request"] =
@@ -145,6 +148,105 @@ fn next_without_run_counts_unchecked_commits() {
         "This branch already has 1 commits that no run has checked."
     );
     assert_eq!(reply["refusal"]["next"], "Call start with no request.");
+}
+
+#[test]
+fn planner_brief_names_known_gaps() {
+    for request in [None, Some("Also export the invoice totals")] {
+        let mut f = Fixture::new("existing-gaps-brief", "Add CSV export for invoices");
+        f.ask("start", json!({"request":request}));
+        let reply = f.ask("done", json!({}));
+        let brief = reply["dispatch"]["brief"].as_str().unwrap();
+        for expected in [
+            "## Known gaps",
+            "## Out of scope",
+            "None.",
+            "nobody will build in this run",
+            "not Done-when",
+        ] {
+            assert!(brief.contains(expected), "{expected}: {brief}");
+        }
+        assert!(
+            reply["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("## Known gaps"),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn plan_without_known_gaps_is_refused_for_existing_work_with_the_fix() {
+    let mut f = Fixture::new("existing-gaps-missing", "Add CSV export for invoices");
+    let run = f.start();
+    f.ask("done", json!({}));
+    f.write_plan(&run);
+    let path = f.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("## Known gaps\nNone.\n\n", "")).unwrap();
+    support::planning::commit(&f.repo, &format!(".adlc/changes/{run}"));
+    let reply = f.done_plan();
+    refused(&reply, "not-ready");
+    let refusal = format!(
+        "{} {}",
+        reply["refusal"]["message"], reply["refusal"]["next"]
+    );
+    assert!(refusal.contains("The spec of a run for existing work needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"), "{reply}");
+}
+
+#[test]
+fn plan_with_known_gaps_is_refused_in_a_normal_run() {
+    let mut f = Fixture::new("normal-gaps-refused", "Add CSV export for invoices");
+    git(
+        &f.repo,
+        &["update-ref", "refs/remotes/origin/main", &f.head],
+    );
+    let reply = f.ask("start", json!({"request":"Export invoice totals"}));
+    let run = reply["run"].as_str().unwrap();
+    support::planning::write_plan(&f.repo, run);
+    let path = f.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace("\n---", "\n## Known gaps\nNone.\n\n---"),
+    )
+    .unwrap();
+    support::planning::commit(&f.repo, &format!(".adlc/changes/{run}"));
+    let reply = f.done_plan();
+    refused(&reply, "not-ready");
+    let refusal = format!(
+        "{} {}",
+        reply["refusal"]["message"], reply["refusal"]["next"]
+    );
+    assert!(refusal.contains("`## Known gaps` is only for a run for existing work. Remove it, or move its lines to `## Out of scope`."), "{reply}");
+}
+
+#[test]
+fn known_gaps_shows_in_the_chat_approval_prompt() {
+    let mut f = Fixture::new("existing-gaps-chat", "Add CSV export for invoices");
+    let (_, reply) = f.approval();
+    let prompt = reply["approvalPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("#### Known gaps\n- None."), "{prompt}");
+}
+
+#[test]
+fn change_planner_brief_for_existing_work_says_checks_may_quote() {
+    let mut f = Fixture::new("existing-change-quoted", "Add CSV export for invoices");
+    let (_, reply) = f.approval();
+    let id = reply["questions"][0]["id"].as_str().unwrap().to_owned();
+    let reply = f.ask("answer", json!({"question":id,"text":"change"}));
+    let id = reply["questions"][0]["id"].as_str().unwrap().to_owned();
+    let reply = f.ask("answer", json!({"question":id,"text":"Keep the header."}));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains("## Known gaps"), "{brief}");
+    assert!(brief.contains("may quote an argument"), "{brief}");
+    assert!(
+        adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
 }
 #[test]
 fn start_without_request_asks_nothing() {
@@ -212,8 +314,12 @@ fn existing_work_start_registers_its_repo_and_appears_in_the_dashboard() {
 }
 
 #[test]
-fn start_with_request_stays_a_normal_run() {
+fn start_with_request_without_unchecked_commits_stays_a_normal_run() {
     let mut f = Fixture::new("existing-normal", "Add CSV export for invoices");
+    git(
+        &f.repo,
+        &["update-ref", "refs/remotes/origin/main", &f.head],
+    );
     let reply = f.ask("start", json!({"request":"Change the documentation"}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(f.state(reply["run"].as_str().unwrap())["existingWork"].is_null());

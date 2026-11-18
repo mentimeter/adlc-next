@@ -21,8 +21,7 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
         signals["reviewers"].to_string().contains("spec-diff"),
         "{signals}"
     );
-    // A separate branch at the original head has precisely the same code diff,
-    // but an explicit request makes this a normal run through the engine.
+    // Without a recorded default branch, text still starts a normal run.
     git(
         &run.repo.0,
         &[
@@ -32,6 +31,10 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
             "normal",
             run.state()["existingWork"]["head"].as_str().unwrap(),
         ],
+    );
+    git(
+        &run.repo.0,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
     );
     let models = adlc_models::stub::Stub::start(vec![adlc_models::stub::Response::json(
         200,
@@ -164,6 +167,7 @@ fn no_tests_required_base_proof_only_freezes() {
     assert_eq!(proof["kind"], "no-tests-required");
     assert!(proof["runA"].is_null());
     assert!(proof["runB"].is_null());
+    assert!(proof["runC"].is_null());
     assert!(!run.dir().join("output/base-proof/run-a.log").exists());
     let frozen = std::fs::read_to_string(run.dir().join("frozen.json")).unwrap();
     assert!(frozen.contains(".adlc/config.json"));
@@ -225,6 +229,7 @@ fn base_proof_statement_has_base_proof_evidence_and_existing_work_evidence() {
     assert_eq!(proof["base"], run.base);
     assert_eq!(proof["runA"], 0);
     assert_ne!(proof["runB"], 0);
+    assert!(proof["runC"].is_null());
     assert_eq!(proof["testPaths"], json!(["tests/expected.rs"]));
     assert_eq!(
         run.evidence("base-proof", "test-scope"),

@@ -134,7 +134,11 @@ pub fn first_done(repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
             message: fields.next().unwrap_or_default().into(),
         });
     }
-    let intent = intent::decide(&title, &body, &commits);
+    let source = if work["intent"]["source"] == "request" {
+        "request"
+    } else {
+        intent::decide(&title, &body, &commits).source
+    };
     let dir = state::run_dir(&repo.common_dir, &st.run);
     std::fs::write(
         dir.join("intent.txt"),
@@ -143,8 +147,8 @@ pub fn first_done(repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
     .map_err(io_error)?;
     let work = st.existing_work.as_mut().unwrap();
     work["owner"] = owner;
-    work["intent"] = json!({"source":intent.source});
-    if intent.source == "none" {
+    work["intent"] = json!({"source":source});
+    if source == "none" {
         st.questions.push(Question {
             id: "D1".into(),
             text: question(&work["commitCount"]),

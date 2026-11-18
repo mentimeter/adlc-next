@@ -17,6 +17,7 @@ pub struct Covered {
     pub done_when: String,
     pub behavior_choices: String,
     pub out_of_scope: String,
+    pub known_gaps: Option<String>,
     pub decisions: Vec<(String, String)>,
     /// Core-owned ticket record. Only its binding fields enter the digest.
     pub existing_work: Option<Value>,
@@ -111,6 +112,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
         done_when: text(Section::DoneWhen),
         behavior_choices: text(Section::BehaviorChoices),
         out_of_scope: text(Section::OutOfScope),
+        known_gaps: spec.section(Section::KnownGaps).map(canonical),
         decisions: decisions
             .iter()
             .map(|d| (d.id.clone(), d.answer.clone()))
@@ -140,17 +142,22 @@ impl Covered {
             done_when: canonical(&self.done_when),
             behavior_choices: canonical(&self.behavior_choices),
             out_of_scope: canonical(&self.out_of_scope),
+            known_gaps: self.known_gaps.as_deref().map(canonical),
             decisions,
             existing_work: self.existing_work.clone(),
         }
     }
     /// The human sections in spec order, with their headings.
-    pub fn sections(&self) -> [(&'static str, &str); 4] {
+    pub fn sections(&self) -> [(&'static str, &str); 5] {
         [
             (Section::Intent.name(), &self.intent),
             (Section::DoneWhen.name(), &self.done_when),
             (Section::BehaviorChoices.name(), &self.behavior_choices),
             (Section::OutOfScope.name(), &self.out_of_scope),
+            (
+                Section::KnownGaps.name(),
+                self.known_gaps.as_deref().unwrap_or_default(),
+            ),
         ]
     }
     /// All covered text, as the owner reads it. An empty section is left out.
@@ -191,12 +198,17 @@ impl Covered {
             hash.update(format!("{}:", text.len()).as_bytes());
             hash.update(text.as_bytes());
         };
-        for (_, body) in normalized.sections() {
+        for (_, body) in normalized.sections().into_iter().take(4) {
             field(body);
         }
         for (id, answer) in &normalized.decisions {
             field(id);
             field(answer);
+        }
+        // Omit the part entirely for older and normal-run approvals.
+        if let Some(gaps) = &normalized.known_gaps {
+            field("known-gaps");
+            field(gaps);
         }
         if let Some(work) = &normalized.existing_work {
             field("existing-work");
@@ -224,6 +236,9 @@ impl Covered {
     }
     fn json(&self) -> Value {
         let mut value = json!({"intent":self.intent,"doneWhen":self.done_when,"behaviorChoices":self.behavior_choices,"outOfScope":self.out_of_scope,"decisions":self.decisions});
+        if let Some(gaps) = &self.known_gaps {
+            value["knownGaps"] = json!(gaps);
+        }
         if let Some(work) = &self.existing_work {
             value["existingWork"] = work.clone();
         }
@@ -241,6 +256,10 @@ impl Covered {
             done_when: text("doneWhen")?,
             behavior_choices: text("behaviorChoices")?,
             out_of_scope: text("outOfScope")?,
+            known_gaps: value
+                .get("knownGaps")
+                .map(|_| text("knownGaps"))
+                .transpose()?,
             decisions: value["decisions"]
                 .as_array()
                 .ok_or_else(invalid)?
@@ -301,6 +320,7 @@ impl Covered {
             format!("Owner: the person who ran it ({reason}).")
         };
         let intent = match work["intent"]["source"].as_str().unwrap_or_default() {
+            "request" => "your request",
             "pull-request" => "the pull request description",
             "commits" => "the commit messages",
             _ => "the owner's answer",

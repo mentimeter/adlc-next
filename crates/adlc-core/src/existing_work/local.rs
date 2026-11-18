@@ -40,6 +40,23 @@ pub fn merge_bases(top: &Path, head: &str) -> Result<Vec<String>, Refusal> {
         .collect())
 }
 pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
+    if let Some(branch) = &repo.branch {
+        let out = output(
+            &repo.top,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )?;
+        if out.status.code() == Some(1) {
+            entry::decide(&Facts {
+                unborn_head: true,
+                ..Facts::default()
+            })?;
+        }
+    }
     let origin_head = output(
         &repo.top,
         &["rev-parse", "--verify", &format!("{BASE_REF}^{{commit}}")],
@@ -52,6 +69,15 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     };
     if !origin_head {
         entry::decide(&facts)?;
+    }
+    let target = output(&repo.top, &["symbolic-ref", "--quiet", BASE_REF])?;
+    if target.status.success() {
+        let target = String::from_utf8(target.stdout).map_err(error)?;
+        facts.default_branch = repo
+            .branch
+            .as_ref()
+            .filter(|branch| target.trim_end() == format!("refs/remotes/origin/{branch}"))
+            .cloned();
     }
     let head = read(&repo.top, &["rev-parse", "--verify", "HEAD"])?;
     let bases = merge_bases(&repo.top, &head)?;
@@ -74,6 +100,7 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     )
     .map_err(|e| error(e.message))?;
     facts.patch_id = digest.patch_id.is_some();
+    facts.setup_only = facts.patch_id && super::setup::only(&repo.top, base, &head)?;
     let paths = read(
         &repo.top,
         &[

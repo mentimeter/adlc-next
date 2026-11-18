@@ -9,8 +9,16 @@ const STATIC_FIX_BRIEF: &str = "Call done to run the applicable language packs' 
 pub(crate) const JOINED_TEST_INSTRUCTION: &str = "Dispatch the builder once to write the failing test for the approved plan. It calls done itself and continues in its own session through build, static-checks and mutation while told \"Continue as the builder\". It must not change the implementation before test-first passes; the tests, .adlc/config.json and ticket.json are then frozen. The builder follows these rules: Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done. A skip needs tests.skipReason in the ticket. When the builder returns, call next and follow that packet.";
 pub(crate) const HAND_BACK: &str = "Return to the main agent now with a one-line result. Do not dispatch and do not answer questions; the main agent continues the run.";
 pub(crate) const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
-pub(crate) const EXISTING_BUILD_BRIEF: &str =
-    "Call done. Only change code to make a failing check pass; never change the frozen tests.";
+macro_rules! existing_build_brief {
+    () => {
+        "Call done. Only change code to make a failing check pass; never change the frozen tests."
+    };
+}
+pub(crate) const EXISTING_BUILD_BRIEF: &str = existing_build_brief!();
+pub(crate) const EXISTING_REQUEST_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    " Read .adlc/changes/{run}/spec.md and write the code for the Done-when lines the commits do not do yet, until the test command and every Check N pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done."
+);
 macro_rules! mutation_brief {
     () => {
         "Strengthen tests for run {run}. Keep implementation and frozen tests, .adlc/config.json and ticket.json unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. Survivors or request:\n{request}"
@@ -118,7 +126,7 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
                 if let Some(cause) = e.cause {
                     adlc_packs::trace::cause(cause);
                 }
-                Refusal::new("not-ready", e.message, e.next)
+                Refusal::new(e.code(), e.message, e.next)
             })?;
             let bytes = serde_json::to_vec(&proof.evidence()).map_err(|e| {
                 Refusal::new(
@@ -138,6 +146,18 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
         })();
         match result {
             Ok(()) => Verdict::Pass,
+            Err(error)
+                if matches!(
+                    error.code,
+                    "base-proof-passes-at-head" | "base-proof-red-at-head"
+                ) =>
+            {
+                Verdict::Refused {
+                    code: error.code,
+                    message: error.message,
+                    next: error.next,
+                }
+            }
             Err(error) => Verdict::NotReady {
                 message: error.message,
                 next: error.next,
@@ -197,6 +217,11 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
                 Verdict::Pass => Outcome::Pass,
                 Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
                 Verdict::Progressed { message, next } => Outcome::Progressed { message, next },
+                Verdict::Refused {
+                    code,
+                    message,
+                    next,
+                } => Outcome::Refused(crate::refusal::Refusal::new(code, message, next)),
             };
         }
     }
@@ -302,10 +327,43 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
             };
         }
     }
+    if step == "base-proof" {
+        let path = ctx
+            .top
+            .join(format!(".adlc/changes/{}/ticket.json", ctx.run));
+        if let Err(error) = adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir) {
+            return Outcome::NotReady {
+                message: error.message,
+                next: error.next,
+            };
+        }
+        let ticket = match adlc_ticket::ticket::load(&path, ctx.run) {
+            Ok(ticket) => ticket,
+            Err(problems) => {
+                return Outcome::NotReady {
+                    message: problems
+                        .iter()
+                        .map(|p| p.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    next: "Restore the sealed ticket, then call done.".into(),
+                };
+            }
+        };
+        pack.existing_work = ticket.get("existingWork").map(|work| steps::ExistingWork {
+            head: work["head"].as_str().unwrap_or_default().into(),
+            intent_source: work["intent"]["source"].as_str().unwrap_or_default().into(),
+        });
+    }
     match run(&pack) {
         Verdict::Pass => Outcome::Pass,
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
         Verdict::Progressed { message, next } => Outcome::Progressed { message, next },
+        Verdict::Refused {
+            code,
+            message,
+            next,
+        } => Outcome::Refused(crate::refusal::Refusal::new(code, message, next)),
     }
 }
 
@@ -358,6 +416,7 @@ fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         frozen_at: None,
         frozen_base: None,
         built_tree: None,
+        existing_work: None,
     }
 }
 fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {

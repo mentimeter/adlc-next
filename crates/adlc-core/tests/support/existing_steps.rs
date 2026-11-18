@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 #[path = "pull_server.rs"]
-mod pull_server;
+pub mod pull_server;
 
 pub const TEST: &str = "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n";
 pub struct Run {
@@ -23,6 +23,15 @@ pub struct Run {
 }
 impl Run {
     pub fn open(behavior: bool, base_red: bool, hollow: bool, scoped: bool) -> Self {
+        Self::open_with_request(behavior, base_red, hollow, scoped, None)
+    }
+    pub fn open_with_request(
+        behavior: bool,
+        base_red: bool,
+        hollow: bool,
+        scoped: bool,
+        request: Option<&str>,
+    ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
@@ -66,7 +75,14 @@ impl Run {
         );
         git(&repo.0, &["checkout", "-q", "-b", "change"]);
         if behavior {
-            repo.commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+            repo.commit(
+                "src/lib.rs",
+                if request.is_some() {
+                    "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 0 }\n"
+                } else {
+                    "pub fn answer() -> u32 { 42 }\n"
+                },
+            );
             repo.commit(
                 "tests/expected.rs",
                 if hollow {
@@ -116,7 +132,7 @@ impl Run {
             host,
             tail: false,
         };
-        let reply = run.call(&["start"]);
+        let reply = run.call_request(&["start"], request);
         assert_eq!(reply["step"], "plan", "{reply}");
         run.id = reply["run"].as_str().unwrap().into();
         let reply = run.call(&["done"]);
@@ -134,7 +150,11 @@ impl Run {
         std::fs::write(path, ticket.to_string()).unwrap();
         std::fs::write(
             folder.join("spec.md"),
-            support::planning::SPEC.replace("cargo test", "git version"),
+            if request.is_some() {
+                "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\nAn extra answer returns seven; this is not built yet.\n\n## Out of scope\nOther answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\nCheck 2: `cargo test --offline --test extra`\n".into()
+            } else {
+                support::planning::SPEC.replace("cargo test", "git version")
+            }.replace("\n---", "\n## Known gaps\nNone.\n\n---"),
         )
         .unwrap();
         run.commit_all();
@@ -146,6 +166,9 @@ impl Run {
         run
     }
     pub fn call(&self, args: &[&str]) -> Value {
+        self.call_request(args, None)
+    }
+    fn call_request(&self, args: &[&str], request: Option<&str>) -> Value {
         let settings = self.repo.0.join(".git/existing-settings.json");
         std::fs::write(
             &settings,
@@ -165,11 +188,14 @@ impl Run {
             ],
         )
         .unwrap();
+        let mut packet =
+            json!({"op":args[0],"session":"existing-steps","id":"1","request":request});
+        if request.is_some() {
+            // A named builder gets the brief without a fallback role preamble.
+            packet["harness"] = json!({"modelNaming":"gateway","agents":["builder"]});
+        }
         let reply = serve
-            .ask(
-                &json!({"op":args[0],"session":"existing-steps","id":"1"}).to_string(),
-                std::time::Duration::from_secs(30),
-            )
+            .ask(&packet.to_string(), std::time::Duration::from_secs(30))
             .unwrap();
         if args == ["done"] && support::planning::commit_after_refusal(&self.repo.0, &reply) {
             return self.call(args);

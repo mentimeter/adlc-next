@@ -9,10 +9,18 @@ pub struct Facts {
     pub detached: bool,
     pub open_run: bool,
     pub dirty: bool,
+    #[serde(default)]
+    pub unborn_head: bool,
     pub origin_head: bool,
+    /// Present only when the current branch is origin's default branch.
+    #[serde(default)]
+    pub default_branch: Option<String>,
     pub merge_base_count: usize,
     pub commits_ahead: usize,
     pub patch_id: bool,
+    /// The net diff from the merge-base holds only what `init` writes.
+    #[serde(default)]
+    pub setup_only: bool,
     pub other_ticket: bool,
 }
 
@@ -34,6 +42,12 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
             "uncommitted-changes",
             "The working tree has uncommitted changes.",
             DIRTY_NEXT,
+        )
+    } else if facts.unborn_head {
+        (
+            "no-existing-work",
+            "There is nothing to check: no commits ahead with a change outside run data.",
+            "Make and commit a change, or call start with a request for new work.",
         )
     } else if !facts.origin_head {
         (
@@ -59,6 +73,20 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
             "There is nothing to check: no commits ahead with a change outside run data.",
             "Make and commit a change, or call start with a request for new work.",
         )
+    } else if facts.setup_only {
+        (
+            "no-existing-work",
+            "There is nothing to check: the commits ahead change only setup files.",
+            "Make and commit a change, or call start with a request for new work.",
+        )
+    } else if let Some(branch) = &facts.default_branch {
+        return Err(Refusal::new(
+            "existing-work-on-default-branch",
+            format!(
+                "These commits are on `{branch}`, origin's default branch, so a run cannot publish them."
+            ),
+            "Move them to a branch with `git switch -c <name>`, then call start again.",
+        ));
     } else if facts.other_ticket {
         (
             "existing-work-has-ticket",

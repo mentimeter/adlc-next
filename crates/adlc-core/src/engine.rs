@@ -477,11 +477,28 @@ impl Engine {
             };
             crate::statements::require_clean(repo, "start", clean_next)?;
         }
-        let existing_work = if request.is_none() {
-            Some(crate::existing_work::local::gather(repo)?)
-        } else {
-            None
+        let mut existing_work = match crate::existing_work::local::gather(repo) {
+            Ok(work) => Some(work),
+            Err(error)
+                if request.is_some()
+                    && matches!(
+                        error.code,
+                        "no-existing-work"
+                            | "existing-work-has-ticket"
+                            | "existing-work-no-base"
+                            | "existing-work-many-bases"
+                            | "existing-work-on-default-branch"
+                    ) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
         };
+        if request.is_some()
+            && let Some(work) = &mut existing_work
+        {
+            work["intent"] = json!({"source":"request"});
+        }
         let request = request.unwrap_or_else(|| {
             format!(
                 "Check the {} commits on this branch that no run has checked.",
@@ -725,6 +742,9 @@ impl Engine {
         };
         let review_notice = review_record.notice;
         match outcome {
+            Outcome::Refused(refusal) => {
+                Err(self.flail(st, open.id, refusal.code, refusal.message, refusal.next))
+            }
             Outcome::Continue => {
                 if crate::second_opinion_step::review_like(open.id) {
                     timing::phase("publish", || crate::publication::publish(repo, st))?;
@@ -1281,8 +1301,23 @@ impl Engine {
             instruction =
                 "Call done: the core reads the pull request and the commit messages first.".into();
         }
+        if !pending_existing_read
+            && matches!(step.as_str(), Some("plan" | "questions"))
+            && st.existing_work.is_some()
+        {
+            instruction.push_str(" Require ## Known gaps after ## Out of scope and before ---: what intent asks for but the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines. Explicitly requested work belongs in ## Done when, not gaps; add no work to close gaps.");
+        }
+        let existing_request = st
+            .existing_work
+            .as_ref()
+            .is_some_and(|work| work["intent"]["source"] == "request");
+        let existing_build_brief = if existing_request {
+            crate::build_steps::EXISTING_REQUEST_BUILD_BRIEF
+        } else {
+            crate::build_steps::EXISTING_BUILD_BRIEF
+        };
         if step == "build" && st.existing_work.is_some() {
-            instruction = crate::build_steps::EXISTING_BUILD_BRIEF.into();
+            instruction = existing_build_brief.replace("{run}", &st.run);
         }
         let joined = crate::build_steps::joined(&state_dir, &self.table);
         if step == "test-first" && joined {
@@ -1304,6 +1339,9 @@ impl Engine {
                 refusal.message
             );
         }
+        if step == "base-proof" && existing_request {
+            instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. The selected test command must also fail at HEAD when tests changed after the run's recorded head, until build writes the extra code.");
+        }
         let dispatch = self
             .open_step(st, repo)
             .filter(|_| !pending_existing_read)
@@ -1316,7 +1354,7 @@ impl Engine {
             })
         } else if step == "build" && st.existing_work.is_some() {
             dispatch.map(|mut dispatch| {
-                dispatch.brief = crate::build_steps::EXISTING_BUILD_BRIEF;
+                dispatch.brief = existing_build_brief;
                 dispatch
             })
         } else if matches!(step.as_str(), Some("plan" | "questions"))

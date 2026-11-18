@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const PROBES: &[u8] = b".adlc/changes/T-0/spec.md\0.adlc/changes/T-0/ticket.json\0";
 const SHORT: &[&str] = &["!/.adlc/changes/", "!/.adlc/changes/**"];
-const LONG: &[&str] = &[
+pub(crate) const LONG: &[&str] = &[
     "!/.adlc/",
     "/.adlc/*",
     "!/.adlc/changes/",

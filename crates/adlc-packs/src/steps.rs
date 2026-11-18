@@ -18,6 +18,10 @@ use std::{
 // adapters/opencode/index.ts waits 600 s for `done`; leave room for output
 // draining, state checks and the refusal.
 pub const STEP_BUDGET: Duration = Duration::from_secs(540);
+pub struct ExistingWork {
+    pub head: String,
+    pub intent_source: String,
+}
 pub struct Ctx<'a> {
     pub top: &'a Path,
     pub run: &'a str,
@@ -32,12 +36,25 @@ pub struct Ctx<'a> {
     pub frozen_base: Option<String>,
     /// Tree of the last passing build statement, or a checked minimal refresh.
     pub built_tree: Option<String>,
+    /// Starting head and intent source from the core's sealed ticket.
+    pub existing_work: Option<ExistingWork>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     Pass,
-    NotReady { message: String, next: String },
-    Progressed { message: String, next: String },
+    NotReady {
+        message: String,
+        next: String,
+    },
+    Progressed {
+        message: String,
+        next: String,
+    },
+    Refused {
+        code: &'static str,
+        message: String,
+        next: String,
+    },
 }
 
 /// Read the diagnostic record. Statements must use `statement_replaced_checks` instead.
@@ -101,6 +118,11 @@ impl From<PackError> for Verdict {
             crate::trace::cause(cause);
         }
         match e.kind {
+            crate::ErrorKind::Refusal(code) => Self::Refused {
+                code,
+                message: e.message,
+                next: e.next,
+            },
             crate::ErrorKind::Progressed => Self::Progressed {
                 message: e.message,
                 next: e.next,

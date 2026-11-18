@@ -97,6 +97,7 @@ pub struct CheckCtx<'a> {
 /// The result of a check.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
+    Refused(crate::refusal::Refusal),
     Pass,
     Continue,
     Ask { questions: Vec<Question> },

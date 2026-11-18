@@ -24,6 +24,8 @@ Use `/adlc-next <request>` to start and `/adlc-next` to resume. With no run and 
 `/adlc-next` returns the core's next action: call `start` without `request` to check that existing work.
 For a new request, the core's `command` reply carries `request`; the adapter passes it to `start` word for word,
 even if the agent paraphrases or omits it. A command without a request (resume, settings, `bug-report`) clears it.
+`/adlc-next <request>` also starts existing work on a qualifying branch with unchecked commits. The request is
+the intent, with no intent question, and may ask for extra work beyond those commits.
 The tool accepts a no-request start; its first plan packet asks for `done` before the core dispatches the planner.
 See [the existing-work rules](../../docs/contract.md#72-for-the-agent). `bug-report` is not built yet.
 Use `/adlc-next-settings` or `/adlc-next settings` for personal choices. The core supplies the settings JSON and

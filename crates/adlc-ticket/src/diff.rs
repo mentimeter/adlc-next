@@ -46,6 +46,9 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
         }
     };
     for ((name, a), (_, b)) in before.sections().into_iter().zip(after.sections()) {
+        if name == "Known gaps" && before.known_gaps.is_none() && after.known_gaps.is_none() {
+            continue;
+        }
         field(format!("## {name}"), a, b);
     }
     let a: BTreeMap<_, _> = before.decisions.iter().cloned().collect();

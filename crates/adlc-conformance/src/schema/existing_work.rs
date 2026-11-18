@@ -8,10 +8,13 @@ pub(super) fn entry(v: &Value) -> Result<(), String> {
             req("detached", Ty::Bool),
             req("openRun", Ty::Bool),
             req("dirty", Ty::Bool),
+            opt("unbornHead", Ty::Bool),
             req("originHead", Ty::Bool),
+            opt("defaultBranch", Ty::NonEmptyStr),
             req("mergeBaseCount", Ty::Count),
             req("commitsAhead", Ty::Count),
             req("patchId", Ty::Bool),
+            opt("setupOnly", Ty::Bool),
             req("otherTicket", Ty::Bool),
         ],
         "facts",
@@ -24,6 +27,7 @@ pub(super) fn entry(v: &Value) -> Result<(), String> {
             "run-open",
             "uncommitted-changes",
             "existing-work-no-base",
+            "existing-work-on-default-branch",
             "existing-work-many-bases",
             "no-existing-work",
             "existing-work-has-ticket",
@@ -155,13 +159,22 @@ pub(super) fn intent(v: &Value) -> Result<(), String> {
 }
 
 pub(super) fn proof(v: &Value) -> Result<(), String> {
-    for run in ["runA", "runB"] {
+    let mut runs = vec![&v["runA"], &v["runB"]];
+    if let Some(c) = v.get("runC") {
         check_fields(
-            &v[run],
+            c,
+            &[req("base", Ty::Obj), req("withTests", Ty::Obj)],
+            "runC",
+        )?;
+        runs.extend([&c["base"], &c["withTests"]]);
+    }
+    for run in runs {
+        check_fields(
+            run,
             &[
                 req(
                     "exit",
-                    if v[run]["exit"].is_null() {
+                    if run["exit"].is_null() {
                         Ty::Null
                     } else {
                         Ty::Count
@@ -170,7 +183,7 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                 req("timeout", Ty::Bool),
                 req("reportedTestFailure", Ty::Bool),
             ],
-            run,
+            "run",
         )?;
     }
     check_fields(
@@ -181,6 +194,8 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                 Ty::OneOf(&[
                     "proof",
                     "base-proof-passes-on-base",
+                    "base-proof-passes-at-head",
+                    "base-proof-red-at-head",
                     "base-proof-base-red",
                     "base-proof-timeout",
                     "base-proof-signal",

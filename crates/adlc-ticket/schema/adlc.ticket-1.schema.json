@@ -71,8 +71,8 @@
         },
         "intent":{
           "type":"object","additionalProperties":false,"required":["source"],
-          "properties":{"source":{"enum":["pull-request","commits","answer"]},"decision":{"const":"D1"}},
-          "oneOf":[{"properties":{"source":{"const":"answer"}},"required":["decision"]},{"properties":{"source":{"enum":["pull-request","commits"]}},"not":{"required":["decision"]}}]
+          "properties":{"source":{"enum":["pull-request","commits","answer","request"]},"decision":{"const":"D1"}},
+          "oneOf":[{"properties":{"source":{"const":"answer"}},"required":["decision"]},{"properties":{"source":{"enum":["pull-request","commits","request"]}},"not":{"required":["decision"]}}]
         }
       }
     },

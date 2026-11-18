@@ -24,9 +24,16 @@ pub(crate) enum ErrorKind {
     Other,
     ProgramUnavailable,
     Progressed,
+    Refusal(&'static str),
 }
 
 impl PackError {
+    pub fn code(&self) -> &'static str {
+        match self.kind {
+            ErrorKind::Refusal(code) => code,
+            _ => "not-ready",
+        }
+    }
     pub(crate) fn new(message: impl Into<String>, next: impl Into<String>) -> Self {
         Self {
             message: message.into(),
