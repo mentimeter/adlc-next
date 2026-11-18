@@ -113,6 +113,8 @@ impl Engine {
                 ));
             }
         };
+        let eval_deadline =
+            (op == "done").then(|| std::time::Instant::now() + crate::eval::OWNER_SETTLE_LIMIT);
         if let Some(reply) = self.adapter_handle(op, obj, &session) {
             return reply;
         }
@@ -219,6 +221,14 @@ impl Engine {
         let previous_eval_notice = self.eval.as_ref().map(|_| crate::eval::notice(&st));
         let result = match op {
             "next" => self.packet(&st, &repo),
+            "done"
+                if self
+                    .eval
+                    .as_ref()
+                    .is_some_and(|mode| mode.owner_model_pending(&st)) =>
+            {
+                self.packet(&st, &repo)
+            }
             "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
             "done" => self.done(&mut st, &repo, obj),
             "answer" => self.answer(&mut st, &repo, obj),
@@ -226,7 +236,7 @@ impl Engine {
             _ => self.why(&st, &repo, obj),
         };
         let settled = match &self.eval {
-            Some(mode) => self.settle_eval(&repo, &mut st, mode),
+            Some(mode) => self.settle_eval(&repo, &mut st, mode, eval_deadline),
             None => false,
         };
         if !settled
@@ -489,6 +499,7 @@ impl Engine {
             self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
             let mut st = RunState {
                 eval: self.eval.is_some(),
+                interventions: self.eval.as_ref().map(|_| BTreeMap::new()),
                 stopped: None,
                 existing_work,
                 run,
@@ -525,9 +536,12 @@ impl Engine {
             crate::signals::start(repo, &mut st, &self.table, self.eval.as_ref())?;
             self.probe(&mut st, repo);
             if let Some(mode) = &self.eval {
-                self.settle_eval(repo, &mut st, mode);
+                self.settle_eval(repo, &mut st, mode, None);
             }
-            let reply = self.packet(&st, repo)?;
+            let mut reply = self.packet(&st, repo)?;
+            if st.eval {
+                crate::eval::update_reply(&mut reply, &st);
+            }
             let request = Value::Object(obj.clone());
             persist(&dir, &st, &request, &reply, None)?;
             Ok(reply)
@@ -850,7 +864,12 @@ impl Engine {
                     if self.table.signal_driven() {
                         crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
-                    let evidence = crate::statements::existing_work_evidence(repo, st)?;
+                    let mut evidence = crate::statements::existing_work_evidence(repo, st)?;
+                    evidence.extend(crate::statements::eval_record_evidence(
+                        repo,
+                        st,
+                        self.eval.as_ref(),
+                    )?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     let report = timing::phase("certificate", || {
@@ -1169,6 +1188,7 @@ impl Engine {
         });
         if st.eval {
             reply["eval"] = json!(true);
+            reply["interventions"] = json!(st.interventions.as_ref().cloned().unwrap_or_default());
             reply["notice"] = json!(crate::eval::notice(st));
         }
         if let Some(stop) = &st.stopped {

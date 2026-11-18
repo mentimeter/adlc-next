@@ -143,3 +143,24 @@ fn gateway_wall_clock_backstop_kills_curl_that_ignores_max_time() {
     assert!(error.to_string().contains("0.1"), "{error}");
     assert!(error.next_action().contains("harness"), "{error}");
 }
+
+#[cfg(unix)]
+#[test]
+fn overall_deadline_bounds_a_curl_process_that_ignores_max_time() {
+    let program = support::fake_curl("exec /bin/sleep 20");
+    let started = Instant::now();
+    let provider = GatewayProvider::new(
+        ApiKey::new(support::secret()).unwrap(),
+        "http://127.0.0.1/v1",
+    )
+    .unwrap()
+    .with_curl(&program)
+    .with_deadline(started + Duration::from_millis(100));
+    let error = provider.send(&support::request()).unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "deadline took {:?}",
+        started.elapsed()
+    );
+    assert!(matches!(error, ProviderError::Transport { .. }), "{error}");
+}

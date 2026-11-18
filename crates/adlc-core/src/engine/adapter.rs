@@ -95,8 +95,13 @@ impl Engine {
         }
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
         if let Some(mode) = &self.eval {
-            if self.settle_eval(&repo, &mut st, mode) {
-                let reply = json!({"ok":true,"nudge":format!("{} Call next to see the result.", crate::eval::notice(&st)),"notice":crate::eval::notice(&st)});
+            if self.settle_eval(&repo, &mut st, mode, None) {
+                let mut reply = json!({"ok":true,"nudge":format!("{} Call next to see the result.", crate::eval::notice(&st)),"notice":crate::eval::notice(&st)});
+                crate::eval::update_reply(&mut reply, &st);
+                if !st.questions.is_empty() {
+                    reply["nudge"] =
+                        json!("Eval owner-model answers are pending. Call done to settle them.");
+                }
                 persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
                 return Ok(reply);
             }

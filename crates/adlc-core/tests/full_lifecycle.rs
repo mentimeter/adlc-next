@@ -43,6 +43,9 @@ fn scenario(pack: &str, held: bool) {
     scenario_with_eval(pack, held, false);
 }
 fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
+    scenario_with_owner_model(pack, held, eval, false);
+}
+fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bool) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../conformance/packs/{pack}/test-repo"));
     if pack == "typescript" {
@@ -123,7 +126,7 @@ fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
         );
     }
     let server = pull_server::Server::new();
-    let models = Stub::start(vec![
+    let mut replies = vec![
         reply(
             json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},{"signal":"unclear-request","verdict":if eval { "add" } else { "none" },"reason":"Synthetic boundary choice"}]}),
         ),
@@ -131,7 +134,11 @@ fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
             json!({"findings":if pack == "rust" { json!([{"severity":"medium","path":source,"line":13,"text":"Check synthetic boundary"}]) } else { json!([]) }}),
         ),
         reply(json!({"findings":[]})),
-    ]);
+    ];
+    if owner_model {
+        replies.insert(1, reply(json!({"answer":"Yes"})));
+    }
+    let models = Stub::start(replies);
     let settings = repo.0.join(".git/settings.json");
     std::fs::write(&settings, json!({"pullRequest":{"hold":held}}).to_string()).unwrap();
     let token = ["synthetic", "read", "token"].join("-");
@@ -148,7 +155,9 @@ fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
             &path,
             json!({
                 "schema":"adlc.eval/1",
-                "questions":{"policy":"recommended"},
+                "questions":if owner_model {
+                    json!({"policy":"owner-model","model":"acme/medium","brief":"Preserve the requested freight boundary.","otherwise":"stop"})
+                } else { json!({"policy":"recommended"}) },
                 "planApproval":{"policy":"approve"},
                 "handover":{"policy":"retry","retries":1},
                 "pullRequest":{"policy":"hold"}
@@ -441,10 +450,62 @@ fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
         "{requests:?}"
     );
     assert_eq!(requests.len(), if held { 0 } else { 2 });
+    if !eval {
+        assert!(
+            chain
+                .last()
+                .unwrap()
+                .predicate
+                .evidence
+                .iter()
+                .all(|e| e.name != "eval-record")
+        );
+    }
     if eval {
         assert!(chain.iter().all(|s| s.predicate.eval));
+        let policy = if owner_model {
+            "owner-model"
+        } else {
+            "recommended"
+        };
+        let mut counts = json!({"plan-approval":{"approve":1},"handover":{"retry":1}});
+        counts["questions"] = json!({policy:1});
+        let status = ask(&mut serve, "status");
+        assert_eq!(status["interventions"], counts, "{status}");
+        let state: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+        assert_eq!(state["interventions"], counts);
+        let closing = chain.last().unwrap();
+        let record = closing
+            .predicate
+            .evidence
+            .iter()
+            .find(|e| e.name == "eval-record")
+            .unwrap();
+        let digest = record.digest.strip_prefix("sha256:").unwrap();
+        let reference = adlc_evidence::local_refs(&repo.0, run)
+            .unwrap()
+            .into_iter()
+            .find(|(name, _)| name.starts_with("refs/adlc/evidence/"))
+            .unwrap()
+            .0;
+        let bytes = git(&repo.0, &["show", &format!("{reference}:sha256/{digest}")]);
+        assert!(!bytes.contains("Preserve the requested freight boundary."));
+        let record: Value = serde_json::from_str(&bytes).unwrap();
+        assert_eq!(record["schema"], "adlc.eval-record/1");
+        assert_eq!(record["interventions"], counts);
+        let config_bytes = std::fs::read(&eval_config).unwrap();
+        let config: Value = serde_json::from_slice(&config_bytes).unwrap();
+        if let Some(brief) = config["questions"]["brief"].as_str() {
+            assert!(!bytes.contains(brief));
+        }
+        assert!(record.get("brief").is_none());
+        assert_eq!(record["digest"], adlc_evidence::sha256(&config_bytes));
+        assert_eq!(record["policies"]["questions"], policy);
         let answers: Vec<_> = log.iter().filter(|e| e["event"] == "eval-answer").collect();
         assert_eq!(answers.len(), 3, "{answers:?}");
+        assert_eq!(answers[0]["policy"], policy);
+        assert_eq!(answers[2]["interventions"], counts);
         assert_eq!(
             answers
                 .iter()
@@ -462,6 +523,11 @@ fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
                 .current_dir(&repo.0)
                 .env("ADLC_NEXT_EVAL", &eval_config)
                 .args(["verify", "--chain", run, "--mode", "enforce"]);
+            if owner_model {
+                command
+                    .env(adlc_models::GatewayProvider::BASE_ENV, models.url())
+                    .env(adlc_models::ApiKey::ENV, &token);
+            }
             if allow {
                 command.arg("--allow-eval");
             }
@@ -513,4 +579,9 @@ fn held_pull_request_finishes_after_certificate() {
 #[test]
 fn eval_run_reaches_the_certificate_with_no_person() {
     scenario_with_eval("rust", true, true);
+}
+
+#[test]
+fn owner_model_certificate_references_the_eval_record() {
+    scenario_with_owner_model("rust", true, true, true);
 }

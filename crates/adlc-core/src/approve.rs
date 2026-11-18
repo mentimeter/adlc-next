@@ -419,6 +419,7 @@ pub(crate) fn approve_eval(
         by: state::AnswerBy::Eval,
         at: crate::engine::now_millis(),
     });
+    st.count_intervention("plan-approval", "approve");
     st.questions.retain(|q| q.id != id);
     st.waiting_for = WaitingFor::Agent;
     approval::record_person_approval(&dir, &covered).map_err(|_| {
@@ -428,7 +429,7 @@ pub(crate) fn approve_eval(
             "Make the run folder writable and retry next.",
         )
     })?;
-    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"eval-answer","moment":"plan-approval","policy":"approve","question":id,"answer":"approve","commit":commit}))
+    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"eval-answer","moment":"plan-approval","policy":"approve","question":id,"answer":"approve","commit":commit,"interventions":st.interventions}))
         .map_err(|_| Refusal::new("state-io", "Cannot log eval approval.", "Make the run folder writable and retry next."))?;
     Ok(commit)
 }

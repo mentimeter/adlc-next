@@ -43,6 +43,8 @@ pub enum Role {
     Fixer,
     Judge,
     SecondOpinion,
+    /// Process-owned eval role. Deliberately absent from `parse`.
+    EvalOwner,
 }
 
 impl Role {
@@ -77,6 +79,7 @@ impl Role {
             Self::Fixer => "fixer".into(),
             Self::Judge => "judge".into(),
             Self::SecondOpinion => "second-opinion".into(),
+            Self::EvalOwner => "eval-owner".into(),
         }
     }
 

@@ -116,6 +116,20 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
 }
 
 impl Resolution {
+    /// Bypass repository model and effort settings for the process-owned owner.
+    pub fn eval_owner(model: ModelId) -> Self {
+        Self {
+            role: Role::EvalOwner,
+            family: model.family().into(),
+            model,
+            strength: None,
+            effort: None,
+            timeout: Strength::Cheap.timeout(),
+            same_family: false,
+            note: None,
+        }
+    }
+
     /// Map gateway and role names using only the adapter's report (contract 7.2).
     pub fn dispatch(&self, brief: &str, harness: Option<&crate::Harness>) -> serde_json::Value {
         crate::harness_dispatch(

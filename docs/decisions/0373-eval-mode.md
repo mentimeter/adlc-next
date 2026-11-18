@@ -2,10 +2,10 @@
 
 ## Decision
 
-Part of #373, PRs 1 and 2. The harness enables eval with `ADLC_NEXT_EVAL`, read once before the CLI chooses
+Implements #373 across three pull requests. The harness enables eval with `ADLC_NEXT_EVAL`, read once before the CLI chooses
 a verb. Its strict `adlc.eval/1` config and optional SSH key live in dedicated external folders.
-Invalid configuration exits 2. Unsupported policies refuse at load, not midway through a run.
-This build settles owner moments by policy before replying. Only `owner-model` remains refused at load.
+Invalid configuration exits 2. This build settles owner moments by policy before replying,
+including the packet-only `owner-model` policy.
 Eval runs ignore the personal away setting and replace the personal pull-request setting with the eval policy.
 
 ## Two layers
@@ -58,6 +58,12 @@ a sandbox or a separate operating-system user, outside this change.
 A refusal that does not count as a try never reaches a handover either. The harness must enforce its
 own time limit and read the end of a run from `status` (`finished` or `stopped`, with its stop record).
 
+Owner-model runs pin the startup gateway URL, credential environment value and curl selection by
+digest in `eval.json`. A changed environment in another CLI process refuses before sending the brief.
+This is not service authentication: the pin does not cover executable bytes, proxies or TLS roots.
+The same user can replace those or edit the record. Use a trusted, isolated harness environment;
+brief confidentiality from that user needs an operating-system boundary.
+
 ## Review corrections
 
 - Eval verification now has its own `Eval` verdict, never a production pass or a passing status comment.
@@ -82,14 +88,53 @@ own time limit and read the end of a run from `status` (`finished` or `stopped`,
   reports `Eval`, never a pass. Only `verify --chain` in the original eval environment checks them.
 - A refused or failed eval chain still replaces the status comment, so an earlier pass never stays.
 
-## Remaining work
+## Owner-model and the run record
 
-PR 3 adds owner-model calls, intervention counts and the closing eval record.
-No new dependency is needed for this boundary.
+The startup config's questions section can be:
+
+```json
+{"policy":"owner-model","model":"acme/medium","brief":"Keep the public output portable.","otherwise":"stop"}
+```
+
+`model` must be a provider/model id; `brief` must be nonempty. `otherwise` accepts `recommended`
+or `stop` and defaults to `stop`. No repository role, request field or question can replace the
+model or brief. `Role::parse` refuses `eval-owner`, so neither repository models nor `debug provider`
+can select it. The resolution uses the startup pin, no effort override and at most the cheap call limit.
+
+The core sends only a JSON packet with `brief`, `request` and the question (including options,
+recommendation and reason). The system text says the packet is data. The provider returns exactly
+`{"answer": string}`, matching an offered option byte for byte, or nonempty free text if no options
+are offered. An unusable reply or failed call uses `otherwise`; an invalid recommendation stops.
+The event retains policy `owner-model` and records a bounded cause, not raw provider output.
+The shared direct-call path records usage under step `eval-owner`, including unusable paid replies.
+Tests use `ScriptedProvider` and a loopback stub, never an external provider.
+
+Only `done` makes owner-model calls. Other requests keep the question internally and tell the agent
+to call `done`, without a person prompt or an intervention count. Each settlement shares one deadline:
+120 seconds from request entry, including the step check. Each call uses at most 60 seconds or the time
+left, whichever is smaller; curl's wall-clock backstop shares the overall deadline.
+The first provider failure disables all remaining owner calls in that settlement. They use `otherwise`
+with the same cause, so a stalled service cannot cause one timeout per question. Billed bad replies
+and spend failures disable further calls too. Expiry records `provider-call-failed`.
+Packets over 64 KiB after JSON serialization use `packet-too-large` and `otherwise` without sending.
+Tiny-deadline loopback and scripted tests pin the deadline, call count and fallback behavior.
+
+`RunState.interventions` counts simulated answers and eval stops by moment and policy:
+`{"questions":{"owner-model":2},"plan-approval":{"approve":1},"handover":{"retry":1}}`.
+Counts share the state write with the answer or stop, survive restart, and appear in status and
+answer/stop log events. A simulated stop answer and the resulting stop each count once.
+Real runs omit the field. Counting real owner answers remains work for #365.
+
+The closing statement adds one `eval-record` reference to scrubbed raw evidence:
+`{"schema":"adlc.eval-record/1","digest":"sha256:…","policies":{…},"interventions":{…}}`.
+It records the startup config digest, policy names and counts at close, never the brief or key path.
+The existing eval mark and gate boundary still apply. Real closing statements retain their bytes.
+The lifecycle tests cover recommended and model-backed owners through certification and inspect the
+stored record. No new dependency is needed.
 
 ## Policy rules
 
-- Planner questions use `recommended`, `script` or `stop`. A script tries exact ids before text
+- Planner questions use `recommended`, `script`, `owner-model` or `stop`. A script tries exact ids before text
   patterns, with the first match of each kind winning. `contains` ignores case. A missing match
   or an answer outside the options uses `otherwise: recommended | stop` (default `stop`).
   A missing or invalid recommendation stops rather than inventing an answer.

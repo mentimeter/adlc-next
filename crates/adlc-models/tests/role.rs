@@ -28,3 +28,27 @@ fn family_is_text_before_first_slash() {
         assert!(ModelId::parse(bad).is_err());
     }
 }
+
+#[test]
+fn eval_owner_is_not_a_configurable_role() {
+    use adlc_models::{ModelsConfig, Resolution, call::DebugCall};
+    assert!(Role::parse("eval-owner").is_err());
+    assert!(
+        ModelsConfig::from_config_json(Some(r#"{"models":{"roles":{"eval-owner":"acme/other"}}}"#))
+            .is_err()
+    );
+    assert!(
+        DebugCall::parse(&[
+            "provider".into(),
+            "--role".into(),
+            "eval-owner".into(),
+            "{}".into()
+        ])
+        .is_err()
+    );
+    let resolved = Resolution::eval_owner(ModelId::parse("acme/medium").unwrap());
+    assert_eq!(resolved.role.as_str(), "eval-owner");
+    assert!(!resolved.role.reads_repo());
+    assert!(resolved.effort.is_none());
+    assert!(resolved.strength.is_none());
+}
