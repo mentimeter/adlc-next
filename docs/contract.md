@@ -870,7 +870,7 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   was named at `build` or later), `static-checks` and `mutation` has `dispatch: null` and an instruction that starts
   `Continue as the builder in this session`. At any other step, with open questions, or while the run waits for a
   person, it has `dispatch: null` and tells the builder to return to the main agent.
-- When another session receives a builder dispatch for a step the named builder still serves or continues into,
+- (#407) When another session receives a builder dispatch for a step the named builder still serves or continues into,
   the instruction first says to wait if that builder is still running; the dispatch stays available if it ended without finishing.
 - `approvalPrompt` (**proposed**, #276) is present only in `plan-approval`, only while the approval question of the
   current covered plan is open, and only when the adapter reported `approvalPrompt` at `start`. It is
@@ -1686,6 +1686,7 @@ At `start` and `next`, the adapter may also report a top-level `harness` object,
 
 `modelNaming` is `provider-prefix` (`<modelProvider>/<gatewayModel>`, plus `#<effort>` when the dispatch has an effort)
 or `gateway` (the gateway id unchanged).
+Effort values must be a single word without whitespace, `#` or `/`.
 `agents` lists harness agent names. `modelProvider` and `defaultAgent` are optional; a reported default must appear
 in `agents`. Names must be non-empty and contain no whitespace; a provider has no slash. Unknown fields, bad types
 and invalid names refuse `bad-request` with an action to fix the report. An absent report remains compatible with

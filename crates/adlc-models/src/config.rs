@@ -108,7 +108,7 @@ impl ModelsConfig {
                             choice,
                             effort: obj
                                 .get("effort")
-                                .map(|value| string(value, &format!("{path}.effort")))
+                                .map(|value| effort(value, &format!("{path}.effort")))
                                 .transpose()?
                                 .map(str::to_string),
                         }
@@ -123,12 +123,12 @@ impl ModelsConfig {
                 config.roles.insert(name.clone(), setting);
             }
         }
-        if let Some(effort) = models.get("effort") {
-            for (name, value) in object(effort, "models.effort")? {
+        if let Some(efforts) = models.get("effort") {
+            for (name, value) in object(efforts, "models.effort")? {
                 let path = format!("models.effort.{name}");
                 let strength = Strength::parse(name)
                     .map_err(|_| error(&path, "effort keys must be cheap, mid or frontier."))?;
-                config.effort.insert(strength, string(value, &path)?.into());
+                config.effort.insert(strength, effort(value, &path)?.into());
             }
         }
         Ok(config)
@@ -210,6 +210,19 @@ fn string<'a>(value: &'a Value, path: &str) -> Result<&'a str, ConfigError> {
 fn model(value: &Value, path: &str) -> Result<ModelId, ConfigError> {
     ModelId::parse(string(value, path)?)
         .map_err(|_| error(path, "use family/name model ids, such as acme/medium."))
+}
+fn effort<'a>(value: &'a Value, path: &str) -> Result<&'a str, ConfigError> {
+    let effort = string(value, path)?;
+    if effort
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '#' | '/'))
+    {
+        return Err(error(
+            path,
+            "use a single word such as low, medium or high.",
+        ));
+    }
+    Ok(effort)
 }
 fn choice(text: &str, path: &str) -> Result<Choice, ConfigError> {
     if let Ok(strength) = Strength::parse(text) {

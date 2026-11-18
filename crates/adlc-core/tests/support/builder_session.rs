@@ -286,7 +286,7 @@ fn main_session_next_after_a_continue_gets_the_dispatch() {
         main["instruction"]
             .as_str()
             .unwrap()
-            .starts_with("A builder was already dispatched for this step."),
+            .starts_with(support::BUILDER_RUNNING),
         "{main}"
     );
     assert!(adlc_core::steps::word_count(main["instruction"].as_str().unwrap()) <= 300);

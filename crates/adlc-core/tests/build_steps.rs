@@ -2,10 +2,9 @@
 mod evidence_support;
 mod support;
 use serde_json::{Value, json};
+use support::BUILDER_RUNNING;
 use support::model::assert_refusal;
 use support::scenario::Scenario;
-
-const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
 
 fn builder_request(engine: &adlc_core::engine::Engine, session: &str, op: &str) -> Value {
     support::handle(engine, &json!({"session":session,"op":op}))
@@ -100,7 +99,7 @@ fn builder_wait_packet_follows_same_step_and_continuation_rules() {
     state.builder = Some("child-builder".into());
     for (open, builder_step, should_wait) in [
         (0, "test-first", true),
-        (0, "build", false),
+        (0, "build", true),
         (1, "test-first", false),
         (1, "build", true),
         (1, "static-checks", true),
@@ -109,12 +108,15 @@ fn builder_wait_packet_follows_same_step_and_continuation_rules() {
         (3, "build", true),
         (3, "static-checks", true),
         (3, "mutation", true),
-        (3, "plan", false),
+        (3, "plan", true),
     ] {
         state.open = open;
         state.builder_step = Some(builder_step.into());
         assert_builder_dispatch_wait(&engine.packet(&state, &repo).unwrap(), should_wait);
     }
+    state.open = 3;
+    state.builder_step = None;
+    assert_builder_dispatch_wait(&engine.packet(&state, &repo).unwrap(), true);
     state.open = 2;
     state.builder_step = Some("build".into());
     let packet = engine.packet(&state, &repo).unwrap();
@@ -125,6 +127,31 @@ fn builder_wait_packet_follows_same_step_and_continuation_rules() {
             .unwrap()
             .starts_with(BUILDER_RUNNING)
     );
+}
+
+#[test]
+fn builder_wait_packet_does_not_wait_after_handing_back() {
+    use adlc_core::state::WaitingFor;
+
+    let s = Scenario::new(
+        "builder-handed-back",
+        false,
+        "Synthetic metadata-only change",
+    );
+    let repo = adlc_core::git::discover(&s.top).unwrap();
+    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    let mut state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+    state.open = 1;
+    state.builder = Some("child-builder".into());
+    state.builder_step = Some("build".into());
+    for waiting in [WaitingFor::Owner, WaitingFor::Ci, WaitingFor::Engineer] {
+        state.waiting_for = waiting;
+        assert_builder_dispatch_wait(&engine.packet(&state, &repo).unwrap(), false);
+    }
+    state.waiting_for = WaitingFor::Agent;
+    state.questions =
+        serde_json::from_value(json!([{"id":"synthetic","text":"Choose?","options":[]}])).unwrap();
+    assert_builder_dispatch_wait(&engine.packet(&state, &repo).unwrap(), false);
 }
 
 #[cfg(unix)]
