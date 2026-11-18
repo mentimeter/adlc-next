@@ -14,6 +14,7 @@ pub(super) fn entry(v: &Value) -> Result<(), String> {
             req("mergeBaseCount", Ty::Count),
             req("commitsAhead", Ty::Count),
             req("patchId", Ty::Bool),
+            opt("setupOnly", Ty::Bool),
             req("otherTicket", Ty::Bool),
         ],
         "facts",
