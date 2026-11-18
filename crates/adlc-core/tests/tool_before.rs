@@ -173,7 +173,7 @@ fn adopting_an_older_run_keeps_its_previous_holder_guarded() {
     let mut state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     state.as_object_mut().unwrap().remove("sessions");
     std::fs::write(state_path, state.to_string()).unwrap();
-    let adopted = model.one(Call::send_with("status", json!({"session":"cli"})));
+    let adopted = model.one(Call::send_with("next", json!({"session":"cli"})));
     assert_eq!(adopted["ok"], true, "{adopted}");
     let reply = tool_before(&mut model, "s-1", None, "src/lib.rs");
     assert_eq!(reply["decision"], "deny", "{reply}");
@@ -207,7 +207,7 @@ fn the_run_tree_stays_guarded_while_another_session_holds_it() {
     tool_before(&mut model, "child", Some("s-1"), "src/lib.rs");
     let adopted = model.one(Call::send_with("next", json!({"session":"child"})));
     assert_eq!(adopted["ok"], true, "{adopted}");
-    let status = model.one(Call::send_with("status", json!({"session":"cli"})));
+    let status = model.one(Call::send_with("next", json!({"session":"cli"})));
     assert_eq!(status["ok"], true, "{status}");
     for (session, parent) in [
         ("s-1", None),
