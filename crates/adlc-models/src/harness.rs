@@ -131,7 +131,10 @@ pub fn harness_dispatch(
         (Some(model), Some(harness)) => match harness.model_naming {
             ModelNaming::Gateway => Some(model.to_string()),
             ModelNaming::ProviderPrefix => match &harness.model_provider {
-                Some(provider) => Some(format!("{provider}/{model}")),
+                Some(provider) => Some(match effort {
+                    Some(effort) => format!("{provider}/{model}#{effort}"),
+                    None => format!("{provider}/{model}"),
+                }),
                 None => {
                     missing(
                         "model",
@@ -171,4 +174,50 @@ pub fn harness_dispatch(
     };
     json!({"role":role,"gatewayModel":gateway_model,"model":model,"agent":agent,
         "effort":effort,"brief":brief,"unmapped":if unmapped.is_empty() { None } else { Some(unmapped) }})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_prefix_encodes_effort_as_variant() {
+        let harness = Harness::parse(&json!({
+            "modelProvider":"bridge", "modelNaming":"provider-prefix",
+            "agents":["builder"]
+        }))
+        .unwrap();
+        for (effort, expected) in [
+            (Some("high"), "bridge/acme/builder#high"),
+            (None, "bridge/acme/builder"),
+        ] {
+            let dispatch = harness_dispatch(
+                Some(&harness),
+                "builder",
+                Some("acme/builder"),
+                effort,
+                "Build the change.",
+            );
+            assert_eq!(dispatch["model"], expected);
+            assert_eq!(dispatch["gatewayModel"], "acme/builder");
+            assert_eq!(dispatch["effort"], json!(effort));
+        }
+    }
+
+    #[test]
+    fn gateway_naming_does_not_encode_effort() {
+        let harness = Harness::parse(&json!({
+            "modelNaming":"gateway", "agents":["builder"]
+        }))
+        .unwrap();
+        let dispatch = harness_dispatch(
+            Some(&harness),
+            "builder",
+            Some("acme/builder"),
+            Some("high"),
+            "Build the change.",
+        );
+        assert_eq!(dispatch["model"], "acme/builder");
+        assert_eq!(dispatch["effort"], "high");
+    }
 }

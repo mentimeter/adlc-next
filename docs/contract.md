@@ -836,7 +836,7 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   "dispatch": {
     "role": "builder",
     "gatewayModel": "acme/builder",
-    "model": "bridge/acme/builder",
+    "model": "bridge/acme/builder#high",
     "agent": "general",
     "effort": "high",
     "brief": "Act as the builder for this run. Write the failing test. …",
@@ -1682,7 +1682,8 @@ At `start` and `next`, the adapter may also report a top-level `harness` object,
 {"harness":{"modelProvider":"bridge","modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"}}
 ```
 
-`modelNaming` is `provider-prefix` (`<modelProvider>/<gatewayModel>`) or `gateway` (the gateway id unchanged).
+`modelNaming` is `provider-prefix` (`<modelProvider>/<gatewayModel>`, plus `#<effort>` when the dispatch has an effort)
+or `gateway` (the gateway id unchanged).
 `agents` lists harness agent names. `modelProvider` and `defaultAgent` are optional; a reported default must appear
 in `agents`. Names must be non-empty and contain no whitespace; a provider has no slash. Unknown fields, bad types
 and invalid names refuse `bad-request` with an action to fix the report. An absent report remains compatible with

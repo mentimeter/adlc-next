@@ -280,6 +280,44 @@ fn keyless_reviewer_without_harness_provider_records_unknown_model() {
 }
 
 #[test]
+fn reviewer_variant_keeps_the_gateway_model_in_evidence() {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        &json!({"signing":{"mode":"unsigned"},"models":{"roles":{"reviewer":{"model":"acme/reviewer","effort":"high"}}}}).to_string(),
+    );
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let started = engine.handle(&json!({
+        "session":"review-fixture","op":"start","request":"Synthetic change",
+        "capabilities":{"modelPerDispatch":true},
+        "harness":{"modelProvider":"bridge","modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"}
+    }));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
+    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
+    assert_eq!(reply["dispatch"]["model"], "bridge/acme/reviewer#high");
+    let recorded: Value = serde_json::from_slice(
+        &std::fs::read(dir.join("review-model-r1-correctness.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(recorded, "acme/reviewer");
+}
+
+#[test]
 fn keyless_mapped_reviewer_records_the_dispatched_model() {
     assert_harness_model_evidence(
         true,
