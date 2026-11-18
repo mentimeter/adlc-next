@@ -449,6 +449,7 @@ pub fn accept_planner_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<()
         return Ok(());
     }
     let bytes = read(top, &path)?;
+    adlc_ticket::ticket::check_json(&bytes).map_err(|p| PackError::new(p.message, p.next))?;
     save_ticket_seal(run_dir, &path, &bytes, false, None)
 }
 pub fn sealed_ticket_digest(run_dir: &Path) -> Result<Option<String>, PackError> {

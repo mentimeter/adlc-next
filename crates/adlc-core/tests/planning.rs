@@ -55,6 +55,28 @@ fn planner_brief_asks_for_one_recommended_option() {
 }
 
 #[test]
+fn change_planner_brief_says_checks_may_quote() {
+    let (mut model, run) = start("planning-change-quoted-checks");
+    let reply = approval(&mut model, &run);
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "change",
+    );
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "Keep the header.",
+    );
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains("may quote an argument"), "{brief}");
+    assert!(
+        adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
+}
+
+#[test]
 fn planner_brief_says_checks_may_quote() {
     let (mut model, _) = start("planning-quoted-checks-brief");
     let reply = model.one(Call::send("next"));

@@ -1,6 +1,7 @@
 //! Ticket, spec and approval checks, independent of the workflow engine.
 pub mod approval;
 mod diff;
+mod json;
 mod pattern;
 pub mod plan;
 pub mod program;
@@ -54,6 +55,8 @@ pub fn set_run_fields(
         Err(e) => return Err(e),
     };
     ticket::check_digest(&bytes, expected_sha256)?;
+    ticket::check_json(&bytes)
+        .map_err(|p| std::io::Error::other(format!("{} {}", p.message, p.next)))?;
     let mut ticket: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
     if !ticket.is_object() {
