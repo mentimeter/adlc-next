@@ -1,3 +1,6 @@
+// Every test here needs a macOS or Linux disk, so the file builds only there.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+
 use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
