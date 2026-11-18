@@ -184,7 +184,8 @@ impl Engine {
         if let Some(harness) = harness {
             st.harness = Some(harness);
         }
-        let mut adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
+        let mut adopted = (matches!(op, "next" | "done" | "answer") && st.session != session)
+            .then(|| (st.session.clone(), session.clone()));
         if let Some((old, new)) = &adopted {
             if matches!(op, "next" | "done" | "answer")
                 && st.builder.as_deref() != Some(old.as_str())

@@ -262,6 +262,42 @@ fn done_before_write_is_not_ready_then_accepted() {
 }
 
 #[test]
+fn status_does_not_adopt_another_session() {
+    assert_read_does_not_adopt("status");
+}
+
+#[test]
+fn why_does_not_adopt_another_session() {
+    assert_read_does_not_adopt("why");
+}
+
+fn assert_read_does_not_adopt(op: &str) {
+    let mut model = Model::new(&format!("lifecycle-read-{op}"));
+    let run = start(&mut model);
+    let path = model
+        .repo
+        .join(".git/adlc-next/runs")
+        .join(&run)
+        .join("state.json");
+    let before: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let reply = model.one(Call::send_with(op, json!({"session":"s-2"})));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(after["session"], "s-1", "{after}");
+    for field in ["sessions", "builder", "builderStep"] {
+        assert_eq!(after[field], before[field], "{field} changed");
+    }
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .all(|entry| entry["event"] != "session-adopted")
+    );
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["session"], "s-1", "{status}");
+}
+
+#[test]
 fn kill_mid_step_resumes_with_new_session() {
     let mut model = Model::new("lifecycle-kill");
     let run = start(&mut model);
