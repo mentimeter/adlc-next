@@ -171,6 +171,8 @@ fn cli_verbs_round_trip() {
     assert_eq!(code, 0, "{advanced}");
     assert_eq!(advanced["step"], "stub-two");
 
+    let (code, adopted) = run(&repo, &["--session", "cli-2", "next"]);
+    assert_eq!(code, 0, "{adopted}");
     let (code, status) = run(&repo, &["--session", "cli-2", "status"]);
     assert_eq!(code, 0, "{status}");
     assert_eq!(status["session"], "cli-2");

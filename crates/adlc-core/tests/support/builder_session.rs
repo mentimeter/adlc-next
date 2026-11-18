@@ -282,6 +282,14 @@ fn main_session_next_after_a_continue_gets_the_dispatch() {
     let main = f.ask("s", "next", json!({}));
     assert_eq!(main["step"], "build");
     assert_eq!(main["dispatch"]["role"], "builder", "{main}");
+    assert!(
+        main["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with(support::BUILDER_RUNNING),
+        "{main}"
+    );
+    assert!(adlc_core::steps::word_count(main["instruction"].as_str().unwrap()) <= 300);
     continues(&f.ask("b", "next", json!({})), "build");
     assert_eq!(f.state()["builder"], "b");
 }

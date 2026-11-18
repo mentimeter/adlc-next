@@ -2,6 +2,41 @@ mod support;
 use adlc_models::*;
 
 #[test]
+fn effort_rejects_model_variant_delimiters_and_whitespace() {
+    for effort in [
+        "high low",
+        " high",
+        "high ",
+        "high\tlow",
+        "high\nlow",
+        "high\u{a0}low",
+        "high#other",
+        "high/other",
+    ] {
+        for (models, path) in [
+            (
+                serde_json::json!({"roles":{"builder":{"model":"acme/builder","effort":effort}}}),
+                "models.roles.builder.effort",
+            ),
+            (
+                serde_json::json!({"effort":{"mid":effort}}),
+                "models.effort.mid",
+            ),
+        ] {
+            let text = serde_json::json!({"models":models}).to_string();
+            let error = ModelsConfig::from_config_json(Some(&text))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(path), "{error}");
+            assert!(
+                error.contains("use a single word such as low, medium or high"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn builtin_equals_default_models() {
     let defaults: serde_json::Value = serde_json::from_str(DEFAULT_MODELS).unwrap();
     let initialized =

@@ -744,6 +744,38 @@ fn start_records_capabilities() {
     assert_eq!(state["capabilities"], caps);
 }
 #[test]
+fn configured_builder_effort_reaches_the_harness_model_variant() {
+    for models in [
+        json!({"roles":{"builder":{"model":"acme/builder","effort":"high"}}}),
+        json!({"strengths":{"mid":["acme/builder"]},"roles":{"builder":"mid"},"effort":{"mid":"high"}}),
+    ] {
+        let (repo, _) = engine();
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        std::fs::write(
+            repo.join(".adlc/config.json"),
+            json!({"models":models}).to_string(),
+        )
+        .unwrap();
+        let e = Engine::new(repo, steps::build_steps());
+        let reply = ask(
+            &e,
+            "s-1",
+            "start",
+            json!({
+                "request":"Synthetic change",
+                "capabilities":{"modelPerDispatch":true},
+                "harness":{"modelProvider":"bridge","modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"}
+            }),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
+        assert_eq!(reply["dispatch"]["effort"], "high", "{reply}");
+        assert_eq!(reply["dispatch"]["gatewayModel"], "acme/builder");
+        assert_eq!(reply["dispatch"]["model"], "bridge/acme/builder#high");
+    }
+}
+
+#[test]
 fn harness_report_maps_start_and_is_replaced_on_next() {
     let (repo, e) = engine();
     let harness = json!({"modelProvider":"bridge","modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"});

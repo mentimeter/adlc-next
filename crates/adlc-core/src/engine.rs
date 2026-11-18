@@ -184,10 +184,10 @@ impl Engine {
         if let Some(harness) = harness {
             st.harness = Some(harness);
         }
-        let mut adopted = (st.session != session).then(|| (st.session.clone(), session.clone()));
+        let mut adopted = (matches!(op, "next" | "done" | "answer") && st.session != session)
+            .then(|| (st.session.clone(), session.clone()));
         if let Some((old, new)) = &adopted {
-            if matches!(op, "next" | "done" | "answer")
-                && st.builder.as_deref() != Some(old.as_str())
+            if st.builder.as_deref() != Some(old.as_str())
                 && st.builder.as_deref() != Some(new.as_str())
                 && st.builder.as_deref().is_none_or(|builder| {
                     !state::is_self_or_ancestor(&repo.common_dir, new, builder)
@@ -1343,6 +1343,21 @@ impl Engine {
         } else {
             dispatch
         };
+        let builder_step = st.builder_step.as_deref();
+        if dispatch.as_ref().is_some_and(|d| d.role == "builder")
+            && st.builder.as_deref().is_some_and(|b| b != st.session)
+            && st.questions.is_empty()
+            && st.waiting_for == WaitingFor::Agent
+            && match step.as_str() {
+                Some("test-first" | "static-checks" | "mutation") => true,
+                Some("build") => {
+                    joined || matches!(builder_step, Some("build" | "static-checks" | "mutation"))
+                }
+                _ => false,
+            }
+        {
+            instruction = format!("{} {instruction}", crate::build_steps::BUILDER_RUNNING);
+        }
         let dispatch = dispatch
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {
