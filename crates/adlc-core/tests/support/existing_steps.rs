@@ -188,12 +188,14 @@ impl Run {
             ],
         )
         .unwrap();
+        let mut packet =
+            json!({"op":args[0],"session":"existing-steps","id":"1","request":request});
+        if request.is_some() {
+            // A named builder gets the brief without a fallback role preamble.
+            packet["harness"] = json!({"modelNaming":"gateway","agents":["builder"]});
+        }
         let reply = serve
-            .ask(
-                &json!({"op":args[0],"session":"existing-steps","id":"1","request":request})
-                    .to_string(),
-                std::time::Duration::from_secs(30),
-            )
+            .ask(&packet.to_string(), std::time::Duration::from_secs(30))
             .unwrap();
         if args == ["done"] && support::planning::commit_after_refusal(&self.repo.0, &reply) {
             return self.call(args);

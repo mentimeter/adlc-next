@@ -310,6 +310,17 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
     run.repo.commit("tests/extra.rs", test);
     let prove = run.prove();
     assert_eq!(prove["step"], "build");
+    assert_eq!(prove["dispatch"]["role"], "builder", "{prove}");
+    let spec = format!(".adlc/changes/{}/spec.md", run.id);
+    for brief in [&prove["instruction"], &prove["dispatch"]["brief"]] {
+        let brief = brief.as_str().unwrap();
+        assert!(brief.starts_with(
+            "Call done. Only change code to make a failing check pass; never change the frozen tests."
+        ));
+        assert!(brief.contains(&spec), "{prove}");
+        assert!(brief.contains("git commit -m"), "{brief}");
+        assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    }
     assert!(
         std::fs::read_to_string(run.dir().join("frozen.json"))
             .unwrap()

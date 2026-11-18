@@ -10,6 +10,8 @@ use std::{
 
 const SETUP_ONLY: &str = "There is nothing to check: the commits ahead change only setup files.";
 const BASE_CONFIG: &str = "{\"signing\":{\"mode\":\"unsigned\"}}\n";
+#[cfg(unix)]
+const CONFIG_WITH_TEST: &str = r#"{"signing":{"mode":"unsigned"},"test":{"command":"true"}}"#;
 const BASE_IGNORE: &str = "target/\n";
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -188,6 +190,30 @@ fn a_changed_config_value_is_not_setup() {
 
 #[cfg(unix)]
 #[test]
+fn an_executable_config_with_a_new_test_key_is_not_setup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = Fixture::new("setup-executable-config");
+    f.write(".adlc/config.json", CONFIG_WITH_TEST);
+    std::fs::set_permissions(
+        f.repo.join(".adlc/config.json"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    git(&f.repo, &["add", "--chmod=+x", "--", ".adlc/config.json"]);
+    git(
+        &f.repo,
+        &[
+            "commit",
+            "-m",
+            "Add a test command and make the config executable",
+        ],
+    );
+    f.assert_existing_work();
+}
+
+#[cfg(unix)]
+#[test]
 fn a_symlinked_config_is_not_setup() {
     let mut f = Fixture::new("setup-symlink");
     f.write(
@@ -199,6 +225,24 @@ fn a_symlinked_config_is_not_setup() {
     f.commit("Link the config");
     let reply = f.ask("start", json!({}));
     assert_ne!(reply["refusal"]["message"], SETUP_ONLY, "{reply}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_config_symlink_to_an_unchanged_file_is_not_setup() {
+    let mut f = Fixture::new("setup-config-symlink-only");
+    // Git stores the link destination as its blob. Make it valid setup JSON too,
+    // so the check cannot reject the change just because the blob is not JSON.
+    f.write(&format!(".adlc/{CONFIG_WITH_TEST}"), CONFIG_WITH_TEST);
+    f.base = f.commit("Add the config link destination to the base");
+    git(
+        &f.repo,
+        &["update-ref", "refs/remotes/origin/main", &f.base],
+    );
+    std::fs::remove_file(f.repo.join(".adlc/config.json")).unwrap();
+    std::os::unix::fs::symlink(CONFIG_WITH_TEST, f.repo.join(".adlc/config.json")).unwrap();
+    f.commit("Replace the config with a link");
+    f.assert_existing_work();
 }
 
 #[test]
