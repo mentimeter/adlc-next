@@ -267,7 +267,7 @@ fn approval_preserves_state_written_during_confirmation() {
         let engine = engine.take().unwrap();
         let (send, receive) = std::sync::mpsc::channel();
         let task = std::thread::spawn(move || {
-            let reply = support::handle(&engine, &json!({"session":"resumed", "op":"status"}));
+            let reply = support::handle(&engine, &json!({"session":"resumed", "op":"next"}));
             let _ = send.send(reply);
         });
         let reply = receive
