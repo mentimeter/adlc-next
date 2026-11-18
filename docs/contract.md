@@ -1323,7 +1323,7 @@ root. Git can run configured helpers even for inspection, so read tools replace 
 Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`. The normal path
 rules still apply to writes and redirects. `approve` works only while `plan-approval` is open.
 Only the known read, write and shell tools and `adlc_next` are allowed in these steps; other tools are denied.
-The read tools include `question`, which shows the chat approval prompt.
+The read tools include `question`, which shows the chat approval prompt, and `task` (`subagent` in OpenCode 2).
 
 **Neither the terminal check nor the chat prompt is a security boundary.** A process the agent started earlier, in a
 build step, in the background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens.
