@@ -3,6 +3,42 @@ use serde_json::{Value, json};
 use support::model::{Call, Model};
 
 #[test]
+fn dispatch_packets_require_the_exact_model_without_search_or_substitution() {
+    let mut no_dispatch = Model::new("no-dispatch-model-rule");
+    let reply = no_dispatch.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert!(reply["dispatch"].is_null(), "{reply}");
+    assert!(
+        !reply["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("dispatch.model"),
+        "{reply}"
+    );
+    for model_per_dispatch in [false, true] {
+        let mut model = Model::builtin("exact-dispatch-model");
+        let reply = model.one(Call::send_with(
+            "start",
+            json!({"request":"Export rows","capabilities":{"modelPerDispatch":model_per_dispatch},
+                "harness":{"modelProvider":"bridge","modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"}}),
+        ));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(!reply["dispatch"].is_null(), "{reply}");
+        let instruction = reply["instruction"].as_str().unwrap();
+        for fragment in [
+            "Pass dispatch.model",
+            "exactly as given",
+            "Never search the model list",
+            "substitute another model or variant",
+            "if the harness refuses",
+            "call next",
+            "relay the refusal",
+        ] {
+            assert!(instruction.contains(fragment), "{reply}");
+        }
+    }
+}
+
+#[test]
 fn dispatch_vectors_pass_over_serve() {
     let vectors = include_str!("../../../conformance/vectors/adapter/dispatch.jsonl");
     for line in vectors.lines() {

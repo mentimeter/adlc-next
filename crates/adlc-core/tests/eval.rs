@@ -1974,7 +1974,10 @@ fn done_answers_rebuild_dispatch_and_drop_owner_wait() {
     .unwrap();
     let reply = ask(&e, "done", json!({}));
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["instruction"], "Continue with the builder.");
+    assert_eq!(
+        reply["instruction"],
+        "Continue with the builder. Pass dispatch.model to the subagent tool exactly as given. Never search the model list or substitute another model or variant, even when a search does not show it; if the harness refuses that model, call next and relay the refusal."
+    );
     assert_eq!(reply["dispatch"]["role"], "builder");
     assert_eq!(reply["step"], "questions");
     assert_eq!(reply["position"], json!([1, 1]));
