@@ -1307,8 +1307,17 @@ impl Engine {
         {
             instruction.push_str(" Require ## Known gaps after ## Out of scope and before ---: what intent asks for but the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines. Explicitly requested work belongs in ## Done when, not gaps; add no work to close gaps.");
         }
+        let existing_request = st
+            .existing_work
+            .as_ref()
+            .is_some_and(|work| work["intent"]["source"] == "request");
+        let existing_build_brief = if existing_request {
+            crate::build_steps::EXISTING_REQUEST_BUILD_BRIEF
+        } else {
+            crate::build_steps::EXISTING_BUILD_BRIEF
+        };
         if step == "build" && st.existing_work.is_some() {
-            instruction = crate::build_steps::EXISTING_BUILD_BRIEF.into();
+            instruction = existing_build_brief.replace("{run}", &st.run);
         }
         let joined = crate::build_steps::joined(&state_dir, &self.table);
         if step == "test-first" && joined {
@@ -1330,12 +1339,7 @@ impl Engine {
                 refusal.message
             );
         }
-        if step == "base-proof"
-            && st
-                .existing_work
-                .as_ref()
-                .is_some_and(|work| work["intent"]["source"] == "request")
-        {
+        if step == "base-proof" && existing_request {
             instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. The selected test command must also fail at HEAD when tests changed after the run's recorded head, until build writes the extra code.");
         }
         let dispatch = self
@@ -1350,7 +1354,7 @@ impl Engine {
             })
         } else if step == "build" && st.existing_work.is_some() {
             dispatch.map(|mut dispatch| {
-                dispatch.brief = crate::build_steps::EXISTING_BUILD_BRIEF;
+                dispatch.brief = existing_build_brief;
                 dispatch
             })
         } else if matches!(step.as_str(), Some("plan" | "questions"))
