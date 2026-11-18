@@ -5,7 +5,7 @@ export default { id: "adlc-next", async setup(ctx) {
   const recover = "adlc-next stopped answering or sent an invalid reply. Run adlc-next doctor, then restart OpenCode.";
   const bin = process.env.ADLC_NEXT_BIN || "adlc-next", cwd = ctx.location.directory;
   const child = spawn(bin, ["serve"], { cwd, stdio: ["pipe", "pipe", "ignore"] });
-  const pending = new Map(), calls = new Map(), parents = new Map(), wakes = new Map();
+  const pending = new Map(), calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map();
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]);
   const callID = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]), tracked = e => !["adlc_next", "execute"].includes(e.tool);
   const prune = () => { for (const [id, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); };
@@ -59,12 +59,10 @@ export default { id: "adlc-next", async setup(ctx) {
       request: { type: "string" }, run: { type: "string" }, step: { type: "string" }, question: { type: "string" }, text: { type: "string" },
     }, required: ["action"], additionalProperties: false },
     execute: async ({ action, ...args }, context) => {
-      if (action === "done") {
-        const key = scope(context), until = Date.now() + 120000;
-        try {
-          await new Promise(resolve => setTimeout(resolve, 0)); for (;;) {
-            prune();
-            if (![...calls.values()].some(c => c.key === key) || Date.now() >= until) break;
+      if (action === "start" && requests.has(context.sessionID)) args.request = requests.get(context.sessionID);
+      if (action === "done") { const key = scope(context), until = Date.now() + 120000;
+        try { await new Promise(resolve => setTimeout(resolve, 0)); for (;;) {
+            prune(); if (![...calls.values()].some(c => c.key === key) || Date.now() >= until) break;
             if (context.signal.aborted) throw new Error("The call was cancelled. Call next to resume.");
             await new Promise(resolve => setTimeout(resolve, 10));
           }
@@ -74,13 +72,15 @@ export default { id: "adlc-next", async setup(ctx) {
         args.harness = { modelProvider: session.model?.providerID ?? ctx.options?.modelProvider,
           modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" };
       }
-      return { content: JSON.stringify(await ask(context.sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) })) };
-    },
-  }));
+      const r = await ask(context.sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) });
+      if (action === "start" && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(context.sessionID);
+      return { content: JSON.stringify(r) };
+    } }));
   for (const [name, description] of [["adlc-next", "Start or resume a change."], ["adlc-next-settings", "Change personal settings."]])
     await ctx.command.transform(editor => editor.add({ name, description,
     execute: async ({ sessionID, prompt, delivery }) => {
       const r = await ask(sessionID, "command", { arguments: name === "adlc-next-settings" ? "settings" : prompt.text });
+      if (r.request != null) requests.set(sessionID, r.request); else requests.delete(sessionID);
       if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
       await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
     },

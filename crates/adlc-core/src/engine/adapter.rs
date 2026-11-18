@@ -67,7 +67,13 @@ impl Engine {
                     crate::settings::list(&self.cwd).map(|settings| json!({"ok":true,"text":format!(
                         "Use the core settings JSON below, not remembered settings. Call the harness question tool once with questions.select exactly as printed. If none are picked, say nothing changed and stop. Call the question tool once more with the questions from the questions.ask entries of the picked settings, in picked order, exactly as printed. For owner.away, only off may be run by the agent: for any other value, show the printed apply.command and ask the person to run it in their terminal; never run it yourself or claim it changed. For other answers, run the matching option's printed apply.command word for word in the shell. It uses the absolute path of this running core for settings set; do not substitute a binary from PATH. This records the personal choice even when it equals current. End with one line per setting asked: '<title>: <old> -> <new>', '<title>: unchanged', or '<title>: waiting for terminal command'. On a refusal, show its message and next word for word and stop.\n\n{settings}" )}))
                 }
-                Some(Value::String(args)) => Ok(json!({"ok":true,"text":command_text(args)})),
+                Some(Value::String(args)) => {
+                    let mut reply = json!({"ok":true,"text":command_text(args)});
+                    if !matches!(args.trim(), "" | "bug-report") {
+                        reply["request"] = json!(args);
+                    }
+                    Ok(reply)
+                }
                 _ => Err(bad_request(
                     "`arguments` must be text.",
                     "Pass the command's arguments as a string, or leave them out to resume.",

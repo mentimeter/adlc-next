@@ -1974,6 +1974,7 @@ fn done_answers_rebuild_dispatch_and_drop_owner_wait() {
     .unwrap();
     let reply = ask(&e, "done", json!({}));
     assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["dispatch"]["model"].is_null(), "{reply}");
     assert_eq!(reply["instruction"], "Continue with the builder.");
     assert_eq!(reply["dispatch"]["role"], "builder");
     assert_eq!(reply["step"], "questions");

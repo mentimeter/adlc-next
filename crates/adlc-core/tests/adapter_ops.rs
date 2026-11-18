@@ -26,6 +26,31 @@ fn started(e: &Engine) -> Value {
 }
 
 #[test]
+fn command_reply_preserves_only_run_start_arguments() {
+    let (_, e) = engine();
+    for arguments in [
+        None,
+        Some(""),
+        Some(" \n\t "),
+        Some(" bug-report \n"),
+        Some("settings"),
+        Some(" /adlc-next settings \n"),
+        Some("  Export rows\nKeep all columns.\n\t"),
+    ] {
+        let extra = arguments.map_or(json!({}), |text| json!({"arguments":text}));
+        let reply = ask(&e, "s-1", "command", extra);
+        assert_eq!(reply["ok"], true, "{reply}");
+        let expected = arguments.filter(|text| {
+            !matches!(
+                text.trim(),
+                "" | "bug-report" | "settings" | "/adlc-next settings"
+            )
+        });
+        assert_eq!(reply["request"], json!(expected), "{reply}");
+    }
+}
+
+#[test]
 fn settings_command_embeds_core_questions() {
     let (_, e) = engine();
     for arguments in ["settings", "/adlc-next settings"] {

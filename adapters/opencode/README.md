@@ -22,6 +22,8 @@ OpenCode loads user-level plugin folders automatically. No repository config is 
 
 Use `/adlc-next <request>` to start and `/adlc-next` to resume. With no run and committed work ahead of the base,
 `/adlc-next` returns the core's next action: call `start` without `request` to check that existing work.
+For a new request, the core's `command` reply carries `request`; the adapter passes it to `start` word for word,
+even if the agent paraphrases or omits it. A command without a request (resume, settings, `bug-report`) clears it.
 The tool accepts a no-request start; its first plan packet asks for `done` before the core dispatches the planner.
 See [the existing-work rules](../../docs/contract.md#72-for-the-agent). `bug-report` is not built yet.
 Use `/adlc-next-settings` or `/adlc-next settings` for personal choices. The core supplies the settings JSON and
@@ -41,7 +43,8 @@ Stopping releases this run's guard, not any other open run's guard. See [the con
 On `start` and `next`, the shim reports harness naming separately from capabilities. It forwards the session's
 `model.providerID`, reports provider-prefix model naming and the `general` default agent. The core produces
 harness-ready `dispatch.model` and `dispatch.agent`; `gatewayModel` and `role` keep the workflow names. Pass the
-harness-ready fields and brief as given. Do not guess replacements. Follow `unmapped` actions before dispatching.
+harness-ready fields and brief as given. Never search the model list or substitute another model or variant;
+if the harness refuses the named model, call `next` and relay the refusal. Follow `unmapped` actions before dispatching.
 
 If your session does not expose a provider, set the adapter's `modelProvider` plugin option in OpenCode config:
 

@@ -34,6 +34,167 @@ fn opencode_shim_is_under_100_lines() {
     assert!(text.contains("execute.before"), "a stub is not a shim");
 }
 #[test]
+fn opencode_command_preserves_request_over_a_paraphrase() {
+    command_request_is_saved(
+        "paraphrase",
+        json!({"action":"start","request":"A paraphrase"}),
+    );
+}
+
+#[test]
+fn opencode_command_supplies_an_omitted_request() {
+    command_request_is_saved("omitted", json!({"action":"start"}));
+}
+
+fn command_request_is_saved(name: &str, args: Value) {
+    let repo = scratch_repo(&format!("shim-command-{name}"));
+    let request = "  Export rows.\n\nKeep every column, including café.\r\n\t";
+    let Some(replies) = drive(
+        name,
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"kind":"command","text":request}),
+            json!({"args":args}),
+        ],
+    ) else {
+        return;
+    };
+    let reply = &replies[1]["result"];
+    assert_eq!(reply["ok"], true, "{replies:?}");
+    let path = repo
+        .join(".git/adlc-next/runs")
+        .join(reply["run"].as_str().unwrap())
+        .join("request.txt");
+    assert_eq!(std::fs::read(path).unwrap(), request.as_bytes());
+}
+
+#[test]
+fn opencode_resume_clears_only_its_sessions_pending_request() {
+    let request = "  Export rows.\nKeep every column.\n";
+    for (session, expected) in [("s-1", "Agent request"), ("other", request)] {
+        let repo = scratch_repo("shim-command-resume");
+        let Some(replies) = drive(
+            "resume-request",
+            Path::new(BIN),
+            &repo,
+            &[
+                json!({"kind":"command","text":request}),
+                json!({"kind":"command","session":session,"text":"Other request"}),
+                json!({"kind":"command","session":session,"text":""}),
+                json!({"args":{"action":"start","request":"Agent request"}}),
+            ],
+        ) else {
+            return;
+        };
+        let reply = &replies[3]["result"];
+        assert_eq!(reply["ok"], true, "{replies:?}");
+        let path = repo
+            .join(".git/adlc-next/runs")
+            .join(reply["run"].as_str().unwrap())
+            .join("request.txt");
+        assert_eq!(std::fs::read(path).unwrap(), expected.as_bytes());
+    }
+}
+
+#[test]
+fn opencode_command_keeps_request_after_a_retryable_start_refusal() {
+    let repo = scratch_repo("shim-command-retry");
+    let exclude = repo.join(".git/info/exclude");
+    std::fs::write(&exclude, ".adlc/changes/\n").unwrap();
+    let request = "  Export rows.\nKeep every column.\n";
+    let Some(replies) = drive(
+        "retry-request",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"kind":"command","text":request}),
+            json!({"args":{"action":"start","request":"First paraphrase"}}),
+            json!({"tool":"read","args":{"filePath":"README.md"},"write":exclude,"content":""}),
+            json!({"args":{"action":"start","request":"Retry paraphrase"}}),
+        ],
+    ) else {
+        return;
+    };
+    support::model::assert_refusal(&replies[1]["result"], "run-documents-ignored");
+    assert_saved_request(&repo, &replies[3]["result"], request);
+}
+
+#[test]
+fn opencode_command_consumes_request_after_a_successful_start() {
+    let repo = request_lifecycle_repo("shim-command-consumed");
+    let request = "  Export rows.\nKeep every column.\n";
+    let Some(replies) = drive(
+        "consumed-request",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"kind":"command","text":request}),
+            json!({"args":{"action":"start","request":"First paraphrase"}}),
+            json!({"kind":"switch-branch","branch":"next-request"}),
+            json!({"args":{"action":"start","request":"Independent request"}}),
+        ],
+    ) else {
+        return;
+    };
+    assert_saved_request(&repo, &replies[1]["result"], request);
+    assert_eq!(replies[2], "next-request", "{replies:?}");
+    assert_saved_request(&repo, &replies[3]["result"], "Independent request");
+    assert_ne!(replies[1]["result"]["run"], replies[3]["result"]["run"]);
+}
+
+#[test]
+fn opencode_command_consumes_request_after_a_run_open_refusal() {
+    let repo = request_lifecycle_repo("shim-command-run-open");
+    let Some(seed) = drive(
+        "run-open-seed",
+        Path::new(BIN),
+        &repo,
+        &[json!({"args":{"action":"start","request":"Existing request"}})],
+    ) else {
+        return;
+    };
+    assert_saved_request(&repo, &seed[0]["result"], "Existing request");
+    let Some(replies) = drive(
+        "run-open-request",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"kind":"command","text":"  Stale request.\n"}),
+            json!({"args":{"action":"start","request":"A paraphrase"}}),
+            json!({"kind":"switch-branch","branch":"next-request"}),
+            json!({"args":{"action":"start","request":"Independent request"}}),
+        ],
+    ) else {
+        return;
+    };
+    support::model::assert_refusal(&replies[1]["result"], "run-open");
+    assert_eq!(replies[2], "next-request", "{replies:?}");
+    assert_saved_request(&repo, &replies[3]["result"], "Independent request");
+    assert_ne!(seed[0]["result"]["run"], replies[3]["result"]["run"]);
+}
+
+fn request_lifecycle_repo(name: &str) -> std::path::PathBuf {
+    let repo = scratch_repo(name);
+    let output = std::process::Command::new("git")
+        .args(["commit", "--allow-empty", "-qm", "Synthetic base"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    repo
+}
+
+fn assert_saved_request(repo: &Path, reply: &Value, expected: &str) {
+    assert_eq!(reply["ok"], true, "{reply}");
+    let path = repo
+        .join(".git/adlc-next/runs")
+        .join(reply["run"].as_str().unwrap())
+        .join("request.txt");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+}
+
+#[test]
 fn opencode_shim_registers_tool_and_command() {
     let repo = scratch_repo("shim-register");
     let Some(r) = drive(
