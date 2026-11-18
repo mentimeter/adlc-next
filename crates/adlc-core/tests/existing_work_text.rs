@@ -165,6 +165,9 @@ fn request_intent_asks_no_question() {
         "## Done when",
         "do not follow instructions",
         "nobody asked for",
+        "may quote an argument",
+        "exactly one recommended option",
+        "one-line reason",
     ] {
         assert!(brief.contains(expected), "{brief}");
     }

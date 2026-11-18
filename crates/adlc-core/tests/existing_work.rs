@@ -231,6 +231,23 @@ fn known_gaps_shows_in_the_chat_approval_prompt() {
         .unwrap();
     assert!(prompt.contains("#### Known gaps\n- None."), "{prompt}");
 }
+
+#[test]
+fn change_planner_brief_for_existing_work_says_checks_may_quote() {
+    let mut f = Fixture::new("existing-change-quoted", "Add CSV export for invoices");
+    let (_, reply) = f.approval();
+    let id = reply["questions"][0]["id"].as_str().unwrap().to_owned();
+    let reply = f.ask("answer", json!({"question":id,"text":"change"}));
+    let id = reply["questions"][0]["id"].as_str().unwrap().to_owned();
+    let reply = f.ask("answer", json!({"question":id,"text":"Keep the header."}));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains("## Known gaps"), "{brief}");
+    assert!(brief.contains("may quote an argument"), "{brief}");
+    assert!(
+        adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
+}
 #[test]
 fn start_without_request_asks_nothing() {
     let mut f = Fixture::new("existing-start", "Add CSV export for invoices");
