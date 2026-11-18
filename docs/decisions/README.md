@@ -26,4 +26,5 @@ here says why. A newer record replaces an older one where they disagree.
 - [Website and workspace](website-and-workspace.md)
 - [Ubuntu and Windows tests run after a merge](windows-after-merge.md)
 - [A red main](red-main.md)
+- [Lean CI while the repository is private](0414-lean-private-ci.md)
 - [A run for existing work](0324-existing-work.md)

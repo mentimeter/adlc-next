@@ -17,6 +17,8 @@ type Input = {
   jobs: Job[];
   issue: Issue | null;
   comments: Comment[];
+  // Jobs of the run the open issue last recorded, read only when the decisive run is green.
+  recorded?: Job[];
 };
 type Action =
   | { type: "createIssue"; title: string; body: string; labels: string[] }
@@ -31,6 +33,8 @@ const labels = [
   { name: "main-windows", color: "fbca04", description: "CI on main fails only on Windows. A signal, not a block." },
 ];
 const watchMarker = /<!-- main-watch:v1 run=\d+:\d+ -->/;
+const failedConclusions = ["failure", "timed_out", "cancelled", "startup_failure"];
+const inconclusive = ["cancelled", "skipped", "neutral", "stale", "action_required"];
 
 function validateRepository(repository: string): void {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
@@ -54,10 +58,23 @@ function decisiveRun(runs: Run[], repository: string): Run | undefined {
       if (run.run_attempt > 1) return;
       continue;
     }
-    if (run.conclusion === null ||
-        ["cancelled", "skipped", "neutral", "stale", "action_required"].includes(run.conclusion)) continue;
+    if (run.conclusion === null || inconclusive.includes(run.conclusion)) {
+      // A cancelled re-run hides the attempt it replaced; an older run is not its result.
+      if (run.run_attempt > 1) return;
+      continue;
+    }
     return run;
   }
+}
+
+// The run and attempt of the last marker the watch wrote on the issue.
+function recordedRun(issue: Issue, comments: Comment[]): { id: number; attempt: number } | undefined {
+  let last: RegExpMatchArray | undefined;
+  for (const text of [issue.body, ...comments.filter((comment) =>
+    comment.user?.login === "github-actions[bot]").map((comment) => comment.body)]) {
+    for (const match of text.matchAll(/<!-- main-watch:v1 run=(\d+):(\d+) -->/g)) last = match;
+  }
+  return last ? { id: checkedId(Number(last[1])), attempt: checkedId(Number(last[2])) } : undefined;
 }
 
 function isWatchIssue(issue: Issue | null): issue is Issue {
@@ -86,15 +103,17 @@ export function decide(input: Input): { actions: Action[] } {
 
 See [the red-main rule](${root}/blob/main/docs/decisions/red-main.md).`;
   if (run.conclusion === "success") {
-    if (issue) {
+    // A green run that did not run a job the issue recorded as failed, such as a Linux-only
+    // run after a Windows failure, says nothing about that job. Leave the issue open.
+    const passed = new Set(input.jobs.filter((job) => job.conclusion === "success").map((job) => job.name));
+    if (issue && !(input.recorded ?? []).some((job) =>
+      failedConclusions.includes(job.conclusion) && !passed.has(job.name))) {
       actions.push({ type: "createComment", body: `${marker}\nCI on main is green again.\n\n${links}` });
       actions.push({ type: "close" });
     }
     return { actions };
   }
-  const failed = input.jobs.filter((job) =>
-    ["failure", "timed_out", "cancelled", "startup_failure"].includes(job.conclusion),
-  );
+  const failed = input.jobs.filter((job) => failedConclusions.includes(job.conclusion));
   const name = (job: Job) => job.name.replace(/[^A-Za-z0-9 ()/,._-]/g, "?");
   const label = failed.length && failed.every((job) => /^rust \(windows-latest(?:\)|,)/.test(job.name))
     ? "main-windows" : "main-red";
@@ -184,16 +203,19 @@ export async function runWatch(options: Options): Promise<void> {
   const issue = issues.find(isWatchIssue) ?? null;
   const issuePath = issue ? `${repoPath}/issues/${checkedId(issue.number)}` : "";
   const comments = issue ? await list<Comment>(`${issuePath}/comments?per_page=100`) : [];
-  const jobs: Job[] = [];
-  if (run.conclusion !== "success") {
-    const jobsPath = `${repoPath}/actions/runs/${checkedId(run.id)}/attempts/${checkedId(run.run_attempt)}/jobs?per_page=100`;
+  async function jobsOf(id: number, attempt: number): Promise<Job[]> {
+    const jobs: Job[] = [];
+    const jobsPath = `${repoPath}/actions/runs/${checkedId(id)}/attempts/${checkedId(attempt)}/jobs?per_page=100`;
     for (let page = 1; ; page++) {
       const batch = await request<{ jobs: Job[] }>(`${jobsPath}${page === 1 ? "" : `&page=${page}`}`);
       jobs.push(...batch.jobs);
-      if (batch.jobs.length < 100) break;
+      if (batch.jobs.length < 100) return jobs;
     }
   }
-  const result = decide({ repository: options.repository, runs, jobs, issue, comments });
+  const jobs = run.conclusion !== "success" || issue ? await jobsOf(run.id, run.run_attempt) : [];
+  const recorded = issue && run.conclusion === "success" ? recordedRun(issue, comments) : undefined;
+  const recordedJobs = recorded ? await jobsOf(recorded.id, recorded.attempt) : [];
+  const result = decide({ repository: options.repository, runs, jobs, issue, comments, recorded: recordedJobs });
   for (const action of result.actions) {
     switch (action.type) {
       case "createIssue":

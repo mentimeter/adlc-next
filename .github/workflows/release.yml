@@ -3,14 +3,17 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # A pull request runs a Linux-only dry run, and only for files that change how the
+  # binaries are built or packed. Tags and manual runs build every target.
+  # See docs/decisions/0414-lean-private-ci.md.
   pull_request:
     paths:
       - .github/workflows/release.yml
       - release/**
-      - crates/**
-      - conformance/**
+      - scripts/check-no-fixture-tables.sh
       - Cargo.toml
       - Cargo.lock
+      - crates/*/Cargo.toml
       - rust-toolchain.toml
   workflow_dispatch:
 
@@ -38,6 +41,8 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       publish: ${{ steps.plan.outputs.publish }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
+      full: ${{ steps.plan.outputs.full }}
+      targets: ${{ steps.plan.outputs.targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +72,16 @@ jobs:
             publish=true
           fi
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          linux='{"target":"x86_64-unknown-linux-musl","os":"ubuntu-24.04"},{"target":"aarch64-unknown-linux-musl","os":"ubuntu-24.04"}'
+          # Move aarch64-unknown-linux-musl to ubuntu-24.04-arm once the repository is public.
+          targets='[{"target":"aarch64-apple-darwin","os":"macos-15"},{"target":"x86_64-apple-darwin","os":"macos-15-intel"},'"$linux"']'
+          full=true
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            targets="[$linux]"
+            full=false
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
   node-tests:
     runs-on: ubuntu-24.04
@@ -91,16 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            os: macos-15
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
-          - target: x86_64-unknown-linux-musl
-            os: ubuntu-24.04
-          # Move to ubuntu-24.04-arm once the repository is public.
-          - target: aarch64-unknown-linux-musl
-            os: ubuntu-24.04
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
     env:
       T: ${{ matrix.target }}
       V: ${{ needs.plan.outputs.version }}
@@ -164,11 +170,15 @@ jobs:
           if-no-files-found: error
 
   checksums:
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     timeout-minutes: 5
+    env:
+      V: ${{ needs.plan.outputs.version }}
+      FULL: ${{ needs.plan.outputs.full }}
+      TARGETS: ${{ needs.plan.outputs.targets }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -178,7 +188,16 @@ jobs:
       - name: Join and verify checksums
         working-directory: dist
         run: |
-          test "$(find . -maxdepth 1 -name '*.sha256' | wc -l)" -eq 4
+          # Exactly the planned targets, and all four on a full run.
+          expected=$(jq -r '.[].target' <<< "$TARGETS" | sort)
+          actual=$(find . -maxdepth 1 -name '*.sha256' | sed -e "s|^\./adlc-next-$V-||" -e 's|\.sha256$||' | sort)
+          if [[ "$expected" != "$actual" ]]; then
+            printf 'Expected checksums for:\n%s\nFound:\n%s\n' "$expected" "$actual" >&2
+            exit 1
+          fi
+          if [[ "$FULL" == true ]]; then
+            test "$(find . -maxdepth 1 -name '*.sha256' | wc -l)" -eq 4
+          fi
           cat ./*.sha256 > SHA256SUMS
           sha256sum -c --strict SHA256SUMS
           for checksum in ./*.sha256; do
@@ -192,8 +211,11 @@ jobs:
             !dist/*.sha256
           if-no-files-found: error
 
+  # npm packages need all four binaries, so a pull request's Linux-only run stops at
+  # checksums. npm-install and every publishing job depend on this job.
   npm-pack:
     needs: [plan, checksums, node-tests]
+    if: needs.plan.outputs.full == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

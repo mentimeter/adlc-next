@@ -1,0 +1,181 @@
+# macOS and Windows suites, run only on request while the repository is private.
+# See docs/decisions/0414-lean-private-ci.md.
+#
+# - A pull request with the ci:mac or ci:windows label runs that suite when the label
+#   is added and on every later push. Removing the label stops later runs.
+# - A manual run (workflow_dispatch) runs either suite or both on any branch.
+#
+# No check here is required. The required Linux checks are in ci.yml, which label
+# events never start. Every run reports each job here, skipped when not wanted, and
+# GitHub counts a skipped required check as passed, so no name here may match a
+# required check: the "on request / " prefix keeps them apart. Each job's concurrency group is shared only by pull request runs
+# that want that job, so a new push cancels the older run of that job. A run that does
+# not want a job, such as one for an unrelated label, gets a group of its own and
+# cancels nothing. Keep the job steps in step with the rust job in ci.yml.
+name: CI platforms
+
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Suites to run
+        type: choice
+        options: [all, macos, windows]
+        default: all
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  macos:
+    name: on request / rust (macos-latest)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'windows') ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ci:mac'))
+    concurrency:
+      group: ci-platforms-macos-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac') && (github.event.action != 'labeled' || github.event.label.name == 'ci:mac')) && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
+      - name: cargo clippy (no fixture tables)
+        run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
+
+      - name: cargo nextest
+        run: cargo nextest run --locked --workspace --profile ci
+
+      - name: conformance (ADLC_NEXT_BIN)
+        run: bash scripts/ci-conformance.sh
+
+      # nextest does not run doc tests.
+      - name: cargo test --doc
+        run: cargo test --locked --workspace --doc
+
+  # Windows runners take about 25 minutes for the whole suite, close to the limit,
+  # so Windows checks split into lint, twelve test slices and binary conformance.
+  # The Windows result job below passes only when all of them pass.
+  windows-lint:
+    name: on request / rust (windows-latest, lint)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'macos') ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ci:windows'))
+    concurrency:
+      group: ci-platforms-windows-lint-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') && (github.event.action != 'labeled' || github.event.label.name == 'ci:windows')) && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          tests: false
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
+      - name: cargo clippy (no fixture tables)
+        run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
+
+      # nextest does not run doc tests.
+      - name: cargo test --doc
+        run: cargo test --locked --workspace --doc
+
+  windows-tests:
+    name: on request / rust (windows-latest, tests ${{ matrix.slice }}/12)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'macos') ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ci:windows'))
+    concurrency:
+      group: ci-platforms-windows-tests-${{ matrix.slice }}-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') && (github.event.action != 'labeled' || github.event.label.name == 'ci:windows')) && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      # Each slice runs every twelfth test, so together the slices run the whole suite.
+      - name: cargo nextest
+        run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.slice }}/12
+
+  windows-conformance:
+    name: on request / rust (windows-latest, conformance)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'macos') ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ci:windows'))
+    concurrency:
+      group: ci-platforms-windows-conformance-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') && (github.event.action != 'labeled' || github.event.label.name == 'ci:windows')) && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      - name: conformance (ADLC_NEXT_BIN)
+        shell: bash
+        run: bash scripts/ci-conformance.sh
+
+  windows:
+    name: on request / rust (windows-latest)
+    needs: [windows-lint, windows-tests, windows-conformance]
+    # always(), not !cancelled(): on a cancelled run this job must still run and fail.
+    if: >-
+      always() &&
+      ((github.event_name == 'workflow_dispatch' && inputs.platforms != 'macos') ||
+       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'ci:windows')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Windows job to pass
+        env:
+          LINT: ${{ needs.windows-lint.result }}
+          TESTS: ${{ needs.windows-tests.result }}
+          CONFORMANCE: ${{ needs.windows-conformance.result }}
+        run: |
+          echo "lint: $LINT, tests: $TESTS, conformance: $CONFORMANCE"
+          if [ "$LINT" != success ] || [ "$TESTS" != success ] || [ "$CONFORMANCE" != success ]; then
+            echo "A Windows job did not pass. Open the failed on request / rust (windows-latest, ...) job for its log." >&2
+            exit 1
+          fi

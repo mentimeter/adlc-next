@@ -1,5 +1,9 @@
 # Ubuntu and Windows tests run after a merge
 
+While the repository is private, [Lean CI while the repository is private](0414-lean-private-ci.md) replaces the
+lists below: Ubuntu runs on pull requests and is required, and macOS and Windows run only on request. Its checklist
+restores the Windows jobs on `main`.
+
 Windows is not a first-release target (the release builds macOS and Linux), and its test shards were the slowest and
 the least stable part of CI. They are the source of most flaky-test issues and take about 20 minutes with the whole
 run.

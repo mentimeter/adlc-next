@@ -90,6 +90,37 @@ test("skip inconclusive runs and fall back to the previous decisive run", () => 
   }
 });
 
+test("a cancelled or skipped re-run of a red run never falls back to an older green run", () => {
+  for (const conclusion of ["cancelled", "skipped", "neutral", "stale", "action_required"]) {
+    const runs = [run({ run_attempt: 2, conclusion }), run({ id: 9, conclusion: "success" })];
+    assert.deepEqual(decide(input({ runs, issue: issue({ body: marker() }) })).actions, []);
+    assert.deepEqual(decide(input({ runs })).actions, []);
+  }
+});
+
+test("a newer decisive run still decides after a cancelled re-run", () => {
+  const runs = [run({ id: 11, conclusion: "success" }), run({ run_attempt: 2, conclusion: "cancelled" })];
+  const actions = decide(input({ runs, jobs: [job("rust (ubuntu-latest)", "success")], issue: issue({ body: marker() }) })).actions;
+  assert.deepEqual(actions.map((action) => action.type), ["createComment", "close"]);
+});
+
+test("a green run that did not run a recorded failed job leaves the issue open", () => {
+  const runs = [run({ id: 11, conclusion: "success" })];
+  const linux = [job("rust (ubuntu-latest)", "success"), job("scripts", "success", 21)];
+  const windows = [job("rust (windows-latest, tests 7/12)"), job("rust (windows-latest)", "failure", 22)];
+  const open = issue({ body: marker(), labels: [{ name: "main-windows" }] });
+  assert.deepEqual(decide(input({ runs, jobs: linux, recorded: windows, issue: open })).actions, []);
+  const skipped = [...linux, job("rust (windows-latest, tests 7/12)", "skipped", 23), job("rust (windows-latest)", "skipped", 24)];
+  assert.deepEqual(decide(input({ runs, jobs: skipped, recorded: windows, issue: open })).actions, []);
+  const partly = [...linux, job("rust (windows-latest)", "success", 24)];
+  assert.deepEqual(decide(input({ runs, jobs: partly, recorded: windows, issue: open })).actions, []);
+  const full = [...partly, job("rust (windows-latest, tests 7/12)", "success", 23)];
+  assert.deepEqual(decide(input({ runs, jobs: full, recorded: windows, issue: open })).actions.map((action) => action.type),
+    ["createComment", "close"]);
+  assert.deepEqual(decide(input({ runs, jobs: linux, recorded: [job("scripts"), job("rust (ubuntu-latest)", "success", 21)], issue: open }))
+    .actions.map((action) => action.type), ["createComment", "close"]);
+});
+
 test("ignore fork, pull request, other branch and missing head repository runs", () => {
   for (const overrides of [
     { head_repository: { full_name: "example/fork" } }, { event: "pull_request" },
@@ -181,8 +212,11 @@ test("reject malformed SHA and non-integer identifiers before building URLs", ()
   assert.throws(() => decide(input({ jobs: [job("scripts", "failure", 1.5)] })), /retry|check/i);
 });
 
-function fixture(options: { labelStatus?: number; createStatus?: number; errorStatus?: number } = {}) {
+function fixture(options: {
+  labelStatus?: number; createStatus?: number; errorStatus?: number; runJobs?: Record<string, Input["jobs"]>;
+} = {}) {
   let runs = [run()];
+  const seen = new Set(runs.map((run) => `${run.id}:${run.run_attempt}`));
   let jobs = [job()];
   let openIssue: Input["issue"] = null;
   const comments: Input["comments"] = [];
@@ -212,8 +246,10 @@ function fixture(options: { labelStatus?: number; createStatus?: number; errorSt
       const status = url.searchParams.get("status");
       return Response.json({ workflow_runs: status ? runs.filter((run) => run.status === status) : runs });
     }
-    if (method === "GET" && runs.some((run) => path === `/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`)) {
-      return Response.json({ jobs });
+    const attempt = path.match(/^\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs\?per_page=100$/);
+    const key = attempt ? `${attempt[1]}:${attempt[2]}` : "";
+    if (method === "GET" && attempt && (seen.has(key) || options.runJobs?.[key])) {
+      return Response.json({ jobs: options.runJobs?.[key] ?? jobs });
     }
     if (method === "GET" && path === "/issues?state=open&creator=github-actions[bot]&per_page=100") {
       return Response.json([issue({ body: "unmarked" }), issue({ number: 31, pull_request: {} }), ...(openIssue ? [openIssue] : [])]);
@@ -236,7 +272,7 @@ function fixture(options: { labelStatus?: number; createStatus?: number; errorSt
   };
   return {
     run: () => runWatch({ repository, token, fetch: fetcher }), writes, requests,
-    setRuns: (value: typeof runs) => { runs = value; },
+    setRuns: (value: typeof runs) => { runs = value; for (const run of value) seen.add(`${run.id}:${run.run_attempt}`); },
     setJobs: (value: typeof jobs) => { jobs = value; },
   };
 }
@@ -285,6 +321,24 @@ test("fake API cycle opens, deduplicates, comments on a rerun, then closes one i
   assert.deepEqual(api.writes.at(-1)?.body, { state: "closed" });
   await api.run();
   assert.equal(api.writes.length, 5);
+});
+
+test("runWatch reads the jobs of the run the issue last recorded before closing it", async () => {
+  const windows = [job("rust (windows-latest)")];
+  const api = fixture({ runJobs: { "10:1": windows } });
+  api.setJobs(windows);
+  await api.run();
+  assert.deepEqual(api.writes.map(({ method, path }) => `${method} ${path}`), ["POST /issues"]);
+  api.setRuns([run({ id: 11, conclusion: "success" })]);
+  api.setJobs([job("rust (ubuntu-latest)", "success")]);
+  await api.run();
+  assert.ok(api.requests.includes("/actions/runs/10/attempts/1/jobs?per_page=100"));
+  assert.ok(api.requests.includes("/actions/runs/11/attempts/1/jobs?per_page=100"));
+  assert.equal(api.writes.length, 1, "a Linux-only green run leaves the Windows issue open");
+  api.setRuns([run({ id: 12, conclusion: "success" })]);
+  api.setJobs([job("rust (ubuntu-latest)", "success"), job("rust (windows-latest)", "success", 21)]);
+  await api.run();
+  assert.deepEqual(api.writes.slice(1).map(({ method, path }) => `${method} ${path}`), ["POST /issues/30/comments", "PATCH /issues/30"]);
 });
 
 test("create missing labels with exact colours and descriptions, tolerating a 422 race", async () => {
