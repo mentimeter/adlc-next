@@ -10,25 +10,26 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request or to main cancels the older run. main-watch skips a
+# cancelled run. A manual run has its own group, so a push never cancels it.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The ruleset requires the check names rust (macos-latest) and secret-scan. Keep them
-  # stable. Ubuntu and Windows are not required and do not run on pull requests; they run
-  # after a merge to main and on demand. See docs/decisions/windows-after-merge.md.
+  # The ruleset requires the check names rust (ubuntu-latest) and secret-scan. Keep them
+  # stable. macOS and Windows run only on request, in platforms.yml.
+  # See docs/decisions/0414-lean-private-ci.md.
   rust:
     name: rust (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        # A job's `if` runs before the matrix is expanded, so the matrix itself drops Ubuntu on pull requests.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["macos-latest"]' || '["ubuntu-latest","macos-latest"]') }}
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -57,94 +58,6 @@ jobs:
       # nextest does not run doc tests.
       - name: cargo test --doc
         run: cargo test --locked --workspace --doc
-
-  # Windows runners take about 25 minutes for the whole suite, close to the limit,
-  # so Windows checks split into lint, eight test slices and binary conformance.
-  # rust (windows-latest) below passes only when all of them pass.
-  windows-lint:
-    name: rust (windows-latest, lint)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/rust-setup
-        with:
-          tests: false
-
-      - name: cargo fmt
-        run: cargo fmt --all --check
-
-      - name: cargo clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
-      - name: cargo clippy (no fixture tables)
-        run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
-
-      # nextest does not run doc tests.
-      - name: cargo test --doc
-        run: cargo test --locked --workspace --doc
-
-  windows-tests:
-    name: rust (windows-latest, tests ${{ matrix.slice }}/12)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/rust-setup
-
-      # Each slice runs every twelfth test, so together the slices run the whole suite.
-      - name: cargo nextest
-        run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.slice }}/12
-
-  windows-conformance:
-    name: rust (windows-latest, conformance)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/rust-setup
-
-      - name: conformance (ADLC_NEXT_BIN)
-        shell: bash
-        run: bash scripts/ci-conformance.sh
-
-  windows:
-    name: rust (windows-latest)
-    needs: [windows-lint, windows-tests, windows-conformance]
-    # always(), not !cancelled(): a skipped required check counts as passed, so on
-    # a cancelled run this job must still run and fail.
-    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require every Windows job to pass
-        env:
-          LINT: ${{ needs.windows-lint.result }}
-          TESTS: ${{ needs.windows-tests.result }}
-          CONFORMANCE: ${{ needs.windows-conformance.result }}
-        run: |
-          echo "lint: $LINT, tests: $TESTS, conformance: $CONFORMANCE"
-          if [ "$LINT" != success ] || [ "$TESTS" != success ] || [ "$CONFORMANCE" != success ]; then
-            echo "A Windows job did not pass. Open the failed rust (windows-latest, ...) job for its log." >&2
-            exit 1
-          fi
 
   # The TypeScript scripts under .github/scripts. Node runs them as they are;
   # TypeScript only type-checks them.

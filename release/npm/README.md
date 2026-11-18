@@ -18,7 +18,9 @@ Wait for the URL file, then pass its contents to `npm install --registry` in a t
 Stop the registry after the check. It binds only to loopback and has no external dependencies.
 
 The release workflow is a dry run on pull requests and manual dispatch. Only a pushed `v<version>` tag
-can publish. Before the first stable release:
+can publish. While the repository is private, a pull request runs it only for release files and builds only
+the Linux targets, without npm packing; run it by hand on the branch to prove all four targets. See
+[the decision](../../docs/decisions/0414-lean-private-ci.md). Before the first stable release:
 
 - Make the repository public: npm provenance requires it.
 - Bootstrap all five npm packages in the scope. Configure each trusted publisher for this repository,
