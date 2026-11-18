@@ -59,6 +59,12 @@ export function fakeContext(directory, options = {}) {
     if (action.kind === "tool-options") return tools.get("adlc_next").options ?? {};
     if (action.kind === "parallel") return Promise.all(action.actions.map(a => call(a).catch(error => ({ decision: "deny", message: error.message }))));
     if (action.kind === "command") { await commands.get(action.name ?? "adlc-next").execute({ sessionID: action.session ?? "s-1", prompt: { text: action.text ?? "" }, delivery: "queue" }); return prompts.splice(0); }
+    if (action.kind === "switch-branch") {
+      // The person switches branches outside the agent's guarded tools.
+      const { execFileSync } = await import("node:child_process");
+      execFileSync("git", ["switch", "--create", action.branch], { cwd: directory });
+      return action.branch;
+    }
     if (action.kind === "turn") {
       await turn(action.session ?? "s-1"); return prompts.splice(0);
     }

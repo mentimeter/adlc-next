@@ -98,6 +98,103 @@ fn opencode_resume_clears_only_its_sessions_pending_request() {
 }
 
 #[test]
+fn opencode_command_keeps_request_after_a_retryable_start_refusal() {
+    let repo = scratch_repo("shim-command-retry");
+    let exclude = repo.join(".git/info/exclude");
+    std::fs::write(&exclude, ".adlc/changes/\n").unwrap();
+    let request = "  Export rows.\nKeep every column.\n";
+    let Some(replies) = drive(
+        "retry-request",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"kind":"command","text":request}),
+            json!({"args":{"action":"start","request":"First paraphrase"}}),
+            json!({"tool":"read","args":{"filePath":"README.md"},"write":exclude,"content":""}),
+            json!({"args":{"action":"start","request":"Retry paraphrase"}}),
+        ],
+    ) else {
+        return;
+    };
+    support::model::assert_refusal(&replies[1]["result"], "run-documents-ignored");
+    assert_saved_request(&repo, &replies[3]["result"], request);
+}
+
+#[test]
+fn opencode_command_consumes_request_after_a_successful_start() {
+    let repo = request_lifecycle_repo("shim-command-consumed");
+    let request = "  Export rows.\nKeep every column.\n";
+    let Some(replies) = drive(
+        "consumed-request",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"kind":"command","text":request}),
+            json!({"args":{"action":"start","request":"First paraphrase"}}),
+            json!({"kind":"switch-branch","branch":"next-request"}),
+            json!({"args":{"action":"start","request":"Independent request"}}),
+        ],
+    ) else {
+        return;
+    };
+    assert_saved_request(&repo, &replies[1]["result"], request);
+    assert_eq!(replies[2], "next-request", "{replies:?}");
+    assert_saved_request(&repo, &replies[3]["result"], "Independent request");
+    assert_ne!(replies[1]["result"]["run"], replies[3]["result"]["run"]);
+}
+
+#[test]
+fn opencode_command_consumes_request_after_a_run_open_refusal() {
+    let repo = request_lifecycle_repo("shim-command-run-open");
+    let Some(seed) = drive(
+        "run-open-seed",
+        Path::new(BIN),
+        &repo,
+        &[json!({"args":{"action":"start","request":"Existing request"}})],
+    ) else {
+        return;
+    };
+    assert_saved_request(&repo, &seed[0]["result"], "Existing request");
+    let Some(replies) = drive(
+        "run-open-request",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"kind":"command","text":"  Stale request.\n"}),
+            json!({"args":{"action":"start","request":"A paraphrase"}}),
+            json!({"kind":"switch-branch","branch":"next-request"}),
+            json!({"args":{"action":"start","request":"Independent request"}}),
+        ],
+    ) else {
+        return;
+    };
+    support::model::assert_refusal(&replies[1]["result"], "run-open");
+    assert_eq!(replies[2], "next-request", "{replies:?}");
+    assert_saved_request(&repo, &replies[3]["result"], "Independent request");
+    assert_ne!(seed[0]["result"]["run"], replies[3]["result"]["run"]);
+}
+
+fn request_lifecycle_repo(name: &str) -> std::path::PathBuf {
+    let repo = scratch_repo(name);
+    let output = std::process::Command::new("git")
+        .args(["commit", "--allow-empty", "-qm", "Synthetic base"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    repo
+}
+
+fn assert_saved_request(repo: &Path, reply: &Value, expected: &str) {
+    assert_eq!(reply["ok"], true, "{reply}");
+    let path = repo
+        .join(".git/adlc-next/runs")
+        .join(reply["run"].as_str().unwrap())
+        .join("request.txt");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+}
+
+#[test]
 fn opencode_shim_registers_tool_and_command() {
     let repo = scratch_repo("shim-register");
     let Some(r) = drive(

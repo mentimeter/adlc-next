@@ -24,6 +24,13 @@ fn dispatch_packets_require_the_exact_model_without_search_or_substitution() {
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(!reply["dispatch"].is_null(), "{reply}");
         let instruction = reply["instruction"].as_str().unwrap();
+        if !model_per_dispatch {
+            assert!(reply["dispatch"]["model"].is_null(), "{reply}");
+            assert!(!instruction.contains("dispatch.model"), "{reply}");
+            assert!(!reply["dispatch"]["unmapped"].is_null(), "{reply}");
+            continue;
+        }
+        assert!(reply["dispatch"]["model"].is_string(), "{reply}");
         for fragment in [
             "Pass dispatch.model",
             "exactly as given",

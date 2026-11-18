@@ -1408,7 +1408,7 @@ impl Engine {
                 )
             })?;
         }
-        if dispatch.is_some() {
+        if dispatch.as_ref().is_some_and(|d| d["model"].is_string()) {
             instruction.push_str(" Pass dispatch.model to the subagent tool exactly as given. Never search the model list or substitute another model or variant, even when a search does not show it; if the harness refuses that model, call next and relay the refusal.");
         }
         let mut packet = json!({

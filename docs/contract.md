@@ -849,7 +849,7 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
 
 - `dispatch`, when present, keeps the workflow `role` and `gatewayModel` separate from the harness-ready `model`
   and `agent`. Pass `model`, `agent`, `effort` and `brief` to the harness's subagent tool as given. Each packet with
-  non-null `dispatch` instructs the agent to pass `dispatch.model` exactly as given. Never search the model list
+  a non-null `dispatch.model` instructs the agent to pass it exactly as given. Never search the model list
   or substitute another model or variant, even when a search does not show it; if the harness refuses that model,
   call `next` and relay the refusal. The core maps
   names from the adapter's `harness` report (§8); the agent never guesses a provider prefix or an agent name.
@@ -1402,8 +1402,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 - A `command` reply includes `request` only when its arguments start a run, not for empty or whitespace-only
   arguments, `bug-report`, or settings. It preserves the arguments word for word, without trimming. The adapter
   saves it per session and overrides the next `start` request with that text, even if the agent omits the field.
-  A command without `request` clears the session's saved text. Only a successful `start` consumes it; a refused
-  start keeps it for a retry.
+  A command without `request` clears the session's saved text. A successful `start` or a `run-open` refusal
+  consumes it; any other refused start keeps it for a retry.
 - The core, not the adapter, knows which argument of which tool is a path. It checks paths, not content (**decided**,
   spike 4: a content match gave a false block). Shell commands and patches are parsed by the core.
   OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`; a present key must be a string,

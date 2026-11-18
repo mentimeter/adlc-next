@@ -73,7 +73,7 @@ export default { id: "adlc-next", async setup(ctx) {
           modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" };
       }
       const r = await ask(context.sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) });
-      if (action === "start" && r.ok === true) requests.delete(context.sessionID);
+      if (action === "start" && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(context.sessionID);
       return { content: JSON.stringify(r) };
     } }));
   for (const [name, description] of [["adlc-next", "Start or resume a change."], ["adlc-next-settings", "Change personal settings."]])
