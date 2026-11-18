@@ -1214,6 +1214,32 @@ fn planner_brief_alone_yields_a_valid_first_plan() {
 }
 
 #[test]
+fn subagent_tool_before_is_allowed_at_questions() {
+    let (mut model, run) = start("planning-subagent-tool-before");
+    questions(&mut model, &run);
+    for args in [
+        json!({
+            "agent":"general",
+            "description":"Plan a text export",
+            "prompt":format!("Act as planner for run {run}. Read .git/adlc-next/runs/{run}/request.txt and update the plan."),
+            "model":"example/planner"
+        }),
+        json!({
+            "agent":"general",
+            "description":"Update the export plan",
+            "sessionID":"synthetic-planner-session",
+            "prompt":"Reflect the owner's answer in the plan."
+        }),
+    ] {
+        let reply = model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":"subagent","args":args}),
+        ));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+}
+
+#[test]
 fn start_dispatches_the_planner() {
     let (mut model, run) = start("planning-dispatch");
     let reply = model.one(Call::send("next"));

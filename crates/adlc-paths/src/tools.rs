@@ -49,6 +49,7 @@ const READ_TOOLS: &[&str] = &[
     "todoread",
     "todowrite",
     "task",
+    "subagent",
     "skill",
     "question",
 ];
