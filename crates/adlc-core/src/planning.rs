@@ -502,6 +502,37 @@ mod tests {
 
     const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 
+    #[test]
+    fn rendered_planner_brief_checks_existing_behavior() {
+        let top = crate::testutil::temp_repo("planner-existing-tests");
+        let ctx = CheckCtx {
+            eval: None,
+            top: &top,
+            run: RUN,
+            state_dir: &top,
+            answers: &[],
+            on_done: false,
+        };
+        let rendered =
+            planner(&ctx)
+                .unwrap()
+                .brief_for(RUN, "Count the results", &top.join("request.txt"));
+        for text in [
+            "each requirement against existing code and tests",
+            "ask a question",
+            "recommend existing behavior",
+            "unless the request explicitly changes it",
+            "## Changed tests",
+            "- `<test file>`: <why its expected behavior changes>",
+        ] {
+            assert!(rendered.contains(text), "Missing {text}: {rendered}");
+        }
+        assert!(
+            crate::steps::word_count(&rendered) <= crate::steps::MAX_INSTRUCTION_WORDS,
+            "{rendered}"
+        );
+    }
+
     fn user_path(p: &std::path::Path) -> String {
         #[cfg(windows)]
         {
