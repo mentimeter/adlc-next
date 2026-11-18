@@ -18,6 +18,9 @@ pub struct Facts {
     pub merge_base_count: usize,
     pub commits_ahead: usize,
     pub patch_id: bool,
+    /// The net diff from the merge-base holds only what `init` writes.
+    #[serde(default)]
+    pub setup_only: bool,
     pub other_ticket: bool,
 }
 
@@ -68,6 +71,12 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
         (
             "no-existing-work",
             "There is nothing to check: no commits ahead with a change outside run data.",
+            "Make and commit a change, or call start with a request for new work.",
+        )
+    } else if facts.setup_only {
+        (
+            "no-existing-work",
+            "There is nothing to check: the commits ahead change only setup files.",
             "Make and commit a change, or call start with a request for new work.",
         )
     } else if let Some(branch) = &facts.default_branch {

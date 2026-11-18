@@ -786,11 +786,17 @@ of `plan`. The planner may plan extra work the request asks for (§4).
 
 `start <request>` falls back to a normal run for any of these entry results:
 
-- An unborn HEAD, no commits ahead, or no patch outside exempt run data (`no-existing-work`).
+- An unborn HEAD, no commits ahead, no patch outside exempt run data, or only setup changes (`no-existing-work`).
 - A ticket already in the diff (`existing-work-has-ticket`).
 - No local origin HEAD, or no merge-base (`existing-work-no-base`).
 - Several merge-bases (`existing-work-many-bases`).
 - Origin's default branch (`existing-work-on-default-branch`).
+
+Setup changes are what `init` writes (§7.1): new top-level `test`, `signing` or `models` keys in a regular
+`.adlc/config.json` that keep every other key and value, and run-document lines in the root `.gitignore`. When the net
+diff from the merge-base holds only setup changes, the branch has no existing work. Any other change keeps every
+commit ahead in the run, setup commits included. A normal run measures from its starting HEAD, so it does not review
+earlier setup commits.
 
 Detached HEAD and an open run still refuse. The clean-tree rules above still apply; a request with a fixed step
 table keeps its existing dirty-tree allowance. Read failures and trusted-program failures do not fall back.
@@ -811,6 +817,7 @@ refusals, in order:
 | `existing-work-no-base` | No merge-base with origin's default branch | Run `git fetch --unshallow origin` |
 | `existing-work-many-bases` | More than one merge-base | Merge or rebase onto the default branch |
 | `no-existing-work` | No commits ahead, or no patch id outside exempt run data | Commit a change, or start with a request for new work |
+| `no-existing-work` | The commits ahead hold only setup changes | Commit a change, or start with a request for new work |
 | `existing-work-on-default-branch` | Commits with a patch are ahead on origin's default branch | Move the commits with `git switch -c <name>`, then call start again |
 | `existing-work-has-ticket` | The diff holds `.adlc/changes/…/ticket.json` already | Resume that run or remove its folder in a commit |
 

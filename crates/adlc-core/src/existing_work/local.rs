@@ -100,6 +100,7 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     )
     .map_err(|e| error(e.message))?;
     facts.patch_id = digest.patch_id.is_some();
+    facts.setup_only = facts.patch_id && super::setup::only(&repo.top, base, &head)?;
     let paths = read(
         &repo.top,
         &[

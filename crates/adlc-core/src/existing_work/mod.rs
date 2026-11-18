@@ -5,4 +5,5 @@ pub(crate) mod local;
 pub mod owner;
 pub(crate) mod planner;
 pub(crate) mod planning_read;
+pub(crate) mod setup;
 pub(crate) mod ticket;
