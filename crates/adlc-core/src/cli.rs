@@ -491,13 +491,28 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
         };
         let report = adlc_evidence::check_chain(&repo.top, chain, &verify)
             .map_err(|e| usage(&e.to_string()))?;
-        if report.eval
-            && !crate::planning::has_approval_for(&repo.top, chain, eval_mode)
+        if report.eval {
+            use crate::planning::ApprovalCoverage;
+            match crate::planning::approval_coverage(&repo.top, chain, eval_mode, None)
                 .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?
-        {
-            return Err(usage(
-                "The eval approval does not cover the current plan. Restore the approved plan or run the eval again.",
-            ));
+            {
+                ApprovalCoverage::Covered => {}
+                ApprovalCoverage::Missing => {
+                    return Err(usage(
+                        "This eval chain has no plan approval. Run the eval again with `planApproval` set to `approve` in the eval config; every eval run that starts now gets a plan approval.",
+                    ));
+                }
+                ApprovalCoverage::OtherText => {
+                    return Err(usage(
+                        "The eval approval covers other text than the current plan. Restore the approved spec and decisions, or run the eval again.",
+                    ));
+                }
+                ApprovalCoverage::PolicyNotApprove => {
+                    return Err(usage(
+                        "The eval config's `planApproval` policy is not `approve`, so no eval approval counts. Point `ADLC_NEXT_EVAL` at the config the run used, or set `planApproval` to `approve` and run the eval again.",
+                    ));
+                }
+            }
         }
         Ok(report)
     })();

@@ -1312,8 +1312,9 @@ Signed eval runs whose records lack the key digest and public key must be restar
 `pullRequest: hold` ends the schedule after the certificate without opening a pull request;
 `open` keeps the pull-request step. Both override the personal `pullRequest.hold` setting.
 
-The engine schedules `plan-approval` in every eval run with a `plan` step and settles it with the `planApproval` policy.
-Under `stop`, such a run stops there instead of finishing with a chain that cannot verify.
+The engine refuses to start an eval run whose signals give it the minimal path, which has no plan to approve.
+It schedules `plan-approval` in every eval run with a `plan` step and settles it with the `planApproval` policy.
+Under `stop`, the run stops there instead of finishing with a chain that cannot verify.
 
 Before replying, the engine settles each open owner question, except deferred owner-model calls below. An answer can expose another question;
 the loop is bounded to 128 answers per request and stops terminally if that limit is reached.
@@ -2255,8 +2256,8 @@ the gate posts no status comment for eval evidence. Each statement and the signa
 Structural links, required steps and approved-plan coverage still have to hold.
 `verify --chain --allow-eval` requires `ADLC_NEXT_EVAL` to name the original config and always
 requires a covered eval plan approval, even for a minimal chain. Its configured key is verified (§7.5).
-The engine schedules `plan-approval` for the eval policy to settle in runs with a `plan` step (§7.5),
-so a finished plan-based chain has the required approval but a minimal eval chain cannot verify.
+The engine refuses to start a minimal eval run (§7.5). If the approval check fails, `verify --chain` says whether
+the chain has no plan approval, the approval covers other text, or the eval policy is not `approve`.
 The flag changes nothing for real `--chain` checks. See the
 [verify tests](../crates/adlc-core/tests/verify.rs) and
 [gate tests](../crates/adlc-gate/tests/gate.rs).

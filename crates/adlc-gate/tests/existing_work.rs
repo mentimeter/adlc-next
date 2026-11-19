@@ -615,6 +615,31 @@ fn behavior_change_needs_a_frozen_test_at_base_proof() {
 }
 
 #[test]
+fn missing_person_plan_approval_names_the_required_step() {
+    let f = Fixture::new();
+    let steps: Vec<_> = STEPS
+        .iter()
+        .copied()
+        .filter(|s| *s != "plan-approval")
+        .collect();
+    f.chain(&steps, |_| {});
+    let report = f.report();
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains(
+            "Missing passing `plan-approval` statement; run this step and publish its certificate."
+        ),
+        "{}",
+        report.text
+    );
+    assert!(
+        !report.text.contains("Plan approval does not cover"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
 fn owner_kind_changes_no_required_step() {
     for approvers in [false, true] {
         let mut f = Fixture::new();

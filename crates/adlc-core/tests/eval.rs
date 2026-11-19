@@ -700,6 +700,52 @@ fn settings_and_repository_config_have_no_eval_key() {
 }
 
 #[test]
+fn start_refuses_a_minimal_eval_without_leaving_run_state() {
+    use adlc_models::{
+        ApiKey, GatewayProvider,
+        stub::{Response, Stub},
+    };
+    let repo = support::scratch_repo("eval-minimal");
+    let (_, path) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
+    );
+    let verdicts = json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"none","reason":"Only documentation changes"},
+        {"signal":"unclear-request","verdict":"none","reason":"The request is clear"}
+    ]});
+    let models = Stub::start(vec![Response::json(
+        200,
+        json!({"model":"synthetic/judge","choices":[{"message":{"content":verdicts.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+    )]);
+    let output = support::command()
+        .current_dir(&repo)
+        .env("ADLC_NEXT_EVAL", path)
+        .env("ADLC_NEXT_STEP_TABLE", "builtin")
+        .env(GatewayProvider::BASE_ENV, models.url())
+        .env(ApiKey::ENV, ["synthetic", "judge", "credential"].join("-"))
+        .args(["start", "Fix a typo in the documentation"])
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(models.requests().len(), 1);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "An eval run cannot take the minimal path: `verify --allow-eval` needs a plan approval, and this path has no plan."
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run."
+    );
+    let common_dir = git::discover(&repo).unwrap().common_dir;
+    let runs = state::runs_dir(&common_dir);
+    assert!(!runs.exists() || runs.read_dir().unwrap().next().is_none());
+    assert!(!repo.join(".adlc/changes").exists());
+    assert!(git_text(&repo, &["for-each-ref", "refs/adlc/"]).is_empty());
+}
+
+#[test]
 fn eval_pull_request_hold_overrides_the_personal_setting() {
     let repo = support::scratch_repo("eval-hold");
     git_text(

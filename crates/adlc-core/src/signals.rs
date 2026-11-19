@@ -1064,6 +1064,13 @@ pub(crate) fn start(
         Source::Request,
     )?);
     let derived = derive_run_steps(&signals, table, mode)?;
+    if mode.is_some() && derived.steps.iter().any(|step| step == "minimal") {
+        return Err(Refusal::new(
+            "eval-minimal",
+            "An eval run cannot take the minimal path: `verify --allow-eval` needs a plan approval, and this path has no plan.",
+            "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run.",
+        ));
+    }
     st.signal_base = Some(SignalBase {
         base: base.clone(),
         start_head: start_head.clone(),

@@ -127,6 +127,79 @@ fn verify_allow_eval_requires_an_approval_even_for_a_minimal_chain() {
 }
 
 #[test]
+fn verify_allow_eval_names_a_missing_approval() {
+    let (repo, ticket, config) = eval_chain(false);
+    for plan_exists in [false, true] {
+        if !plan_exists {
+            std::fs::remove_dir_all(repo.0.join(format!(".adlc/changes/{ticket}"))).unwrap();
+        } else {
+            support::planning::write_plan(&repo.0, ticket);
+        }
+        assert_eval_refusal(
+            &repo,
+            ticket,
+            &config,
+            "This eval chain has no plan approval. Run the eval again with `planApproval` set to `approve` in the eval config; every eval run that starts now gets a plan approval.",
+        );
+    }
+}
+
+#[test]
+fn verify_allow_eval_names_an_approval_for_other_text() {
+    let (repo, ticket, config) = eval_chain(true);
+    std::fs::write(
+        repo.0.join(format!(".adlc/changes/{ticket}/spec.md")),
+        support::planning::SPEC.replace("Rows export as plain text.", "Rows export as CSV."),
+    )
+    .unwrap();
+    assert_eval_refusal(
+        &repo,
+        ticket,
+        &config,
+        "The eval approval covers other text than the current plan. Restore the approved spec and decisions, or run the eval again.",
+    );
+}
+
+#[test]
+fn verify_allow_eval_names_a_policy_that_does_not_approve() {
+    let (repo, ticket, config) = eval_chain(true);
+    std::fs::write(
+        &config,
+        r#"{"schema":"adlc.eval/1","planApproval":{"policy":"stop"}}"#,
+    )
+    .unwrap();
+    assert_eval_refusal(
+        &repo,
+        ticket,
+        &config,
+        "The eval config's `planApproval` policy is not `approve`, so no eval approval counts. Point `ADLC_NEXT_EVAL` at the config the run used, or set `planApproval` to `approve` and run the eval again.",
+    );
+}
+
+fn assert_eval_refusal(repo: &Repo, ticket: &str, config: &std::path::Path, expected: &str) {
+    let output = support::command()
+        .current_dir(&repo.0)
+        .env("ADLC_NEXT_EVAL", config)
+        .args([
+            "verify",
+            "--chain",
+            ticket,
+            "--allow-eval",
+            "--mode",
+            "enforce",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(expected), "{stderr}");
+    assert!(
+        !stderr.contains("The eval approval does not cover the current plan."),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn verify_chain_mode_off_remains_a_usage_error() {
     let (repo, ticket, _) = eval_chain(false);
     let output = support::command()
