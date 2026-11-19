@@ -719,11 +719,65 @@ fn opencode_checks_run_state_again_during_an_outage() {
     assert_eq!(r[6]["decision"], "allow", "stopped: {r:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn opencode_finds_an_open_run_from_a_symlinked_project_path() {
+    let repo = open_run_repo();
+    let subdir = repo.join("nested");
+    std::fs::create_dir(&subdir).unwrap();
+    let outside =
+        adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "shim-project-link")
+            .unwrap();
+    let real_outside = outside.path.canonicalize().unwrap();
+    assert!(
+        real_outside
+            .ancestors()
+            .all(|dir| !dir.join(".git").exists())
+    );
+    let link = real_outside.join("project");
+    std::os::unix::fs::symlink(&subdir, &link).unwrap();
+    let Some(r) = drive(
+        "symlinked-project",
+        &repo.join("missing"),
+        &link,
+        &[json!({"harness":{"directory":link},"tool":"write"})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "open run behind symlink: {r:?}");
+    assert_install_message(&r[0]["message"]);
+}
+
+#[test]
+fn opencode_ignores_non_ticket_folders_during_an_outage() {
+    let repo = scratch_repo("shim-stray-run-folders");
+    let runs = repo.join(".git/adlc-next/runs");
+    for name in [
+        "stray",
+        "T-81J0000000000000000000000A",
+        "T-01J0000000000000000000000U",
+        "T-01J0000000000000000000000a",
+        "T-01J0000000000000000000000",
+    ] {
+        assert!(!adlc_core::ids::is_ticket_id(name));
+        std::fs::create_dir_all(runs.join(name)).unwrap();
+    }
+    let Some(r) = drive(
+        "stray-run-folders",
+        &repo.join("missing"),
+        &repo,
+        &[json!({"tool":"write"})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "allow", "only non-ticket folders: {r:?}");
+}
+
 #[test]
 fn opencode_denies_writes_with_an_open_run_in_the_linked_worktree_common_dir() {
     let repo = request_lifecycle_repo("shim-common-dir");
     write_state(&repo, r#"{"status":"open"}"#);
-    let checkout = repo.with_extension("linked");
+    let checkout = repo.join("linked");
     let output = std::process::Command::new("git")
         .args(["worktree", "add", "--detach"])
         .arg(&checkout)
@@ -825,6 +879,8 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
             json!({"tool":"write"}),
             json!({"kind":"prompts"}),
             json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"open"}"#}),
+            json!({"tool":"write"}),
+            json!({"kind":"serve-spawns"}),
             json!({"kind":"wait","ms":600}),
             json!({"kind":"parallel","actions":[{"tool":"write"},{"tool":"write"}]}),
             json!({"kind":"core"}),
@@ -836,11 +892,14 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
     ) else {
         return;
     };
-    for reply in r[4].as_array().unwrap() {
+    assert_eq!(r[4], 1, "must not respawn before the backoff: {r:?}");
+    assert_eq!(r[3]["decision"], "deny", "write inside the open run: {r:?}");
+    assert_recovery_message(&r[3]);
+    for reply in r[6].as_array().unwrap() {
         assert_eq!(reply["decision"], "allow", "retry in an open run: {r:?}");
     }
     assert_eq!(
-        r[5].as_array()
+        r[7].as_array()
             .unwrap()
             .iter()
             .filter(|entry| entry["answered"].is_number())
@@ -848,11 +907,11 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
         2,
         "{r:?}"
     );
-    assert_eq!(r[9], 2, "parallel calls should share one respawn: {r:?}");
-    for i in [0, 7] {
+    assert_eq!(r[11], 2, "parallel calls should share one respawn: {r:?}");
+    for i in [0, 9] {
         assert_eq!(r[i]["decision"], "allow", "{r:?}");
     }
-    for i in [1, 8] {
+    for i in [1, 10] {
         assert_eq!(r[i].as_array().unwrap().len(), 1, "{r:?}");
         assert_outage_notice(&r[i][0], "s-1");
         assert_recovery_message(&json!({"message":r[i][0]["text"]}));

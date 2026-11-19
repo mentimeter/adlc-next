@@ -76,11 +76,13 @@ has not allowed the call expire after 10 seconds. Admitted calls stay tracked un
 and returns `not-ready` if work has not reached disk.
 
 If the core cannot start, exits, sends an invalid reply, or stops answering, known reads
-(`read`, `glob`, `grep`, `list`) pass. Other tools are blocked while the project's Git common directory holds an open
-or unreadable run, or the plugin cannot check for runs. If no run is open, tools still work and each session gets one
-notice per outage. The `adlc_next` tool and `/adlc-next` commands still need the core. A failed spawn gives
-installation instructions. If the core started and then failed, run `adlc-next doctor`. The plugin retries on a later
-call at least five seconds after the failure. Restart OpenCode only if the problem persists.
+(`read`, `glob`, `grep`, `list`) pass. The plugin finds the Git common directory from the project's real path, not
+the session's folder, and ignores Git environment overrides. It checks only ticket-id run folders. Other tools are
+blocked unless all those runs are `finished` or `stopped`, or there are no runs. If Git metadata or run state is
+unreadable, tools stay blocked. When tools still work, each session gets one notice per outage. The `adlc_next` tool
+and `/adlc-next` commands still need the core. A failed spawn gives installation instructions. If the core started
+and then failed, run `adlc-next doctor`. The plugin retries on a later call at least five seconds after the failure.
+Restart OpenCode only if the problem persists.
 Only the oldest pending request runs a timer: 10 seconds, or 10 minutes for `done`'s step check.
 Queued requests get their full timeout once earlier replies arrive; waiting behind `done` does not use it up.
 A reply for a non-head request does not extend the oldest request's clock.

@@ -1746,11 +1746,15 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   Away-off or irrelevant requests keep the normal silent or step-nudge behaviour, including with unreadable settings.
   When the core takes an away
   answer, `nudge` lists the answers and asks the agent to call `next`. This nudge does not use the three-nudge budget.
-- **When the core cannot start or fails, known reads pass.** Other tools are blocked if the project's Git common
-  directory holds an open or unreadable run, if a `.git` entry cannot be resolved, or if the runs directory cannot
-  be read. Otherwise those tools pass, with one repair notice per session per outage. The `adlc_next` tool and
-  `/adlc-next` commands still need the core. The adapter retries on a later call, at least five seconds after the
-  failure (**decided**, #367).
+- **When the core cannot start or fails, known reads pass.** As an exception to the rule that the adapter holds no
+  logic, the OpenCode adapter finds the Git common directory and reads only the status in `state.json` for
+  ticket-id run folders there. It needs this check because the core is down. It starts at the real path of
+  `ctx.location.directory` (the core's working directory), not at each session's folder. It does not read `GIT_DIR`,
+  `GIT_COMMON_DIR`, or `GIT_CEILING_DIRECTORIES`. A run's status is `open`, `finished`, or `stopped`; anything other
+  than `finished` or `stopped`, including an unreadable state, blocks other tools. An unresolved project path or
+  `.git` entry, or an unreadable runs directory, also blocks them. Otherwise those tools pass, with one repair notice
+  per session per outage. The `adlc_next` tool and `/adlc-next` commands still need the core. The adapter retries on
+  a later call, at least five seconds after the failure (**decided**, #367).
 - **Proposed (#276).** `approvalPrompt` means the adapter gives every completed `question` call, with its arguments
   and answers, to `adlc-next approve --chat`, and replaces the tool result with the returned text. A harness without
   a question prompt that only the person's client answers does not report it; its runs keep the terminal path. In

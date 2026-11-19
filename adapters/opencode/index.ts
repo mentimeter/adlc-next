@@ -10,12 +10,13 @@ export default { id: "adlc-next", async setup(ctx) {
   const text = path => { if (!statSync(path).isFile()) throw new Error("Not a file"); return readFileSync(path, "utf8").trim(); };
   const directory = (base, path) => { if (!path) throw new Error("Missing Git directory"); const dir = realpathSync(resolve(base, path));
     if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory"); return dir; };
-  const openRun = () => { try { let dir = resolve(cwd), dot = join(dir, ".git");
+  const openRun = () => { try { let dir = realpathSync(cwd), dot = join(dir, ".git");
     while (!exists(dot)) { const parent = dirname(dir); if (parent === dir) return false; dir = parent; dot = join(dir, ".git"); }
     const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
     const common = join(git, "commondir"), runs = join(exists(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
-    return exists(runs) && readdirSync(runs, { withFileTypes: true }).some(e => (e.isDirectory() || e.isSymbolicLink()) &&
-      !["finished", "stopped"].includes(JSON.parse(text(join(runs, e.name, "state.json")))?.status)); } catch { return true; } };
+    return exists(runs) && readdirSync(runs, { withFileTypes: true }).some(e => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(e.name) && // ids::is_ticket_id
+      (e.isDirectory() || e.isSymbolicLink()) && !["finished", "stopped"].includes(JSON.parse(text(join(runs, e.name, "state.json")))?.status));
+  } catch { return true; } };
   const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map(), notices = new Set();
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]);
   const callID = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]), tracked = e => !["adlc_next", "execute"].includes(e.tool);
@@ -29,8 +30,7 @@ export default { id: "adlc-next", async setup(ctx) {
       for (const p of pending.values()) p.reject(c.failure); pending.clear(); lines?.close(); child?.kill(); };
     try { child = c.child = spawn(bin, ["serve"], opts); } catch { stop(); return; }
     c.ready = new Promise(done => { child.once("spawn", () => { spawned = true; done(); }); child.once("error", done); });
-    lines = createInterface({ input: child.stdout }); lines.on("close", stop);
-    child.on("error", stop).on("exit", stop); child.stdin.on("error", stop);
+    lines = createInterface({ input: child.stdout }); lines.on("close", stop); child.on("error", stop).on("exit", stop); child.stdin.on("error", stop);
     c.arm = () => { clearTimeout(timer); const p = pending.values().next().value; if (p) timer = setTimeout(stop, p.timeout); };
     lines.on("line", line => { if (c !== core || c.failure) return;
       try { const r = JSON.parse(line), p = pending.get(r?.id), head = pending.keys().next().value; if (!p) return stop();

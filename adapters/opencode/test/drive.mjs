@@ -62,7 +62,8 @@ globalThis.setTimeout = (callback, ms, ...args) => {
 // A data URL runs plain JavaScript in index.ts on Node without a TS loader.
 const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
 const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
-const fake = fakeContext(process.cwd(), { ...options, waitSlowDone: () => slowDone });
+// Preserve a supplied project path: process.cwd() already resolves directory symlinks.
+const fake = fakeContext(options.directory ?? process.cwd(), { ...options, waitSlowDone: () => slowDone });
 const cleanup = await plugin.setup(fake.ctx);
 await coreReady;
 await fake.installLaterHook();
