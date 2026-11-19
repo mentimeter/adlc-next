@@ -2221,7 +2221,7 @@ Eval mode never uses the person's key. `Signer::Eval` signs with the configured 
 the statement unsigned when none is configured. Its author and committer are
 `adlc-next eval <eval@adlc-next.invalid>`, with `Adlc-Signer: eval` and `Adlc-Actor: eval`.
 Every eval signature outcome and the chain summary are `eval`, never `certified`.
-A real run accepts only a `person` plan approval and a real chain. The
+A real run accepts only a `person` plan approval, or an express approval where it is allowed (§6, **Proposed #465**), and a real chain. The
 `signing.identity.eval-approval-never-certified` vector pins this identity rule.
 
 - A statement is signed by the person who ran the step. It shows who ran it. It does not prove that the step ran
