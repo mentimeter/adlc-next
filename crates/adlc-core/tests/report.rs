@@ -174,12 +174,14 @@ fn rejects_session_and_extra_arguments() {
 #[test]
 fn scrubs_known_values_and_common_secret_forms() {
     let known = ["synthetic", "report", "secret"].join("-");
+    let github = ["synthetic", "github", "value"].join("-");
+    let gateway = ["synthetic", "gateway", "value"].join("-");
     let common = format!("{}{}", ["gh", "p", "_"].concat(), "x".repeat(36));
     let (root, dir, _) = setup("report-scrubbing", &format!("Check {known}\nAnother line"));
     state::append_log(
         &dir,
         &json!({"ts":123,"request":{"op":known},"reply":{"ok":false,"refusal":{
-            "code":"synthetic-refusal","message":format!("Value: {known}"),"next":common
+            "code":"synthetic-refusal","message":format!("Value: {known} {github} {gateway}"),"next":common
         }}}),
     )
     .unwrap();
@@ -187,6 +189,8 @@ fn scrubs_known_values_and_common_secret_forms() {
         command(&root)
             .arg("report")
             .env("GH_TOKEN", &known)
+            .env("GITHUB_TOKEN", &github)
+            .env("AI_GATEWAY_API_KEY", &gateway)
             .output()
             .unwrap(),
     );
@@ -194,12 +198,74 @@ fn scrubs_known_values_and_common_secret_forms() {
         &text,
         &[
             "title: Check [redacted]",
-            "  message: Value: [redacted]",
+            "  message: Value: [redacted] [redacted] [redacted]",
             "  next: [redacted]",
             "  123 [redacted] refused synthetic-refusal",
         ],
     );
-    assert!(!text.contains(&known) && !text.contains(&common), "{text}");
+    for secret in [&known, &github, &gateway, &common] {
+        assert!(!text.contains(secret), "{text}");
+    }
+}
+
+#[test]
+fn scrubs_secret_prefixes_at_the_title_and_refusal_limits() {
+    let secret = ["hidden", "gateway", "value"].join("-").repeat(256);
+    let title_start = "x".repeat(108);
+    let message_start = "y".repeat(1988);
+    let (root, dir, _) = setup(
+        "report-redact-before-cap",
+        &format!("{title_start}{secret}"),
+    );
+    state::append_log(
+        &dir,
+        &json!({"ts":123,"request":{"op":"next"},"reply":{"ok":false,"refusal":{
+            "code":"synthetic-refusal","message":format!("{message_start}{secret}"),"next":"Retry."
+        }}}),
+    )
+    .unwrap();
+    let text = bundle(
+        command(&root)
+            .arg("report")
+            .env("AI_GATEWAY_API_KEY", &secret)
+            .output()
+            .unwrap(),
+    );
+    for label in ["title:", "  message:"] {
+        let line = text.lines().find(|line| line.starts_with(label)).unwrap();
+        assert!(!line.contains(&secret[..8]), "secret prefix in {label}");
+    }
+    assert_lines(
+        &text,
+        &[
+            &format!("title: {title_start}[redacted]"),
+            &format!("  message: {message_start}[redacted]"),
+        ],
+    );
+}
+
+#[test]
+fn replaces_runs_of_three_or_more_backticks_in_report_fields() {
+    let (root, dir, _) = setup(
+        "report-backticks",
+        "Keep `one` and ``two``, replace ```three```",
+    );
+    state::append_log(
+        &dir,
+        &json!({"ts":123,"request":{"op":"next"},"reply":{"ok":false,"refusal":{
+            "code":"synthetic-refusal","message":"````text\nExample\n````","next":"Retry."
+        }}}),
+    )
+    .unwrap();
+    let text = bundle(report(&root, &["report"]));
+    assert_lines(
+        &text,
+        &[
+            "title: Keep `one` and ``two``, replace '''three'''",
+            "  message: ''''text Example ''''",
+        ],
+    );
+    assert!(!text.contains("```"));
 }
 
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -227,6 +293,21 @@ fn reports_without_writing_repo_or_run_files() {
     assert_eq!(files(&dir), before_run);
     assert_eq!(files(&git.common_dir), before_git);
     assert_eq!(status(), before_status);
+}
+
+#[test]
+fn report_ignores_invalid_eval_mode_without_writing() {
+    let (root, _, run) = setup("report-invalid-eval", "Only read");
+    let before = files(&root);
+    let text = bundle(
+        command(&root)
+            .arg("report")
+            .env("ADLC_NEXT_EVAL", root.join("missing-eval.json"))
+            .output()
+            .unwrap(),
+    );
+    assert_lines(&text, &[&format!("run: {run}")]);
+    assert_eq!(files(&root), before);
 }
 
 #[test]

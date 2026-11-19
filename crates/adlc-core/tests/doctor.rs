@@ -396,13 +396,11 @@ fn doctor_installs_and_updates_the_report_skill() {
         assert!(output.status.success(), "{output:?}");
         let text = String::from_utf8_lossy(&output.stdout);
         let mut lines = text.lines();
+        assert!(lines.any(|line| line.starts_with("plugin:")), "{text}");
+        let expected_line = format!("skill: {expected} ({})", skill.display());
+        assert!(lines.any(|line| line == expected_line), "{text}");
         assert!(
-            lines.any(|line| line.starts_with("plugin-binary:")),
-            "{text}"
-        );
-        assert_eq!(
-            lines.next(),
-            Some(format!("skill: {expected} ({})", skill.display()).as_str()),
+            lines.any(|line| line.starts_with("signing: note:")),
             "{text}"
         );
         assert_eq!(text.lines().last() == Some("OK"), ok, "{text}");
@@ -453,6 +451,13 @@ fn report_skill_matches_the_tester_report_template() {
         assert_eq!(headings.next(), Some(expected));
     }
     assert_eq!(headings.next(), Some("### Report bundle"));
+}
+
+#[test]
+fn report_skill_uses_single_quoted_arguments_and_tilde_fences() {
+    let skill = std::fs::read_to_string(report_skill_source()).unwrap();
+    assert!(skill.contains("--title '<title>' --body-file '<file>'"));
+    assert_eq!(skill.matches("~~~~text").count(), 2);
 }
 
 #[test]

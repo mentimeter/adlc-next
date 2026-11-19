@@ -25,12 +25,13 @@ pub(crate) fn bundle(cwd: &Path, run_id: Option<&str>) -> Result<String, String>
         .filter(|value| !value.is_empty())
         .collect();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
-    render(cwd, run_id)
+    render(cwd, run_id, &known)
         .map(|text| adlc_evidence::scrub(&text, &known))
         .map_err(|error| adlc_evidence::scrub(&error, &known))
 }
 
-fn render(cwd: &Path, run_id: Option<&str>) -> Result<String, String> {
+fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, String> {
+    let field = |text: &str, limit| field(text, limit, known);
     let repo = git::discover(cwd).ok();
     let branch = repo.as_ref().and_then(|repo| repo.branch.as_deref());
     let run = match run_id {
@@ -59,7 +60,7 @@ fn render(cwd: &Path, run_id: Option<&str>) -> Result<String, String> {
         crate::version(),
         std::env::consts::OS,
         std::env::consts::ARCH,
-        harness()
+        harness(known)
     );
     let branch = run
         .as_ref()
@@ -88,8 +89,8 @@ fn render(cwd: &Path, run_id: Option<&str>) -> Result<String, String> {
             WaitingFor::Engineer => "engineer",
         };
         let step = field(&step, FIELD_LIMIT);
-        let title = title(&repo.top, run);
-        let (refusal, events) = read_log(&dir);
+        let title = title(&repo.top, run, known);
+        let (refusal, events) = read_log(&dir, known);
         let refusal = refusal.or_else(|| {
             let counted = run.counted_refusal.as_ref()?;
             Some([
@@ -127,14 +128,36 @@ fn render(cwd: &Path, run_id: Option<&str>) -> Result<String, String> {
     Ok(text)
 }
 
-fn field(text: &str, limit: usize) -> String {
-    text.chars()
-        .take(limit)
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect()
+fn field(text: &str, limit: usize, known: &[&str]) -> String {
+    display_field(&adlc_evidence::scrub(text, known), limit)
 }
 
-fn title(top: &Path, run: &RunState) -> String {
+fn display_field(scrubbed: &str, limit: usize) -> String {
+    let mut text = String::new();
+    let mut chars = scrubbed.chars().peekable();
+    let mut remaining = limit;
+    while remaining > 0 {
+        let Some(ch) = chars.next() else { break };
+        if ch == '`' {
+            let mut count = 1;
+            while chars.next_if_eq(&'`').is_some() {
+                count += 1;
+            }
+            let shown = count.min(remaining);
+            text.extend(std::iter::repeat_n(
+                if count >= 3 { '\'' } else { ch },
+                shown,
+            ));
+            remaining -= shown;
+        } else {
+            text.push(if ch.is_control() { ' ' } else { ch });
+            remaining -= 1;
+        }
+    }
+    text
+}
+
+fn title(top: &Path, run: &RunState, known: &[&str]) -> String {
     let ticket = top.join(".adlc/changes").join(&run.run).join("ticket.json");
     let ticket = fs::read(ticket)
         .ok()
@@ -142,10 +165,11 @@ fn title(top: &Path, run: &RunState) -> String {
     if let Some(title) = ticket.as_ref().and_then(|ticket| ticket["title"].as_str())
         && !title.trim().is_empty()
     {
-        return field(title, FIELD_LIMIT);
+        return field(title, FIELD_LIMIT, known);
     }
-    field(
-        run.request
+    let request = adlc_evidence::scrub(&run.request, known);
+    display_field(
+        request
             .lines()
             .next()
             .filter(|line| !line.trim().is_empty())
@@ -154,7 +178,8 @@ fn title(top: &Path, run: &RunState) -> String {
     )
 }
 
-fn read_log(dir: &Path) -> (Option<[String; 3]>, VecDeque<String>) {
+fn read_log(dir: &Path, known: &[&str]) -> (Option<[String; 3]>, VecDeque<String>) {
+    let field = |text: &str| field(text, FIELD_LIMIT, known);
     let mut last_refusal = None;
     let mut events = VecDeque::with_capacity(EVENT_LIMIT);
     let Ok(log) = File::open(dir.join("log.jsonl")) else {
@@ -177,14 +202,14 @@ fn read_log(dir: &Path) -> (Option<[String; 3]>, VecDeque<String>) {
                 refusal["next"].as_str(),
             )
         {
-            last_refusal = Some([code, message, next].map(|value| field(value, FIELD_LIMIT)));
+            last_refusal = Some([code, message, next].map(field));
         }
         let Some(op) = entry["request"]["op"].as_str() else {
             continue;
         };
         let ts = match &entry["ts"] {
             Value::Number(ts) => ts.to_string(),
-            Value::String(ts) => field(ts, FIELD_LIMIT),
+            Value::String(ts) => field(ts),
             _ => continue,
         };
         let step = reply["step"]
@@ -192,9 +217,9 @@ fn read_log(dir: &Path) -> (Option<[String; 3]>, VecDeque<String>) {
             .or_else(|| entry["request"]["step"].as_str());
         let result = if ok { "ok" } else { "refused" };
         let code = (!ok).then(|| refusal["code"].as_str()).flatten();
-        let mut event = format!("{ts} {}", field(op, FIELD_LIMIT));
+        let mut event = format!("{ts} {}", field(op));
         for part in step.into_iter().chain([result]).chain(code) {
-            write!(event, " {}", field(part, FIELD_LIMIT)).unwrap();
+            write!(event, " {}", field(part)).unwrap();
         }
         if events.len() == EVENT_LIMIT {
             events.pop_front();
@@ -204,7 +229,7 @@ fn read_log(dir: &Path) -> (Option<[String; 3]>, VecDeque<String>) {
     (last_refusal, events)
 }
 
-fn harness() -> String {
+fn harness(known: &[&str]) -> String {
     let present = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let name = if present("OPENCHAMBER_RUNTIME") {
         "OpenChamber"
@@ -213,7 +238,8 @@ fn harness() -> String {
     } else {
         return "unknown".into();
     };
-    match opencode_version() {
+    let version = opencode_version().map(|version| field(&version, FIELD_LIMIT, known));
+    match version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         Some(version) => format!("{name} (opencode {version})"),
         None => format!("{name} (version unknown)"),
     }
@@ -239,13 +265,14 @@ fn opencode_version() -> Option<String> {
     let reader = std::thread::Builder::new().spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut line = Vec::new();
+        // Reject an oversized line instead of passing a clipped secret to the scrubber.
+        let max_bytes = FIELD_LIMIT * 4;
         let version = (&mut reader)
-            .take((FIELD_LIMIT * 4) as u64)
+            .take((max_bytes + 1) as u64)
             .read_until(b'\n', &mut line)
             .ok()
-            .and_then(|_| std::str::from_utf8(&line).ok())
-            .map(|line| field(line.trim(), FIELD_LIMIT))
-            .filter(|line| !line.is_empty());
+            .filter(|&len| len <= max_bytes)
+            .and_then(|_| String::from_utf8(line).ok());
         let _ = send.send(version);
         let _ = io::copy(&mut reader, &mut io::sink());
     });
