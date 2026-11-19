@@ -498,6 +498,53 @@ fn approve_and_approve_chat_refuse_in_eval_mode() {
     }
 }
 #[test]
+fn guard_denies_and_counts_harness_questions_in_an_eval_run() {
+    let repo = support::scratch_repo("eval-guard-question");
+    let config = json!({"schema":"adlc.eval/1"});
+    let (e, path) = engine(&repo, config);
+    let question = json!({"tool":"question","args":{"questions":[{"question":"Which format?"}]}});
+    assert_eq!(
+        ask(&e, "tool-before", question.clone())["decision"],
+        "allow"
+    );
+    let started = start(&e);
+    let run = started["run"].as_str().unwrap();
+    // An unrelated session in the same repository does not belong to the run.
+    let mut unrelated = question.clone();
+    unrelated["session"] = json!("unrelated");
+    assert_eq!(ask(&e, "tool-before", unrelated)["decision"], "allow");
+    let mut child = question.clone();
+    child["session"] = json!("child");
+    child["parentSession"] = json!("eval-test");
+    // Prompt text mentioning the eval folder is still a question attempt.
+    child["args"]["questions"][0]["question"] = json!(format!("Use {}?", path.display()));
+    for attempt in [question, child] {
+        let reply = ask(&e, "tool-before", attempt);
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["next"]
+                .as_str()
+                .unwrap()
+                .contains("Decide for yourself or call done"),
+            "{reply}"
+        );
+    }
+
+    let mode = EvalMode::load(&repo, &path).unwrap();
+    let resumed = Engine::new(repo, steps::stubs()).with_eval(Some(mode));
+    for _ in 0..2 {
+        let status = ask(&resumed, "status", json!({"run":run}));
+        assert_eq!(
+            status["interventions"],
+            json!({"harness-question":{"deny":2}}),
+            "{status}"
+        );
+        assert_eq!(status["session"], "eval-test", "{status}");
+        assert_eq!(status["waitingFor"], "agent", "{status}");
+    }
+}
+
+#[test]
 fn guard_denies_commands_that_name_the_eval_variable() {
     let repo = support::scratch_repo("eval-guard-var");
     let e = Engine::new(repo, steps::stubs());

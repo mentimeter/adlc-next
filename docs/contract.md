@@ -1357,6 +1357,11 @@ A settlement failure stops terminally with `by: eval`, `policy: error` and that 
 and logs `eval-stop`. In eval, a `config` refusal that comes with a settlement saves the settled
 state rather than rolling it back. This prevents repeating an owner moment that was already settled.
 
+For unattended runs, forward every tool call to `tool-before` as usual. The core settles its own
+prompts by policy and denies the harness `question` tool in every step of an open eval run, including
+child sessions. The denial tells the agent to decide for itself or call `done`. The harness does not
+need its own eval rule for this tool. Real runs keep the usual behavior.
+
 A refusal that does not count as a try, or an agent that stops calling the core, never reaches a
 handover. The harness needs its own time limit. Read the end of a run from `status`: `finished` or
 `stopped`; the latter includes the `stopped` record.
@@ -1371,9 +1376,11 @@ To stop an eval run personally, run `adlc-next stop --run ID` in a terminal with
 Status and packets carry `eval: true`, as do dashboard rows. Each simulated answer logs `eval-answer`
 with its moment, policy, question, answer and `ts` (Unix milliseconds); approval also records the statement
 commit. Replies carry a `notice` naming the simulated answers. Recorded answers have `by: eval`.
-Eval state and status include `interventions`, a map from moment to policy to count, for example
+Eval state and status include `interventions`, a map from moment or intervention type to policy or outcome to count, for example
 `{"questions":{"owner-model":2},"plan-approval":{"approve":1},"handover":{"retry":1}}`.
 Every simulated answer and every eval stop increments its own entry in the same state write.
+A denied `question` call increments `interventions["harness-question"]["deny"]` once per governing
+eval run, without storing the question text or advancing the step.
 A simulated stop answer counts both the answer and the resulting stop. Repeated status reads do not
 increment counts. Answer and stop log events include the current counts; restarts retain them.
 Real runs omit the field. The closing statement references an `eval-record` with the config digest,

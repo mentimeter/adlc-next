@@ -841,6 +841,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
         &v["context"],
         &[
             req("harness", Ty::NonEmptyStr),
+            opt("eval", Ty::Bool),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
             req("mayWrite", Ty::StrList),
@@ -852,7 +853,11 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
     check_request(&v["request"])?;
     check_fields(
         &v["expect"],
-        &[req("decision", DECISION), opt("reasonContains", Ty::Str)],
+        &[
+            req("decision", DECISION),
+            opt("reasonContains", Ty::Str),
+            opt("nextContains", Ty::Str),
+        ],
         "expect",
     )
 }

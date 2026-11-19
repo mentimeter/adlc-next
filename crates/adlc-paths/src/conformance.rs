@@ -1,7 +1,7 @@
 //! The replies of `adlc-next conformance glob` and `adlc-next conformance
 //! tool-before`. The binary calls these once per input line.
 
-use crate::decide::{StepContext, decide};
+use crate::decide::{StepContext, decide, eval_boundary_at, eval_question_denial};
 use crate::glob;
 use serde_json::{Map, Value, json};
 
@@ -115,14 +115,17 @@ pub fn tool_before_reply(input: &Value) -> Value {
                 .filter_map(Value::as_str)
                 .map(Into::into)
                 .collect();
-            let mut reply = crate::decide::eval_boundary_at(
-                std::path::Path::new(&step.root),
-                &tool,
-                &args,
-                &folders,
-            )
-            .unwrap_or_else(|| decide(&step, &tool, &args))
-            .to_json();
+            let mut reply =
+                eval_boundary_at(std::path::Path::new(&step.root), &tool, &args, &folders)
+                    .or_else(|| {
+                        if input["context"]["eval"].as_bool() == Some(true) {
+                            eval_question_denial(&tool)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_else(|| decide(&step, &tool, &args))
+                    .to_json();
             reply["id"] = id;
             reply
         }

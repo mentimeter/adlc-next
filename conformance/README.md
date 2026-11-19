@@ -225,8 +225,8 @@ refuses `base-config-unreadable` before defaults or judgments (§12).
 `signals.config.base-unreadable` pins the refusal's code and empty output. The core's read and type checks are tested
 in `crates/adlc-core/src/signals.rs`.
 
-Tool-before vectors accept an optional string `expect.reasonContains`. Both the library and binary runners require
-the reply's `reason` to contain that text when it is present.
+Tool-before vectors accept optional strings `expect.reasonContains` and `expect.nextContains`. Both runners check
+these against the corresponding reply fields. Set `context.eval: true` to model an open eval run.
 
 Tool-before vectors may have a `fixture` object with `dirs` and `files` (lists of names), and `symlinks` (a list of
 `{ "path", "target" }` objects). Directory, file and link names are relative to a fresh scratch folder. Names must have
