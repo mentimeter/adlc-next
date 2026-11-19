@@ -29,6 +29,23 @@ fn security_prompt_teaches_the_cases_that_need_review() {
             .ends_with("Return only the required findings JSON; do not invent finding ids.")
     );
 }
+
+#[test]
+fn tests_prompt_flags_missing_ci_tools_and_filter_edges() {
+    let prompt = include_str!("../reviewers/tests.md");
+    for required in [
+        "tool CI does not install",
+        "skip when it is missing outside CI",
+        "skips when a required tool is missing in CI",
+        "filter or matcher",
+        "bare `--`",
+        "empty string",
+        "lone `-`",
+    ] {
+        assert!(prompt.contains(required), "missing {required}: {prompt}");
+    }
+}
+
 use adlc_models::ModelsConfig;
 use adlc_review::{
     packet::Packet,

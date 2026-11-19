@@ -150,7 +150,7 @@ Markdown prose with no ids in it (**decided**). A spec has two parts, split by a
 | `## Appendix` | The parts below, in this order | No |
 | `### Changes` | Optional. The files touched and the mechanism | No |
 | `### Implementation choices` | Optional. One line per choice that only the code shows | No |
-| `### Test plan` | Optional. The tests to write | No |
+| `### Test plan` | Optional. The tests to write, the CI step that installs each outside tool, a skip when it is missing outside CI and a failure when it is missing in CI, and the edge values filters must reject | No |
 | `### Checks` | Last. One `Check N: <command>` line for each done-when line | No |
 
 At `plan`, `questions` and `plan-approval`, a check is refused when all its words, after leading `NAME=value` words,

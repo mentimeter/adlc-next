@@ -18,14 +18,14 @@ pub(crate) use existing_test_plan;
 
 const BRIEF: &str = concat!(
     r#"Plan {run}. Read the full request verbatim in `{requestFile}`. Request: {request}
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1, D2…. Give exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer. Never repeat options. If unsure, append {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve answers exactly. Link decisions to changed sections above ---, or set noChange true with specSection null.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Give exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer. Never repeat options. If unsure, append {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve answers exactly. Link decisions to changed sections above ---, or set noChange true with specSection null.
 Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, repeat both commands and done; the core updates run fields first.
 Fill ticket <placeholders>; preserve signals, steps, size and tests. Append new signals.
 {ticketShape}
 "#,
     existing_test_plan!(),
     r#"
-Above ---, write for a product manager: plain words. Other paths, code and commands go below. Done-when line N gets exactly one Check N: `<command>` line runnable here. A check may quote an argument (`--name="two words"`). Put pipes/redirects/`;`/`&&`/`$` in repo scripts. The core runs the test command itself; checks must not repeat it or part of it. Name narrower checks, e.g. one test. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
+Above ---, write for a product manager: plain words. Other paths, code and commands go below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Checks may quote an argument (`--name="two words"`). Put pipes/redirects/`;`/`&&`/`$` in repo scripts. The core runs the test command itself; checks must not repeat it or part of it. Name narrower checks, e.g. one test. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -43,6 +43,7 @@ spec.md:
 ### Changes
 ### Implementation choices
 ### Test plan
+<CI-installed tools; filters reject `--`>
 ### Checks
 Check 1: `<command>`
 End of spec.md."#
@@ -54,6 +55,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserv
 "#,
     existing_test_plan!(),
     r#"
+Under ### Test plan, name the CI step that installs each outside tool, and make the test skip when the tool is missing outside CI and fail when it is missing in CI. Name edge values filters must reject, such as bare `--`.
 Keep one Check N under ### Checks per Done-when line. A check may quote an argument (`--name="two words"`); put pipes, redirects, `;`, `&&` and `$` in a repository script. Keep commands, other paths and code below ---.
 Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for approval of the revised covered plan. On uncommitted-changes, repeat both commands and done; the core updates run fields first."#
 );
@@ -64,6 +66,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answ
 "#,
     existing_test_plan!(),
     r#"
+Under ### Test plan, name the CI step that installs each outside tool, and make the test skip when the tool is missing outside CI and fail when it is missing in CI. Name edge values filters must reject, such as bare `--`.
 Keep one runnable Check N under ### Checks per Done-when line. Keep other paths, commands and code below ---. A check may quote an argument (`--name="two words"`); put pipes, redirects, `;`, `&&` and `$` in a repository script.
 Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for new approval. If core fields change, commit again and call done."#
 );
@@ -570,6 +573,8 @@ mod tests {
             "## Changed tests",
             "If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests",
             "- `<test file>`: <why its expected behavior changes>",
+            "CI-installed tools",
+            "filters reject `--`",
             "write for a product manager: plain words",
             "Read the full request verbatim in",
             "repeat both commands and done; the core updates run fields first",
@@ -603,6 +608,8 @@ mod tests {
             .brief_for(RUN, &"Change the outcome. ".repeat(200), file);
             assert!(brief.contains("If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests"), "{brief}");
             assert!(brief.contains(required), "{brief}");
+            assert!(brief.contains("installs each outside tool"), "{brief}");
+            assert!(brief.contains("bare `--`"), "{brief}");
             assert!(
                 crate::steps::word_count(&brief) + 7 <= crate::steps::MAX_INSTRUCTION_WORDS,
                 "{brief}"
