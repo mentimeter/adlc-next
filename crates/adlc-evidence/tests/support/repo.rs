@@ -134,6 +134,8 @@ impl Repo {
             ("user.email", "author@example.org"),
             ("commit.gpgsign", "false"),
             ("core.autocrlf", "false"),
+            ("maintenance.auto", "false"),
+            ("gc.auto", "0"),
         ] {
             git(&repo.0, &["config", key, value]);
         }
