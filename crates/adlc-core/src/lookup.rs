@@ -9,7 +9,7 @@ use crate::refusal::Refusal;
 use crate::state;
 use crate::steps::StepTable;
 use adlc_paths::config;
-use adlc_paths::decide::{Decision, RunLookup, StepContext};
+use adlc_paths::decide::{Decision, Listed, ListedWord, RunLookup, StepContext};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -117,6 +117,65 @@ impl RunLookup for StoreLookup<'_> {
             })
             .collect()
     }
+
+    fn listed_commands(&self, run: &str) -> Vec<Listed> {
+        let open = self
+            .governing_runs()
+            .iter()
+            .find(|state| state.run == run)
+            .map(|state| state.open)
+            .or_else(|| {
+                state::load(&self.repo.common_dir, run)
+                    .ok()
+                    .map(|state| state.open)
+            });
+        let dir = state::run_dir(&self.repo.common_dir, run);
+        if !open
+            .and_then(|open| crate::signals::step_at(&dir, self.table, open))
+            .is_some_and(|step| crate::second_opinion_step::review_like(step.id))
+        {
+            return Vec::new();
+        }
+        read_listed_commands(&self.repo.top).unwrap_or_default()
+    }
+}
+
+fn read_listed_commands(top: &Path) -> Option<Vec<Listed>> {
+    let packs = adlc_packs::manifest::builtin().ok()?;
+    let overrides = adlc_packs::config::static_checks(top, packs).ok()?;
+    let tests = adlc_packs::config::test_commands(top).ok()?;
+    let checks = packs.iter().flat_map(|pack| {
+        pack.static_checks.iter().filter_map(|check| {
+            overrides
+                .get(&format!("{}/{}", pack.id, check.id))
+                .or_else(|| check.lint.is_none().then_some(&check.command))
+        })
+    });
+    tests
+        .iter()
+        .map(|command| (command, false))
+        .chain(checks.map(|command| (command, true)))
+        .map(|(command, expand_files)| {
+            let words = adlc_ticket::program::words(command).ok()?;
+            let assignments = words.iter().take_while(|word| word.assignment_ok).count();
+            let words = words
+                .into_iter()
+                .enumerate()
+                .map(|(index, word)| {
+                    if expand_files
+                        && index > assignments
+                        && word.unquoted
+                        && word.text == "{files}"
+                    {
+                        ListedWord::Files
+                    } else {
+                        ListedWord::Fixed(word.text)
+                    }
+                })
+                .collect();
+            Some(Listed { words, assignments })
+        })
+        .collect()
 }
 
 impl StoreLookup<'_> {

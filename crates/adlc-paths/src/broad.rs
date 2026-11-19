@@ -25,7 +25,7 @@ fn literal_glob(c: char) -> char {
     }
 }
 
-fn mask_literal_globs(text: &str) -> String {
+pub(crate) fn mask_literal_globs(text: &str) -> String {
     text.chars().map(literal_glob).collect()
 }
 

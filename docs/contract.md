@@ -1717,6 +1717,14 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   For a variable denial, it is "Write the variable's value out in the command, such as `--target-dir target/other`."
   Config-file options, inherited environment values, and encoded separators such as `CARGO_ENCODED_RUSTFLAGS`'s
   0x1F remain known gaps (**decided**, issues #58 and #89).
+- **Proposed (#423).** In `review` and `second-opinion`, a shell call may also run a listed command: `test.command`, a
+  `test.scopes` command, or a static check of a built-in pack, after the repository's `staticChecks` overrides. The call
+  must be one simple command whose words, after quote removal, equal the listed command's words, including any leading
+  `NAME=value` words. It must have no chaining, pipes, redirects, substitutions or `cd`, and its working directory must
+  resolve to the repository root. In a static check, `{files}` matches one or more words, each a relative path to an
+  existing file inside the worktree that does not start with `-`, has no `..` segment and is not under `.git`. A listed
+  command then gets the known-runner path checks. Build and static-checks already ran these commands, so this adds no
+  new reach. A config that cannot be read lists nothing.
 - A redirect on `cd` is checked from the folder the shell was in before the change, because the shell opens the
   redirect first (**decided**, issue #52).
 - `CDPATH` can move a relative `cd`. When a line assigns `CDPATH`, including through `printf -v CDPATH` or
