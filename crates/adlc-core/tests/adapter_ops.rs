@@ -195,10 +195,13 @@ fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
 fn an_agent_cannot_enable_away_without_an_open_run() {
     let (_, engine) = engine();
     let exe = std::env::current_exe().unwrap();
-    for command in [
-        format!("'{}' settings set owner.away 10m", exe.display()),
-        "adlc-next settings set owner.away 10m".into(),
-        "env adlc-next settings set owner.away 5m".into(),
+    for (command, args) in [
+        (
+            format!("'{}' settings set owner.away 10m", exe.display()),
+            "'10m'",
+        ),
+        ("adlc-next settings set owner.away 10m".into(), "<value>"),
+        ("env adlc-next settings set owner.away 5m".into(), "<value>"),
     ] {
         let reply = ask(
             &engine,
@@ -208,6 +211,12 @@ fn an_agent_cannot_enable_away_without_an_open_run() {
         );
         assert_eq!(reply["decision"], "deny", "{reply}");
         assert!(reply["next"].as_str().unwrap().contains("terminal"));
+        assert_eq!(
+            reply["next"],
+            format!(
+                "Ask the owner to run `adlc-next settings set owner.away {args}` in their terminal. An agent may only set owner.away to off."
+            )
+        );
     }
     let reply = ask(
         &engine,

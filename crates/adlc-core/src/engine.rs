@@ -450,20 +450,24 @@ impl Engine {
                 .unwrap_or_default()
                 .iter()
                 .any(|command| command.to_ascii_lowercase().contains("owner.away"));
+        let terminal_command = || {
+            setting.as_ref().map_or_else(
+                || "adlc-next settings set owner.away <value>".into(),
+                |(key, value)| crate::settings::terminal_set_command(key, value),
+            )
+        };
         let mut reply = if (setting.is_some() || away_command)
             && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
         {
-            let command = setting.as_ref().map_or_else(
-                || "adlc-next settings set owner.away <value>".into(),
-                |(key, value)| crate::settings::terminal_set_command(key, value),
-            );
+            let command = terminal_command();
             json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner to run `{command}` in their terminal.")})
         } else if away_command
             && setting
                 .as_ref()
                 .is_none_or(|(key, value)| *key != "owner.away" || value != "off")
         {
-            json!({"decision":"deny", "reason":"Only the person in a terminal can turn owner.away on.", "next":"Ask the owner to run the printed settings command in their terminal. An agent may only set owner.away to off."})
+            let command = terminal_command();
+            json!({"decision":"deny", "reason":"Only the person in a terminal can turn owner.away on.", "next":format!("Ask the owner to run `{command}` in their terminal. An agent may only set owner.away to off.")})
         } else if let Some((key, value)) = setting {
             match runs.runs_for_session(session) {
                 Err(denial) => denial.to_json(),

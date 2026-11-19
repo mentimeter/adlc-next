@@ -1059,6 +1059,69 @@ fn chat_stopped_approval_prompt_reoffers_the_prompt() {
 }
 
 #[test]
+fn chat_distinguishes_malformed_approval_answers_from_a_stopped_prompt() {
+    let (_, repo, run, packet) = setup_chat();
+    let discovered = git::discover(&repo).unwrap();
+    for (answers, problem) in [
+        (json!([["Approve", "Change"]]), "2 answers"),
+        (json!([["Approve"], ["Change"]]), "2 answers"),
+        (json!([[123]]), "an unreadable answer"),
+        (json!({"answer": "Approve"}), "an unreadable answer"),
+        (Value::Null, "an unreadable answer"),
+    ] {
+        let reply = approve::chat(
+            &discovered,
+            &json!({"session":"synthetic", "input":packet["approvalPrompt"]["args"], "answers":answers}),
+        );
+        let text = reply["text"].as_str().unwrap();
+        assert!(
+            text.starts_with(&format!(
+                "The approval prompt came back with {problem}, so nothing was signed."
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(packet["questions"][0]["id"].as_str().unwrap()),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "call the question tool again with the packet's approvalPrompt args exactly"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("stopped the approval prompt"), "{text}");
+        assert!(!planning::has_approval(&repo, &run).unwrap());
+    }
+}
+
+#[test]
+fn chat_bounds_and_flattens_quoted_typed_answers() {
+    let (_, repo, run, packet) = setup_chat();
+    let discovered = git::discover(&repo).unwrap();
+    let input = &packet["approvalPrompt"]["args"];
+    let long = "å".repeat(310);
+    for (answer, expected) in [
+        (
+            "  Use\t`CSV`\r\n instead  ".to_string(),
+            "Use CSV instead".to_string(),
+        ),
+        ("å".repeat(300), "å".repeat(300)),
+        (long, format!("{}…", "å".repeat(299))),
+    ] {
+        let reply = approve::chat(&discovered, &chat_request("synthetic", input, &answer));
+        let text = reply["text"].as_str().unwrap();
+        assert!(
+            text.starts_with(&format!(
+                "The owner wrote `{expected}` in the approval prompt"
+            )),
+            "{text}"
+        );
+        assert!(!planning::has_approval(&repo, &run).unwrap());
+    }
+}
+
+#[test]
 fn chat_approval_refuses_a_session_that_does_not_hold_the_run() {
     let (engine, repo, run, reply) = setup_chat();
     let input = &reply["approvalPrompt"]["args"];

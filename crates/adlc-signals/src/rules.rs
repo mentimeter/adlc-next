@@ -167,13 +167,9 @@ fn text_path_signals<'a>(
     raised
 }
 
-/// Only the part above the first `---` line informs route signals.
+/// Apply path rules to the spec text selected by the caller.
 pub fn spec_path_signals(text: &str, repo: &RepoRules) -> Vec<Signal> {
-    let words = text
-        .lines()
-        .take_while(|line| *line != "---")
-        .flat_map(str::split_whitespace);
-    text_path_signals(words, repo, |path| {
+    text_path_signals(text.split_whitespace(), repo, |path| {
         const RUN_DATA: &str = ".adlc/changes/";
         let path = path.trim_start_matches("./");
         path.eq_ignore_ascii_case(".adlc/changes")

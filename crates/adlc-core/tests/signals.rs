@@ -1319,6 +1319,7 @@ fn spec_paths_ignore_appendix_and_run_folder() {
                 "Keep exported rows readable in `.adlc/changes/{id}/` (see `.adlc/changes/{id}/notes.txt`)."
             ),
         )
+        .replace("\n---\n", "\n--- \n")
         .replace(
             "Add a text writer.",
             "Read `AGENTS.md`, `.adlc/config.json` and `auth/README.md`.",
@@ -1336,6 +1337,78 @@ fn spec_paths_ignore_appendix_and_run_folder() {
         "{saved}"
     );
     assert_eq!(packet["step"], "questions", "{packet}");
+}
+
+#[test]
+fn spec_paths_use_the_parser_boundary_after_the_first_section() {
+    if signing_fixture::isolated("spec_paths_use_the_parser_boundary_after_the_first_section") {
+        return;
+    }
+    let r = spec_boundary_run();
+    let started = r.call(&["start", "Clarify the documentation"]);
+    assert_eq!(started["step"], "plan", "{started}");
+    let id = started["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo, id);
+    let spec = support::planning::SPEC
+        .replace("# Export rows\n", "# Export rows\n\n---\n")
+        .replace("Keep exported rows readable.", "Edit `.adlc/config.json`.");
+    assert!(adlc_ticket::spec::parse(&spec).is_ok());
+    std::fs::write(r.repo.join(format!(".adlc/changes/{id}/spec.md")), spec).unwrap();
+    let packet = r.call(&["done"]);
+    assert_spec_trust_signal(&r.saved(id), ".adlc/config.json", &packet);
+}
+
+#[test]
+fn spec_paths_scan_all_text_when_the_spec_has_no_valid_boundary() {
+    if signing_fixture::isolated("spec_paths_scan_all_text_when_the_spec_has_no_valid_boundary") {
+        return;
+    }
+    for divider in ["\n---\n", "\n"] {
+        let r = spec_boundary_run();
+        let started = r.call(&["start", "Clarify the documentation"]);
+        assert_eq!(started["step"], "plan", "{started}");
+        let id = started["run"].as_str().unwrap();
+        support::planning::write_plan(&r.repo, id);
+        let spec = support::planning::SPEC
+            .replace("\n---\n", divider)
+            .replace("## Appendix", "## Unknown heading")
+            .replace("Add a text writer.", "Read `AGENTS.md`.");
+        assert!(adlc_ticket::spec::parse(&spec).is_err());
+        std::fs::write(r.repo.join(format!(".adlc/changes/{id}/spec.md")), spec).unwrap();
+        // `done` rejects an invalid spec before signal routing. Exercise the fallback directly.
+        let repo = adlc_core::git::discover(&r.repo).unwrap();
+        let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+        adlc_core::signals::after(
+            &repo,
+            &mut state,
+            &adlc_core::steps::signals_fixture(),
+            "plan",
+            false,
+        )
+        .unwrap();
+        assert_spec_trust_signal(&r.saved(id), "AGENTS.md", &Value::Null);
+    }
+}
+
+fn spec_boundary_run() -> Run {
+    Run::with_judge(
+        "signals-spec-boundary",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"docs"},
+            {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
+        ]}),
+    )
+}
+
+fn assert_spec_trust_signal(saved: &Value, path: &str, packet: &Value) {
+    assert!(
+        saved["signals"].as_array().unwrap().iter().any(|s| {
+            s["id"] == "trust-root-change"
+                && s["from"] == "request"
+                && s["reason"].as_str().unwrap().contains(path)
+        }),
+        "{saved}; packet: {packet}"
+    );
 }
 
 #[test]

@@ -664,6 +664,10 @@ fn guard_denies_reads_and_writes_of_the_eval_folder() {
         ] {
             let r = ask(&e, "tool-before", json!({"tool":tool,"args":args}));
             assert_eq!(r["decision"], "deny", "{r}");
+            assert_eq!(
+                r["next"],
+                "Leave the eval folders unchanged and continue the step without them."
+            );
         }
     }
 }

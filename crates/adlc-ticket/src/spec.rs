@@ -65,6 +65,7 @@ pub struct Check {
 pub struct Spec {
     sections: BTreeMap<Section, String>,
     starts: BTreeMap<Section, usize>,
+    divider: Option<usize>,
     checks: String,
     checks_start: usize,
 }
@@ -111,12 +112,20 @@ fn heading_problem(line: usize, name: &str, divider: bool) -> Problem {
     )
 }
 
+/// Returns the original text above the divider recognized by a valid spec.
+pub fn covered_prefix(text: &str) -> Option<&str> {
+    let divider = parse(text).ok()?.divider?;
+    let end = text.split_inclusive('\n').take(divider).map(str::len).sum();
+    Some(&text[..end])
+}
+
 /// Headings and the `---` line inside backtick or tilde fences are prose, not boundaries.
 pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
     let normalized = text.replace("\r\n", "\n");
     let mut spec = Spec {
         sections: BTreeMap::new(),
         starts: BTreeMap::new(),
+        divider: None,
         checks: String::new(),
         checks_start: 0,
     };
@@ -124,8 +133,7 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
     let mut current: Option<Section> = None;
     let mut title = false;
     let mut fence: Option<(char, usize)> = None;
-    // The divider and the lines between it and the next heading.
-    let mut divider = false;
+    // The lines between the divider and the next heading.
     let mut between = false;
     let mut blank_before = true;
     let mut part: Option<usize> = None;
@@ -162,7 +170,7 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
                         if title
                             && !spec.sections.contains_key(&section)
                             && current.is_none_or(|s| s < section)
-                            && section.is_human() != divider =>
+                            && section.is_human() != spec.divider.is_some() =>
                     {
                         current = Some(section);
                         spec.sections.insert(section, String::new());
@@ -176,15 +184,18 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
                         spec.sections.insert(Section::Appendix, String::new());
                         spec.starts.insert(Section::Appendix, i + 2);
                     }
-                    _ => errors.push(heading_problem(i + 1, name, divider)),
+                    _ => errors.push(heading_problem(i + 1, name, spec.divider.is_some())),
                 }
                 continue;
             }
-            if line.trim() == "---" && !divider && current.is_some_and(Section::is_human) {
+            if line.trim() == "---"
+                && spec.divider.is_none()
+                && current.is_some_and(Section::is_human)
+            {
                 if !was_blank {
                     errors.push(problem(Some(i + 1), "The --- line has text right above it, so Markdown shows that text as a heading.".into(), "Put a blank line above the --- line.".into()));
                 }
-                divider = true;
+                spec.divider = Some(i);
                 between = true;
                 continue;
             }

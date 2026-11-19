@@ -1309,8 +1309,6 @@ pub fn eval_boundary_at(
         "write" | "edit" | "multiedit"
     );
     (!folders.is_empty() && names(args, &cwd, folders, 0, file_content)).then(|| {
-        eval_denial(
-            "Do not name ADLC_NEXT_EVAL in agent commands or access the dedicated eval folders.",
-        )
+        eval_denial("Leave the eval folders unchanged and continue the step without them.")
     })
 }

@@ -1265,7 +1265,8 @@ pub(crate) fn after_with_eval(
             .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
         let unavailable = current.is_none();
         let rules = base_rules(&repo.top, base)?.union(current.unwrap_or_default());
-        added.extend(adlc_signals::spec_path_signals(&spec, &rules));
+        let text = adlc_ticket::spec::covered_prefix(&spec).unwrap_or(&spec);
+        added.extend(adlc_signals::spec_path_signals(text, &rules));
         if unavailable {
             added.push(adlc_signals::config_unavailable());
         }
