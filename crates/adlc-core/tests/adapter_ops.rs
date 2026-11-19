@@ -231,6 +231,7 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         ("worktree.mode 'NeW'", "allow"),
         ("pullRequest.hold true", "deny"),
         ("owner.away 5m", "deny"),
+        ("owner.away off", "deny"),
         ("pullRequest.hold 'Hold pull request'", "deny"),
         ("worktree.mode new; touch src/lib.rs", "deny"),
         ("worktree.mode $(touch src/lib.rs)", "deny"),
@@ -254,6 +255,13 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
                 "Ask the owner to run `adlc-next settings set pullRequest.hold true` in their terminal, or retry when no run is open."
             );
         }
+        if suffix == "owner.away off" {
+            assert_eq!(reply["reason"], "An open run must not change owner.away.");
+            assert_eq!(
+                reply["next"],
+                "Ask the owner to run `adlc-next settings set owner.away 'off'` in their terminal, or retry when no run is open."
+            );
+        }
     }
     for command in [
         "adlc-next settings set worktree.mode new".to_string(),
@@ -267,11 +275,12 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         );
         assert_eq!(reply["decision"], "deny", "{reply}");
     }
-    for (key, expected) in [
-        ("worktree.mode new", "allow"),
-        ("pullRequest.hold true", "allow"),
-        ("owner.away 5m", "deny"),
-        ("owner.away off", "allow"),
+    for (key, expected, terminal_args) in [
+        ("worktree.mode new", "allow", "worktree.mode 'new'"),
+        ("pullRequest.hold true", "allow", "pullRequest.hold true"),
+        ("owner.away 5m", "deny", "owner.away '5m'"),
+        ("owner.away '5 minutes'", "deny", "owner.away '5m'"),
+        ("owner.away off", "allow", "owner.away 'off'"),
     ] {
         let command = format!("'{exe}' settings set {key}");
         let reply = ask(
@@ -294,7 +303,9 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         );
         assert_eq!(
             reply["next"],
-            "Ask the owner to run the printed command in their terminal."
+            format!(
+                "Ask the owner to run `adlc-next settings set {terminal_args}` in their terminal."
+            )
         );
         let reply = ask(
             &e,
@@ -304,6 +315,17 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         );
         assert_eq!(reply["decision"], "deny", "recorded parent: {reply}");
     }
+    let reply = ask(
+        &e,
+        "child",
+        "tool-before",
+        json!({"tool":"bash", "args":{"command":"adlc-next settings set owner.away '5 minutes'"}}),
+    );
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert_eq!(
+        reply["next"],
+        "Ask the owner to run `adlc-next settings set owner.away <value>` in their terminal."
+    );
 }
 
 #[test]

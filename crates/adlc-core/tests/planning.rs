@@ -1478,7 +1478,8 @@ fn edited_answer_after_questions_is_refused_at_approval() {
         "{instruction}"
     );
     assert!(
-        instruction.contains("call the tool again with the same args"),
+        instruction
+            .contains("call the question tool again with the packet's approvalPrompt args exactly"),
         "{instruction}"
     );
     assert!(adlc_core::steps::word_count(instruction) <= 300);
@@ -1494,7 +1495,7 @@ fn edited_answer_after_questions_is_refused_at_approval() {
     let next = refused["refusal"]["next"].as_str().unwrap();
     assert!(next.starts_with("A typed approve signs nothing."), "{next}");
     assert!(
-        next.contains("call the approvalPrompt tool again with its args exactly"),
+        next.contains("call the question tool again with the packet's approvalPrompt args exactly"),
         "{next}"
     );
     struct Yes;

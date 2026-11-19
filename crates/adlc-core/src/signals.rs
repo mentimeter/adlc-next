@@ -1262,10 +1262,13 @@ pub(crate) fn after_with_eval(
     {
         let current = config(&repo.top)
             .ok()
-            .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok())
-            .unwrap_or_default();
-        let rules = base_rules(&repo.top, base)?.union(current);
-        added.extend(adlc_signals::request_rules(&spec, &rules).raised);
+            .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
+        let unavailable = current.is_none();
+        let rules = base_rules(&repo.top, base)?.union(current.unwrap_or_default());
+        added.extend(adlc_signals::spec_path_signals(&spec, &rules));
+        if unavailable {
+            added.push(adlc_signals::config_unavailable());
+        }
     }
     let questions: Value = std::fs::read(changes.join("questions.json"))
         .ok()

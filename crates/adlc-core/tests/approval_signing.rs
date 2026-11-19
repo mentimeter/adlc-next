@@ -941,6 +941,27 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
         assert_eq!(chain_len(&repo, &run), before, "no statement was written");
         assert!(!planning::has_approval(&repo, &run).unwrap());
     }
+    let spec_path = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let spec = std::fs::read_to_string(&spec_path).unwrap();
+    std::fs::write(
+        &spec_path,
+        spec.replace("Empty input works.", "Empty input is rejected."),
+    )
+    .unwrap();
+    let answer = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &chat_request("synthetic", &reply["approvalPrompt"]["args"], "Approve"),
+    );
+    let text = answer["text"].as_str().unwrap();
+    assert!(
+        text.contains("no open approval for this covered plan"),
+        "{text}"
+    );
+    assert!(
+        text.contains("call the question tool again with the packet's approvalPrompt args exactly"),
+        "{text}"
+    );
+    assert_eq!(chain_len(&repo, &run), before, "no statement was written");
 }
 
 #[test]
@@ -948,7 +969,13 @@ fn chat_answers_other_than_approve_sign_nothing() {
     let (_, repo, run, reply) = setup_chat();
     let input = &reply["approvalPrompt"]["args"];
     let id = reply["questions"][0]["id"].as_str().unwrap();
-    for answer in ["Change", "cHaNgE", "Please split the second line", ""] {
+    for answer in [
+        "Change",
+        "cHaNgE",
+        "Please split the second line",
+        "Use `CSV` instead",
+        "",
+    ] {
         let reply = approve::chat(
             &git::discover(&repo).unwrap(),
             &chat_request("synthetic", input, answer),
@@ -960,20 +987,34 @@ fn chat_answers_other_than_approve_sign_nothing() {
             assert!(text.contains("If they want changes"), "{text}");
         } else {
             assert!(
-                text.contains(&format!("The owner wrote `{answer}`")),
-                "{text}"
-            );
-            assert!(text.contains("Reply to what they wrote"), "{text}");
-            assert!(
-                text.contains(&format!("submit `change` with answer for question {id}")),
-                "{text}"
-            );
-            assert!(
                 text.contains(
                     "call the question tool again with the packet's approvalPrompt args exactly"
                 ),
                 "{text}"
             );
+            if answer.is_empty() {
+                assert!(
+                    text.starts_with(
+                        "The owner stopped the approval prompt, so nothing was signed."
+                    ),
+                    "{text}"
+                );
+                assert!(
+                    text.contains("ask them to run `adlc-next approve` in their terminal"),
+                    "{text}"
+                );
+            } else {
+                let quoted = answer.replace('`', "");
+                assert!(
+                    text.contains(&format!("The owner wrote `{quoted}`")),
+                    "{text}"
+                );
+                assert!(text.contains("Reply to what they wrote"), "{text}");
+                assert!(
+                    text.contains(&format!("submit `change` with answer for question {id}")),
+                    "{text}"
+                );
+            }
         }
         assert!(!planning::has_approval(&repo, &run).unwrap());
     }
@@ -994,6 +1035,26 @@ fn chat_answers_other_than_approve_sign_nothing() {
         text.contains(id) && text.contains("If they want changes"),
         "{text}"
     );
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn chat_stopped_approval_prompt_reoffers_the_prompt() {
+    let (_, repo, run, packet) = setup_chat();
+    let reply = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &json!({"session":"synthetic", "input":packet["approvalPrompt"]["args"], "answers":[]}),
+    );
+    let text = reply["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("The owner stopped the approval prompt, so nothing was signed."),
+        "{text}"
+    );
+    assert!(
+        text.contains(packet["questions"][0]["id"].as_str().unwrap()),
+        "{text}"
+    );
+    assert!(text.contains("call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal."), "{text}");
     assert!(!planning::has_approval(&repo, &run).unwrap());
 }
 

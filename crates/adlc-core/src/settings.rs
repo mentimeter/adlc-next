@@ -472,8 +472,17 @@ fn shell_quote(text: &str) -> String {
     {
         text.into()
     } else {
-        format!("'{}'", text.replace('\'', "'\\''"))
+        single_quote(text)
     }
+}
+fn single_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+pub(crate) fn terminal_set_command(key: &str, value: &Value) -> String {
+    let value = value
+        .as_str()
+        .map_or_else(|| value.to_string(), single_quote);
+    format!("adlc-next settings set {key} {value}")
 }
 fn option_text(option: &OptionValue) -> String {
     option

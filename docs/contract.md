@@ -260,9 +260,9 @@ Identifiers of the starting list (**decided**):
 
 Rules (**decided**):
 
-- Signals are computed from the request at the start, from the plan's `spec.md` at `plan` and `questions`, from the
-  diff after the build, and by CI on the trusted base. The spec uses only request path rules, without a judge;
-  those signals record `from: request`.
+- Signals are computed from the request at the start, from the covered part of the plan's `spec.md` (above `---`) at
+  `plan` and `questions`, from the diff after the build, and by CI on the trusted base. The spec uses only request
+  path rules, without a judge, and ignores paths under `.adlc/changes/`. Those signals record `from: request`.
   During a run a signal can be added, never dropped.
   Signals from the checked statement chain are merged into the run before its steps are derived.
 - **Proposed (#324).** For existing work the core computes diff signals at start from `B..H` and adds `existing-work`
@@ -656,9 +656,10 @@ The chat prompt check requires this block inside the shown plan text.
   - the prompt shows the core's rendering of the plan that is covered now;
   - the answer is `Approve`.
 
-  Any other answer signs nothing; `T` names the `change` flow. For a typed answer instead of an option, `T` also asks
-  the agent to reply to what the person wrote and show the prompt again. If the person stops the prompt or types
-  `approve` outside it, the agent says nothing was signed, then shows the same prompt again or offers `adlc-next approve`.
+  Any other answer signs nothing. `T` names the `change` flow for `Change` or a typed answer; for a typed answer it
+  also asks the agent to reply to what the person wrote and show the prompt again. If the person stops the prompt or
+  types `approve` outside it, the agent says nothing was signed, then shows the same prompt again or offers
+  `adlc-next approve`.
   `approve --chat` takes no `--run`; the session names the run. Bad JSON on stdin refuses `bad-json`.
 
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).

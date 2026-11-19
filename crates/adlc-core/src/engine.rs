@@ -453,7 +453,11 @@ impl Engine {
         let mut reply = if (setting.is_some() || away_command)
             && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
         {
-            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":"Ask the owner to run the printed command in their terminal."})
+            let command = setting.as_ref().map_or_else(
+                || "adlc-next settings set owner.away <value>".into(),
+                |(key, value)| crate::settings::terminal_set_command(key, value),
+            );
+            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner to run `{command}` in their terminal.")})
         } else if away_command
             && setting
                 .as_ref()
@@ -466,10 +470,8 @@ impl Engine {
                 Ok(open)
                     if matches!(key, "pullRequest.hold" | "owner.away") && !open.is_empty() =>
                 {
-                    let value = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_string);
-                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner to run `adlc-next settings set {key} {value}` in their terminal, or retry when no run is open.")})
+                    let command = crate::settings::terminal_set_command(key, &value);
+                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner to run `{command}` in their terminal, or retry when no run is open.")})
                 }
                 Ok(_) => json!({"decision":"allow"}),
             }
@@ -1268,7 +1270,7 @@ impl Engine {
             return Err(Refusal::new(
                 "person-approval-required",
                 "An agent answer cannot approve a plan.",
-                "A typed approve signs nothing. Tell the owner, then call the approvalPrompt tool again with its args exactly, or ask them to run `adlc-next approve` in their terminal.",
+                "A typed approve signs nothing. Tell the owner, then call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal.",
             ));
         }
         if st

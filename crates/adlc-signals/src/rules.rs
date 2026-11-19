@@ -138,25 +138,54 @@ fn path_rules(path: &str, repo: &RepoRules, request: bool, mode_changed: bool) -
     }
     out
 }
-pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
+fn text_path_signals<'a>(
+    words: impl Iterator<Item = &'a str>,
+    repo: &RepoRules,
+    ignore: impl Fn(&str) -> bool,
+) -> Vec<Signal> {
     let mut raised = vec![];
-    for word in text.split_whitespace() {
+    let mut add = |path| {
+        if !ignore(path) {
+            raised.extend(path_rules(path, repo, true, false));
+        }
+    };
+    for word in words {
         let path = word
             .trim_end_matches(['.', ',', ':', ';'])
             .trim_matches(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
             .trim_end_matches(['.', ',', ':', ';']);
-        raised.extend(path_rules(path, repo, true, false));
+        add(path);
         for piece in
             word.split(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
         {
             let piece = piece.trim_end_matches(['.', ',', ':', ';']);
             if !piece.is_empty() && piece != path {
-                raised.extend(path_rules(piece, repo, true, false));
+                add(piece);
             }
         }
     }
+    raised
+}
+
+/// Only the part above the first `---` line informs route signals.
+pub fn spec_path_signals(text: &str, repo: &RepoRules) -> Vec<Signal> {
+    let words = text
+        .lines()
+        .take_while(|line| *line != "---")
+        .flat_map(str::split_whitespace);
+    text_path_signals(words, repo, |path| {
+        const RUN_DATA: &str = ".adlc/changes/";
+        let path = path.trim_start_matches("./");
+        path.eq_ignore_ascii_case(".adlc/changes")
+            || path
+                .get(..RUN_DATA.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RUN_DATA))
+    })
+}
+
+pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
     RuleOutcome {
-        raised,
+        raised: text_path_signals(text.split_whitespace(), repo, |_| false),
         undecided: vec![
             Undecided {
                 id: SignalId::BehaviorChange,

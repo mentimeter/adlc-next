@@ -141,7 +141,9 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
 fn again(source: Source) -> &'static str {
     match source {
         Source::Terminal => "run adlc-next approve again",
-        Source::Chat => "approve in the chat prompt again, or run adlc-next approve in a terminal",
+        Source::Chat => {
+            "call the question tool again with the packet's approvalPrompt args exactly, or ask the owner to run `adlc-next approve` in their terminal"
+        }
     }
 }
 
@@ -358,9 +360,16 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
             approval.id
         ));
     }
-    if !label.eq_ignore_ascii_case("approve") {
+    if label.is_empty() {
         return text(format!(
-            "The owner wrote `{answer}` in the approval prompt instead of picking an option, so nothing was signed. Reply to what they wrote. If it asks for a change, submit `change` with answer for question {}, then submit their words exactly for the follow-up question. Then call the question tool again with the packet's approvalPrompt args exactly.",
+            "The owner stopped the approval prompt, so nothing was signed. For question {}, call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal.",
+            approval.id
+        ));
+    }
+    if !label.eq_ignore_ascii_case("approve") {
+        let answer = answer.replace('`', "");
+        return text(format!(
+            "The owner wrote `{answer}` in the approval prompt instead of picking an option, so nothing was signed. Reply to what they wrote. If it asks for a change, submit `change` with answer for question {}, then submit their original words exactly for the follow-up question. Then call the question tool again with the packet's approvalPrompt args exactly.",
             approval.id
         ));
     }
