@@ -8,7 +8,7 @@ const nativeTimeout = setTimeout, nativeNow = Date.now;
 const actions = [];
 for await (const line of createInterface({ input: process.stdin })) actions.push(JSON.parse(line));
 const options = actions[0]?.harness ?? {}, timers = [], core = [];
-let coreReady = Promise.resolve(), slowDone, pending = 0, budget;
+let coreReady = Promise.resolve(), slowDone, pending = 0, budget, spawns = 0;
 const count = chunk => chunk.toString().split("\n").length - 1;
 const waiting = delta => { pending = Math.max(0, pending + delta); budget?.(); };
 const spawn = childProcess.spawn;
@@ -25,7 +25,8 @@ childProcess.spawn = (bin, args, opts) => {
       child.once("close", finished); child.once("error", finished);
       return child;
     }
-    const child = spawn(process.execPath, [fixture, options.core, String(options.coreLatency ?? 0), String(options.firstReplyLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
+    const mode = [options.core, ...(options.coreRetries ?? [])][spawns++] ?? options.core;
+    const child = spawn(process.execPath, [fixture, mode, String(options.coreLatency ?? 0), String(options.firstReplyLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
     coreReady = new Promise(resolve => child.once("message", resolve));
     slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
     const write = child.stdin.write;
@@ -70,7 +71,7 @@ try {
     let deadline, remaining = action.deadline ?? 2000, started;
     try {
       const value = action.kind === "clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : action.kind === "core" ? core.splice(0) : await Promise.race([
-        fake.drive(action), new Promise((_, reject) => {
+        action.kind === "serve-spawns" ? spawns : fake.drive(action), new Promise((_, reject) => {
           // Pause the limit only while the real core or the approval child works.
           budget = () => {
             clearTimeout(deadline); if (started !== undefined) remaining -= nativeNow() - started; started = undefined;

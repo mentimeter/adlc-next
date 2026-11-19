@@ -549,6 +549,16 @@ fn fake_scaled(mode: &str, scale: f64, actions: &[Value]) -> Option<Vec<Value>> 
 
 fn fake_scaled_with(mode: &str, scale: f64, extra: Value, actions: &[Value]) -> Option<Vec<Value>> {
     let repo = scratch_repo("fake-core");
+    fake_scaled_in(mode, scale, extra, &repo, actions)
+}
+
+fn fake_scaled_in(
+    mode: &str,
+    scale: f64,
+    extra: Value,
+    repo: &Path,
+    actions: &[Value],
+) -> Option<Vec<Value>> {
     let mut actions = actions.to_vec();
     let mut options = json!({"core":mode,"clockScale":scale});
     options
@@ -556,8 +566,25 @@ fn fake_scaled_with(mode: &str, scale: f64, extra: Value, actions: &[Value]) -> 
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     actions[0]["harness"] = options;
-    drive(mode, Path::new(BIN), &repo, &actions)
+    drive(mode, Path::new(BIN), repo, &actions)
 }
+
+fn run_state(repo: &Path) -> std::path::PathBuf {
+    repo.join(".git/adlc-next/runs/T-01J0000000000000000000000A/state.json")
+}
+
+fn write_state(repo: &Path, state: &str) {
+    let path = run_state(repo);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, state).unwrap();
+}
+
+fn open_run_repo() -> std::path::PathBuf {
+    let repo = scratch_repo("shim-open-run");
+    write_state(&repo, r#"{"status":"open"}"#);
+    repo
+}
+
 fn broken_core(mode: &str) {
     // Small scales only for tests measuring the timeout or immediate bad-id rejection.
     let scale = match mode {
@@ -565,9 +592,11 @@ fn broken_core(mode: &str) {
         "unknown-id" | "null-id" => 0.1,
         _ => 1.0,
     };
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_in(
         mode,
         scale,
+        json!({}),
+        &open_run_repo(),
         &[
             json!({"kind":"clock"}),
             json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
@@ -604,6 +633,232 @@ fn assert_recovery_message(reply: &Value) {
         "a running core needs recovery, not installation: {message}"
     );
 }
+
+fn assert_outage_notice(notice: &Value, session: &str) {
+    assert_eq!(notice["kind"], "synthetic", "{notice}");
+    assert_eq!(notice["sessionID"], session, "{notice}");
+    assert_eq!(notice["resume"], false, "{notice}");
+    assert!(
+        notice["text"]
+            .as_str()
+            .unwrap()
+            .contains("no adlc-next run is open")
+    );
+}
+
+fn assert_install_message(text: &Value) {
+    let text = text.as_str().unwrap();
+    for part in ["adlc-next", "install", "PATH"] {
+        assert!(text.contains(part), "{text}");
+    }
+}
+
+#[test]
+fn opencode_broken_core_allows_tools_without_a_run() {
+    let mut replies = Vec::new();
+    for mode in ["exit", "junk", "unknown-id", "null-id", "silent"] {
+        let Some(r) = fake_scaled(
+            mode,
+            if mode == "silent" { 0.01 } else { 1.0 },
+            &[
+                json!({"tool":"write"}),
+                json!({"tool":"read"}),
+                json!({"tool":"bash"}),
+                json!({"tool":"unknown"}),
+                json!({"tool":"write","session":"s-2"}),
+                json!({"tool":"write","session":"s-2"}),
+                json!({"kind":"prompts"}),
+            ],
+        ) else {
+            return;
+        };
+        replies.push((mode, r));
+    }
+    assert!(
+        replies
+            .iter()
+            .all(|(_, r)| r[..6].iter().all(|reply| reply["decision"] == "allow")),
+        "{replies:?}"
+    );
+    for (_, r) in replies {
+        let notices = r[6].as_array().unwrap();
+        assert_eq!(notices.len(), 2, "{r:?}");
+        for (notice, session) in notices.iter().zip(["s-1", "s-2"]) {
+            assert_outage_notice(notice, session);
+            assert_recovery_message(&json!({"message":notice["text"]}));
+        }
+    }
+}
+
+#[test]
+fn opencode_checks_run_state_again_during_an_outage() {
+    let repo = scratch_repo("shim-changing-run");
+    write_state(&repo, r#"{"status":"finished"}"#);
+    let path = run_state(&repo);
+    let Some(r) = drive(
+        "changing-run",
+        &repo.join("missing"),
+        &repo,
+        &[
+            json!({"tool":"write"}),
+            json!({"kind":"write-file","path":path,"content":r#"{"status":"open"}"#}),
+            json!({"tool":"write"}),
+            json!({"kind":"write-file","path":path,"content":"invalid json"}),
+            json!({"tool":"write"}),
+            json!({"kind":"write-file","path":path,"content":r#"{"status":"stopped"}"#}),
+            json!({"tool":"write"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "allow", "finished: {r:?}");
+    for i in [2, 4] {
+        assert_eq!(r[i]["decision"], "deny", "{r:?}");
+        assert_install_message(&r[i]["message"]);
+    }
+    assert_eq!(r[6]["decision"], "allow", "stopped: {r:?}");
+}
+
+#[test]
+fn opencode_denies_writes_with_an_open_run_in_the_linked_worktree_common_dir() {
+    let repo = request_lifecycle_repo("shim-common-dir");
+    write_state(&repo, r#"{"status":"open"}"#);
+    let checkout = repo.with_extension("linked");
+    let output = std::process::Command::new("git")
+        .args(["worktree", "add", "--detach"])
+        .arg(&checkout)
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let subdir = checkout.join("nested");
+    std::fs::create_dir(&subdir).unwrap();
+    let Some(r) = drive(
+        "linked-worktree",
+        &repo.join("missing"),
+        &subdir,
+        &[
+            json!({"tool":"write"}),
+            json!({"tool":"list"}),
+            json!({"kind":"prompts"}),
+            json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"stopped"}"#}),
+            json!({"tool":"write"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "{r:?}");
+    assert_install_message(&r[0]["message"]);
+    assert_eq!(r[1]["decision"], "allow", "{r:?}");
+    assert_eq!(r[2], json!([]), "{r:?}");
+    assert_eq!(
+        r[4]["decision"], "allow",
+        "stopped in the common dir: {r:?}"
+    );
+}
+
+#[test]
+fn opencode_missing_binary_notices_once_but_adlc_still_requires_the_core() {
+    let repo = scratch_repo("shim-missing-core");
+    let Some(r) = drive(
+        "missing-core",
+        &repo.join("missing"),
+        &repo,
+        &[
+            json!({"tool":"read"}),
+            json!({"kind":"prompts"}),
+            json!({"tool":"write"}),
+            json!({"tool":"write"}),
+            json!({"args":{"action":"status"}}),
+            json!({"kind":"command"}),
+            json!({"kind":"prompts"}),
+        ],
+    ) else {
+        return;
+    };
+    for i in [0, 2, 3] {
+        assert_eq!(r[i]["decision"], "allow", "{r:?}");
+    }
+    assert_eq!(r[1], json!([]), "reads should not notify: {r:?}");
+    for i in [4, 5] {
+        assert_eq!(r[i]["decision"], "deny", "{r:?}");
+        assert_install_message(&r[i]["message"]);
+    }
+    let notices = r[6].as_array().unwrap();
+    assert_eq!(notices.len(), 1, "{r:?}");
+    assert_outage_notice(&notices[0], "s-1");
+    assert_install_message(&notices[0]["text"]);
+}
+
+#[test]
+fn opencode_retries_a_missing_binary_on_a_later_call() {
+    let repo = scratch_repo("shim-restore-binary");
+    let bin = repo.join(format!("restored-core{}", std::env::consts::EXE_SUFFIX));
+    let Some(r) = drive(
+        "restore-binary",
+        &bin,
+        &repo,
+        &[
+            json!({"harness":{"clockScale":0.05,"realTimeouts":[10000]},"args":{"action":"status"}}),
+            json!({"kind":"copy","from":BIN,"to":bin}),
+            json!({"kind":"wait","ms":300}),
+            json!({"args":{"action":"status"}}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "{r:?}");
+    assert_install_message(&r[0]["message"]);
+    assert_eq!(r[3]["decision"], "allow", "{r:?}");
+    support::model::assert_refusal(&r[3]["result"], "no-run");
+}
+
+#[test]
+fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
+    let repo = scratch_repo("shim-restore-core");
+    let Some(r) = fake_scaled_in(
+        "exit",
+        0.1,
+        json!({"coreRetries":["exit-on-bash"]}),
+        &repo,
+        &[
+            json!({"tool":"write"}),
+            json!({"kind":"prompts"}),
+            json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"open"}"#}),
+            json!({"kind":"wait","ms":600}),
+            json!({"kind":"parallel","actions":[{"tool":"write"},{"tool":"write"}]}),
+            json!({"kind":"core"}),
+            json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"stopped"}"#}),
+            json!({"tool":"bash"}),
+            json!({"kind":"prompts"}),
+            json!({"kind":"serve-spawns"}),
+        ],
+    ) else {
+        return;
+    };
+    for reply in r[4].as_array().unwrap() {
+        assert_eq!(reply["decision"], "allow", "retry in an open run: {r:?}");
+    }
+    assert_eq!(
+        r[5].as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["answered"].is_number())
+            .count(),
+        2,
+        "{r:?}"
+    );
+    assert_eq!(r[9], 2, "parallel calls should share one respawn: {r:?}");
+    for i in [0, 7] {
+        assert_eq!(r[i]["decision"], "allow", "{r:?}");
+    }
+    for i in [1, 8] {
+        assert_eq!(r[i].as_array().unwrap().len(), 1, "{r:?}");
+        assert_outage_notice(&r[i][0], "s-1");
+        assert_recovery_message(&json!({"message":r[i][0]["text"]}));
+    }
+}
+
 #[test]
 fn opencode_core_that_prints_junk_blocks_writes() {
     broken_core("junk");
@@ -622,9 +877,11 @@ fn opencode_silent_core_times_out_and_blocks_writes() {
 }
 #[test]
 fn opencode_non_head_replies_do_not_extend_the_oldest_deadline() {
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_in(
         "skip-oldest",
         0.2,
+        json!({}),
+        &open_run_repo(),
         &[
             json!({"kind":"non-head-replies","deadline":6000}),
             json!({"kind":"timers"}),
@@ -661,9 +918,12 @@ fn opencode_requires_an_explicit_allow() {
 }
 #[test]
 fn opencode_command_and_turn_requests_time_out() {
-    let Some(r) = fake_scaled(
+    let repo = open_run_repo();
+    let Some(r) = fake_scaled_in(
         "silent-command",
         0.01,
+        json!({}),
+        &repo,
         &[json!({"kind":"command"}), json!({"tool":"write","args":{}})],
     ) else {
         return;
@@ -671,9 +931,11 @@ fn opencode_command_and_turn_requests_time_out() {
     for reply in r {
         assert_recovery_message(&reply);
     }
-    let Some(r) = fake_scaled(
+    let Some(r) = fake_scaled_in(
         "silent-turn-ended",
         0.01,
+        json!({}),
+        &repo,
         &[json!({"kind":"turn"}), json!({"tool":"write","args":{}})],
     ) else {
         return;
@@ -742,10 +1004,11 @@ fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
 
 #[test]
 fn opencode_queued_write_still_times_out_after_slow_done() {
-    let Some(r) = fake_scaled_with(
+    let Some(r) = fake_scaled_in(
         "slow-done-then-silent",
         0.1,
         json!({"firstReplyLatency":1500,"realFirst":1}),
+        &open_run_repo(),
         &[
             json!({"kind":"queued-behind-done","deadline":12000}),
             json!({"kind":"timers"}),

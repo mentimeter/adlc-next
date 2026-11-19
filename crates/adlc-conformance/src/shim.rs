@@ -27,8 +27,32 @@ pub fn run(test: &str, bin: &Path, cwd: &Path, actions: &[Value]) -> Option<Vec<
     Some(replies.into_iter().map(|r| r["value"].clone()).collect())
 }
 
-pub fn binary_missing(cwd: &Path) {
-    let cases = crate::vectors::load("adapter/binary-missing.jsonl").unwrap();
+pub fn binary_missing(base: &Path, setup: &str) {
+    let scratch = crate::fixture::Scratch::new(base, "binary-missing").unwrap();
+    let cwd = &scratch.path;
+    if setup == "no-repo" {
+        assert!(cwd.ancestors().all(|dir| !dir.join(".git").exists()));
+    } else {
+        let output = Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let state = cwd.join(".git/adlc-next/runs/T-01J0000000000000000000000A/state.json");
+        if setup == "open-run" {
+            std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+            std::fs::write(state, r#"{"status":"open"}"#).unwrap();
+        } else if setup == "unreadable-run" {
+            std::fs::create_dir_all(state).unwrap();
+        }
+    }
+    let cases: Vec<_> = crate::vectors::load("adapter/binary-missing.jsonl")
+        .unwrap()
+        .into_iter()
+        .filter(|case| case.value["setup"].as_str().unwrap_or("open-run") == setup)
+        .collect();
+    assert!(!cases.is_empty(), "no vectors for {setup}");
     let actions: Vec<_> = cases
         .iter()
         .map(|c| {
@@ -45,13 +69,18 @@ pub fn binary_missing(cwd: &Path) {
     ) else {
         return;
     };
+    assert_eq!(replies.len(), cases.len());
+    let failures: Vec<_> = cases
+        .iter()
+        .zip(&replies)
+        .filter(|(case, reply)| reply["decision"] != case.get("expect")["decision"])
+        .map(|(case, reply)| (case.id(), &case.get("expect")["decision"], reply))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "unexpected decisions (id, expected, reply): {failures:?}"
+    );
     for (case, reply) in cases.iter().zip(replies) {
-        assert_eq!(
-            reply["decision"],
-            case.get("expect")["decision"],
-            "{}: {reply}",
-            case.id()
-        );
         for text in case.get("expect")["messageIncludes"]
             .as_array()
             .into_iter()
