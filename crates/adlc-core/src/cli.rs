@@ -499,8 +499,7 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                 "Eval evidence is not a person's certificate. Use --allow-eval only in an eval harness; never in a repository gate workflow.",
             ));
         }
-        let signed = adlc_evidence::read_chain(&repo.top, chain)
-            .map_err(|e| usage(&e.to_string()))?
+        let signed = entries
             .iter()
             .try_fold(false, |found, (sha, _)| {
                 adlc_evidence::has_signature(&repo.top, sha).map(|signed| found || signed)
@@ -514,8 +513,8 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
         } else {
             Verify::Unsigned
         };
-        let report = adlc_evidence::check_chain(&repo.top, chain, &verify)
-            .map_err(|e| usage(&e.to_string()))?;
+        let report = crate::signing::chain_report(&repo, chain, &verify)
+            .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
         if report.eval {
             use crate::planning::ApprovalCoverage;
             match crate::planning::approval_coverage(&repo.top, chain, eval_mode, None)

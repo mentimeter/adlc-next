@@ -4,6 +4,58 @@ mod support;
 use adlc_evidence::*;
 use evidence_support::*;
 
+#[test]
+fn verify_chain_only_allows_express_from_the_run_base() {
+    use serde_json::{Value, json};
+    for allowed in [false, true] {
+        let repo = Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        repo.commit(
+            ".adlc/config.json",
+            &json!({"signing":{"mode":"unsigned"},"gate":{"allowExpress":allowed}}).to_string(),
+        );
+        let started = support::command()
+            .current_dir(&repo.0)
+            .args(["start", "Export rows"])
+            .output()
+            .unwrap();
+        let started: Value = serde_json::from_slice(&started.stdout).unwrap();
+        let run = started["run"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{started}"));
+        support::planning::write_plan(&repo.0, run);
+        let covered = adlc_core::planning::covered_plan(&repo.0, run).unwrap();
+        let statement = adlc_core::planning::approval_statement(&repo.0, run, &covered).unwrap();
+        append_express(&repo.0, run, statement, &Signer::Unsigned).unwrap();
+        repo.commit(
+            ".adlc/config.json",
+            &json!({"signing":{"mode":"unsigned"},"gate":{"allowExpress":!allowed}}).to_string(),
+        );
+        let out = support::command()
+            .current_dir(&repo.0)
+            .args(["verify", "--chain", run])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let local = adlc_core::signing::chain_report(
+            &adlc_core::git::discover(&repo.0).unwrap(),
+            run,
+            &Verify::Unsigned,
+        )
+        .unwrap();
+        assert_eq!(report, serde_json::to_value(local.signatures).unwrap());
+        let entry = &report["commits"][0];
+        if allowed {
+            assert_eq!(entry["outcome"], "unsigned", "{report}");
+            assert!(entry.get("reason").is_none(), "{report}");
+        } else {
+            assert_eq!(entry["outcome"], "evidence-only", "{report}");
+            assert_eq!(entry["reason"], "approval-by-express", "{report}");
+        }
+    }
+}
+
 fn eval_chain(approval: bool) -> (Repo, &'static str, std::path::PathBuf) {
     let repo = Repo::new();
     let ticket = "T-00000000000000000000000001";

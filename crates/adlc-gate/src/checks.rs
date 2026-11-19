@@ -22,6 +22,13 @@ fn statement_kind(step: &str) -> bool {
     CHECKED_STEPS.contains(&step) || matches!(step, "minimal" | "certificate")
 }
 
+#[derive(Default)]
+pub(crate) struct Checked {
+    pub findings: Vec<String>,
+    pub existing_work: Option<crate::report::ExistingWork>,
+    pub express_approved: bool,
+}
+
 pub(crate) fn check(
     view: &git::View,
     id: &str,
@@ -30,7 +37,7 @@ pub(crate) fn check(
     host: &dyn HostVerifier,
     diff: &adlc_signals::Diff,
     secret: &Secret,
-) -> Result<(Vec<String>, Option<crate::report::ExistingWork>), Error> {
+) -> Result<Checked, Error> {
     // Scrub before truncating or escaping names, so a long token cannot become
     // an unrecognizable partial token in the public comment.
     let report_name = |value: &str| crate::report::name(&secret.scrub(value));
@@ -146,7 +153,25 @@ pub(crate) fn check(
         }
         _ => Verify::Unsigned,
     };
-    let report = adlc_evidence::check_chain(top, id, &verification)?;
+    let report =
+        adlc_evidence::check_chain_with_express(top, id, &verification, policy.allow_express)?;
+    if report.signatures.commits.iter().any(|entry| {
+        matches!(&entry.outcome, adlc_evidence::Outcome::EvidenceOnly { reason } if reason == "approval-by-express")
+    }) {
+        findings.push("Plan approval by the express lane is not accepted here (gate.allowExpress); a person must approve the plan in a new run.".into());
+    }
+    let express_signed = if policy.allow_express
+        && let Some((statement, entry)) = statements
+            .iter()
+            .zip(&report.signatures.commits)
+            .rfind(|(s, _)| s.predicate.step == "plan-approval")
+        && statement.predicate.result == StepResult::Pass
+        && entry.outcome == adlc_evidence::Outcome::Certified
+    {
+        adlc_evidence::actor(top, &entry.sha)? == "express"
+    } else {
+        false
+    };
     if report.signatures.summary != "certified" && !report.eval {
         findings.push(format!(
             "Signatures: {}. Ask an allowed maintainer to certify every step.",
@@ -203,6 +228,7 @@ pub(crate) fn check(
     }
     let change_context = adlc_evidence::Change { base, run: id };
     let expected = adlc_evidence::subject(top, head, Some(change_context))?;
+    let mut express_approved = false;
     for statement in latest.values() {
         let changes: Vec<_> = statement
             .subject
@@ -298,6 +324,8 @@ pub(crate) fn check(
                 findings.push(
                     "Plan approval does not cover the current spec and decisions; ask the owner to approve the updated plan.".into(),
                 );
+            } else {
+                express_approved = express_signed;
             }
         }
     }
@@ -306,7 +334,11 @@ pub(crate) fn check(
     } else {
         None
     };
-    Ok((findings, summary))
+    Ok(Checked {
+        findings,
+        existing_work: summary,
+        express_approved,
+    })
 }
 
 pub(crate) fn matching_subject(
