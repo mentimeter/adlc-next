@@ -338,6 +338,43 @@ fn inserting_ignore_before_an_existing_test_requires_approval() {
 }
 
 #[test]
+fn appending_ignore_to_an_existing_test_file_requires_approval() {
+    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
+    let ignored = NEW_TEST.replacen("#[test]", "#[test]\n#[ignore]", 1);
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        format!("{BASE_TEST}{ignored}"),
+    )
+    .unwrap();
+    commit(&f.top);
+    assert_test_change_refused(&f.ask("s", "done", json!({})));
+    assert!(existing_test_signal(&f));
+}
+
+#[test]
+fn appended_marker_refusal_names_the_marker_and_its_line() {
+    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
+    let line = r#"#[ignore = "optional exercise"]"#;
+    let ignored = NEW_TEST.replacen("#[test]", &format!("#[test]\n{line}"), 1);
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        format!("{BASE_TEST}{ignored}"),
+    )
+    .unwrap();
+    commit(&f.top);
+    let refused = f.ask("s", "done", json!({}));
+    assert_test_change_refused(&refused);
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("`tests/ready.rs` adds `#[ignore` in `{line}`")),
+        "{refused}"
+    );
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("reword the line"), "{refused}");
+    assert!(next.contains("## Changed tests"), "{refused}");
+}
+
+#[test]
 fn minimal_test_rewrite_escalates_to_a_plan_and_build() {
     let (mut f, started) = BuilderRun::start(false, false, true);
     assert_eq!(started["step"], "minimal", "{started}");

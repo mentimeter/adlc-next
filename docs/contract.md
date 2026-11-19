@@ -283,9 +283,9 @@ Rules (**decided**):
   starting commit, or `B` for existing work. Only files that match a pack's `testFiles` globs count. Tests outside
   those globs are not checked by this rule. An existing test file counts if it is deleted, renamed away, or changes
   to or from a symlink. Otherwise, the old lines must remain an exact prefix of the new file, ignoring trailing
-  blank lines in the old file. The rule trusts lines appended after the last old non-blank line. An append can still
-  disable tests, for example with a focused-test marker. A later issue may add per-pack checks. Normal runs treat
-  the starting tests as passing; `base-proof` checks the base when required for existing work.
+  blank lines in the old file. Appended lines count as a change if they contain a focus or skip marker from a pack
+  whose `testFiles` match that path. The rule still trusts other appended code, such as hoisted mocks or top-level
+  hooks. Normal runs treat the starting tests as passing; `base-proof` checks the base when required for existing work.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
@@ -2352,6 +2352,7 @@ The manifest:
   "id": "typescript",
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
+  "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": "junit" },
   "staticChecks": [{ "id": "security-lint", "lint": "lint.json", "testFirst": {} }],
   "syntaxCheck": "…",
@@ -2366,6 +2367,10 @@ The manifest:
 - `test.command` is `null` in the shipped pack; the repository sets it. Results are read as JUnit XML or TAP.
 - `testFiles` also names JavaScript tests, so they count for `test-first`. The pack's `files` stay TypeScript,
   so a JavaScript-only project runs no TypeScript checks at `static-checks`.
+- `testFocusSkipMarkers` is an optional list of nonempty literal strings, empty by default. The core checks appended
+  text for these markers in existing test files. A marker edge that is a letter, number, `_` or `$` cannot touch another
+  such character, so `.skip` does not match `.skipped` and `xit` does not match `exit`. The match is textual: other spellings, such as
+  `#[cfg_attr(test, ignore)]` or `it['only']`, are not caught.
 - **Proposed (#202).** Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step
   selects from its checked tree using the packs' changed-file reader, including deleted and renamed-away paths.
   Drop run data exempted by §5. If exactly one entry's relative path globs cover every remaining file, run its command.

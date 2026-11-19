@@ -3,6 +3,7 @@
   "id": "rust",
   "files": ["**/*.rs"],
   "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs"],
+  "testFocusSkipMarkers": ["#[ignore"],
   "test": { "command": null, "results": null },
   "staticChecks": [
     { "id": "format", "command": "cargo fmt --check", "kind": "format" },

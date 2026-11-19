@@ -208,6 +208,86 @@ fn invalid_manifest_fields_name_the_field_and_next_action() {
         assert!(!error.next.trim().is_empty(), "{error}");
     }
 }
+
+#[test]
+fn focus_and_skip_markers_match_at_identifier_boundaries() {
+    let packs = builtin().unwrap();
+    let ts = packs.iter().find(|pack| pack.id == "typescript").unwrap();
+    for text in [
+        "it.only(",
+        "describe.only (",
+        "test.skip(",
+        "xit(",
+        "fit (",
+        "xtest(",
+        "xdescribe(",
+        "fdescribe(",
+        "exit(); xit(",
+    ] {
+        assert!(ts.has_test_focus_skip_marker(text), "{text}");
+    }
+    for text in [
+        "exit(",
+        "fitness(",
+        "it.skipped(",
+        "it.only_one(",
+        "$fit(",
+        "éxit(",
+    ] {
+        assert!(!ts.has_test_focus_skip_marker(text), "{text}");
+    }
+
+    let rust = packs.iter().find(|pack| pack.id == "rust").unwrap();
+    assert!(rust.has_test_focus_skip_marker("#[ignore]\n"));
+    assert!(rust.has_test_focus_skip_marker("#[ignore = \"not ready\"]"));
+    assert!(!rust.has_test_focus_skip_marker("#[ignored]"));
+    assert!(!rust.has_test_focus_skip_marker("test.skip("));
+}
+
+#[test]
+fn playwright_fixme_matches_at_identifier_boundaries() {
+    let pack = builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "typescript")
+        .unwrap();
+    assert!(pack.has_test_focus_skip_marker("test.fixme('unfinished', check);"));
+    assert!(!pack.has_test_focus_skip_marker("test.fixmeLater();"));
+}
+
+#[test]
+fn conditional_skip_markers_match_at_identifier_boundaries() {
+    let pack = builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "typescript")
+        .unwrap();
+    assert!(pack.has_test_focus_skip_marker("it.skipIf(isCi)('slow', check);"));
+    assert!(pack.has_test_focus_skip_marker("describe.runIf(false)('all', check);"));
+    assert!(!pack.has_test_focus_skip_marker("it.runIfReady();"));
+}
+
+#[test]
+fn manifest_accepts_optional_test_focus_skip_markers() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("testFocusSkipMarkers");
+    let pack = parse("rust", &value.to_string()).unwrap();
+    assert!(!pack.has_test_focus_skip_marker("#[ignore]"));
+
+    value["testFocusSkipMarkers"] = json!(["#[ignore", "custom"]);
+    let pack = parse("rust", &value.to_string()).unwrap();
+    assert!(pack.has_test_focus_skip_marker("custom("));
+    assert!(pack.has_test_focus_skip_marker("#[ignore]"));
+    for invalid in [json!(null), json!("custom"), json!([1]), json!([""])] {
+        value["testFocusSkipMarkers"] = invalid;
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(error.message.contains("testFocusSkipMarkers"), "{error}");
+    }
+}
+
 #[test]
 fn lint_checks_require_exactly_one_source_and_embed_their_data() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
