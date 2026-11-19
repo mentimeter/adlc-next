@@ -185,6 +185,201 @@ impl Run {
     }
 }
 
+#[cfg(unix)]
+fn short_gateway_deadline(run: &Run, args: &[&str]) -> Value {
+    use std::os::unix::fs::PermissionsExt;
+    let curl = run.repo.join(".git/short-curl");
+    std::fs::write(&curl, "#!/bin/sh\nexec curl \"$@\" --max-time 0.5\n").unwrap();
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = support::command()
+        .current_dir(&run.repo)
+        .args(args)
+        .env("ADLC_NEXT_SESSION", "signals-test")
+        .env("ADLC_NEXT_STEP_TABLE", run.table)
+        .env(adlc_models::GatewayProvider::BASE_ENV, run.stub.url())
+        .env(adlc_models::GatewayProvider::CURL_ENV, curl)
+        .env(adlc_models::ApiKey::ENV, &run.key)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
+}
+
+#[cfg(unix)]
+fn judge_completion(verdicts: Value) -> Response {
+    Response::json(
+        200,
+        json!({
+            "model":"example/language-model", "usage":{"prompt_tokens":3,"completion_tokens":2,"cost":0.01},
+            "choices":[{"message":{"content":json!({"verdicts":verdicts}).to_string()}}]
+        }),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn judge_timeout_archives_paid_existing_work_start() {
+    if signing_fixture::isolated("judge_timeout_archives_paid_existing_work_start") {
+        return;
+    }
+    check_paid_existing_work_start(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn judge_timeout_preserves_spend_without_an_active_ticket_when_archive_is_blocked() {
+    if signing_fixture::isolated(
+        "judge_timeout_preserves_spend_without_an_active_ticket_when_archive_is_blocked",
+    ) {
+        return;
+    }
+    check_paid_existing_work_start(true);
+}
+
+#[cfg(unix)]
+fn check_paid_existing_work_start(block_archive: bool) {
+    let mut r = Run::new("signals-refused-start-spend");
+    let root = r.repo.join(".git/adlc-next");
+    if block_archive {
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("refused-starts"), "Blocked archive fixture").unwrap();
+    }
+    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    signing_fixture::git(
+        &r.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    std::fs::write(r.repo.join("Guide.mdx"), "# A guide\n").unwrap();
+    r.commit_all();
+    r.stub = Stub::start(vec![
+        judge_completion(json!([{"signal":"behavior-change","verdict":"none","reason":"copy"}])),
+        Response::stall(std::time::Duration::from_secs(1)),
+    ]);
+    let reply = short_gateway_deadline(&r, &["start", "Edit README.md"]);
+    assert_eq!(reply["refusal"]["code"], "judge-timeout", "{reply}");
+    assert_eq!(
+        r.stub.requests().len(),
+        2,
+        "the diff was billed before the request timed out"
+    );
+    let runs: Vec<_> = std::fs::read_dir(root.join("runs"))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .collect();
+    assert!(
+        !runs
+            .iter()
+            .any(|e| adlc_core::ids::is_ticket_id(&e.file_name().to_string_lossy())),
+        "no partial ticket directory: {runs:?}"
+    );
+    let path = if block_archive {
+        assert_eq!(runs.len(), 1);
+        let path = runs[0].path();
+        assert!(
+            path.is_file(),
+            "fallback spend archive must be a file: {path:?}"
+        );
+        path
+    } else {
+        assert!(runs.is_empty());
+        let archives: Vec<_> = std::fs::read_dir(root.join("refused-starts"))
+            .expect("paid start evidence was lost")
+            .collect();
+        assert_eq!(archives.len(), 1);
+        archives.into_iter().next().unwrap().unwrap().path()
+    };
+    let spend = adlc_models::summary(&path).unwrap();
+    assert_eq!(spend.run.calls, 1);
+    assert_eq!(spend.run.cost_usd, 0.01);
+}
+
+#[test]
+fn a_done_that_does_not_reach_publication_keeps_its_own_limit_with_origin() {
+    if signing_fixture::isolated(
+        "a_done_that_does_not_reach_publication_keeps_its_own_limit_with_origin",
+    ) {
+        return;
+    }
+    let r = Run::new("signals-short-check-with-origin");
+    assert_eq!(r.call(&["start", "Edit README.md"])["step"], "minimal");
+    let remote = r.repo.join(".git/budget-remote.git");
+    signing_fixture::git(&r.repo, &["init", "--bare", remote.to_str().unwrap()]);
+    signing_fixture::git(
+        &r.repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let engine =
+        adlc_core::engine::Engine::new(r.repo.clone(), adlc_core::steps::signals_fixture());
+    let mut out = Vec::new();
+    adlc_models::stub::without_provider_env(|| {
+        adlc_core::serve::serve(
+            &engine,
+            &b"{\"id\":1,\"session\":\"signals-test\",\"op\":\"done\",\"replyBudget\":true}\n"[..],
+            &mut out,
+        )
+    })
+    .unwrap();
+    let lines: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        json!({"id":1,"replyTimeoutMs":60000}),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1]["refusal"]["code"], "not-ready", "{lines:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn done_judge_timeout_leaves_no_pass_statement_and_retries_cleanly() {
+    if signing_fixture::isolated("done_judge_timeout_leaves_no_pass_statement_and_retries_cleanly")
+    {
+        return;
+    }
+    let mut r = Run::new("signals-done-timeout");
+    r.table = "builtin";
+    let start = r.call(&["start", "Edit README.md"]);
+    let id = start["run"].as_str().unwrap();
+    std::fs::write(r.repo.join("README.md"), "# Updated\n").unwrap();
+    r.commit_all();
+    assert_eq!(r.call(&["done"])["step"], "static-checks");
+    std::fs::write(r.repo.join("Guide.mdx"), "# A guide\n").unwrap();
+    r.commit_all();
+    r.stub = Stub::start(vec![
+        Response::stall(std::time::Duration::from_secs(1)),
+        judge_completion(json!([{"signal":"behavior-change","verdict":"none","reason":"copy"}])),
+    ]);
+    let before = r.chain(id);
+    let reply = short_gateway_deadline(&r, &["done"]);
+    assert_eq!(reply["refusal"]["code"], "judge-timeout", "{reply}");
+    assert_eq!(
+        r.chain(id),
+        before,
+        "a refused step must not issue a passing statement"
+    );
+    assert_eq!(r.call(&["status"])["step"], "static-checks");
+    let retry = r.call(&["done"]);
+    assert_eq!(retry["ok"], true, "{retry}");
+    assert!(retry["step"].is_null(), "{retry}");
+    assert_eq!(r.call(&["status"])["finished"], true);
+    assert_eq!(r.stub.requests().len(), 2);
+    assert_eq!(
+        r.chain(id)
+            .iter()
+            .filter(|s| s["predicate"]["step"] == "static-checks")
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn signal_start_refuses_dirty_work_before_creating_a_run() {
     if signing_fixture::isolated("signal_start_refuses_dirty_work_before_creating_a_run") {

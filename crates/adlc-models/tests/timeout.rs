@@ -82,7 +82,7 @@ fn stalled_gateway_call_is_refused_with_next_action() {
     let started = Instant::now();
     let error = provider.send(&request).unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(8));
-    assert!(matches!(error, ProviderError::Transport { .. }), "{error}");
+    assert!(matches!(error, ProviderError::Timeout { .. }), "{error}");
     assert!(error.to_string().contains("0.1"), "{error}");
     for text in ["Retry once", "shorten", "harness"] {
         assert!(error.next_action().contains(text), "{error}");
@@ -103,9 +103,15 @@ fn curl_timeout_names_both_limits_and_keeps_scrubbed_stderr() {
         let mut request = support::request();
         request.timeout = Duration::from_secs(seconds);
         let error = provider.send(&request).unwrap_err();
-        let ProviderError::Transport { message, next } = &error else {
-            panic!("expected transport error: {error}");
+        let ProviderError::Timeout {
+            call_limit,
+            message,
+            next,
+        } = &error
+        else {
+            panic!("expected timeout error: {error}");
         };
+        assert_eq!(*call_limit, Duration::from_secs(seconds));
         assert_eq!(
             message,
             &format!(
@@ -139,7 +145,7 @@ fn gateway_wall_clock_backstop_kills_curl_that_ignores_max_time() {
         "backstop took {:?}",
         started.elapsed()
     );
-    assert!(matches!(error, ProviderError::Transport { .. }), "{error}");
+    assert!(matches!(error, ProviderError::Timeout { .. }), "{error}");
     assert!(error.to_string().contains("0.1"), "{error}");
     assert!(error.next_action().contains("harness"), "{error}");
 }
@@ -162,5 +168,5 @@ fn overall_deadline_bounds_a_curl_process_that_ignores_max_time() {
         "deadline took {:?}",
         started.elapsed()
     );
-    assert!(matches!(error, ProviderError::Transport { .. }), "{error}");
+    assert!(matches!(error, ProviderError::Timeout { .. }), "{error}");
 }

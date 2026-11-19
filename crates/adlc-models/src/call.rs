@@ -62,6 +62,15 @@ pub fn call_judge(
         resolution.model = model.clone();
         resolution.family = model.family().into();
         resolution.strength = None;
+        if provider.lists_as_non_language(&model) {
+            let fallback = crate::resolve(cfg, &crate::Role::Judge);
+            return JudgeAnswer {
+                reply: call_role(provider, &fallback, step, packet, schema, spend),
+                model: fallback.model,
+                source: JudgeSource::Fallback,
+                note: None,
+            };
+        }
         resolution.effort = None;
         resolution.timeout = crate::Strength::Cheap.timeout();
     }
@@ -91,6 +100,18 @@ pub fn call_judge(
         model: fallback.model,
         source: JudgeSource::Fallback,
         note,
+    }
+}
+
+/// The resolved judge gets one call. An unpinned judge also allows discovery and one preferred attempt.
+pub fn judge_wall_limit(cfg: &crate::ModelsConfig) -> std::time::Duration {
+    let judge = crate::resolve(cfg, &crate::Role::Judge);
+    let call = crate::curl::wall_limit(judge.timeout);
+    if judge.strength.is_none() {
+        call
+    } else {
+        call + crate::GatewayProvider::catalogue_wall_limit()
+            + crate::GatewayProvider::call_wall_limit(crate::Strength::Cheap)
     }
 }
 

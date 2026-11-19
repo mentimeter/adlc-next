@@ -33,14 +33,14 @@ childProcess.spawn = (bin, args, opts) => {
     slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
     const write = child.stdin.write;
     child.stdin.write = function(chunk, ...args) {
-      const { id, op, wake } = JSON.parse(chunk);
-      core.push({ id, op, wake, sent: Date.now() });
+      const { id, op, wake, replyBudget } = JSON.parse(chunk);
+      core.push({ id, op, wake, replyBudget, sent: Date.now() });
       return write.call(this, chunk, ...args);
     };
     createInterface({ input: child.stdout }).on("line", line => {
       try {
         const reply = JSON.parse(line), request = core.find(request => request.id === reply.id);
-        if (request) request.answered = Date.now();
+        if (request && !("replyTimeoutMs" in reply)) request.answered = Date.now();
       } catch { /* Some fake-core modes deliberately send invalid JSON. */ }
     });
     return child;
@@ -48,7 +48,10 @@ childProcess.spawn = (bin, args, opts) => {
   const child = spawn(bin, args, opts);
   const write = child.stdin.write;
   child.stdin.write = function(chunk, ...args) { waiting(count(chunk)); return write.call(this, chunk, ...args); };
-  child.stdout.on("data", chunk => waiting(-count(chunk)));
+  createInterface({ input: child.stdout }).on("line", line => {
+    try { if (Object.hasOwn(JSON.parse(line), "replyTimeoutMs")) return; } catch { /* Let the plugin handle invalid JSON. */ }
+    waiting(-1);
+  });
   child.once("exit", () => waiting(-pending)); child.once("error", () => waiting(-pending));
   return child;
 };

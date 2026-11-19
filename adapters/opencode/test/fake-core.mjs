@@ -14,6 +14,8 @@ const latency = Number(process.argv[3] ?? 0);
 const firstReplyLatency = Number(process.argv[4] ?? 0);
 let first = true, firstReply = true;
 let awayAsked = false;
+let heldDone;
+const sendBudget = (id, replyTimeoutMs, phase) => console.log(JSON.stringify({ id, replyTimeoutMs, phase }));
 process.send?.("ready");
 for await (const line of createInterface({ input: process.stdin })) {
   const r = JSON.parse(line);
@@ -21,6 +23,29 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "exit" || (mode === "exit-on-bash" && r.tool === "bash")) process.exit(0);
   if (mode === "junk") { console.log("not JSON"); continue; }
   if (mode === `silent-${r.op}` || mode === "silent") continue;
+  if (mode === "phase-without-budget" && r.op === "start") sendBudget(r.id, undefined, "publication");
+  if (mode === "publication-for-status" && r.op === "status") sendBudget(r.id, 600000, "publication");
+  if (mode === "budget-for-later" && r.op === "done") { heldDone = r.id; process.send?.("slow-done"); continue; }
+  if (heldDone !== undefined && mode === "budget-for-later") {
+    sendBudget(r.id, 600000);
+    console.log(JSON.stringify({ id: heldDone, ok: true, step: "fixture-step" }));
+    heldDone = undefined;
+  }
+  if (r.op === "start") {
+    if (mode === "double-budget") { sendBudget(r.id, 600000); sendBudget(r.id, 600000); }
+    if (mode === "double-publication-budget") { sendBudget(r.id, 600000, "publication"); sendBudget(r.id, 600000, "publication"); }
+    if (mode === "work-after-publication") { sendBudget(r.id, 600000, "publication"); sendBudget(r.id, 600000); }
+    if (mode === "unknown-budget-phase") sendBudget(r.id, 600000, "other");
+    const bad = { "budget-zero": 0, "budget-fraction": 10000.5, "budget-overflow": 2147483648, "budget-string": "10000" };
+    if (Object.hasOwn(bad, mode)) sendBudget(r.id, bad[mode]);
+  }
+  if (r.op === "done" && r.replyBudget === true) {
+    if (mode === "publication-budget") {
+      sendBudget(r.id, 205000);
+      sendBudget(r.id, 600000, "publication");
+    } else sendBudget(r.id, 600000);
+  }
+  if (mode === "budgeted-silent-done" && r.op === "done") continue;
   if (mode.startsWith("slow-done") && r.op === "done") {
     process.send?.("slow-done");
     await new Promise(resolve => setTimeout(resolve, 4000));

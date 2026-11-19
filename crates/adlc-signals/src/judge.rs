@@ -122,6 +122,7 @@ pub struct JudgedSignals {
     pub model: Option<ModelId>,
     pub source: Option<JudgeSource>,
     pub note: Option<String>,
+    pub timeout_call_limit: Option<std::time::Duration>,
 }
 
 impl std::ops::Deref for JudgedSignals {
@@ -153,6 +154,7 @@ pub fn ask(
         model: None,
         source: None,
         note: None,
+        timeout_call_limit: None,
     };
     if undecided.is_empty() {
         return no_call(vec![]);
@@ -174,6 +176,10 @@ pub fn ask(
     let answer =
         adlc_models::call_judge(provider, config, "signals", &packet, schema, spend, &usable);
     JudgedSignals {
+        timeout_call_limit: match &answer.reply {
+            Err(ProviderError::Timeout { call_limit, .. }) => Some(*call_limit),
+            _ => None,
+        },
         signals: decide(undecided, from, answer.reply),
         model: Some(answer.model),
         source: Some(answer.source),

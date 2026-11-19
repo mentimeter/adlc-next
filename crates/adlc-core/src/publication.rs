@@ -14,13 +14,16 @@ pub(crate) fn publish(repo: &Repo, st: &mut RunState) -> Result<(), Refusal> {
     remember(repo, st)
 }
 
+pub(crate) fn has_origin(repo: &Repo) -> Result<bool, Refusal> {
+    Ok(git::git(&repo.top, &["remote"])?
+        .lines()
+        .any(|remote| remote == "origin"))
+}
+
 /// Call only after publication succeeded. A local-only run remains pending so
 /// adding origin later cannot make an unchecked step silently skip its refs.
 pub(crate) fn remember(repo: &Repo, st: &mut RunState) -> Result<(), Refusal> {
-    if git::git(&repo.top, &["remote"])?
-        .lines()
-        .any(|remote| remote == "origin")
-    {
+    if has_origin(repo)? {
         st.published_refs = adlc_evidence::local_refs(&repo.top, &st.run).map_err(failure)?;
     }
     Ok(())

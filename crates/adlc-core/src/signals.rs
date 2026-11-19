@@ -1,5 +1,6 @@
 //! Persistence, model wiring and run-specific checks for the signal engine.
 use crate::{
+    engine::ReplyBudget,
     git::Repo,
     refusal::Refusal,
     state::{self, Question, RunState, SignalBase, WaitingFor},
@@ -750,34 +751,106 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let config = read(&["cat-file", "blob", oid])?;
     RepoRules::from_config_json(Some(&String::from_utf8_lossy(&config))).map_err(config_error)
 }
+pub(crate) struct Judge {
+    config: ModelsConfig,
+    provider: GatewayProvider,
+    window: Option<JudgeWindow>,
+}
+
+struct JudgeWindow {
+    budget: std::time::Duration,
+    deadline: std::time::Instant,
+    shared_start: bool,
+}
+
+impl Judge {
+    fn configured(config: ModelsConfig) -> Option<Self> {
+        let provider = GatewayProvider::from_env().ok()?;
+        Some(Self {
+            config,
+            provider,
+            window: None,
+        })
+    }
+
+    pub(crate) fn for_repo(top: &Path) -> Option<Self> {
+        Self::configured(ModelsConfig::from_config_json(config(top).ok()?.as_deref()).ok()?)
+    }
+
+    pub(crate) fn budget(&self) -> std::time::Duration {
+        adlc_models::call::judge_wall_limit(&self.config)
+    }
+
+    fn with_budget(mut self, budget: std::time::Duration, shared_start: bool) -> Self {
+        let deadline = std::time::Instant::now() + budget;
+        self.provider = self.provider.with_deadline(deadline);
+        self.window = Some(JudgeWindow {
+            budget,
+            deadline,
+            shared_start,
+        });
+        self
+    }
+
+    fn timeout(&self, call_limit: std::time::Duration) -> Refusal {
+        let (message, limit) = if let Some(window) = &self.window
+            && std::time::Instant::now() >= window.deadline
+        {
+            let kind = if window.shared_start {
+                "shared start budget"
+            } else {
+                "judge budget"
+            };
+            let seconds = window.budget.as_secs_f64();
+            (
+                format!("The {kind} of {seconds} s ran out."),
+                format!("{seconds} s {kind}"),
+            )
+        } else {
+            let limit = format!("{} s judge call limit", call_limit.as_secs_f64());
+            (format!("The signal judge timed out ({limit})."), limit)
+        };
+        Refusal::new(
+            "judge-timeout",
+            message,
+            format!(
+                "Check the gateway connection before you retry. If the {limit} keeps expiring, choose a faster judge with `models.roles.judge` in `.adlc/config.json`."
+            ),
+        )
+    }
+}
+
 fn judge(
     dir: &Path,
-    text: Option<&str>,
+    judge: Option<&Judge>,
     request: &str,
     diff: &Diff,
     outcome: RuleOutcome,
     from: Source,
-) -> Vec<Signal> {
+) -> Result<Vec<Signal>, Refusal> {
     let mut signals = outcome.raised;
-    let result = ModelsConfig::from_config_json(text)
-        .ok()
-        .zip(GatewayProvider::from_env().ok());
-    let judged = match result {
-        Some((config, provider)) => {
+    let judged = match judge {
+        Some(route) => {
+            let Judge {
+                config, provider, ..
+            } = route;
             let judged = adlc_signals::judge::ask(
-                &provider,
-                &config,
+                provider,
+                config,
                 Some(&dir.join("spend.jsonl")),
                 &outcome.undecided,
                 from,
                 request,
                 diff,
             );
+            if let Some(call_limit) = judged.timeout_call_limit {
+                return Err(route.timeout(call_limit));
+            }
             if let (Some(model), Some(source)) = (&judged.model, judged.source) {
                 let event = provider.scrub_value(&json!({"event":"judge","model":model.as_str(),"source":source.as_str(),"note":judged.note}));
                 if state::append_log(dir, &event).is_err() {
                     // Never repeat a paid call when its evidence cannot be saved.
-                    return signals
+                    return Ok(signals
                         .into_iter()
                         .chain(adlc_signals::judge::decide(
                             &outcome.undecided,
@@ -788,7 +861,7 @@ fn judge(
                                 next: "Make the run folder writable before another paid call.",
                             }),
                         ))
-                        .collect();
+                        .collect());
                 }
             }
             judged.signals
@@ -800,7 +873,7 @@ fn judge(
         ),
     };
     signals.extend(judged);
-    signals
+    Ok(signals)
 }
 fn available(
     table: &StepTable,
@@ -900,11 +973,13 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
         .collect())
 }
 
-pub fn start(
+pub(crate) fn start(
     repo: &Repo,
     st: &mut RunState,
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
+    announce: &mut dyn FnMut(ReplyBudget),
+    before_publish: impl FnOnce(&mut dyn FnMut(ReplyBudget)),
 ) -> Result<(), Refusal> {
     // Custom and stub tables remain fixed lifecycle fixtures.
     if !table.signal_driven() {
@@ -929,9 +1004,9 @@ pub fn start(
     };
     let rules = base_rules(&repo.top, base.as_deref())?
         .union(RepoRules::from_config_json(text.as_deref()).map_err(config_error)?);
-    ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
+    let models = ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
     let mut signals = SignalSet::default();
-    if let Some(work) = &st.existing_work {
+    let branch = if let Some(work) = &st.existing_work {
         signals.merge([Signal {
             id: SignalId::ExistingWork,
             from: Source::Branch,
@@ -946,23 +1021,48 @@ pub fn start(
         if !existing_test_changes(&diff)?.is_empty() {
             signals.merge([existing_test_signal()]);
         }
+        let outcome = adlc_signals::diff_rules(&diff, &rules);
+        Some((diff, outcome))
+    } else {
+        None
+    };
+    let request = adlc_signals::request_rules(&st.request, &rules);
+    let judge_request = !request.undecided.is_empty();
+    let judge_diff = branch
+        .as_ref()
+        .is_some_and(|(_, outcome)| !outcome.undecided.is_empty());
+    let route = if judge_request || judge_diff {
+        Judge::configured(models).map(|judge| {
+            // Two judgments can share one model window. Cap stronger settings at three
+            // minutes so start cannot block queued tool hooks for a full frontier call.
+            let budget = judge.budget().min(std::time::Duration::from_secs(180));
+            let judge = judge.with_budget(budget, judge_request && judge_diff);
+            announce(ReplyBudget::Work(
+                budget + std::time::Duration::from_secs(10),
+            ));
+            judge
+        })
+    } else {
+        None
+    };
+    if let Some((diff, outcome)) = branch {
         signals.merge(judge(
             &dir,
-            text.as_deref(),
+            route.as_ref(),
             &st.request,
             &diff,
-            adlc_signals::diff_rules(&diff, &rules),
+            outcome,
             Source::Diff,
-        ));
+        )?);
     }
     signals.merge(judge(
         &dir,
-        text.as_deref(),
+        route.as_ref(),
         &st.request,
         &Diff::default(),
-        adlc_signals::request_rules(&st.request, &rules),
+        request,
         Source::Request,
-    ));
+    )?);
     let derived = derive_run_steps(&signals, table, mode)?;
     st.signal_base = Some(SignalBase {
         base: base.clone(),
@@ -977,6 +1077,14 @@ pub fn start(
     };
     save(&dir, &run, st)?;
     missing(repo, st, &run, true, mode)?;
+    // Match the publisher: neither an absent origin nor an empty ref set needs network time.
+    if crate::publication::has_origin(repo)?
+        && !adlc_evidence::local_refs(&repo.top, &st.run)
+            .map_err(|error| Refusal::new("evidence", error.message, error.next))?
+            .is_empty()
+    {
+        before_publish(announce);
+    }
     crate::publication::publish(repo, st)?;
     Ok(())
 }
@@ -1026,7 +1134,61 @@ pub fn after(
     step: &str,
     last: bool,
 ) -> Result<(), Refusal> {
-    after_with_eval(repo, st, table, step, last, None)
+    let added = if judges_after(step, last) {
+        after_judgment(repo, st, table, Judge::for_repo(&repo.top))?
+    } else {
+        vec![]
+    };
+    after_with_eval(repo, st, table, step, last, added, None)
+}
+
+pub(crate) fn judges_after(step: &str, last: bool) -> bool {
+    matches!(step, "build" | "minimal") || last
+}
+
+/// Judge the checked snapshot before the engine writes a passing statement.
+pub(crate) fn after_judgment(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    route: Option<Judge>,
+) -> Result<Vec<Signal>, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let Some(mut run) = load_for_table(&dir, table)? else {
+        return Ok(vec![]);
+    };
+    if table.signal_driven() {
+        run = verified(&repo.top, &dir, st, &table.ids())?;
+    }
+    let base = checked_base(&dir, st, &run)?.base.as_deref();
+    let current = config(&repo.top)
+        .ok()
+        .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
+    let rules = base_rules(&repo.top, base)?.union(current.clone().unwrap_or_default());
+    let mut added = adlc_signals::request_rules(&st.request, &rules).raised;
+    if current.is_none() {
+        added.push(adlc_signals::config_unavailable());
+    }
+    let diff = adlc_signals::read_diff(&repo.top, base).map_err(diff_failure)?;
+    let mut outcome = adlc_signals::diff_rules(&diff, &rules);
+    outcome.undecided.retain(|u| {
+        !run.signals
+            .iter()
+            .any(|s| s.id == u.id && s.from != Source::Chain)
+    });
+    let route = route.map(|judge| {
+        let budget = judge.budget();
+        judge.with_budget(budget, false)
+    });
+    added.extend(judge(
+        &dir,
+        route.as_ref(),
+        &st.request,
+        &diff,
+        outcome,
+        Source::Diff,
+    )?);
+    Ok(added)
 }
 
 pub(crate) fn after_with_eval(
@@ -1035,6 +1197,7 @@ pub(crate) fn after_with_eval(
     table: &StepTable,
     step: &str,
     last: bool,
+    mut added: Vec<Signal>,
     mode: Option<&crate::eval::EvalMode>,
 ) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -1044,7 +1207,7 @@ pub(crate) fn after_with_eval(
     if table.signal_driven() {
         run = verified(&repo.top, &dir, st, &table.ids())?;
     }
-    let base = checked_base(&dir, st, &run)?.base.clone();
+    checked_base(&dir, st, &run)?;
     let ctx = CheckCtx {
         eval: mode,
         top: &repo.top,
@@ -1093,7 +1256,6 @@ pub(crate) fn after_with_eval(
             }
         }
     }
-    let mut added = vec![];
     let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
     let questions: Value = std::fs::read(changes.join("questions.json"))
         .ok()
@@ -1119,34 +1281,6 @@ pub(crate) fn after_with_eval(
         && !existing_test_changes(&committed_test_diff(&repo.top, st, &head)?)?.is_empty()
     {
         added.push(existing_test_signal());
-    }
-    if ["build", "minimal"].contains(&step) || last {
-        let text = config(&repo.top);
-        let current = text
-            .as_ref()
-            .ok()
-            .and_then(|t| RepoRules::from_config_json(t.as_deref()).ok());
-        let rules =
-            base_rules(&repo.top, base.as_deref())?.union(current.clone().unwrap_or_default());
-        added.extend(adlc_signals::request_rules(&st.request, &rules).raised);
-        if current.is_none() {
-            added.push(adlc_signals::config_unavailable());
-        }
-        let diff = adlc_signals::read_diff(&repo.top, base.as_deref()).map_err(diff_failure)?;
-        let mut outcome = adlc_signals::diff_rules(&diff, &rules);
-        outcome.undecided.retain(|u| {
-            !run.signals
-                .iter()
-                .any(|s| s.id == u.id && s.from != Source::Chain)
-        });
-        added.extend(judge(
-            &dir,
-            text.as_ref().ok().and_then(|t| t.as_deref()),
-            &st.request,
-            &diff,
-            outcome,
-            Source::Diff,
-        ));
     }
     run.signals.merge(added);
     run.signals.merge_chain(
@@ -1428,6 +1562,61 @@ mod planted_tests {
         let diff = committed_test_diff(&repo.0, &st, &head).unwrap();
         assert_eq!(existing_test_changes(&diff).unwrap(), ["before.test.js"]);
         assert_eq!(diff.files.len(), 1, "{diff:?}");
+    }
+
+    #[test]
+    fn two_judgments_report_that_the_shared_start_budget_ran_out() {
+        use adlc_models::{
+            ApiKey,
+            stub::{Response, Stub},
+        };
+        use std::time::Duration;
+
+        let repo = fixture::Repo::new();
+        let stub = Stub::start(vec![
+            Response::json(
+                200,
+                json!({
+                    "model":"example/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
+                    "choices":[{"message":{"content":"{\"verdicts\":[]}"}}]
+                }),
+            ),
+            Response::stall(Duration::from_secs(2)),
+        ]);
+        let route = Judge {
+            config: ModelsConfig::from_config_json(Some(
+                r#"{"models":{"roles":{"judge":"example/judge"}}}"#,
+            ))
+            .unwrap(),
+            provider: GatewayProvider::new(
+                ApiKey::new(["synthetic", "key"].join("-")).unwrap(),
+                &stub.url(),
+            )
+            .unwrap(),
+            window: None,
+        }
+        .with_budget(Duration::from_secs(1), true);
+        let call = |source| {
+            judge(
+                &repo.0.join(".git"),
+                Some(&route),
+                "Edit README.md",
+                &Diff::default(),
+                adlc_signals::request_rules("Edit README.md", &RepoRules::default()),
+                source,
+            )
+        };
+        call(Source::Diff).unwrap();
+        let refusal = call(Source::Request).unwrap_err();
+        assert_eq!(stub.requests().len(), 2);
+        assert_eq!(refusal.code, "judge-timeout");
+        assert!(
+            refusal
+                .message
+                .contains("shared start budget of 1 s ran out"),
+            "{}",
+            refusal.message
+        );
     }
 
     #[test]

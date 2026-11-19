@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod adapter;
 
@@ -51,6 +51,49 @@ fn closes_before_tail(steps: &[String], open: usize) -> bool {
     left.is_empty() || left == ["pull-request"]
 }
 
+const DONE_REPLY_MARGIN: Duration = Duration::from_secs(60);
+// Retain the previous 10-minute watchdog for long repository-host requests.
+const HOST_REPLY_LIMIT: Duration = Duration::from_secs(600);
+
+pub(crate) enum ReplyBudget {
+    Work(Duration),
+    Publication(Duration),
+}
+
+fn announce_publication(repo: &Repo, announce: &mut dyn FnMut(ReplyBudget)) -> bool {
+    if !crate::publication::has_origin(repo).unwrap_or(false) {
+        return false;
+    }
+    // Git's network calls have no independent limit. Start the host watchdog only here.
+    announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
+    true
+}
+
+fn done_reply_budget(
+    step: &str,
+    judge: Duration,
+    review_available: bool,
+    owner: Duration,
+    closes_run: bool,
+) -> Option<Duration> {
+    if step == "pull-request" {
+        return Some(HOST_REPLY_LIMIT);
+    }
+    let check = match step {
+        "review" | "second-opinion" if review_available => {
+            adlc_models::GatewayProvider::call_wall_limit(adlc_models::Strength::Frontier)
+        }
+        "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => {
+            adlc_packs::steps::STEP_BUDGET
+        }
+        _ => Duration::ZERO,
+    };
+    // A single step runs commands or a review, not both. A passing step may then judge the
+    // diff. The eval owner deadline starts at request entry, so it overlaps this work.
+    let budget = (check + judge).max(owner);
+    (!budget.is_zero() || closes_run).then(|| budget + DONE_REPLY_MARGIN)
+}
+
 impl Engine {
     /// Construct an engine without personal-state writes. Person-facing callers
     /// opt in with a resolved repository-list path.
@@ -76,18 +119,30 @@ impl Engine {
 
     /// Answers one request. The reply has no `id`; the caller adds it.
     pub fn handle(&self, req: &Value) -> Value {
+        self.handle_with_budget(req, &mut |_| ())
+    }
+
+    pub(crate) fn handle_with_budget(
+        &self,
+        req: &Value,
+        announce: &mut dyn FnMut(ReplyBudget),
+    ) -> Value {
         // One request reads each statement object once, by full object id.
         // Without replace objects or grafts, those bytes cannot change.
         // Refs are resolved again on every read.
         timing::scope(|| {
-            adlc_evidence::reuse_object_reads(|| match self.dispatch(req) {
+            adlc_evidence::reuse_object_reads(|| match self.dispatch(req, announce) {
                 Ok(reply) => reply,
                 Err(refusal) => refusal.to_json(),
             })
         })
     }
 
-    fn dispatch(&self, req: &Value) -> Result<Value, Refusal> {
+    fn dispatch(
+        &self,
+        req: &Value,
+        announce: &mut dyn FnMut(ReplyBudget),
+    ) -> Result<Value, Refusal> {
         let Some(obj) = req.as_object() else {
             return Err(bad_request(
                 "A request must be a JSON object.",
@@ -139,7 +194,7 @@ impl Engine {
             None
         };
         if op == "start" {
-            return self.start(&repo, obj, &session);
+            return self.start(&repo, obj, &session, announce);
         }
         if op == "tool-before" {
             return self.tool_before(&repo, obj, &session);
@@ -234,15 +289,22 @@ impl Engine {
                     .as_ref()
                     .is_some_and(|mode| mode.owner_model_pending(&st)) =>
             {
+                announce(ReplyBudget::Work(
+                    crate::eval::OWNER_SETTLE_LIMIT + Duration::from_secs(10),
+                ));
                 self.packet(&st, &repo)
             }
             "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
-            "done" => self.done(&mut st, &repo, obj),
+            "done" => self.done(&mut st, &repo, obj, announce),
             "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
         };
+        let judge_timeout = result
+            .as_ref()
+            .is_err_and(|refusal| refusal.code == "judge-timeout");
         let settled = match &self.eval {
+            _ if judge_timeout => false,
             Some(mode) => self.settle_eval(&repo, &mut st, mode, eval_deadline),
             None => false,
         };
@@ -252,7 +314,7 @@ impl Engine {
         if !settled
             && result
                 .as_ref()
-                .is_err_and(|refusal| refusal.code == "config")
+                .is_err_and(|refusal| matches!(refusal.code, "config" | "judge-timeout"))
         {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
@@ -441,6 +503,7 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         session: &str,
+        announce: &mut dyn FnMut(ReplyBudget),
     ) -> Result<Value, Refusal> {
         if let Some(mode) = &self.eval {
             mode.check(repo)?;
@@ -519,7 +582,7 @@ impl Engine {
             )
         });
         let (run, dir) = new_run_dir(&repo.common_dir)?;
-        let result = (|| {
+        let mut result: Result<_, Refusal> = (|| {
             let recorded = if let Some(work) = &existing_work {
                 adlc_packs::changes::record_base_at(&repo.top, &dir, work["base"].as_str().unwrap())
             } else {
@@ -567,7 +630,16 @@ impl Engine {
                 let path = dir.join("request.txt");
                 std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
             }
-            crate::signals::start(repo, &mut st, &self.table, self.eval.as_ref())?;
+            crate::signals::start(
+                repo,
+                &mut st,
+                &self.table,
+                self.eval.as_ref(),
+                announce,
+                |announce| {
+                    announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
+                },
+            )?;
             self.probe(&mut st, repo);
             if let Some(mode) = &self.eval {
                 self.settle_eval(repo, &mut st, mode, None);
@@ -580,7 +652,33 @@ impl Engine {
             persist(&dir, &st, &request, &reply, None)?;
             Ok(reply)
         })();
-        if result.is_err() {
+        if let Err(refusal) = &mut result {
+            if refusal.code == "judge-timeout" {
+                let spend = dir.join("spend.jsonl");
+                if spend.try_exists().unwrap_or(true) {
+                    let id = dir.file_name().unwrap().to_string_lossy();
+                    let archive = repo.common_dir.join("adlc-next/refused-starts");
+                    let saved = archive.join(format!("{id}.jsonl"));
+                    let saved = if std::fs::create_dir_all(&archive)
+                        .and_then(|()| std::fs::rename(&spend, &saved))
+                        .is_ok()
+                    {
+                        saved
+                    } else {
+                        // This path is not a ticket, and only spend needs to survive cleanup.
+                        let fallback = dir.with_file_name(format!(".refused-start-{id}.jsonl"));
+                        if std::fs::rename(&spend, &fallback).is_err() {
+                            // If the filesystem refuses both moves, don't delete paid evidence.
+                            refusal.next.push_str(&format!(" Restore write access and move {} out of runs before retrying start; keep its spend.jsonl.", dir.display()));
+                            return result;
+                        }
+                        fallback
+                    };
+                    refusal
+                        .next
+                        .push_str(&format!(" Paid usage is in {}.", saved.display()));
+                }
+            }
             // Preserve the startup refusal even if cleanup also fails.
             let _ = std::fs::remove_dir_all(&dir);
         } else if let Some(path) = &self.repo_list {
@@ -595,6 +693,7 @@ impl Engine {
         st: &mut RunState,
         repo: &Repo,
         obj: &Map<String, Value>,
+        announce: &mut dyn FnMut(ReplyBudget),
     ) -> Result<Value, Refusal> {
         // Only a waiting check carries the previous wait count forward.
         let waits = std::mem::take(&mut st.waits);
@@ -679,7 +778,11 @@ impl Engine {
                 Some(_) => {}
             }
         }
-        if open.id == "plan" && crate::existing_work::planning_read::first_done(repo, st)? {
+        if open.id == "plan"
+            && crate::existing_work::planning_read::first_done(repo, st, || {
+                announce(ReplyBudget::Work(HOST_REPLY_LIMIT))
+            })?
+        {
             return self.packet(st, repo);
         }
         let checked_head = if (self.table.signal_driven()
@@ -728,6 +831,42 @@ impl Engine {
             answers: &st.answers,
             on_done: true,
         };
+        let closing = closes_before_tail(&steps, st.open);
+        let judge_diff = self.table.signal_driven()
+            && open.id != "pull-request"
+            && crate::signals::judges_after(open.id, closing);
+        let judge = judge_diff
+            .then(|| crate::signals::Judge::for_repo(&repo.top))
+            .flatten();
+        let review_available = crate::second_opinion_step::review_like(open.id)
+            && adlc_models::GatewayProvider::from_env().is_ok();
+        let eval_budget = self
+            .eval
+            .as_ref()
+            .filter(|mode| mode.uses_owner_model())
+            .map_or(Duration::ZERO, |_| crate::eval::OWNER_SETTLE_LIMIT);
+        let limit = done_reply_budget(
+            open.id,
+            judge
+                .as_ref()
+                .map_or(Duration::ZERO, crate::signals::Judge::budget),
+            review_available,
+            eval_budget,
+            closing && self.table.signal_driven(),
+        );
+        if let Some(limit) = limit {
+            announce(ReplyBudget::Work(limit));
+        }
+        let mut publication_announced = false;
+        let mut before_publish = || {
+            if !publication_announced {
+                publication_announced = announce_publication(repo, announce);
+            }
+        };
+        let mut publish = |st: &mut RunState| {
+            before_publish();
+            timing::phase("publish", || crate::publication::publish(repo, st))
+        };
         let verified = if crate::planning::ticket_is_editable(&ctx, open.id) {
             adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
         } else {
@@ -763,6 +902,13 @@ impl Engine {
             None
         };
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
+        let added = if judge_diff && matches!(outcome, Outcome::Pass) {
+            timing::phase("judge", || {
+                crate::signals::after_judgment(repo, st, &self.table, judge)
+            })?
+        } else {
+            vec![]
+        };
         // Review can finish with an owner question or a stale-snapshot refusal,
         // not just Pass. Record its terminal facts before returning any of them.
         let terminal_review = crate::second_opinion_step::review_like(open.id)
@@ -816,7 +962,7 @@ impl Engine {
             )),
             Outcome::Continue => {
                 if crate::second_opinion_step::review_like(open.id) {
-                    timing::phase("publish", || crate::publication::publish(repo, st))?;
+                    publish(st)?;
                 }
                 st.flail.remove(open.id);
                 self.packet(st, repo)
@@ -833,7 +979,7 @@ impl Engine {
             }
             Outcome::Ask { questions } => {
                 if terminal_review {
-                    timing::phase("publish", || crate::publication::publish(repo, st))?;
+                    publish(st)?;
                 }
                 self.apply_questions(st, questions);
                 let mut packet = self.packet(st, repo)?;
@@ -851,7 +997,7 @@ impl Engine {
             }
             Outcome::NotReady { message, next } | Outcome::Progressed { message, next } => {
                 if crate::second_opinion_step::review_like(open.id) {
-                    timing::phase("publish", || crate::publication::publish(repo, st))?;
+                    publish(st)?;
                 }
                 let message = review_notice
                     .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
@@ -870,7 +1016,7 @@ impl Engine {
                 if review_record.review_pending {
                     // A clean but different HEAD cannot use the cached pass.
                     // The notice names how to restore the reviewed snapshot.
-                    timing::phase("publish", || crate::publication::publish(repo, st))?;
+                    publish(st)?;
                     st.flail.remove(open.id);
                     let mut packet = self.packet(st, repo)?;
                     packet["notice"] = json!(review_notice);
@@ -897,7 +1043,6 @@ impl Engine {
                 } else {
                     None
                 };
-                let closing = closes_before_tail(&steps, st.open);
                 let plan_prefix = matches!(open.id, "plan" | "questions" | "plan-approval")
                     .then(|| format!(".adlc/changes/{}", st.run));
                 // Label only a refusal caused by the core's own run-field write.
@@ -917,6 +1062,7 @@ impl Engine {
                         &self.table,
                         open.id,
                         closing,
+                        added,
                         self.eval.as_ref(),
                     )
                 })?;
@@ -954,7 +1100,7 @@ impl Engine {
                         || pending
                         || st.waiting_for == WaitingFor::Owner)
                 {
-                    timing::phase("publish", || crate::publication::publish(repo, st))?;
+                    publish(st)?;
                 }
                 if st.waiting_for == WaitingFor::Owner && last {
                     return packet(st);
@@ -971,6 +1117,7 @@ impl Engine {
                     )?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
+                    before_publish();
                     let report = timing::phase("certificate", || {
                         adlc_evidence::close_run_with_evidence(
                             &adlc_evidence::CloseRun {
@@ -1725,6 +1872,32 @@ mod tests {
     use crate::testutil::temp_repo;
     use serde_json::json;
     use std::path::Path;
+
+    #[test]
+    fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
+        let commands = adlc_packs::steps::STEP_BUDGET;
+        let review = adlc_models::GatewayProvider::call_wall_limit(adlc_models::Strength::Frontier);
+        let judge = Duration::from_secs(145);
+        let margin = Duration::from_secs(60);
+        assert_eq!(
+            done_reply_budget(
+                "static-checks",
+                Duration::ZERO,
+                false,
+                Duration::ZERO,
+                false
+            ),
+            Some(commands + margin)
+        );
+        assert_eq!(
+            done_reply_budget("build", judge, true, Duration::ZERO, false),
+            Some(commands + judge + margin)
+        );
+        assert_eq!(
+            done_reply_budget("review", judge, true, Duration::ZERO, true),
+            Some(review + judge + margin)
+        );
+    }
 
     fn engine(repo: &Path) -> Engine {
         Engine::new(repo.to_path_buf(), stubs())

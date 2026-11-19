@@ -771,10 +771,34 @@ commands by kind, derived from the log. `wallMs` runs from the first accepted pa
 accepted reply naming a later step (or finishing or stopping the run); an open step runs to now. This is the dashboard's
 `stepSince` anchor and includes agent and owner time. An unreadable log gives `timing: null`.
 
-The adapter waits up to 600 s for a `done` reply. Each step check's commands share the hard 540 s step budget,
+Each step check's commands share the hard 540 s step budget. The core allows 600 s for a command-only `done`,
 leaving 60 s for output draining, state checks and the reply. This margin is pinned by
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in
-[`opencode_adapter.rs`](../crates/adlc-core/tests/opencode_adapter.rs).
+[`engine.rs`](../crates/adlc-core/src/engine.rs).
+
+**Proposed (#418).** `start` and `done` use a longer reply limit from the core (§7.3). `start` allows for two
+judgments, for the request and an existing diff, but they share one deadline. The deadline allows for one
+catalogue lookup, a preferred attempt and the resolved fallback, or only one call for a pin. `start` caps
+that deadline at 180 s to limit how long tool hooks wait behind it, then adds 10 s for the reply. The default
+judge gets 145 s and the adapter waits 155 s. `done` allows for the open step's commands or review calls, not
+both. It adds a diff judgment budget when that step can judge the diff, and 60 s for output and state work.
+The eval owner counts toward that budget only if its 120 s deadline exceeds the combined check and judgment time.
+A `done` that only settles a pending eval-owner question gets 130 s.
+The pull-request step and the first existing-work host read get 600 s.
+A `start` or `done` with an `origin` starts a separate 600 s reply window when it reaches publication. Git's network calls
+have no separate timeout. This does not change the step's check budget.
+Other operations keep their 10 s limit.
+
+If the final judge attempt times out, the core refuses with `judge-timeout`, names the limit, and points to
+`models.roles.judge`. A timeout on the preferred attempt can still fall back if there is time left. A `start`
+refused for timeout keeps paid usage on disk for manual accounting in `adlc-next/refused-starts/<run>.jsonl` under
+the Git common directory. The core does not read these files yet. If that archive is blocked, it keeps only the
+spend file outside the ticket namespace and names it in the refusal. `done` judges the checked diff before recording
+a passing statement, so a judge timeout does not advance or certify the step.
+
+**Proposed (#403).** If the catalogue lists the preferred judge as a decision model or another non-language
+model, skip it on the chat route. The fallback answers directly, with no failed call or failure note. If the
+catalogue omits the type, keep the existing fallback behavior. Explicit pins are unchanged.
 
 **Proposed (#240).** `stop` is not an agent verb or a serve op; a serve request refuses `unknown-op`.
 
@@ -1135,7 +1159,14 @@ Known limits:
   The clean check refuses a redirect itself, but a run started at the top of a submodule checkout trusts that
   submodule's `core.worktree`. Follow-up #137 covers these readers and discovery.
 
-Every request carries an `id` and the harness session id. Every reply carries the same `id` and `ok`.
+Every request carries an `id` and the harness session id. Every final reply carries the same `id` and `ok`.
+
+**Proposed (#418).** The adapter sends `"replyBudget": true` on each request. After preflight, an operation
+that reaches a model call or long check may send one line with the same `id` and `replyTimeoutMs` before its
+final reply. Before publication to `origin`, `start` or `done` may send one line with the same fields and
+`"phase": "publication"`. No other operation may send this phase, and a phase without `replyTimeoutMs` is invalid.
+The adapter starts a new timer when it receives a limit. A check limit cannot follow a publication limit. Only the oldest
+pending request runs a timer. Short operations and requests without opt-in send only the final reply.
 For an unknown or missing `op`, the refusal's `next` lists every op, including `command` and `turn-ended`.
 
 ### 7.4 Handoffs

@@ -22,10 +22,9 @@ export default { id: "adlc-next", async setup(ctx) {
   const callID = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]), tracked = e => !["adlc_next", "execute"].includes(e.tool);
   const prune = () => { for (const [id, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); };
   const finish = e => { if (!tracked(e)) return; const id = callID(e), c = calls.get(id); if (c && --c.count === 0) calls.delete(id); };
-  const abort = new AbortController(); let serial = 0, core;
-  const start = () => { const pending = new Map(), c = core = { pending };
-    let child, lines, timer, spawned = false;
-    const stop = c.stop = () => { if (c !== core || c.failure) return; c.failure = new Error(spawned ? recover : install); c.failedAt = Date.now();
+  const abort = new AbortController(); let serial = 0, core; const start = () => { const pending = new Map(), c = core = { pending };
+    let child, lines, timer, spawned = false; const stop = c.stop = () => { if (c !== core || c.failure) return;
+      c.failure = new Error(spawned ? recover : install); c.failedAt = Date.now();
       clearTimeout(timer); for (const t of wakes.values()) clearTimeout(t); wakes.clear();
       for (const p of pending.values()) p.reject(c.failure); pending.clear(); lines?.close(); child?.kill(); };
     try { child = c.child = spawn(bin, ["serve"], opts); } catch { stop(); return; }
@@ -33,18 +32,20 @@ export default { id: "adlc-next", async setup(ctx) {
     lines = createInterface({ input: child.stdout }); lines.on("close", stop); child.on("error", stop).on("exit", stop); child.stdin.on("error", stop);
     c.arm = () => { clearTimeout(timer); const p = pending.values().next().value; if (p) timer = setTimeout(stop, p.timeout); };
     lines.on("line", line => { if (c !== core || c.failure) return;
-      try { const r = JSON.parse(line), p = pending.get(r?.id), head = pending.keys().next().value; if (!p) return stop();
-        notices.clear(); pending.delete(r.id); if (r.id === head) c.arm(); p.resolve(r); } catch { stop(); } }); }; start();
-  const connection = async () => { if (core.failure && !abort.signal.aborted && Date.now() - core.failedAt >= 5000) start();
-    const c = core; await c.ready; return c; };
+      try { const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value; if (!p) return stop();
+        if ("replyTimeoutMs" in r || "phase" in r) { const ms = r.replyTimeoutMs, phase = +("phase" in r);
+          if (!head || phase < p.budgetPhase || !Number.isInteger(ms) || ms <= 0 || ms > 2147483647) return stop();
+          if (phase && !(r.phase === "publication" && p.canPublish)) return stop(); p.budgetPhase = phase + 1; p.timeout = ms; return c.arm(); }
+        notices.clear(); pending.delete(r.id); if (head) c.arm(); p.resolve(r); } catch { stop(); } }); }; start();
+  const connection = async () => { if (core.failure && !abort.signal.aborted && Date.now() - core.failedAt >= 5000) start(); const c = core;
+    await c.ready; return c; };
   const ask = async (session, op, args = {}, c) => { c ??= await connection(); if (c.failure) throw c.failure; const id = ++serial, { pending } = c;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject, timeout: op === "done" ? 600000 : 10000 }); if (pending.size === 1) c.arm();
-      c.child.stdin.write(JSON.stringify({ ...args, id, session, op }) + "\n"); }); };
+      pending.set(id, { resolve, reject, budgetPhase: 0, timeout: 10000, canPublish: op === "start" || op === "done" }); if (pending.size === 1) c.arm();
+      c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true }) + "\n"); }); };
   await ctx.tool.hook("execute.before", async e => {
     prune(); const id = callID(e), entry = calls.get(id) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
-    if (tracked(e)) { entry.count++; calls.set(id, entry); } let c;
-    try { c = await connection(); if (c.failure) throw c.failure;
+    if (tracked(e)) { entry.count++; calls.set(id, entry); } let c; try { c = await connection(); if (c.failure) throw c.failure;
       if (!parents.has(e.sessionID)) parents.set(e.sessionID, (await ctx.session.get({ sessionID: e.sessionID })).parentID ?? null);
       const r = await ask(e.sessionID, "tool-before", { tool: e.tool, args: e.input, parentSession: parents.get(e.sessionID) }, c);
       if (r.ok !== true || r.decision !== "allow") throw new Error([r.reason ?? r.refusal?.message ?? "The core did not allow this call.",
@@ -68,8 +69,7 @@ export default { id: "adlc-next", async setup(ctx) {
     name: "adlc_next", options: { codemode: false }, description: "Follow the core's step packet. Relay questions and refusals word for word.",
     input: { type: "object", properties: { action: { type: "string", enum: ["start", "next", "done", "answer", "status", "why"] },
       request: { type: "string" }, run: { type: "string" }, step: { type: "string" }, question: { type: "string" }, text: { type: "string" },
-    }, required: ["action"], additionalProperties: false },
-    execute: async ({ action, ...args }, context) => { const { sessionID } = context;
+    }, required: ["action"], additionalProperties: false }, execute: async ({ action, ...args }, context) => { const { sessionID } = context;
       if (action === "start" && requests.has(sessionID)) args.request = requests.get(sessionID);
       if (action === "done") { const key = scope(context), until = Date.now() + 120000;
         try { await new Promise(resolve => setTimeout(resolve, 0)); for (;;) {

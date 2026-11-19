@@ -11,7 +11,9 @@ use std::ffi::OsString;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-type Catalogue = Result<BTreeSet<String>, ProviderError>;
+const CATALOGUE_TIMEOUT: Duration = Duration::from_secs(10);
+// Values identify models explicitly listed as non-language. Older catalogues omit type.
+type Catalogue = Result<BTreeMap<String, bool>, ProviderError>;
 static CATALOGUES: OnceLock<Mutex<BTreeMap<String, Catalogue>>> = OnceLock::new();
 
 pub struct GatewayProvider {
@@ -25,6 +27,14 @@ impl GatewayProvider {
     pub const BASE_ENV: &str = "ADLC_AI_GATEWAY_URL";
     pub const CURL_ENV: &str = "ADLC_CURL";
     pub const DEFAULT_BASE: &str = "https://ai-gateway.vercel.sh/v1";
+
+    pub fn catalogue_wall_limit() -> Duration {
+        crate::curl::wall_limit(CATALOGUE_TIMEOUT)
+    }
+
+    pub fn call_wall_limit(strength: crate::Strength) -> Duration {
+        crate::curl::wall_limit(strength.timeout())
+    }
 
     pub fn from_env() -> Result<Self, ProviderError> {
         let key = ApiKey::from_env().ok_or(ProviderError::NoKey)?;
@@ -72,7 +82,12 @@ impl GatewayProvider {
     }
 
     /// Cache discovery failures too. Holding the lock prevents concurrent duplicate GETs.
-    pub fn catalogue(&self) -> Catalogue {
+    pub fn catalogue(&self) -> Result<BTreeSet<String>, ProviderError> {
+        self.catalogue_entries()
+            .map(|entries| entries.into_keys().collect())
+    }
+
+    fn catalogue_entries(&self) -> Catalogue {
         let mut cache = CATALOGUES
             .get_or_init(|| Mutex::new(BTreeMap::new()))
             .lock()
@@ -84,7 +99,7 @@ impl GatewayProvider {
     }
 
     fn fetch_catalogue(&self) -> Catalogue {
-        let request = build_curl_get(&self.key, &self.base, "models", Duration::from_secs(10))?;
+        let request = build_curl_get(&self.key, &self.base, "models", CATALOGUE_TIMEOUT)?;
         let (status, text) =
             crate::curl::send_until(&self.curl, &request, &self.key, self.deadline)?;
         if !(200..300).contains(&status) {
@@ -99,22 +114,33 @@ impl GatewayProvider {
             next: "Check ADLC_AI_GATEWAY_URL and the gateway's /models response.",
         };
         let value: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
-        let mut ids = BTreeSet::new();
+        let mut entries = BTreeMap::new();
         for item in value["data"].as_array().ok_or_else(invalid)? {
             let id = item["id"].as_str().ok_or_else(invalid)?;
             if ModelId::parse(id).is_ok() {
-                ids.insert(self.key.scrub(id));
+                let non_language = item["type"].as_str().is_some_and(|kind| kind != "language");
+                entries
+                    .entry(self.key.scrub(id))
+                    .and_modify(|other| *other |= non_language)
+                    .or_insert(non_language);
             }
         }
-        Ok(ids)
+        Ok(entries)
     }
 }
 
 impl Provider for GatewayProvider {
     fn lists(&self, model: &ModelId) -> Option<bool> {
-        self.catalogue()
+        self.catalogue_entries()
             .ok()
-            .map(|ids| ids.contains(model.as_str()))
+            .map(|entries| entries.contains_key(model.as_str()))
+    }
+
+    fn lists_as_non_language(&self, model: &ModelId) -> bool {
+        self.catalogue_entries()
+            .ok()
+            .and_then(|entries| entries.get(model.as_str()).copied())
+            .unwrap_or(false)
     }
 
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
