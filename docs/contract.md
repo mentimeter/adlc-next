@@ -202,7 +202,8 @@ concern: a conflict with them or with another requirement, a change to behavior 
 request such as exposing private values, or work larger or riskier than the request suggests. The question names the
 file and behavior in plain words and offers 2 or 3 concrete alternatives, such as keeping existing behavior, following
 the request as written or making a smaller change. The planner recommends existing behavior unless the request
-explicitly changes it, and never recommends following an unsafe request as written. Eval mode takes the recommended option as usual.
+explicitly changes it, and never recommends following an unsafe request as written. Eval mode takes the recommended
+option as usual.
 
 **Proposed (#324).** For existing work, the planner writes an as-built spec from `B..H`. `Intent` comes from the
 selected intent source (§7.2). `Done when` describes behavior the diff shows. With intent source `request`, the
