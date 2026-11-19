@@ -436,11 +436,11 @@ fn check_test_file_output(
     })?;
     let output = String::from_utf8_lossy(&output);
     if !check.format {
-        let allow = check
+        let policy = check
             .test_first
             .as_ref()
             .expect("check opted in to test-first");
-        let lines = static_output_failures(&output, ctx.top, files, &allow.allow);
+        let lines = static_output_failures(&output, ctx.top, files, &policy.allow, &policy.refuse);
         return if lines.is_empty() {
             Ok(())
         } else {
@@ -541,6 +541,7 @@ fn static_output_failures(
     top: &Path,
     files: &[String],
     allow: &[String],
+    refuse: &[String],
 ) -> Vec<String> {
     // Pretty compiler output can color the path, location and error separately.
     let mut output = std::borrow::Cow::Borrowed(output);
@@ -560,8 +561,6 @@ fn static_output_failures(
         }
         output = std::borrow::Cow::Owned(clean);
     }
-    // When the compiler gives primary locations, ignore summaries, excerpts and related locations.
-    let located = output.lines().any(|line| compiler_error(line).is_some());
     let files: Vec<_> = files
         .iter()
         .map(|file| {
@@ -571,17 +570,25 @@ fn static_output_failures(
             )
         })
         .collect();
+    let matches_test = |path: &str| {
+        let path = normalize_output_path(path);
+        let path = path.strip_prefix("./").unwrap_or(&path);
+        files
+            .iter()
+            .any(|(file, absolute)| path == file || path == absolute)
+    };
+    if let Some(failures) = grouped_output_failures(&output, matches_test, allow, refuse) {
+        return cap_diagnostic_lines(failures);
+    }
+
+    // When the compiler gives primary locations, ignore summaries, excerpts and related locations.
+    let located = output.lines().any(|line| compiler_error(line).is_some());
     let failures = output.lines().filter(|line| {
         if located {
             compiler_error(line).is_some_and(|(path, diagnostic)| {
-                if allow.iter().any(|prefix| diagnostic.starts_with(prefix)) {
-                    return false;
-                }
-                let path = normalize_output_path(path);
-                let path = path.strip_prefix("./").unwrap_or(&path);
-                files
-                    .iter()
-                    .any(|(file, absolute)| path == file || path == absolute)
+                matches_test(path)
+                    && (!allow.iter().any(|prefix| diagnostic.starts_with(prefix))
+                        || refuse.iter().any(|text| diagnostic.contains(text)))
             })
         } else {
             files
@@ -589,6 +596,68 @@ fn static_output_failures(
                 .any(|(file, absolute)| format_output_names(line, file, absolute))
         }
     });
+    cap_diagnostic_lines(failures)
+}
+
+fn grouped_output_failures<'a>(
+    output: &'a str,
+    matches_test: impl Fn(&str) -> bool,
+    allow: &[String],
+    refuse: &[String],
+) -> Option<Vec<&'a str>> {
+    let lines: Vec<_> = output.lines().collect();
+    let mut headers = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
+            is_grouped_error(line) || line.starts_with("warning:") || line.starts_with("warning[")
+        })
+        .peekable();
+    let mut located = false;
+    let mut failures = Vec::new();
+    while let Some((start, header)) = headers.next() {
+        let end = headers.peek().map_or(lines.len(), |(index, _)| *index);
+        if !is_grouped_error(header) {
+            continue;
+        }
+        let block = &lines[start..end];
+        let Some(path) = block[1..]
+            .iter()
+            .find_map(|line| grouped_primary_path(line))
+        else {
+            continue;
+        };
+        located = true;
+        if !matches_test(path) {
+            continue;
+        }
+        if allow.iter().any(|prefix| header.starts_with(prefix)) {
+            if refuse.is_empty() {
+                continue;
+            }
+            let text = block.join("\n");
+            if !refuse.iter().any(|marker| text.contains(marker)) {
+                continue;
+            }
+        }
+        failures.extend_from_slice(block);
+    }
+    located.then_some(failures)
+}
+
+fn is_grouped_error(line: &str) -> bool {
+    line.starts_with("error:") || line.starts_with("error[")
+}
+
+fn grouped_primary_path(line: &str) -> Option<&str> {
+    let location = line.trim_start().strip_prefix("--> ")?;
+    let (path_and_row, col) = location.rsplit_once(':')?;
+    let (path, row) = path_and_row.rsplit_once(':')?;
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    (!path.is_empty() && number(row) && number(col)).then_some(path)
+}
+
+fn cap_diagnostic_lines<'a>(failures: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     // Leave room for the omission count and its newline within the byte budget.
     const DIAGNOSTIC_BYTES: usize = 4096 - 32;
     const LINE_BYTES: usize = 1000;

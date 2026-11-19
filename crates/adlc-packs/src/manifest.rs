@@ -20,6 +20,7 @@ pub struct StaticCheck {
 #[derive(Debug, Clone)]
 pub struct TestFirstCheck {
     pub allow: Vec<String>,
+    pub refuse: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Grammar {
@@ -163,10 +164,12 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 "/staticChecks/{id}/testFirst: format checks already run at test-first. Remove testFirst."
             )));
         }
-        if lint.is_some() && test_first.is_some_and(|opt| opt.get("allow").is_some()) {
-            return Err(error(format!(
-                "/staticChecks/{id}/testFirst: a lint check cannot set allow. Remove allow or use a command check."
-            )));
+        for field in ["allow", "refuse"] {
+            if lint.is_some() && test_first.is_some_and(|opt| opt.get(field).is_some()) {
+                return Err(error(format!(
+                    "/staticChecks/{id}/testFirst: a lint check cannot set {field}. Remove {field} or use a command check."
+                )));
+            }
         }
         checks.push(StaticCheck {
             id: id.into(),
@@ -177,6 +180,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             format,
             test_first: test_first.map(|opt| TestFirstCheck {
                 allow: opt.get("allow").map(strings).unwrap_or_default(),
+                refuse: opt.get("refuse").map(strings).unwrap_or_default(),
             }),
         });
     }

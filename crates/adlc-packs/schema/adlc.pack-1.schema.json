@@ -34,7 +34,8 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "allow": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              "allow": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "refuse": { "type": "array", "items": { "type": "string", "minLength": 1 } }
             }
           }
         }

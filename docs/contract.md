@@ -533,11 +533,20 @@ names the command and asks the builder to format the tests, commit and call done
 After format checks, `test-first` runs non-format static checks with `testFirst` from the same packs. It runs commands
 as configured, including repository replacements, without adding file arguments unless the command uses `{files}`.
 TypeScript's `tsc` runs on the whole project using its `tsconfig`; diagnostic lines are filtered by their source file.
-A failing command's lines on changed test files are refused unless the diagnostic after its file and location starts
+Line-based errors on changed test files are refused unless the diagnostic after its file and location starts
 with an `allow` prefix. The TypeScript pack allows TS2305, TS2307, TS2459, TS2460, TS2614 and TS2724 only when
 the reported module specifier starts with `./` or `../`. TS2306 reports a resolved path, not the import specifier, so
 it is not allowed. The pack also allows TS2339, TS2551, TS2554, TS2555 and TS2353. TS2339 and TS2551 can hide a
-typo on an existing type; this is an accepted trade-off. The final `static-checks` step does not apply the allow list.
+typo on an existing type; this is an accepted trade-off.
+
+The Rust pack runs Clippy on the whole project. Its output is grouped by diagnostic header when a located error
+has a `--> path:row:col` line. Only errors count, and only the first such line in each error gives its primary
+location. On changed test files, the pack allows E0061, E0412, E0422, E0423, E0425, E0432, E0433, E0560, E0599
+and E0609. A block containing `undeclared crate` or `unlinked crate` is refused even if its header is allowed.
+E0432 and E0433 can still hide a typo in an external crate path; E0599 and E0609 can hide a typo on an existing type.
+E0308 (mismatched types) and Clippy lint errors on changed tests are refused. A refusal shows the error block,
+subject to the diagnostic output limit. The final `static-checks` step does not apply these exceptions.
+
 For in-process lint, error findings on changed test files refuse the step;
 lint rules still decide whether they apply to tests. The refusal shows the check, command and failing lines, and asks
 the builder to fix the tests, commit only the test files and call done.
@@ -2505,8 +2514,10 @@ The manifest:
   A `lint` check runs inside the core with the pack's embedded rule data and grammars. It can be replaced like any check;
   its command label is `adlc-lint <file>`.
 - `"testFirst": {}` opts a static check into `test-first`. Command checks may set `testFirst.allow` to a list of
-  nonempty literal prefixes matched at the start of a diagnostic after its file and location. Lint checks cannot set
-  `allow`. Unknown keys are refused. Format checks cannot set `testFirst`; they already run before opted-in checks.
+  nonempty literal prefixes matched at the start of a diagnostic header for grouped output, or after the file and
+  location for line-based output. `testFirst.refuse` lists nonempty literal substrings that override `allow` when
+  found anywhere in the diagnostic. Lint checks cannot set either list. Unknown keys are refused. Format checks
+  cannot set `testFirst`; they already run before opted-in checks.
 - Static commands run without a shell. They split their words as checks do (§4). An unquoted standalone `{files}`
   argument expands to that pack's changed files that still exist, one argument per path. Without it, the command runs
   once for the project. Repository `.adlc/config.json`
