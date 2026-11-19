@@ -91,12 +91,12 @@ If `start` or `done` reaches publication to `origin`, the core can send a separa
 Queued requests get their full timeout once earlier replies arrive; waiting behind `done` does not use it up.
 A reply for a non-head request does not extend the oldest request's clock.
 
-Doctor writes the absolute path to `binary.json` beside the installed plugin. It keeps the `PATH` entry
+Doctor writes the absolute path to `binary.json` beside the installed plugin. It keeps an absolute `PATH` entry
 when that entry selects the running binary, so a stable symlink can follow an upgrade. The shim uses
-`ADLC_NEXT_BIN` first, then the pin. If the pin is missing, invalid, or points to a missing binary, the
+`ADLC_NEXT_BIN` first, then the pin. If the pin is missing, invalid, or does not point to a regular file, the
 shim looks up `adlc-next` on **OpenCode's own `PATH`**. Run doctor again if you need to refresh the pin.
 Doctor cannot inspect the running server's `PATH`. On macOS, it reports when the default desktop `PATH`
-(`/usr/bin:/bin:/usr/sbin:/sbin`) would not find `adlc-next`. The pin works without that `PATH` entry.
+(`/usr/bin:/bin:/usr/sbin:/sbin`) would not find this `adlc-next`. The pin works without that `PATH` entry.
 
 ## Known limitation
 

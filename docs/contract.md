@@ -621,9 +621,9 @@ answers. Discovery failures never fail doctor. Outside a repository, doctor uses
 - **Proposed (#424).** Doctor pins its absolute PATH entry if it selects the running executable, preserving any
   symlink. Otherwise it pins the canonical executable path. It writes `binary.json` beside the installed OpenCode
   plugin and prints `plugin-binary: <path> (pinned)`. The plugin uses `ADLC_NEXT_BIN` first, then the pin, then
-  `adlc-next` on the server's PATH if the pin is missing, invalid, or points to a missing binary.
+  `adlc-next` on the server's PATH if the pin is missing, invalid, or does not point to a regular file.
   Doctor cannot inspect the running server's PATH. On macOS, if the default desktop PATH would not find the running
-  binary, it prints `opencode-path: pinned; the default macOS desktop PATH (/usr/bin:/bin:/usr/sbin:/sbin) would not find adlc-next`.
+  binary, it prints `opencode-path: pinned; the default macOS desktop PATH (/usr/bin:/bin:/usr/sbin:/sbin) would not find this adlc-next`.
   Other desktop launches can also have a shorter PATH; the pin covers them too.
   This does not fail doctor or change its separate check of the PATH it inherited.
 

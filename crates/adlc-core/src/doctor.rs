@@ -317,14 +317,10 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     let running = running_binary()?;
     let path_check = check_binary(std::env::var_os("PATH"), &running);
     let pin = match &path_check {
-        BinaryCheck::Found(path) => std::path::absolute(path).map_err(|e| {
-            io::Error::other(format!(
-                "Cannot make the binary pin absolute: {e}. Put an absolute adlc-next folder on PATH"
-            ))
-        })?,
-        _ => running.clone(),
+        BinaryCheck::Found(path) if path.is_absolute() => path,
+        _ => &running,
     };
-    let pin_json = encode_pin(&pin)?;
+    let pin_json = encode_pin(pin)?;
     let state = install_plugin_files(&config, &pin_json, temp_name).map_err(|e| {
         io::Error::other(format!(
             "Cannot install the plugin in {}: {e}. Check that the folder is writable",
@@ -359,7 +355,7 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         ) {
             writeln!(
                 out,
-                "opencode-path: pinned; the default macOS desktop PATH ({DESKTOP_PATH}) would not find adlc-next"
+                "opencode-path: pinned; the default macOS desktop PATH ({DESKTOP_PATH}) would not find this adlc-next"
             )?;
         }
     }

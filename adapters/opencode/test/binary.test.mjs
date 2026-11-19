@@ -16,6 +16,7 @@ for (const [name, pinFile, override, retry] of [
   ["prefers the environment override", true, "override-adlc-next"],
   ["falls back to PATH on a missing pin", false],
   ["falls back to PATH on an invalid pin", '"relative/adlc-next"'],
+  ["falls back to PATH when the pin points to a directory", "directory"],
   ["falls back to PATH when the pinned binary is gone", "gone"],
   ["falls back to PATH on a dangling pinned symlink", "dangling"],
   ["reads the pin again after a failed start", true, undefined, true],
@@ -31,6 +32,7 @@ for (const [name, pinFile, override, retry] of [
     const entry = join(dir, "index.mjs");
     await mkdir(join(dir, "core café"));
     if (pinFile === true) await writeFile(pin, "");
+    if (pinFile === "directory") await mkdir(pin);
     if (pinFile === "dangling") await symlink(replacement, pin);
     await copyFile(new URL("../index.ts", import.meta.url), entry);
     if (pinFile) await writeFile(config, pinFile === '"relative/adlc-next"' ? pinFile : JSON.stringify(pin));
