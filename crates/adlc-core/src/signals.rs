@@ -250,7 +250,7 @@ pub(crate) fn check_existing_tests(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
     if !run.signals.merge([existing_test_signal()]).is_empty() {
-        let mut derived = derive_run_steps(&run.signals, table, mode, st.named_issue.is_some())?;
+        let mut derived = derive_run_steps(&run.signals, table, mode)?;
         derived.steps =
             adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
         run.derived = derived;
@@ -966,21 +966,9 @@ fn derive_run_steps(
     signals: &SignalSet,
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
-    has_named_issue: bool,
 ) -> Result<RunSteps, Refusal> {
     let available = available(table, mode)?;
     let mut derived = adlc_signals::steps::derive(signals, &available);
-    // An issue may supply the whole request. Give the planner a chance to read it
-    // even if the request text alone did not schedule any planning work.
-    if has_named_issue && derived.steps.first().is_some_and(|step| step == "minimal") {
-        derived.steps.splice(
-            ..1,
-            ["plan", "build"]
-                .into_iter()
-                .filter(|step| available.contains(step))
-                .map(str::to_owned),
-        );
-    }
     if mode.is_some()
         && !derived.steps.iter().any(|step| step == "plan-approval")
         && let Some(plan) = derived.steps.iter().position(|step| step == "plan")
@@ -1118,9 +1106,8 @@ pub(crate) fn start(
         None
     };
     let mut request = adlc_signals::request_rules(&st.request, &rules);
-    if st.named_issue.is_some() {
-        // Only the planner reads the issue, so the text-only judge cannot decide
-        // whether the request is clear. Missing context is not itself a question.
+    if st.named_issue.as_ref().is_some_and(|issue| issue.read) {
+        // The text-only judge lacks context that the agent will read from issue.md.
         request
             .undecided
             .retain(|u| u.id != SignalId::UnclearRequest);
@@ -1161,7 +1148,7 @@ pub(crate) fn start(
         request,
         Source::Request,
     )?);
-    let derived = derive_run_steps(&signals, table, mode, st.named_issue.is_some())?;
+    let derived = derive_run_steps(&signals, table, mode)?;
     if mode.is_some() && derived.steps.iter().any(|step| step == "minimal") {
         return Err(Refusal::new(
             "eval-minimal",
@@ -1406,7 +1393,7 @@ pub(crate) fn after_with_eval(
         adlc_evidence::chain_signals(&repo.top, &st.run)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
-    let mut derived = derive_run_steps(&run.signals, table, mode, st.named_issue.is_some())?;
+    let mut derived = derive_run_steps(&run.signals, table, mode)?;
     // A planner can request approval of an expectation change, but the
     // actual signal still comes only from committed test edits.
     if matches!(step, "plan" | "questions")
@@ -1456,7 +1443,7 @@ pub(crate) fn after_with_eval(
         if st.existing_work.is_none()
             && let Some(issue) = &st.named_issue
         {
-            baseline["namedIssue"] = json!(issue);
+            baseline["namedIssue"] = json!({"ref": issue.reference, "url": issue.url});
         }
         let fields = run_fields(&run, st, Some(&baseline));
         let steps: Vec<String> =

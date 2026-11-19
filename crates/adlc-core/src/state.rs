@@ -81,6 +81,8 @@ pub struct NamedIssue {
     #[serde(rename = "ref")]
     pub reference: String,
     pub url: Option<String>,
+    #[serde(default)]
+    pub read: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

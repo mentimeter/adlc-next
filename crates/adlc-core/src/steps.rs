@@ -63,8 +63,7 @@ impl Dispatch {
             format!("{context}{brief}")
         };
         let full = render(request);
-        // Reserve seven words for the harness mapping's role prompt.
-        let limit = MAX_INSTRUCTION_WORDS - 7;
+        let limit = MAX_BRIEF_WORDS;
         if word_count(&full) <= limit {
             return full;
         }
@@ -95,6 +94,8 @@ impl Dispatch {
 
 /// The most words an instruction may have (contract 6).
 pub const MAX_INSTRUCTION_WORDS: usize = 300;
+// Reserve seven words for the harness mapping's role prompt.
+pub(crate) const MAX_BRIEF_WORDS: usize = MAX_INSTRUCTION_WORDS - 7;
 
 /// What a check may look at: the working tree and the run.
 pub struct CheckCtx<'a> {

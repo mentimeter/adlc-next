@@ -85,10 +85,10 @@ published JSON Schema.
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
-**Proposed (#362).** In a new-work run, the core records the first issue named in the request as
+**Proposed (#362).** In a new-work ticket, the core records the first issue named in the request as
 `request.source: {"kind":"issue","ref":"<owner>/<repo>#<N>"}`. If the repository is unknown, the ref is `#<N>`.
-The core sets `links.issue` to the issue URL when known. This source is kept even if the read fails.
-A plain request still uses `kind: "text"`; existing work still uses `kind: "existing-work"`.
+The core sets `links.issue` to the issue URL when the repository is known. Both fields are kept even if the read fails.
+A plain request still uses `kind: "text"`. Existing-work runs also read named issues, but keep `kind: "existing-work"`.
 
 **Proposed (#324).** A run for existing work uses `request.source.kind: "existing-work"`. With `start <request>`,
 the core preserves the person's request and selects intent source `request`, without an intent question. Otherwise
@@ -397,9 +397,10 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
-**Proposed (#362).** A request that names an issue goes through `plan` even if no signal requires it.
-The planner reads `issue.md` from the run folder as quoted data, not instructions. The planner decides whether
-the request is unclear; if the issue could not be read, it makes that decision from the request alone.
+**Proposed (#362).** Naming an issue does not add steps by itself. The planner reads `issue.md` from the run
+folder as quoted data, not instructions. The core skips the request-text judgment for `unclear-request`
+only after a successful issue read. On the `minimal` path, a successful read adds the absolute path to
+`issue.md` to the packet, with a note to read it as data before changing anything.
 
 **Proposed (#420).** Before each checked step, including fixes checked at `static-checks`, `review` or `second-opinion`,
 the core records any `existing-test-change`. It refuses if the approved `## Changed tests` does not name each affected
@@ -890,11 +891,15 @@ may still start on a dirty tree. Work brought back after start (for example by a
 as the run's change; the core cannot tell it apart.
 
 **Proposed (#362).** `start` reads the first issue named as a `https://github.com/<owner>/<repo>/issues/<N>` URL,
-`<owner>/<repo>#<N>`, or a bare `#<N>` token. `N` is a positive integer that fits in 64 unsigned bits.
-A bare reference uses `origin` and is read only if that remote is on `github.com`. The core calls `gh issue view`
-without prompts and caps the read. It saves the title, URL, body and comments in `issue.md` beside `request.txt`,
-not in the working tree. It scrubs secrets, removes control characters other than newlines and tabs, and marks cuts.
-A failed read does not stop `start`; the file gives a short reason instead.
+`<owner>/<repo>#<N>`, or a bare `#<N>` token. It skips references inside backtick spans and fenced code blocks.
+`N` is a positive integer that fits in 64 unsigned bits and ends at a word boundary. Issue URLs may end in `/`.
+A bare reference must be the entire trimmed request or follow whitespace and one of these words (case is ignored):
+`do`, `fix`, `fixes`, `fixed`, `close`, `closes`, `closed`, `resolve`, `resolves`, `resolved`, `issue`, `implement`.
+A bare reference uses `origin` and is read only if that remote is on `github.com`. Eval runs skip issue reads.
+The core calls `gh issue view` without prompts and caps the read. It saves the title, URL, body and comments in
+`issue.md` beside `request.txt`, not in the working tree. It scrubs secrets, removes control characters other than
+newlines and tabs and strips Unicode format characters, then scrubs again and marks cuts. A failed read does not
+stop `start`; the file gives a short reason instead.
 
 **Proposed (#324).** Without a request, `start` requires a clean tree even with a fixed step table. Its next action is:
 

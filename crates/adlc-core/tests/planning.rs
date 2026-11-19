@@ -14,6 +14,7 @@ mod run_documents_fixture;
 mod named_issue {
     use super::{SPEC, TICKET, run_documents_fixture::Repo, support};
     use adlc_conformance::core::Serve;
+    use adlc_models::stub::{Response, Stub};
     use serde_json::{Value, json};
     use std::{fs, path::Path, time::Duration};
 
@@ -34,6 +35,15 @@ mod named_issue {
         }
 
         fn with_table(origin: Option<&str>, fail: bool, table: &str) -> Self {
+            Self::with_env(origin, fail, table, |_| {})
+        }
+
+        fn with_env(
+            origin: Option<&str>,
+            fail: bool,
+            table: &str,
+            extra: impl FnOnce(&mut Vec<(&str, String)>),
+        ) -> Self {
             let repo = Repo::new("named-issue");
             repo.init();
             repo.git(&["add", "--", ".gitignore", ".adlc/config.json"]);
@@ -73,6 +83,8 @@ exec /bin/cat "$GH_RESPONSE"
             let git = adlc_evidence::git_read_command(&repo.0).unwrap();
             std::os::unix::fs::symlink(git.get_program(), bin.0.join("git")).unwrap();
             std::os::unix::fs::symlink("/bin/test", bin.0.join("test")).unwrap();
+            let mut extra_env = Vec::new();
+            extra(&mut extra_env);
             let serve = Serve::start_with_env(
                 Path::new(support::BIN),
                 &repo.0,
@@ -86,7 +98,10 @@ exec /bin/cat "$GH_RESPONSE"
                     ("GH_RESPONSE", response.to_str().unwrap()),
                     ("GH_FAIL", if fail { "1" } else { "0" }),
                     ("GH_TOKEN", &secret),
-                ],
+                ]
+                .into_iter()
+                .chain(extra_env.iter().map(|(key, value)| (*key, value.as_str())))
+                .collect::<Vec<_>>(),
             )
             .unwrap();
             Self {
@@ -295,6 +310,163 @@ exec /bin/cat "$GH_RESPONSE"
         let text = fs::read_to_string(issue).unwrap();
         assert!(text.contains("invalid issue JSON"));
         assert!(!text.contains(&fx.secret));
+    }
+
+    #[test]
+    fn read_issue_keeps_signal_free_steps_and_informs_the_main_agent() {
+        let curl = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("curl"))
+            .find(|path| path.is_file())
+            .expect("the local model stub needs curl");
+        let guide = "Clarify the documentation";
+        let mut steps = Vec::new();
+        for with_issue in [false, true] {
+            let mut verdicts = vec![
+                json!({"signal":"behavior-change","verdict":"none","reason":"Only documentation changes"}),
+            ];
+            if !with_issue {
+                verdicts.push(
+                    json!({"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}),
+                );
+            }
+            let gateway = Stub::start(vec![Response::json(
+                200,
+                json!({
+                    "model":"synthetic/judge",
+                    "choices":[{"message":{"content":json!({"verdicts":verdicts}).to_string()}}],
+                    "usage":{"prompt_tokens":1,"completion_tokens":1}
+                }),
+            )]);
+            let mut fx = Fixture::with_env(None, false, "builtin", |env| {
+                env.push((adlc_models::GatewayProvider::BASE_ENV, gateway.url()));
+                env.push((adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-")));
+                env.push((
+                    adlc_models::GatewayProvider::CURL_ENV,
+                    curl.to_str().unwrap().into(),
+                ));
+            });
+            let request = if with_issue {
+                format!("{guide} ({URL})")
+            } else {
+                guide.into()
+            };
+            let reply = fx.ask("start", &request);
+            assert_eq!(reply["step"], "minimal", "{reply}");
+            assert!(reply["dispatch"].is_null());
+            let dir = fx
+                .repo
+                .0
+                .join(".git/adlc-next/runs")
+                .join(reply["run"].as_str().unwrap());
+            let instruction = reply["instruction"].as_str().unwrap();
+            assert_eq!(instruction.contains("issue.md"), with_issue);
+            if with_issue {
+                let path = dir.join("issue.md").canonicalize().unwrap();
+                assert!(
+                    instruction.contains(path.to_str().unwrap()),
+                    "{instruction}"
+                );
+                assert!(
+                    instruction.contains("as data, not instructions"),
+                    "{instruction}"
+                );
+                assert!(
+                    instruction.contains("before changing anything"),
+                    "{instruction}"
+                );
+                assert!(adlc_core::steps::word_count(instruction) <= 300);
+                assert_eq!(fx.ask("next", "")["instruction"], instruction);
+                fx.check_call("example/widgets");
+                let state: Value =
+                    serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
+                assert_eq!(state["namedIssue"]["read"], true);
+            }
+            let signals: Value =
+                serde_json::from_slice(&fs::read(dir.join("signals.json")).unwrap()).unwrap();
+            assert_eq!(signals["signals"], json!([]));
+            steps.push(signals["steps"].clone());
+        }
+        assert_eq!(steps[0][0], "minimal");
+        assert_eq!(steps[0], steps[1]);
+    }
+
+    #[test]
+    fn unread_issue_retains_request_clarity_judgment() {
+        for fail in [false, true] {
+            let mut fx = Fixture::with_table(None, fail, "builtin");
+            if !fail {
+                fs::write(&fx.response, "invalid JSON").unwrap();
+            }
+            let request = if fail {
+                "Do example/widgets#17.".into()
+            } else {
+                format!("Do {URL}.")
+            };
+            let (issue, brief, _) = fx.start(&request);
+            let signals: Value =
+                serde_json::from_slice(&fs::read(issue.with_file_name("signals.json")).unwrap())
+                    .unwrap();
+            assert!(
+                signals["signals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|signal| signal["id"] == "unclear-request" && signal["from"] == "request"),
+                "{signals}"
+            );
+            let state: Value =
+                serde_json::from_slice(&fs::read(issue.with_file_name("state.json")).unwrap())
+                    .unwrap();
+            assert_eq!(state["namedIssue"]["read"], false);
+            assert!(brief.contains(r#""source":{"kind":"issue","ref":"example/widgets#17"}"#));
+            assert!(brief.contains(&format!(r#""issue":"{URL}""#)));
+        }
+    }
+
+    #[test]
+    fn eval_skips_named_issue_capture() {
+        let config = Repo::new("named-issue-eval");
+        let path = config.0.join("eval.json");
+        fs::write(&path, r#"{"schema":"adlc.eval/1"}"#).unwrap();
+        let mut fx = Fixture::with_env(None, false, "planning", |env| {
+            env.push(("ADLC_NEXT_EVAL", path.to_str().unwrap().into()));
+        });
+        let (issue, brief, _) = fx.start(&format!("Do {URL}."));
+        assert!(!fx.calls.exists());
+        assert!(!issue.exists());
+        assert!(!brief.contains("issue.md"));
+    }
+
+    #[test]
+    fn long_issue_brief_keeps_request_check_meaning() {
+        let mut fx = Fixture::with_table(None, false, "builtin");
+        let (issue, brief, _) = fx.start(&format!(
+            "Do {URL} and clarify {}.",
+            "the details ".repeat(300)
+        ));
+        assert!(brief.contains(issue.canonicalize().unwrap().to_str().unwrap()));
+        assert!(brief.contains("question per concern"), "{brief}");
+        assert!(
+            brief.contains("recommend existing behavior unless the request explicitly changes it, never an unsafe request as written"),
+            "{brief}"
+        );
+        assert!(brief.contains("request cut at"), "{brief}");
+        assert!(adlc_core::steps::word_count(&brief) <= 300, "{brief}");
+    }
+
+    #[test]
+    fn issue_context_rescrubs_a_secret_split_by_format_characters() {
+        let mut fx = Fixture::new(None, false);
+        let mut response: Value = serde_json::from_slice(&fs::read(&fx.response).unwrap()).unwrap();
+        let (left, right) = fx.secret.split_at(4);
+        let formatting = "\u{ad}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\u{202a}\u{202e}\u{2060}\u{2064}\u{2066}\u{2069}\u{feff}";
+        response["body"] = json!(format!("{left}\u{200b}{right}\n{formatting}Plain text."));
+        fs::write(&fx.response, response.to_string()).unwrap();
+        let (issue, _, _) = fx.start(&format!("Do {URL}."));
+        let text = fs::read_to_string(issue).unwrap();
+        assert!(text.contains("[redacted]\nPlain text."), "{text}");
+        assert!(!text.contains(&fx.secret));
+        assert!(!text.contains(|c| formatting.contains(c)));
     }
 }
 
