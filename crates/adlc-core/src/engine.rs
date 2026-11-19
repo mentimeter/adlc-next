@@ -711,7 +711,14 @@ impl Engine {
                 self.eval.as_ref(),
             )
         {
-            return Err(self.flail(st, open.id, refusal.code, refusal.message, refusal.next));
+            return Err(self.flail(
+                st,
+                repo,
+                open.id,
+                refusal.code,
+                refusal.message,
+                refusal.next,
+            ));
         }
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
