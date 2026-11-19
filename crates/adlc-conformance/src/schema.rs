@@ -542,6 +542,10 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "binary-missing.",
         fields: &[
             req("target", Ty::OneOf(&["shim"])),
+            opt(
+                "setup",
+                Ty::OneOf(&["open-run", "no-run", "unreadable-run", "no-repo"]),
+            ),
             req("request", Ty::Obj),
             req("expect", Ty::Obj),
         ],

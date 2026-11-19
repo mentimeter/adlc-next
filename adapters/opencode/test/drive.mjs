@@ -8,7 +8,9 @@ const nativeTimeout = setTimeout, nativeNow = Date.now;
 const actions = [];
 for await (const line of createInterface({ input: process.stdin })) actions.push(JSON.parse(line));
 const options = actions[0]?.harness ?? {}, timers = [], core = [];
-let coreReady = Promise.resolve(), slowDone, pending = 0, budget;
+for (const name of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"]) delete process.env[name];
+Object.assign(process.env, options.pluginEnv);
+let coreReady = Promise.resolve(), slowDone, pending = 0, budget, spawns = 0;
 const count = chunk => chunk.toString().split("\n").length - 1;
 const waiting = delta => { pending = Math.max(0, pending + delta); budget?.(); };
 const spawn = childProcess.spawn;
@@ -25,7 +27,8 @@ childProcess.spawn = (bin, args, opts) => {
       child.once("close", finished); child.once("error", finished);
       return child;
     }
-    const child = spawn(process.execPath, [fixture, options.core, String(options.coreLatency ?? 0), String(options.firstReplyLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
+    const mode = [options.core, ...(options.coreRetries ?? [])][spawns++] ?? options.core;
+    const child = spawn(process.execPath, [fixture, mode, String(options.coreLatency ?? 0), String(options.firstReplyLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
     coreReady = new Promise(resolve => child.once("message", resolve));
     slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
     const write = child.stdin.write;
@@ -52,8 +55,9 @@ childProcess.spawn = (bin, args, opts) => {
 syncBuiltinESMExports();
 const scale = options.clockScale ?? 1, epoch = nativeNow();
 const real = new Set(options.realTimeouts ?? []);
-let timerCount = 0;
-Date.now = () => epoch + (nativeNow() - epoch) / scale;
+let timerCount = 0, manualTime = options.manualClock ? epoch : undefined;
+// Backoff tests advance Date.now() without changing request timers or action deadlines.
+Date.now = () => manualTime ?? epoch + (nativeNow() - epoch) / scale;
 globalThis.setTimeout = (callback, ms, ...args) => {
   const unscaled = timerCount++ < (options.realFirst ?? 0) || real.has(ms);
   timers.push(ms); return nativeTimeout(callback, unscaled ? ms : ms * scale, ...args);
@@ -61,7 +65,8 @@ globalThis.setTimeout = (callback, ms, ...args) => {
 // A data URL runs plain JavaScript in index.ts on Node without a TS loader.
 const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
 const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
-const fake = fakeContext(process.cwd(), { ...options, waitSlowDone: () => slowDone });
+// Preserve a supplied project path: process.cwd() already resolves directory symlinks.
+const fake = fakeContext(options.directory ?? process.cwd(), { ...options, waitSlowDone: () => slowDone });
 const cleanup = await plugin.setup(fake.ctx);
 await coreReady;
 await fake.installLaterHook();
@@ -69,8 +74,12 @@ try {
   for (const action of actions) {
     let deadline, remaining = action.deadline ?? 2000, started;
     try {
-      const value = action.kind === "clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : action.kind === "core" ? core.splice(0) : await Promise.race([
-        fake.drive(action), new Promise((_, reject) => {
+      if (action.kind === "advance-clock") {
+        if (manualTime === undefined) throw new Error("advance-clock requires manualClock");
+        manualTime += action.ms;
+      }
+      const value = action.kind === "clock" || action.kind === "advance-clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : action.kind === "core" ? core.splice(0) : await Promise.race([
+        action.kind === "serve-spawns" ? spawns : fake.drive(action), new Promise((_, reject) => {
           // Pause the limit only while the real core or the approval child works.
           budget = () => {
             clearTimeout(deadline); if (started !== undefined) remaining -= nativeNow() - started; started = undefined;

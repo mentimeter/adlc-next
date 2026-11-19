@@ -3,7 +3,7 @@
 //! tests run, and a binary that is missing or wrong fails them.
 
 use adlc_conformance::core;
-use adlc_conformance::fixture::{self, Scratch};
+use adlc_conformance::fixture;
 use adlc_conformance::vectors::{self, Case};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -301,6 +301,20 @@ fn adapter_serve() {
 
 #[test]
 fn adapter_binary_missing() {
-    let scratch = Scratch::new(&scratch_base(), "binary-missing").unwrap();
-    adlc_conformance::shim::binary_missing(&scratch.path);
+    adlc_conformance::shim::binary_missing(&scratch_base(), "open-run");
+}
+
+#[test]
+fn adapter_binary_missing_no_run() {
+    adlc_conformance::shim::binary_missing(&scratch_base(), "no-run");
+}
+
+#[test]
+fn adapter_binary_missing_unreadable_run() {
+    adlc_conformance::shim::binary_missing(&scratch_base(), "unreadable-run");
+}
+
+#[test]
+fn adapter_binary_missing_no_repo() {
+    adlc_conformance::shim::binary_missing(&std::env::temp_dir(), "no-repo");
 }

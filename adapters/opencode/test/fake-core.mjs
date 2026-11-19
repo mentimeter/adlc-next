@@ -18,7 +18,7 @@ process.send?.("ready");
 for await (const line of createInterface({ input: process.stdin })) {
   const r = JSON.parse(line);
   if (mode === "skip-oldest" && first) { first = false; continue; }
-  if (mode === "exit") process.exit(0);
+  if (mode === "exit" || (mode === "exit-on-bash" && r.tool === "bash")) process.exit(0);
   if (mode === "junk") { console.log("not JSON"); continue; }
   if (mode === `silent-${r.op}` || mode === "silent") continue;
   if (mode.startsWith("slow-done") && r.op === "done") {

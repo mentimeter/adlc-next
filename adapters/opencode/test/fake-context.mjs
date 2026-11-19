@@ -56,6 +56,12 @@ export function fakeContext(directory, options = {}) {
   const turn = sessionID => new Promise(handled => { events.push({ event: { type: "session.execution.succeeded", data: { sessionID } }, handled }); wake?.(); });
   return { ctx, stop: () => controller.abort(), installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }), async drive(action) {
     if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
+    if (action.kind === "prompts") return prompts.splice(0);
+    if (action.kind === "copy") { const { copyFile } = await import("node:fs/promises"); await copyFile(action.from, action.to); return null; }
+    if (action.kind === "write-file") {
+      const { mkdir, writeFile } = await import("node:fs/promises"), { dirname } = await import("node:path");
+      await mkdir(dirname(action.path), { recursive: true }); await writeFile(action.path, action.content); return null;
+    }
     if (action.kind === "tool-options") return tools.get("adlc_next").options ?? {};
     if (action.kind === "parallel") return Promise.all(action.actions.map(a => call(a).catch(error => ({ decision: "deny", message: error.message }))));
     if (action.kind === "command") { await commands.get(action.name ?? "adlc-next").execute({ sessionID: action.session ?? "s-1", prompt: { text: action.text ?? "" }, delivery: "queue" }); return prompts.splice(0); }

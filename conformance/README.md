@@ -80,7 +80,8 @@ off even with the binary present, until someone also passed `--ignored`. With th
 the one switch, in CI and on a laptop.
 
 The binary-missing adapter check always runs against the [OpenCode shim](../adapters/opencode/index.ts), with a fake
-plugin context and a binary path that does not exist. It does not use `ADLC_NEXT_BIN`. Node is required for shim tests:
+plugin context and a binary path that does not exist. Its fixtures cover open runs, unreadable runs, repositories
+without runs, and directories outside Git. It does not use `ADLC_NEXT_BIN`. Node is required for shim tests:
 without it, local tests print `skipped: node not found (<test>)`; when `CI` is set, missing Node fails the test.
 The core's adapter integration tests use Cargo's built binary and run with `ADLC_NEXT_BIN` unset.
 Dispatch vectors run in-process through `cargo test -p adlc-core --test adapter_ops dispatch_vectors`;
