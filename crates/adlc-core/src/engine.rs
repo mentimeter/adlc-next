@@ -479,7 +479,13 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
-        let setting = crate::settings::literal_set_command(tool, args);
+        let setting = match crate::settings::literal_command(tool, args) {
+            Some(crate::settings::LiteralCommand::List) => {
+                return Ok(json!({"ok":true,"decision":"allow"}));
+            }
+            Some(crate::settings::LiteralCommand::Set(key, value)) => Some((key, value)),
+            None => None,
+        };
         let guarded_setting = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
             || !adlc_paths::tools::known_tool(tool)
         {

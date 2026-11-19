@@ -687,9 +687,14 @@ fn current_core() -> Option<String> {
         .ok()
 }
 
+pub(crate) enum LiteralCommand {
+    List,
+    Set(&'static str, Value),
+}
+
 /// Only literal settings calls bypass the open step's repository-write scope.
 /// Do not parse arbitrary shell text here: assignments, wrappers and chains stay guarded.
-pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static str, Value)> {
+pub(crate) fn literal_command(tool: &str, args: &Value) -> Option<LiteralCommand> {
     if !matches!(tool, "bash" | "shell") {
         return None;
     }
@@ -705,7 +710,11 @@ pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static 
     }
     let rest = prefixes
         .iter()
-        .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings set ")))?;
+        .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings")))?;
+    if rest.is_empty() {
+        return Some(LiteralCommand::List);
+    }
+    let rest = rest.strip_prefix(" set ")?;
     let (key, token) = rest.split_once(' ')?;
     let definition = definitions()
         .into_iter()
@@ -715,7 +724,8 @@ pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static 
             .strip_prefix('\'')?
             .strip_suffix('\'')?
             .replace("'\\''", "'");
-        return (single_quote(&text) == token).then(|| (definition.key, json!(text)));
+        return (single_quote(&text) == token)
+            .then(|| LiteralCommand::Set(definition.key, json!(text)));
     }
     let answer = if (token.starts_with('\'') && token.ends_with('\''))
         || (token.starts_with('"') && token.ends_with('"'))
@@ -727,7 +737,7 @@ pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static 
         }
         token
     };
-    match_answer(&definition, answer).map(|value| (definition.key, value))
+    match_answer(&definition, answer).map(|value| LiteralCommand::Set(definition.key, value))
 }
 
 fn shell_quote(text: &str) -> String {

@@ -198,6 +198,9 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
     let wrong = format!("'{}-other'", unquoted.replace('\'', "'\\''"));
     let reply = ask(json!({"session":"owner","op":"start","request":"Synthetic change"}));
     assert_eq!(reply["ok"], true, "{reply}");
+    let listing = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
+        "args":{"command":format!("{quoted} settings")}}));
+    assert_eq!(listing["decision"], "allow", "{listing}");
     for option in options {
         let command = option["apply"]["command"].as_str().unwrap();
         let reply = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
