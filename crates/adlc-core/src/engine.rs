@@ -430,9 +430,14 @@ impl Engine {
                 for run in eval_runs {
                     if let Err(error) = record_eval_question_denial(repo, &run.run) {
                         reason.push_str(&format!(
-                            " Could not count the denial for run {}: {} {}",
-                            run.run, error.message, error.next
+                            " Could not count the denial for run {}: ",
+                            run.run
                         ));
+                        if error.code == "run-busy" {
+                            reason.push_str("Another operation holds the run lock.");
+                        } else {
+                            reason.push_str(&format!("{} {}", error.message, error.next));
+                        }
                     }
                 }
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
@@ -1821,10 +1826,19 @@ fn tool_name(obj: &Map<String, Value>) -> &str {
 
 fn record_eval_question_denial(repo: &Repo, run: &str) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, run);
-    let _lock = state::lock(&dir)?;
-    // Reload under the lock rather than overwriting newer state with the guard snapshot.
+    // The guard must not wait behind a long-running step check.
+    let _lock = state::try_lock(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
+    // The run may have closed since the guard took its snapshot.
+    if st.status != RunStatus::Open {
+        return Ok(());
+    }
     st.count_intervention("harness-question", "deny");
+    state::append_log(
+        &dir,
+        &json!({"ts":now_millis(),"event":"eval-question-denied","interventions":st.interventions}),
+    )
+    .map_err(|e| state_io(&dir, &e))?;
     state::save_atomic(&dir, &st).map_err(|e| state_io(&dir, &e))
 }
 
@@ -1936,6 +1950,30 @@ mod tests {
             req[k] = v.clone();
         }
         adlc_models::stub::without_provider_env(|| engine.handle(&req))
+    }
+
+    #[test]
+    fn question_denial_does_not_count_after_the_run_closes() {
+        let top = temp_repo("eval-guard-closed");
+        let started = ask(
+            &engine(&top),
+            "start",
+            json!({"request":"Synthetic request"}),
+        );
+        let run = started["run"].as_str().unwrap();
+        let repo = git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, run);
+        let mut st = state::load(&repo.common_dir, run).unwrap();
+        st.eval = true;
+        st.interventions = Some(BTreeMap::new());
+        for status in [RunStatus::Finished, RunStatus::Stopped] {
+            st.status = status;
+            state::save_atomic(&dir, &st).unwrap();
+            // Simulate a guard that saw the run open before it acquired the lock.
+            record_eval_question_denial(&repo, run).unwrap();
+            let saved = state::load(&repo.common_dir, run).unwrap();
+            assert_eq!(saved.interventions, st.interventions);
+        }
     }
 
     fn write_note(repo: &Path, run: &str, step: &str) {

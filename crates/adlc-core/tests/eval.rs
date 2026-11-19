@@ -515,6 +515,8 @@ fn guard_denies_and_counts_harness_questions_in_an_eval_run() {
     assert_eq!(ask(&e, "tool-before", unrelated)["decision"], "allow");
     let mut child = question.clone();
     child["session"] = json!("child");
+    child["parentSession"] = json!("child");
+    assert_eq!(ask(&e, "tool-before", child.clone())["decision"], "deny");
     child["parentSession"] = json!("eval-test");
     // Prompt text mentioning the eval folder is still a question attempt.
     child["args"]["questions"][0]["question"] = json!(format!("Use {}?", path.display()));
@@ -531,7 +533,7 @@ fn guard_denies_and_counts_harness_questions_in_an_eval_run() {
     }
 
     let mode = EvalMode::load(&repo, &path).unwrap();
-    let resumed = Engine::new(repo, steps::stubs()).with_eval(Some(mode));
+    let resumed = Engine::new(repo.clone(), steps::stubs()).with_eval(Some(mode));
     for _ in 0..2 {
         let status = ask(&resumed, "status", json!({"run":run}));
         assert_eq!(
@@ -542,6 +544,57 @@ fn guard_denies_and_counts_harness_questions_in_an_eval_run() {
         assert_eq!(status["session"], "eval-test", "{status}");
         assert_eq!(status["waitingFor"], "agent", "{status}");
     }
+    let dir = state::run_dir(&git::discover(&repo).unwrap().common_dir, run);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "eval-question-denied")
+        .collect();
+    assert_eq!(events.len(), 2, "{log}");
+    for (i, event) in events.iter().enumerate() {
+        assert!(event["ts"].is_u64(), "{event}");
+        assert_eq!(
+            event["interventions"],
+            json!({"harness-question":{"deny":i + 1}})
+        );
+        assert_eq!(event.as_object().unwrap().len(), 3, "{event}");
+    }
+}
+
+#[test]
+fn guard_denies_harness_questions_without_waiting_for_a_busy_eval_run() {
+    let repo = support::scratch_repo("eval-guard-busy");
+    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let started = start(&e);
+    let run = started["run"].as_str().unwrap();
+    let discovered = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&discovered.common_dir, run);
+    let lock = state::lock(&dir).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let task = std::thread::spawn(move || {
+        let reply = ask(&e, "tool-before", json!({"tool":"question","args":{}}));
+        send.send(reply).unwrap();
+    });
+    let result = receive.recv_timeout(std::time::Duration::from_secs(5));
+    // Release even on failure so a regression cannot leave a blocked worker.
+    drop(lock);
+    task.join().unwrap();
+    let reply = result.expect("the guard must deny without waiting for the run lock");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(
+        reply["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Could not count"),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["next"],
+        "Decide for yourself or call done to report what is blocked."
+    );
+    let st = state::load(&discovered.common_dir, run).unwrap();
+    assert_eq!(st.interventions.unwrap(), Default::default());
 }
 
 #[test]
