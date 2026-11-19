@@ -46,7 +46,7 @@ mod tests {
 
     #[test]
     fn version_matches_the_manifest() {
-        assert_eq!(version(), "0.1.0-alpha.3");
+        assert_eq!(version(), "0.1.0-alpha.4");
     }
 }
 pub mod eval;
