@@ -510,10 +510,30 @@ pub(crate) fn has_approval_for_digest(
     mode: Option<&crate::eval::EvalMode>,
     digest: &str,
 ) -> Result<bool, crate::refusal::Refusal> {
+    Ok(matches!(
+        approval_coverage(top, run, mode, Some(digest))?,
+        ApprovalCoverage::Covered
+    ))
+}
+
+pub(crate) enum ApprovalCoverage {
+    Covered,
+    PolicyNotApprove,
+    Missing,
+    OtherText,
+}
+
+/// With no supplied digest, read the current plan only if there is an approval to compare.
+pub(crate) fn approval_coverage(
+    top: &std::path::Path,
+    run: &str,
+    mode: Option<&crate::eval::EvalMode>,
+    digest: Option<&str>,
+) -> Result<ApprovalCoverage, crate::refusal::Refusal> {
     use adlc_evidence::*;
     let eval = mode.is_some();
     if mode.is_some_and(|m| !m.approves()) {
-        return Ok(false);
+        return Ok(ApprovalCoverage::PolicyNotApprove);
     }
     let signer = if let Some(mode) = mode {
         mode.signer(&crate::git::discover(top)?)?
@@ -522,22 +542,33 @@ pub(crate) fn has_approval_for_digest(
     };
     let verify = mode.map_or(Verify::Unsigned, |m| m.verification());
     check_chain(top, run, &verify).map_err(crate::signing::evidence_error)?;
+    let mut coverage = ApprovalCoverage::Missing;
+    let mut current_digest = None;
     for (commit, bytes) in read_chain(top, run).map_err(crate::signing::evidence_error)? {
         let st: Statement =
             serde_json::from_slice(&bytes).expect("check_chain decoded canonical statements");
-        if st.predicate.step == "plan-approval"
-            && st.predicate.eval == eval
-            && st.predicate.result == StepResult::Pass
-            && matches!(st.predicate.evidence.as_slice(), [e] if e.name == "approved-plan" && e.digest == digest)
-            && actor(top, &commit).map_err(crate::signing::evidence_error)?
-                == if eval { "eval" } else { "person" }
-            && (matches!(signer, Signer::Unsigned | Signer::Eval { .. })
-                || signature_shaped(top, &commit).map_err(crate::signing::evidence_error)?)
+        if st.predicate.step != "plan-approval"
+            || st.predicate.eval != eval
+            || st.predicate.result != StepResult::Pass
+            || actor(top, &commit).map_err(crate::signing::evidence_error)?
+                != if eval { "eval" } else { "person" }
         {
-            return Ok(true);
+            continue;
+        }
+        let expected = match digest.or(current_digest.as_deref()) {
+            Some(digest) => digest,
+            None => current_digest.insert(covered_plan(top, run)?.hash()),
+        };
+        if !matches!(st.predicate.evidence.as_slice(), [e] if e.name == "approved-plan" && e.digest == expected)
+        {
+            coverage = ApprovalCoverage::OtherText;
+        } else if matches!(signer, Signer::Unsigned | Signer::Eval { .. })
+            || signature_shaped(top, &commit).map_err(crate::signing::evidence_error)?
+        {
+            return Ok(ApprovalCoverage::Covered);
         }
     }
-    Ok(false)
+    Ok(coverage)
 }
 
 #[cfg(test)]
