@@ -860,6 +860,130 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
 }
 
 #[test]
+fn rendered_page_approval_redirects_answering_forms_to_the_question_tool() {
+    let (engine, _, _, _) = setup_chat();
+    for (tool, args) in [
+        (
+            "openchamber_render",
+            json!({"action":"render.page","parameters":{"html":"<p>Approve?</p>","title":"Approval","awaitAnswer":true}}),
+        ),
+        (
+            "openchamber_render",
+            json!({"parameters":{"answerLater":true}}),
+        ),
+        (
+            "openchamber_render",
+            json!({"parameters":{"share":{"recipients":["Reader"]}}}),
+        ),
+        (
+            "client__OPENCHAMBER_RENDER",
+            json!({"awaitAnswer":true,"parameters":{"awaitAnswer":false}}),
+        ),
+        ("openchamber_render", json!({"answerLater":true})),
+        ("openchamber_render", json!({"share":{"expectAnswer":true}})),
+    ] {
+        let reply = ask(&engine, "tool-before", json!({"tool":tool,"args":args}));
+        assert_eq!(reply["ok"], true, "{args}: {reply}");
+        assert_eq!(reply["decision"], "deny", "{args}: {reply}");
+        let next = reply["next"].as_str().unwrap();
+        assert!(
+            next.contains("`question` tool") && next.contains("`approvalPrompt`"),
+            "{args}: {reply}"
+        );
+    }
+}
+
+#[test]
+fn rendered_page_approval_redirects_to_the_terminal_without_chat_capability() {
+    let (engine, _, _, _) = setup();
+    let reply = ask(
+        &engine,
+        "tool-before",
+        json!({"tool":"openchamber_render","args":{"parameters":{"awaitAnswer":true}}}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(
+        reply["next"]
+            .as_str()
+            .unwrap()
+            .contains("adlc-next approve"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn rendered_page_approval_does_not_govern_an_unrelated_session() {
+    let (engine, _, _, _) = setup_chat();
+    let reply = ask(
+        &engine,
+        "tool-before",
+        json!({"session":"unrelated","tool":"openchamber_render","args":{"parameters":{"awaitAnswer":true}}}),
+    );
+    assert_eq!(reply, json!({"ok":true,"decision":"allow"}));
+}
+
+#[test]
+fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages() {
+    let (engine, _, _, _) = setup_chat();
+    for args in [
+        json!({"action":"render.page","parameters":{"html":"<p>Plan</p>"}}),
+        json!({"parameters":{"awaitAnswer":false,"answerLater":false,"share":{"expectAnswer":false}}}),
+    ] {
+        let reply = ask(
+            &engine,
+            "tool-before",
+            json!({"tool":"openchamber_render","args":args}),
+        );
+        assert_eq!(
+            reply,
+            json!({
+                "ok":true,
+                "decision":"deny",
+                "reason":"Step `plan-approval` allows only the read, write, shell and adlc_next tools.",
+                "next":"Use read, glob or grep to inspect files, or call adlc_next."
+            })
+        );
+    }
+}
+
+#[test]
+fn rendered_page_approval_denial_ends_when_the_question_is_answered() {
+    let (engine, repo, _, packet) = setup_chat();
+    let page = json!({"tool":"openchamber_render","args":{"parameters":{"awaitAnswer":true}}});
+    let before = ask(&engine, "tool-before", page.clone());
+    assert!(
+        before["next"]
+            .as_str()
+            .unwrap()
+            .contains("`approvalPrompt`"),
+        "{before}"
+    );
+    let answer = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
+    );
+    assert!(
+        answer["text"]
+            .as_str()
+            .unwrap()
+            .contains("approved the plan in the chat"),
+        "{answer}"
+    );
+    let signed = ask(&engine, "tool-before", page.clone());
+    assert_eq!(
+        signed["reason"],
+        "Step `plan-approval` allows only the read, write, shell and adlc_next tools."
+    );
+    let next = ask(&engine, "done", json!({}));
+    assert_eq!(next["ok"], true, "{next}");
+    assert_ne!(next["step"], "plan-approval", "{next}");
+    let after = ask(&engine, "tool-before", page);
+    assert_eq!(after["ok"], true, "{after}");
+    assert_ne!(after["reason"], before["reason"], "{after}");
+}
+
+#[test]
 fn chat_approval_writes_a_person_statement_with_chat_source() {
     let (engine, repo, run, reply) = setup_chat();
     let input = &reply["approvalPrompt"]["args"];

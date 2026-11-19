@@ -443,6 +443,24 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
+        if rendered_page_asks_for_answer(tool, args) {
+            let governing = runs.governing_runs();
+            if let Some(run) = governing.iter().find(|run| {
+                self.open_step(run, repo).map(|step| step.id) == Some("plan-approval")
+                    && open_covered_plan(run, repo).is_some()
+            }) {
+                let mut reason = "A plan approval is signed only from the harness `question` prompt, not from a rendered page.".to_string();
+                if governing.len() > 1 {
+                    reason = format!("Run {}: {reason}", run.run);
+                }
+                let next = if run.capabilities.get("approvalPrompt") == Some(&true) {
+                    "Call the `question` tool with the packet's `approvalPrompt` arguments unchanged. Call adlc_next with action next to see them again."
+                } else {
+                    "Ask the person to run `adlc-next approve` in a terminal."
+                };
+                return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
+            }
+        }
         let setting = crate::settings::literal_set_command(tool, args);
         let away_command = (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
             || !adlc_paths::tools::known_tool(tool))
@@ -1805,25 +1823,34 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
     if step != Some("plan-approval") || st.capabilities.get("approvalPrompt") != Some(&true) {
         return None;
     }
+    let covered = open_covered_plan(st, repo)?;
+    let title = crate::planning::plan_title(&repo.top, &st.run);
+    let spec = repo.top.join(format!(".adlc/changes/{}/spec.md", st.run));
+    let mut args = crate::approve::prompt(&spec, title.as_deref(), &covered);
+    let text = args["questions"][0]["question"].as_str()?.to_string();
+    // Keep the notice inside the exact body checked by approve --chat.
+    args["questions"][0]["question"] = json!(text.replacen(
+        &crate::approve::prompt_body(&covered),
+        &(crate::approve::prompt_body(&covered) + &crate::away::notice(st)),
+        1
+    ));
+    Some(json!({"tool": "question", "args": args}))
+}
+
+fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval::Covered> {
     let covered = crate::planning::covered_plan(&repo.top, &st.run).ok()?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
-    st.questions
-        .iter()
-        .any(|q| q.id == id)
-        .then(|| {
-            let title = crate::planning::plan_title(&repo.top, &st.run);
-            let spec = repo.top.join(format!(".adlc/changes/{}/spec.md", st.run));
-            let mut args = crate::approve::prompt(&spec, title.as_deref(), &covered);
-            let text = args["questions"][0]["question"].as_str()?.to_string();
-            // Keep the notice inside the exact body checked by approve --chat.
-            args["questions"][0]["question"] = json!(text.replacen(
-                &crate::approve::prompt_body(&covered),
-                &(crate::approve::prompt_body(&covered) + &crate::away::notice(st)),
-                1
-            ));
-            Some(json!({"tool": "question", "args": args}))
+    st.questions.iter().any(|q| q.id == id).then_some(covered)
+}
+
+fn rendered_page_asks_for_answer(tool: &str, args: &Value) -> bool {
+    tool.to_ascii_lowercase().ends_with("openchamber_render")
+        && [args, &args["parameters"]].into_iter().any(|flags| {
+            flags["awaitAnswer"].as_bool() == Some(true)
+                || flags["answerLater"].as_bool() == Some(true)
+                || (flags["share"].is_object()
+                    && flags["share"]["expectAnswer"].as_bool() != Some(false))
         })
-        .flatten()
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {
