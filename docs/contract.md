@@ -195,7 +195,7 @@ not covered; #214 decides whether they freeze at approval.
 **Proposed (#420).** The planner checks each requirement against the code and tests it touches. If they disagree,
 ask a question and recommend keeping existing behavior unless the request explicitly changes it. If the plan changes
 an existing test's expected behavior, list the test file and why under `## Changed tests`, above `---`. This section
-requires plan approval, even if no other rule asks for it.
+requires plan approval, even if no other rule asks for it. Approval covers each named test file, not other test files.
 
 **Proposed (#324).** For existing work, the planner writes an as-built spec from `B..H`. `Intent` comes from the
 selected intent source (§7.2). `Done when` describes behavior the diff shows. With intent source `request`, the
@@ -267,9 +267,11 @@ Rules (**decided**):
   from `branch`, with or without a request. Request signals still apply. The planner cannot raise this signal.
   Owner kind changes no step or reviewer requirement.
 - **Proposed (#420).** Only the core raises `existing-test-change`. It checks committed changes from the run's
-  starting commit, or `B` for existing work. Pack `testFiles` globs identify test paths. An existing test file counts
-  when it is deleted, renamed away, or loses or rewrites a non-blank line. Adding lines alone does not count. Normal
-  runs treat the starting tests as passing; `base-proof` checks the base when required for existing work.
+  starting commit, or `B` for existing work. Only files that match a pack's `testFiles` globs count. Tests outside
+  those globs are not checked by this rule. An existing test file counts if it is deleted, renamed away, or changes
+  to or from a symlink. Otherwise, the old lines must remain an exact prefix of the new file, ignoring trailing
+  blank lines in the old file. Additions are allowed only after the last old non-blank line. Normal runs treat the
+  starting tests as passing; `base-proof` checks the base when required for existing work.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
@@ -376,11 +378,13 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
-**Proposed (#420).** Before `test-first`, `base-proof` or `build` runs a command, the core records any
-`existing-test-change` and checks that the approved `## Changed tests` names each affected file and gives a reason.
-It refuses if a file is missing or the covered spec is not approved. The refusal names the files. Restore the existing
-assertions and commit, or start a new run and get the test changes approved. A skipped `test-first` does not skip this
-check at `build`. A `minimal` run with this signal must plan and build before it can close.
+**Proposed (#420).** Before each checked step, including fixes checked at `static-checks`, `review` or `second-opinion`,
+the core records any `existing-test-change`. It refuses if the approved `## Changed tests` does not name each affected
+file and give a reason. Restore the existing tests and put new tests after them, commit, then call done. If this
+schedules `plan-approval`, the owner can choose Change to revise the spec; the ticket and frozen tests stay locked.
+To rewrite a test that is not covered by approval, start a new run and get the change approved. For existing work,
+`plan` refuses before approval unless it names each affected test file in `B..H`; revise the plan, not the tests.
+A `minimal` run with this signal must name the affected files in its plan, get approval, and build before it can close.
 
 **Proposed (#234).** When `behavior-change` is the run's only known signal when `test-first` passes, the builder that `test-first` dispatches
 continues into `build` in the same session. In every run, the builder that passes `build` keeps calling `done` through

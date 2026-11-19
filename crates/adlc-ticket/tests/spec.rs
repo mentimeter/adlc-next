@@ -39,6 +39,27 @@ fn good_spec_passes() {
 }
 
 #[test]
+fn invalid_decision_section_suggests_changed_tests() {
+    let top = scratch();
+    let ticket: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+    let run = ticket["id"].as_str().unwrap();
+    let dir = top.join(".adlc/changes").join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("spec.md"), fixture("good")).unwrap();
+    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+    let mut plan = adlc_ticket::plan::check_plan(&top, run, &lookup(&top)).unwrap();
+    plan.ticket["decisions"][0]["specSection"] = serde_json::json!("Appendix");
+    let problems = adlc_ticket::plan::check_decisions(&plan, &dir, &[("D1", "CSV")]);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.next.contains("Changed tests")),
+        "{problems:?}"
+    );
+}
+
+#[test]
 fn changed_tests_requires_a_covered_path_and_reason() {
     let text = fixture("good");
     let plan =

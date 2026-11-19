@@ -700,7 +700,7 @@ impl Engine {
         if self.table.signal_driven() {
             crate::settings::Settings::load()?;
         }
-        if matches!(open.id, "test-first" | "base-proof" | "build")
+        if (crate::statements::checked(open.id) || crate::second_opinion_step::review_like(open.id))
             && let Some(head) = checked_head.as_deref()
             && self.table.signal_driven()
             && let Err(refusal) = crate::signals::check_existing_tests(
@@ -1394,6 +1394,12 @@ impl Engine {
         if crate::second_opinion_step::review_like(step.as_str().unwrap_or_default()) {
             may_write =
                 crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
+        }
+        if step == "plan-approval"
+            && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
+        {
+            may_write = paths;
+            instruction.push_str(" The ticket is frozen. If the owner asks for a change, edit only spec.md and scope both git commands to that file, not the run folder.");
         }
         let pending_existing_read = step == "plan"
             && st

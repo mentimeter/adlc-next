@@ -113,9 +113,14 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
             new: new.and_then(|b| String::from_utf8(b).ok()),
             binary,
             mode_changed,
+            symlink_changed: symlink_changed(before, after),
         });
     }
     Ok(Diff { files })
+}
+
+fn symlink_changed(before: &str, after: &str) -> bool {
+    before != "000000" && after != "000000" && (before == "120000") != (after == "120000")
 }
 #[derive(Clone)]
 struct Git {
@@ -778,6 +783,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 new,
                 binary: true,
                 mode_changed,
+                symlink_changed: symlink_changed(old_mode, new_mode),
             });
             continue;
         }
@@ -833,6 +839,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             new: new_bytes.and_then(|b| String::from_utf8(b).ok()),
             binary,
             mode_changed,
+            symlink_changed: symlink_changed(old_mode, new_mode),
         });
     }
     let mut untracked = git(&["ls-files", "--others", "-z"])?;
@@ -878,6 +885,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 new,
                 binary: true,
                 mode_changed: false,
+                symlink_changed: false,
             });
             continue;
         }
@@ -891,6 +899,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             new: String::from_utf8(data).ok(),
             binary,
             mode_changed,
+            symlink_changed: false,
         });
     }
     Ok(Diff { files })

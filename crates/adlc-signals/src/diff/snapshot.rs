@@ -191,6 +191,7 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
             new: String::from_utf8(new).ok(),
             binary,
             mode_changed,
+            symlink_changed: modes.get(path).is_some_and(|mode| mode == b"120000"),
         });
     }
     Ok(Some(DiffSnapshot {

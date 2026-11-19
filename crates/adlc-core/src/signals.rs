@@ -52,20 +52,25 @@ fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
             continue;
         }
         let changed = match file.status {
-            Status::Added | Status::ModeOnly => false,
+            Status::Added => false,
             Status::Deleted | Status::Renamed { .. } => true,
+            _ if file.symlink_changed => true,
+            Status::ModeOnly => false,
             Status::Modified if file.binary => true,
             Status::Modified => {
-                // An addition-only edit preserves every non-blank old line
-                // in order, including repeated lines. Do not parse assertions.
-                let mut new = file.new.as_deref().unwrap_or_default().lines();
-                !file
+                // Inserting anything inside existing tests can disable them.
+                // Keep the old lines intact through the last non-blank line.
+                let mut old: Vec<_> = file
                     .old
                     .as_deref()
                     .unwrap_or_default()
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .all(|line| new.any(|candidate| candidate == line))
+                    .split('\n')
+                    .collect();
+                while old.last().is_some_and(|line| line.trim().is_empty()) {
+                    old.pop();
+                }
+                let mut new = file.new.as_deref().unwrap_or_default().split('\n');
+                !old.into_iter().all(|line| new.next() == Some(line))
             }
         };
         if changed {
@@ -84,7 +89,7 @@ fn existing_test_signal() -> Signal {
     }
 }
 
-fn committed_test_diff(repo: &Repo, st: &RunState, head: &str) -> Result<Diff, Refusal> {
+fn committed_test_diff(top: &Path, st: &RunState, head: &str) -> Result<Diff, Refusal> {
     let base = st
         .existing_work
         .as_ref()
@@ -96,11 +101,61 @@ fn committed_test_diff(repo: &Repo, st: &RunState, head: &str) -> Result<Diff, R
         });
     base.filter(|base| *base != head).map_or_else(
         || Ok(Diff::default()),
-        |base| adlc_signals::diff_between(&repo.top, base, head).map_err(diff_failure),
+        |base| adlc_signals::diff_between(top, base, head).map_err(diff_failure),
     )
 }
 
-/// Record the signal even on a refused check, before a build statement can pass.
+fn mentioned_tests(covered: &adlc_ticket::approval::Covered) -> std::collections::BTreeSet<&str> {
+    covered.changed_test_paths().collect()
+}
+
+fn display_test_paths(paths: &[&str]) -> String {
+    paths
+        .iter()
+        .map(|path| format!("`{path}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Check the paths the core found before planning (B..H for existing work).
+pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal> {
+    if !load(ctx.state_dir)?.is_some_and(|run| {
+        run.signals.contains(SignalId::ExistingWork)
+            || run.signals.contains(SignalId::ExistingTestChange)
+    }) {
+        return Ok(());
+    }
+    let st = state::load_from_dir(ctx.state_dir, ctx.run)?;
+    let planned_head = if let Some(work) = &st.existing_work {
+        work["head"].as_str().map(str::to_owned)
+    } else {
+        head(ctx.top)?
+    };
+    let Some(head) = planned_head else {
+        return Ok(());
+    };
+    let diff = committed_test_diff(ctx.top, &st, &head)?;
+    let mut missing = existing_test_changes(&diff)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let covered = crate::planning::covered_plan(ctx.top, ctx.run)?;
+    let named = mentioned_tests(&covered);
+    missing.retain(|path| !named.contains(path));
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let paths = display_test_paths(&missing);
+    Err(Refusal::new(
+        "existing-test-change",
+        format!("The plan does not give a reason for each existing test change: {paths}."),
+        format!(
+            "Revise spec.md to list {paths} under ## Changed tests with a reason for each file. Commit the plan and call done."
+        ),
+    ))
+}
+
+/// Record the signal even on a refused check, before a statement can pass.
 pub(crate) fn check_existing_tests(
     repo: &Repo,
     st: &mut RunState,
@@ -108,7 +163,7 @@ pub(crate) fn check_existing_tests(
     head: &str,
     mode: Option<&crate::eval::EvalMode>,
 ) -> Result<(), Refusal> {
-    let diff = committed_test_diff(repo, st, head)?;
+    let diff = committed_test_diff(&repo.top, st, head)?;
     let paths = existing_test_changes(&diff)?;
     if paths.is_empty() {
         return Ok(());
@@ -123,30 +178,43 @@ pub(crate) fn check_existing_tests(
         save(&dir, &run, st)?;
     }
     let mut missing = paths;
-    if let Ok(covered) = crate::planning::covered_plan(&repo.top, &st.run) {
-        let named: std::collections::BTreeSet<_> = covered.changed_test_paths().collect();
-        if !named.is_empty()
-            && crate::planning::has_approval_for_digest(&repo.top, &st.run, mode, &covered.hash())?
-        {
-            missing.retain(|path| !named.contains(path));
-        }
+    let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+    let named = mentioned_tests(&covered);
+    if !named.is_empty()
+        && crate::planning::has_approval_for_digest(&repo.top, &st.run, mode, &covered.hash())?
+    {
+        missing.retain(|path| !named.contains(path));
     }
     if missing.is_empty() {
         return Ok(());
     }
-    let paths = missing
+    let paths = display_test_paths(&missing);
+    let approval_pending = run
+        .derived
+        .steps
         .iter()
-        .map(|path| format!("`{path}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
+        .skip(st.open + 1)
+        .any(|step| step == "plan-approval");
+    let next = if st.existing_work.is_some() {
+        format!(
+            "Use the approved spec if it covers {paths}. Otherwise, start a new run and revise the plan to list each file and its reason under ## Changed tests. Add new tests after the existing ones."
+        )
+    } else {
+        let recovery = if approval_pending {
+            "At the scheduled plan-approval, the owner can choose Change to revise the spec. "
+        } else {
+            "Restore the previously approved spec if it covers these changes. "
+        };
+        format!(
+            "Restore the existing assertions in {paths}. Add new tests after the existing ones, commit and call done. {recovery}If you still need to rewrite these tests, start a new run with each file and its reason under ## Changed tests."
+        )
+    };
     Err(Refusal::new(
         "existing-test-change",
         format!(
             "The committed diff changes existing tests without an approved reason in ## Changed tests: {paths}."
         ),
-        format!(
-            "Restore the existing assertions in {paths}, commit and call done, or stop this run and start again with a plan that lists {paths} under ## Changed tests and explains why the expected behavior changes."
-        ),
+        next,
     ))
 }
 pub fn load(dir: &Path) -> Result<Option<RunSignals>, Refusal> {
@@ -1040,7 +1108,7 @@ pub(crate) fn after_with_eval(
     added.extend(adlc_signals::plan_rules(&question_ids, &[]));
     if (step == "minimal" || (last && !run.derived.steps.iter().any(|step| step == "build")))
         && let Some(head) = head(&repo.top)?
-        && !existing_test_changes(&committed_test_diff(repo, st, &head)?)?.is_empty()
+        && !existing_test_changes(&committed_test_diff(&repo.top, st, &head)?)?.is_empty()
     {
         added.push(existing_test_signal());
     }

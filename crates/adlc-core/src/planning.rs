@@ -11,21 +11,21 @@ use adlc_ticket::{
 
 macro_rules! existing_test_plan {
     () => {
-        "Check each requirement against existing code and tests it touches. If they disagree, ask a question; recommend existing behavior unless the request explicitly changes it. List changed expectations under ## Changed tests right above ---: - `<test file>`: <why its expected behavior changes>."
+        "Check each requirement against existing code and tests. If they disagree, ask a question; recommend existing behavior unless the request explicitly changes it. If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests before ---: - `<test file>`: <why its expected behavior changes>."
     };
 }
 pub(crate) use existing_test_plan;
 
 const BRIEF: &str = concat!(
-    r#"Plan run {run}. Full request: `{requestFile}`. Owner's request: {request}
-Write .adlc/changes/{run}/ticket.json and spec.md. In questions.json use [{id, text, options, recommended, reason}] (D1, D2, …). Give exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer. Never repeat options. If unsure, append {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve answers exactly. Link decisions to changed sections above ---, or set noChange true with specSection null.
-Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, commit core updates and retry done.
-Replace ticket <placeholders>; preserve signals, steps, size and tests. Append new signals.
+    r#"Plan {run}. Read the full request verbatim in `{requestFile}`. Request: {request}
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1, D2…. Give exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer. Never repeat options. If unsure, append {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve answers exactly. Link decisions to changed sections above ---, or set noChange true with specSection null.
+Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, repeat both commands and done; the core updates run fields first.
+Fill ticket <placeholders>; preserve signals, steps, size and tests. Append new signals.
 {ticketShape}
 "#,
     existing_test_plan!(),
     r#"
-Write for users above ---; put other paths, code and commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. A check may quote an argument (`--name="two words"`); put pipes, redirects, `;`, `&&` and `$` in a repository script. The core runs the test command itself; checks must not repeat it or part of it. Use a narrower command, e.g. one named test. Require Intent, Done when, Out of scope and Checks. Omit empty optional sections.
+Above ---, write for a product manager: plain words. Other paths, code and commands go below. Done-when line N gets exactly one Check N: `<command>` line runnable here. A check may quote an argument (`--name="two words"`). Put pipes/redirects/`;`/`&&`/`$` in repo scripts. The core runs the test command itself; checks must not repeat it or part of it. Name narrower checks, e.g. one test. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -33,7 +33,7 @@ spec.md:
 ## Done when
 1. <observable outcome>
 ## Behavior choices
-- <what users, API callers, other teams or CI see>
+- <visible to users/APIs/teams/CI>
 ## Out of scope
 <excluded work>
 
@@ -49,18 +49,18 @@ End of spec.md."#
 );
 
 const CHANGE_BRIEF: &str = concat!(
-    r#"Revise the plan for run {run}. Read the owner's full change in `{requestFile}` and the original request in request.txt beside it. The owner's change: {request}
-Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly.
+    r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request in request.txt beside it. The owner's change: {request}
+Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit and commit only spec.md.
 "#,
     existing_test_plan!(),
     r#"
 Keep one Check N under ### Checks per Done-when line. A check may quote an argument (`--name="two words"`); put pipes, redirects, `;`, `&&` and `$` in a repository script. Keep commands, other paths and code below ---.
-Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for new approval. If core fields change, commit again and call done."#
+Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for approval of the revised covered plan. On uncommitted-changes, repeat both commands and done; the core updates run fields first."#
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
-    r#"Revise the existing-work plan for run {run}. Read the owner's change in `{requestFile}` and the original request in request.txt beside it. Owner's change: {request}
-Update .adlc/changes/{run}/ticket.json and spec.md. Preserve answers exactly. Require ## Known gaps after ## Out of scope and before ---: what intent asks for but commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicit requests belong in ## Done when.
+    r#"Revise the existing-work plan for {run}. Read the owner's change verbatim in `{requestFile}` and the original request in request.txt beside it. Owner's change: {request}
+Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If the ticket is frozen, edit and commit only spec.md. Require ## Known gaps after ## Out of scope and before ---: what intent asks for but commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     existing_test_plan!(),
     r#"
@@ -94,9 +94,6 @@ fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
     })
 }
 fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
-    if ctx.state_dir.join("ticket-lock.json").exists() {
-        return None;
-    }
     let answers: Vec<_> = ctx
         .answers
         .iter()
@@ -117,6 +114,13 @@ fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
             text: change.text,
             file: change.file,
         }),
+    })
+}
+pub(crate) fn frozen_approval_writes(ctx: &CheckCtx) -> Option<Vec<String>> {
+    ctx.state_dir.join("ticket-lock.json").exists().then(|| {
+        approval_planner(ctx).map_or_else(Vec::new, |_| {
+            vec![format!(".adlc/changes/{}/spec.md", ctx.run)]
+        })
     })
 }
 pub(crate) fn ticket_is_editable(ctx: &CheckCtx, step: &str) -> bool {
@@ -145,6 +149,9 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
             message: error.message,
             next: error.next,
         };
+    }
+    if let Err(error) = crate::signals::check_planned_existing_tests(ctx) {
+        return Outcome::Refused(error);
     }
     check_with_ticket_write(ctx, stage, editable, &mut |write| {
         match write {
@@ -557,7 +564,12 @@ mod tests {
             "recommend existing behavior",
             "unless the request explicitly changes it",
             "## Changed tests",
+            "If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests",
             "- `<test file>`: <why its expected behavior changes>",
+            "write for a product manager: plain words",
+            "Read the full request verbatim in",
+            "repeat both commands and done; the core updates run fields first",
+            "Only Intent, Done when, Out of scope and Checks are required",
         ] {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");
         }
@@ -565,6 +577,33 @@ mod tests {
             crate::steps::word_count(&rendered) + 7 <= crate::steps::MAX_INSTRUCTION_WORDS,
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn revision_briefs_make_changed_test_entries_conditional() {
+        let file = std::path::Path::new("owner-change.txt");
+        for (brief, required) in [
+            (CHANGE_BRIEF, "to apply that change"),
+            (
+                EXISTING_CHANGE_BRIEF,
+                "Explicitly requested work belongs in ## Done when, not gaps",
+            ),
+        ] {
+            let brief = Dispatch {
+                role: "planner".into(),
+                model: None,
+                effort: None,
+                brief,
+                input: None,
+            }
+            .brief_for(RUN, &"Change the outcome. ".repeat(200), file);
+            assert!(brief.contains("If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests"), "{brief}");
+            assert!(brief.contains(required), "{brief}");
+            assert!(
+                crate::steps::word_count(&brief) + 7 <= crate::steps::MAX_INSTRUCTION_WORDS,
+                "{brief}"
+            );
+        }
     }
 
     fn user_path(p: &std::path::Path) -> String {

@@ -220,6 +220,7 @@ pub struct FileChange {
     pub new: Option<String>,
     pub binary: bool,
     pub mode_changed: bool,
+    pub symlink_changed: bool,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Diff {
