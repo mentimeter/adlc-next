@@ -553,3 +553,133 @@ fn doctor_explains_how_to_fix_an_unsafe_config_folder() {
     );
     assert!(!root.join("nested").exists());
 }
+
+#[test]
+fn doctor_updates_and_reports_the_binary_pin() {
+    let root = scratch_repo("doctor-binary-pin");
+    let pin = root.join("config/opencode/plugins/adlc-next/binary.json");
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::write(&pin, r#""stale""#).unwrap();
+
+    let output = doctor(&root, true, binary_dir());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert_binary_pin(&pin, Path::new(BIN), &text);
+
+    let modified = pin.metadata().unwrap().modified().unwrap();
+    let output = doctor(&root, true, binary_dir());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("plugin: up to date ("), "{text}");
+    assert_eq!(text.lines().last(), Some("OK"));
+    assert_eq!(pin.metadata().unwrap().modified().unwrap(), modified);
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_pins_the_symlink_that_selects_the_running_binary() {
+    let root = scratch_repo("doctor-binary-link");
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let link = bin.join("adlc-next");
+    std::os::unix::fs::symlink(BIN, &link).unwrap();
+
+    let output = doctor(&root, true, &bin);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert_binary_pin(
+        &root.join("config/opencode/plugins/adlc-next/binary.json"),
+        &link,
+        &text,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_pins_the_canonical_binary_when_path_selects_it_via_a_relative_entry() {
+    let root = scratch_repo("doctor-relative-binary-path");
+    std::fs::create_dir(root.join("bin")).unwrap();
+    std::os::unix::fs::symlink(BIN, root.join("bin/adlc-next")).unwrap();
+    let output = support::command()
+        .arg("doctor")
+        .current_dir(&root)
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env("PATH", "bin")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("binary: bin/adlc-next (doctor PATH)"),
+        "{text}"
+    );
+    assert_binary_pin(
+        &root.join("config/opencode/plugins/adlc-next/binary.json"),
+        &Path::new(BIN).canonicalize().unwrap(),
+        &text,
+    );
+}
+
+#[test]
+fn doctor_pins_the_canonical_binary_before_reporting_a_different_binary_on_path() {
+    let root = scratch_repo("doctor-different-binary");
+    let other = root.join(Path::new(BIN).file_name().unwrap());
+    support::write_executable(&other, "#!/bin/sh\nexit 0\n", 0o700);
+    let output = doctor(&root, true, &root);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{text}");
+    let running = Path::new(BIN).canonicalize().unwrap();
+    assert_binary_pin(
+        &root.join("config/opencode/plugins/adlc-next/binary.json"),
+        &running,
+        &text,
+    );
+    assert!(
+        text.contains(&format!(
+            "PATH selects {}, not {}. Put the running binary's folder first on PATH",
+            other.display(),
+            running.display()
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn doctor_pins_the_canonical_binary_before_reporting_it_missing_on_path() {
+    let root = scratch_repo("doctor-binary-pin-no-path");
+    let output = doctor(&root, true, &root);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{text}");
+    assert_binary_pin(
+        &root.join("config/opencode/plugins/adlc-next/binary.json"),
+        &Path::new(BIN).canonicalize().unwrap(),
+        &text,
+    );
+    assert!(text.contains("adlc-next is not on PATH"), "{text}");
+}
+
+fn assert_binary_pin(pin: &Path, expected: &Path, text: &str) {
+    let installed: String = serde_json::from_slice(&std::fs::read(pin).unwrap()).unwrap();
+    assert_eq!(Path::new(&installed), expected);
+    assert!(
+        text.lines()
+            .any(|line| line == format!("plugin-binary: {} (pinned)", expected.display())),
+        "{text}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn doctor_notes_that_macos_desktop_path_misses_the_running_binary() {
+    let root = scratch_repo("doctor-desktop-path");
+    let output = doctor(&root, true, binary_dir());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.lines().any(|line| line
+            == "opencode-path: pinned; the default macOS desktop PATH (/usr/bin:/bin:/usr/sbin:/sbin) would not find this adlc-next"),
+        "{text}"
+    );
+}

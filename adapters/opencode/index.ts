@@ -1,21 +1,22 @@
 import { spawn } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 export default { id: "adlc-next", async setup(ctx) {
   const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. The plugin retries on a later call.";
   const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor; the plugin retries on a later call. If it persists, restart OpenCode.";
-  const bin = process.env.ADLC_NEXT_BIN || "adlc-next", cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
-  const exists = path => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] }, present = p => !!lstatSync(p, { throwIfNoEntry: false });
+  const bin = () => { try { return process.env.ADLC_NEXT_BIN || pinned() || "adlc-next"; } catch { return "adlc-next"; } }, pinned = () => {
+    const p = JSON.parse(text(new URL("./binary.json", import.meta.url))); return isAbsolute(p) && statSync(p, { throwIfNoEntry: false })?.isFile() && p; };
   const text = path => { if (!statSync(path).isFile()) throw new Error("Not a file"); return readFileSync(path, "utf8").trim(); };
   const directory = (base, path) => { if (!path) throw new Error("Missing Git directory"); const dir = realpathSync(resolve(base, path));
     if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory"); return dir; };
   const openRun = () => { try { if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
     let dir = realpathSync(cwd), dot = join(dir, ".git");
-    while (!exists(dot)) { const parent = dirname(dir); if (parent === dir) return false; dir = parent; dot = join(dir, ".git"); }
+    while (!present(dot)) { const parent = dirname(dir); if (parent === dir) return false; dir = parent; dot = join(dir, ".git"); }
     const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
-    const common = join(git, "commondir"), runs = join(exists(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
-    return exists(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name) && // ids::is_ticket_id
+    const common = join(git, "commondir"), runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
+    return present(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name) && // ids::is_ticket_id
       !["finished", "stopped"].includes(JSON.parse(text(join(runs, name, "state.json")))?.status)); } catch { return true; } };
   const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map(), notices = new Set();
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]);
@@ -27,7 +28,7 @@ export default { id: "adlc-next", async setup(ctx) {
       c.failure = new Error(spawned ? recover : install); c.failedAt = Date.now();
       clearTimeout(timer); for (const t of wakes.values()) clearTimeout(t); wakes.clear();
       for (const p of pending.values()) p.reject(c.failure); pending.clear(); lines?.close(); child?.kill(); };
-    try { child = c.child = spawn(bin, ["serve"], opts); } catch { stop(); return; }
+    try { child = c.child = spawn(bin(), ["serve"], opts); } catch { stop(); return; }
     c.ready = new Promise(done => { child.once("spawn", () => { spawned = true; done(); }); child.once("error", done); });
     lines = createInterface({ input: child.stdout }); lines.on("close", stop); child.on("error", stop).on("exit", stop); child.stdin.on("error", stop);
     c.arm = () => { clearTimeout(timer); const p = pending.values().next().value; if (p) timer = setTimeout(stop, p.timeout); };
@@ -57,7 +58,7 @@ export default { id: "adlc-next", async setup(ctx) {
         ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {}); }
     } if (tracked(e)) { entry.admitted = true; calls.set(id, entry); } });
   // A person's answer to the core's approval prompt goes to `adlc-next approve --chat`; its text replaces the tool result.
-  const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin, ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
+  const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin(), ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
     p.stdout.on("data", d => { out += d; }); p.on("error", () => resolve(null)); p.stdin.on("error", () => {}); p.stdin.end(JSON.stringify(input));
     p.on("close", () => { clearTimeout(t); try { resolve(JSON.parse(out)); } catch { resolve(null); } }); });
   await ctx.tool.hook("execute.after", async e => { finish(e); if (e.tool !== "question" || e.status !== "completed" || !e.result) return;
@@ -81,8 +82,7 @@ export default { id: "adlc-next", async setup(ctx) {
         args.harness = { modelProvider: session.model?.providerID ?? ctx.options?.modelProvider,
           modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" }; }
       const r = await ask(sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) });
-      if (action === "start" && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID);
-      return { content: JSON.stringify(r) }; } }));
+      if (action === "start" && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID); return { content: JSON.stringify(r) }; } }));
   for (const [name, description] of [["adlc-next", "Start or resume a change."], ["adlc-next-settings", "Change personal settings."]])
     await ctx.command.transform(editor => editor.add({ name, description, execute: async ({ sessionID, prompt, delivery }) => {
       const r = await ask(sessionID, "command", { arguments: name === "adlc-next-settings" ? "settings" : prompt.text });

@@ -8,7 +8,7 @@ For OpenCode 2.x. Put `adlc-next` on `PATH`, then run:
 adlc-next doctor
 ```
 
-Doctor installs [index.ts](index.ts) and [package.json](package.json) in
+Doctor installs [index.ts](index.ts), [package.json](package.json), and `binary.json` in
 `$XDG_CONFIG_HOME/opencode/plugins/adlc-next/`, or `$HOME/.config/opencode/plugins/adlc-next/`.
 Relative `XDG_CONFIG_HOME` values are ignored. On Windows, `USERPROFILE` replaces an unset `HOME`.
 The selected config folder must be absolute and contain no `..` components.
@@ -91,9 +91,12 @@ If `start` or `done` reaches publication to `origin`, the core can send a separa
 Queued requests get their full timeout once earlier replies arrive; waiting behind `done` does not use it up.
 A reply for a non-head request does not extend the oldest request's clock.
 
-The shim resolves `adlc-next` through **OpenCode's own `PATH`**. A GUI launch can have a different `PATH` from
-your shell. `ADLC_NEXT_BIN` overrides that lookup; an absolute binary path avoids the difference.
-Doctor checks the `PATH` of the process that runs doctor, not a running OpenCode process.
+Doctor writes the absolute path to `binary.json` beside the installed plugin. It keeps an absolute `PATH` entry
+when that entry selects the running binary, so a stable symlink can follow an upgrade. The shim uses
+`ADLC_NEXT_BIN` first, then the pin. If the pin is missing, invalid, or does not point to a regular file, the
+shim looks up `adlc-next` on **OpenCode's own `PATH`**. Run doctor again if you need to refresh the pin.
+Doctor cannot inspect the running server's `PATH`. On macOS, it reports when the default desktop `PATH`
+(`/usr/bin:/bin:/usr/sbin:/sbin`) would not find this `adlc-next`. The pin works without that `PATH` entry.
 
 ## Known limitation
 
