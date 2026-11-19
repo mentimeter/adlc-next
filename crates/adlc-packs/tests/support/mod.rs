@@ -15,7 +15,7 @@ pub fn scratch(label: &str) -> PathBuf {
             .as_nanos()
     ));
     std::fs::create_dir_all(&path).unwrap();
-    git(&path, &["init", "--quiet"]);
+    git(&path, &["init", "--quiet", "--initial-branch=master"]);
     path
 }
 

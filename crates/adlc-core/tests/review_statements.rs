@@ -908,7 +908,13 @@ fn review_publication_retry_reuses_rich_statement_without_more_model_calls() {
     assert_eq!(adlc_models::summary(&spend).unwrap().run.calls, 3);
     git(
         &run.repo.top,
-        &["init", "--bare", "--quiet", remote.to_str().unwrap()],
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=master",
+            remote.to_str().unwrap(),
+        ],
     );
     let reply = run.call("done");
     assert_eq!(reply["ok"], true, "{reply}");
@@ -935,7 +941,13 @@ fn owner_handoff_publication_failure_retries_atomically_without_duplicate_statem
     let remote = run.repo.top.join(".git/owner-remote.git");
     git(
         &run.repo.top,
-        &["init", "--bare", "--quiet", remote.to_str().unwrap()],
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=master",
+            remote.to_str().unwrap(),
+        ],
     );
     git(
         &run.repo.top,

@@ -84,7 +84,7 @@ pub fn scratch_repo(label: &str) -> PathBuf {
         .join(format!("{label}-{}-{n}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("cannot make a scratch folder");
     let status = Command::new("git")
-        .args(["init", "--quiet"])
+        .args(["init", "--quiet", "--initial-branch=master"])
         .current_dir(&dir)
         .status()
         .expect("git is needed for these tests");

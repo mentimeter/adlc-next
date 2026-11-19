@@ -171,7 +171,13 @@ fn publication_disables_hooks_at_every_local_push_url() {
     let second = repo.0.join(".git/second destination.git");
     git(
         &repo.0,
-        &["init", "--quiet", "--bare", second.to_str().unwrap()],
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=main",
+            second.to_str().unwrap(),
+        ],
     );
     let mut path = second.to_str().unwrap().replace('\\', "/");
     if !path.starts_with('/') {

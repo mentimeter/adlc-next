@@ -156,7 +156,13 @@ fn approval_remote(repo: &Path) -> std::path::PathBuf {
     let remote = repo.join(".git/publication-remote.git");
     git_cmd(
         repo,
-        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=master",
+            remote.to_str().unwrap(),
+        ],
     );
     git_cmd(repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
     remote
@@ -651,7 +657,15 @@ fn approve_is_not_a_serve_operation() {
 fn terminal_approval_writes_person_digest_and_pushes_then_stale_plan_fails() {
     let (engine, repo, run, _) = setup();
     let remote = repo.join("remote.git");
-    git_cmd(&repo, &["init", "--bare", remote.to_str().unwrap()]);
+    git_cmd(
+        &repo,
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=master",
+            remote.to_str().unwrap(),
+        ],
+    );
     git_cmd(
         &repo,
         &["remote", "add", "origin", remote.to_str().unwrap()],

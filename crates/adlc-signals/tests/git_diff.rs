@@ -537,7 +537,7 @@ fn repo(label: &str) -> std::path::PathBuf {
             .as_nanos()
     ));
     std::fs::create_dir(&path).unwrap();
-    git(&path, &["init", "--quiet"]);
+    git(&path, &["init", "--quiet", "--initial-branch=master"]);
     path
 }
 fn commit(top: &Path) {
@@ -626,7 +626,7 @@ fn gitlink_add_move_and_nested_repo_are_binary_changes() {
     commit(&top);
     let nested = top.join("module");
     std::fs::create_dir(&nested).unwrap();
-    git(&nested, &["init", "--quiet"]);
+    git(&nested, &["init", "--quiet", "--initial-branch=master"]);
     commit(&nested);
     let sha = oid(&nested);
     let untracked = read_diff(&top, Some("HEAD")).unwrap();
@@ -1159,7 +1159,7 @@ fn gitlink_under_a_symlinked_folder_is_not_read() {
         let scratch = repo("signals-gitlink-symlink-parent");
         let top = scratch.join("clone");
         std::fs::create_dir(&top).unwrap();
-        git(&top, &["init", "--quiet"]);
+        git(&top, &["init", "--quiet", "--initial-branch=master"]);
         commit(&top);
         let sha = oid(&top);
         git(

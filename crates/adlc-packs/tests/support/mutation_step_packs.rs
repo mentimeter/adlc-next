@@ -32,7 +32,7 @@ impl Scenario {
         fixture::copy_tree(&root.join("conformance/packs/rust/test-repo"), top).unwrap();
         fs::write(top.join(".gitignore"), "/target\n").unwrap();
         for args in [
-            vec!["init", "--quiet"],
+            vec!["init", "--quiet", "--initial-branch=master"],
             vec!["add", "."],
             vec![
                 "-c",

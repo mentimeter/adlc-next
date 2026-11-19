@@ -58,7 +58,7 @@ pub fn binary_missing(base: &Path, setup: &str) {
         }
     } else {
         let output = Command::new("git")
-            .args(["init", "--quiet"])
+            .args(["init", "--quiet", "--initial-branch=master"])
             .current_dir(cwd)
             .output()
             .unwrap();

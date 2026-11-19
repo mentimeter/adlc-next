@@ -25,7 +25,7 @@ impl Default for Repo {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(top.join("src")).unwrap();
-        git(&top, &["init", "-q"]);
+        git(&top, &["init", "-q", "--initial-branch=master"]);
         git(&top, &["config", "user.name", "Fixture"]);
         git(&top, &["config", "user.email", "fixture@example.test"]);
         // Preserve fixture bytes on every host. Hardened object/status readers

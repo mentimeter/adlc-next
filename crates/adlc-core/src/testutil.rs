@@ -58,7 +58,7 @@ pub fn temp_dir(label: &str) -> PathBuf {
 pub fn temp_repo(label: &str) -> PathBuf {
     let dir = temp_dir(label);
     let status = Command::new("git")
-        .args(["init", "--quiet"])
+        .args(["init", "--quiet", "--initial-branch=master"])
         .current_dir(&dir)
         .status()
         .expect("git is needed for these tests");
