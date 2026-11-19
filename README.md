@@ -6,6 +6,8 @@ repository and review the result yourself.
 
 **[Try a first change](docs/getting-started.md)** in OpenCode or OpenChamber connected to OpenCode.
 
+Testing the pre-release? Start with the [tester guide](docs/testers.md).
+
 ## How a run goes
 
 Start with `/adlc-next <request>`. Signals choose the needed steps:

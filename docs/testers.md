@@ -1,0 +1,131 @@
+# Tester guide
+
+This page is for the first testers, on macOS with Apple silicon, in OpenCode or OpenChamber. For more detail, see
+[getting started](getting-started.md) and [the contract](contract.md).
+
+## What it is and what to expect
+
+adlc-next takes a code change from your request to a pull request. An AI agent does the work. A core program checks
+each step and runs the checks itself.
+
+- It is an early pre-release. Expect rough edges and refusals. Your reports decide what we fix first.
+- A run takes 15 to 50 minutes. You answer a few questions and approve the plan; the agent does the rest.
+- It opens a pull request. It never merges. You review and merge it yourself.
+
+## Install the latest pre-release
+
+The repository is private for now, so you need read access to it. If the
+[releases page](https://github.com/mentimeter/adlc-next/releases) shows a 404, ask the maintainer for access.
+
+Download the newest pre-release and its `SHA256SUMS` with the GitHub CLI, then check the download:
+
+```sh
+TAG=$(gh release list --repo mentimeter/adlc-next --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+ASSET="adlc-next-${TAG#v}-aarch64-apple-darwin"
+mkdir -p ~/Downloads/adlc-next && cd ~/Downloads/adlc-next
+gh release download "$TAG" --repo mentimeter/adlc-next --clobber --pattern "$ASSET" --pattern SHA256SUMS
+grep -F "  $ASSET" SHA256SUMS | shasum -a 256 --check
+```
+
+Go on only if the last line ends in `OK`. Then put the binary on PATH as `adlc-next`:
+
+```sh
+mkdir -p ~/.local/bin
+install -m 755 "$ASSET" ~/.local/bin/adlc-next
+export PATH="$HOME/.local/bin:$PATH"
+adlc-next --version
+```
+
+Add the `export` line to `~/.zshrc` so new shells find it. If you downloaded in a browser instead, macOS may block
+the binary. After the checksum check, run `xattr -d com.apple.quarantine "$ASSET"`. To update later, run both blocks
+again, then `adlc-next doctor`.
+
+## Run doctor
+
+Run doctor in your repository:
+
+```sh
+adlc-next doctor
+```
+
+Doctor installs or updates the OpenCode plugin. **Restart OpenCode or OpenChamber** after that, so it loads the plugin.
+If OpenChamber connects to an OpenCode server on another machine, install and run doctor there. Run doctor again: a
+healthy, unchanged install ends with `OK`. Missing pieces still exit zero, so read every line.
+
+| Line | What it means | How to fix it |
+|---|---|---|
+| `plugin:` | The plugin folder. | If doctor cannot write it, make the folder writable. |
+| `opencode: warning:` | OpenCode reads another config folder. | Unset the variable it names, then rerun doctor. |
+| `binary:` | The `adlc-next` that this shell finds. | Put `~/.local/bin` first on PATH. |
+| `curl:` | The curl version. | On a warning, install a newer curl. |
+| `git-signing:` | A git signing key is set. | See below. |
+| `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See below. |
+| `gh-auth:` | The GitHub CLI is signed in. | Run `gh auth login` with your work account. |
+| `run-documents:` | Run records under `.adlc/changes/` can be committed. | Follow the fix it prints. |
+| `model …` | The model each role uses. | Nothing to do. |
+| `signing: note:` | A key without a touch or passphrase is weaker. | Optional: use a key that asks each time. |
+
+**Signing.** Doctor checks only that a key is set. GitHub must also recognise it with your company email:
+
+- Set `git config --global user.email` to your company email, and verify that email on your GitHub account.
+- Add the public key to GitHub as a **signing key**. For SSH keys, an authentication key alone is not enough.
+- If your recent commits show **Verified** on GitHub with your company email, you are set.
+
+**Gateway key.** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode, not just in the
+terminal where you run doctor. An app started from the Dock may not see your shell profile. Starting it from a
+terminal where the key is set works. Without the key, every change asks questions and needs plan approval, and review
+cannot run. The same goes for PATH: if `/adlc-next` cannot start the core, set `ADLC_NEXT_BIN` to the binary's
+absolute path in the app's environment. See [if something stops](getting-started.md#if-something-stops) for more.
+
+## The repository is already set up
+
+The monorepo that most testers work in already has adlc-next's settings committed in `.adlc/config.json`. Do not run
+`adlc-next init` there. Run init only in a repository nobody has set up yet; follow
+[step 3 of getting started](getting-started.md#3-prepare-and-commit-repository-settings).
+
+Before your first run, install dependencies (`pnpm install`) and run the tests of the package you plan to change once.
+A cold first build eats into a step's time budget.
+
+## Daily use
+
+1. Start a new branch from an up-to-date default branch. Do not start a run on the default branch.
+2. In OpenCode or OpenChamber, type `/adlc-next <request>`. Say what to change and how you will know it is done.
+   Mention any repository rule the agent must follow, such as a pull request title format.
+3. Answer questions in the prompt the chat shows. A plain chat message is not an answer.
+4. When a **Plan approval** prompt appears, read the plan. Pick **Approve** to sign it with your git key, or **Change**
+   to ask for edits. You can also run `adlc-next approve` in a terminal.
+5. The run writes tests, builds, checks and reviews, then opens a pull request. Review it and merge it yourself.
+6. If the chat stops or you closed the app, type `/adlc-next` on the same branch to resume.
+7. `adlc-next dashboard` in a terminal lists your runs and shows which ones wait for you.
+8. `adlc-next stop` in a terminal, on the run's branch, stops its open run. Type `stop` to confirm.
+
+## Going back to the earlier tool
+
+You can go back to the earlier tool at any time. adlc-next does not change it, and both can stay installed.
+Stop any open adlc-next run first with `adlc-next stop`. Use separate branches for the two tools; see
+[next to the earlier process tool](../adapters/opencode/README.md#next-to-the-earlier-process-tool) for why.
+
+To uninstall the plugin, remove the folder that doctor's `plugin:` line names (usually
+`~/.config/opencode/plugins/adlc-next`). Then restart OpenCode or OpenChamber. You can also delete
+`~/.local/bin/adlc-next`.
+
+## When something breaks
+
+Send these:
+
+- What you asked for, and what happened.
+- The run id and step: run `adlc-next status` on the run's branch and copy `run` and `step`.
+- The refusal text, word for word.
+- The output of `adlc-next --version`, and your OpenCode or OpenChamber version.
+
+Open a [tester report](https://github.com/mentimeter/adlc-next/issues/new?template=tester-report.md), or send a Slack
+DM to the maintainer. This repository will become public, issues included. Do not paste secrets, private code or
+customer data in an issue; send those by DM.
+
+## Known limits
+
+- Windows is not supported yet.
+- Only Rust and TypeScript language packs exist.
+- A step's checks share a time budget. A slow full test run counts against it and can refuse the step. Smaller
+  requests in one package fit best. See [the step budget](contract.md#72-for-the-agent).
+- adlc-next does not manage worktrees yet. Keep one run per branch.
