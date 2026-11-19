@@ -378,5 +378,6 @@ fn instruction_uses_inline_title_and_description() {
             .contains("--title \"…\" --body \"<description>\"")
     );
     assert!(step.instruction.contains("inline"));
+    assert!(step.instruction.contains("ask the owner before changing"));
     assert!(adlc_core::steps::word_count(step.instruction) <= 300);
 }

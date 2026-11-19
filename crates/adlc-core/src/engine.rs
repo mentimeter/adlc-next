@@ -453,20 +453,23 @@ impl Engine {
         let mut reply = if (setting.is_some() || away_command)
             && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
         {
-            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":"Run the printed command in a terminal instead."})
+            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":"Ask the owner to run the printed command in their terminal."})
         } else if away_command
             && setting
                 .as_ref()
                 .is_none_or(|(key, value)| *key != "owner.away" || value != "off")
         {
             json!({"decision":"deny", "reason":"Only the person in a terminal can turn owner.away on.", "next":"Ask the owner to run the printed settings command in their terminal. An agent may only set owner.away to off."})
-        } else if let Some((key, _)) = setting {
+        } else if let Some((key, value)) = setting {
             match runs.runs_for_session(session) {
                 Err(denial) => denial.to_json(),
                 Ok(open)
                     if matches!(key, "pullRequest.hold" | "owner.away") && !open.is_empty() =>
                 {
-                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":"Run the printed command in a terminal, or retry when no run is open."})
+                    let value = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_string);
+                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner to run `adlc-next settings set {key} {value}` in their terminal, or retry when no run is open.")})
                 }
                 Ok(_) => json!({"decision":"allow"}),
             }
@@ -1265,7 +1268,7 @@ impl Engine {
             return Err(Refusal::new(
                 "person-approval-required",
                 "An agent answer cannot approve a plan.",
-                "Ask the owner to approve in the chat prompt from the packet's approvalPrompt, or to run `adlc-next approve` in their terminal.",
+                "A typed approve signs nothing. Tell the owner, then call the approvalPrompt tool again with its args exactly, or ask them to run `adlc-next approve` in their terminal.",
             ));
         }
         if st
@@ -1296,7 +1299,7 @@ impl Engine {
                 "not-an-answer",
                 format!("`{}` is not one of the options.", text.trim()),
                 format!(
-                    "Ask the owner again; the reply must be one of: {}. The question stays open.",
+                    "Reply to what the owner wrote first, then ask again; the reply must be one of: {}. The question stays open.",
                     options.join(", ")
                 ),
             ));

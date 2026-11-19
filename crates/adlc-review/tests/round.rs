@@ -1,6 +1,14 @@
 mod support;
 
 #[test]
+fn security_prompt_names_three_common_regression_classes() {
+    let prompt = include_str!("../reviewers/security.md");
+    for concept in ["information disclosure", "bypass", "business logic"] {
+        assert!(prompt.contains(concept), "teach {concept}");
+    }
+}
+
+#[test]
 fn security_prompt_teaches_the_cases_that_need_review() {
     let prompt = include_str!("../reviewers/security.md");
     for concept in [

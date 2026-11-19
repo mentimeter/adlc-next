@@ -626,6 +626,10 @@ fn guard_denies_commands_that_name_the_eval_variable() {
                     .unwrap()
                     .contains("process that starts")
             );
+            assert_eq!(
+                r["next"], "Run the command without ADLC_NEXT_EVAL; only the eval harness sets it.",
+                "{command}"
+            );
         }
         let r = ask(
             &e,

@@ -22,6 +22,12 @@ cases:
   CR/LF; a return path that normalization (dot segments, `//`, `\`) turns into another origin.
 - A public or key-authenticated route without rate, body-size or spend limits; a write that a caller can repeat to fill
   shared storage or push other records out of a fixed listing.
+- Signs of information disclosure: secrets, tokens, personal data or internal details exposed in responses, logs,
+  error messages or stack traces.
+- A security-control bypass: authentication, authorization, input validation, CSRF or signature checks skipped,
+  made optional, or avoidable on a new path.
+- Abuse of business logic: steps a caller can run out of order, repeat or skip, or limits, quotas, amounts or state
+  transitions they can misuse.
 
 Audit each entry in `lint.ignores` and report a reason that does not hold or a suppression that hides a real defect.
 

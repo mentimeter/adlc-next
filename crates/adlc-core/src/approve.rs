@@ -346,14 +346,21 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
     let answers = request["answers"].as_array().map(Vec::as_slice);
     let answer = match answers {
         Some([Value::Array(picked)]) => match picked.as_slice() {
-            [Value::String(picked)] => picked.trim(),
+            [Value::String(picked)] => picked.as_str(),
             _ => "",
         },
         _ => "",
     };
-    if !answer.eq_ignore_ascii_case("approve") || question["multiple"] == true {
+    let label = answer.trim();
+    if label.eq_ignore_ascii_case("change") || question["multiple"] == true {
         return text(format!(
-            "The owner answered `{answer}` in the approval prompt, so nothing was signed. If they want changes, submit `change` with answer for question {}, then submit their change word for word for the follow-up question.",
+            "The owner answered `{label}` in the approval prompt, so nothing was signed. If they want changes, submit `change` with answer for question {}, then submit their change word for word for the follow-up question.",
+            approval.id
+        ));
+    }
+    if !label.eq_ignore_ascii_case("approve") {
+        return text(format!(
+            "The owner wrote `{answer}` in the approval prompt instead of picking an option, so nothing was signed. Reply to what they wrote. If it asks for a change, submit `change` with answer for question {}, then submit their words exactly for the follow-up question. Then call the question tool again with the packet's approvalPrompt args exactly.",
             approval.id
         ));
     }

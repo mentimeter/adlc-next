@@ -244,6 +244,16 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
             json!({"tool":"bash", "args":{"command":command}}),
         );
         assert_eq!(reply["decision"], expected, "{command}: {reply}");
+        if suffix.starts_with("pullRequest.hold") {
+            assert_eq!(
+                reply["reason"],
+                "An open run must not change pullRequest.hold."
+            );
+            assert_eq!(
+                reply["next"],
+                "Ask the owner to run `adlc-next settings set pullRequest.hold true` in their terminal, or retry when no run is open."
+            );
+        }
     }
     for command in [
         "adlc-next settings set worktree.mode new".to_string(),
@@ -278,6 +288,14 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
             json!({"parentSession":"unbound", "tool":"bash", "args":{"command":command}}),
         );
         assert_eq!(reply["decision"], "deny", "{reply}");
+        assert_eq!(
+            reply["reason"],
+            "Child sessions cannot change personal settings."
+        );
+        assert_eq!(
+            reply["next"],
+            "Ask the owner to run the printed command in their terminal."
+        );
         let reply = ask(
             &e,
             "child",

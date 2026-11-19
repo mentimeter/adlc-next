@@ -948,7 +948,7 @@ fn chat_answers_other_than_approve_sign_nothing() {
     let (_, repo, run, reply) = setup_chat();
     let input = &reply["approvalPrompt"]["args"];
     let id = reply["questions"][0]["id"].as_str().unwrap();
-    for answer in ["Change", "Please split the second line", ""] {
+    for answer in ["Change", "cHaNgE", "Please split the second line", ""] {
         let reply = approve::chat(
             &git::discover(&repo).unwrap(),
             &chat_request("synthetic", input, answer),
@@ -956,6 +956,25 @@ fn chat_answers_other_than_approve_sign_nothing() {
         let text = reply["text"].as_str().unwrap();
         assert!(text.contains("nothing was signed"), "{text}");
         assert!(text.contains(id), "{text}");
+        if answer.eq_ignore_ascii_case("change") {
+            assert!(text.contains("If they want changes"), "{text}");
+        } else {
+            assert!(
+                text.contains(&format!("The owner wrote `{answer}`")),
+                "{text}"
+            );
+            assert!(text.contains("Reply to what they wrote"), "{text}");
+            assert!(
+                text.contains(&format!("submit `change` with answer for question {id}")),
+                "{text}"
+            );
+            assert!(
+                text.contains(
+                    "call the question tool again with the packet's approvalPrompt args exactly"
+                ),
+                "{text}"
+            );
+        }
         assert!(!planning::has_approval(&repo, &run).unwrap());
     }
     let mut multiple = input.clone();
@@ -969,6 +988,11 @@ fn chat_answers_other_than_approve_sign_nothing() {
             .as_str()
             .unwrap()
             .contains("nothing was signed")
+    );
+    let text = reply["text"].as_str().unwrap();
+    assert!(
+        text.contains(id) && text.contains("If they want changes"),
+        "{text}"
     );
     assert!(!planning::has_approval(&repo, &run).unwrap());
 }

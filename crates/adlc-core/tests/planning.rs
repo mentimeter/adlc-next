@@ -820,9 +820,16 @@ fn broken_models_config_does_not_block_handover_stop_or_specific_refusals() {
     assert_eq!(reply["questions"][0]["id"], "handover-plan");
     model.replay(vec![Call::write(".adlc/config.json", "{")]);
     assert_refusal(&answer(&mut model, "unknown", "stop"), "unknown-question");
-    assert_refusal(
-        &answer(&mut model, "handover-plan", "maybe"),
-        "not-an-answer",
+    let invalid = answer(&mut model, "handover-plan", "maybe");
+    assert_refusal(&invalid, "not-an-answer");
+    let next = invalid["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.starts_with("Reply to what the owner wrote first, then ask again"),
+        "{next}"
+    );
+    assert!(
+        next.contains("retry, stop. The question stays open."),
+        "{next}"
     );
     let reply = answer(&mut model, "handover-plan", "stop");
     assert_eq!(reply["ok"], true, "{reply}");
@@ -1465,6 +1472,16 @@ fn decision_cannot_claim_a_section_change_and_no_change() {
 fn edited_answer_after_questions_is_refused_at_approval() {
     let (mut model, run) = start("planning-approval-edited-answer");
     let reply = approval(&mut model, &run);
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("stops that prompt or types approve"),
+        "{instruction}"
+    );
+    assert!(
+        instruction.contains("call the tool again with the same args"),
+        "{instruction}"
+    );
+    assert!(adlc_core::steps::word_count(instruction) <= 300);
     let mut value = ticket(&model, &run);
     value["decisions"][0]["answer"] = json!("TSV");
     save_ticket(&mut model, &run, &value);
@@ -1474,6 +1491,12 @@ fn edited_answer_after_questions_is_refused_at_approval() {
         "approve",
     );
     assert_refusal(&refused, "person-approval-required");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(next.starts_with("A typed approve signs nothing."), "{next}");
+    assert!(
+        next.contains("call the approvalPrompt tool again with its args exactly"),
+        "{next}"
+    );
     struct Yes;
     impl adlc_core::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {

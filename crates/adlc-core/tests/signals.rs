@@ -1198,6 +1198,95 @@ fn judge_log_and_spend_name_the_answering_model() {
 }
 
 #[test]
+fn spec_paths_add_sensitive_code_when_plan_finishes() {
+    if signing_fixture::isolated("spec_paths_add_sensitive_code_when_plan_finishes") {
+        return;
+    }
+    spec_paths_add_sensitive_code(false);
+}
+
+#[test]
+fn spec_paths_add_sensitive_code_when_questions_finish() {
+    if signing_fixture::isolated("spec_paths_add_sensitive_code_when_questions_finish") {
+        return;
+    }
+    spec_paths_add_sensitive_code(true);
+}
+
+fn spec_paths_add_sensitive_code(after_questions: bool) {
+    let mut r = Run::with_judge(
+        "signals-plan-path",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"docs"},
+            {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
+        ]}),
+    );
+    r.table = "builtin";
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}}}"#,
+    )
+    .unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Clarify the documentation"]);
+    assert_eq!(started["step"], "plan", "{started}");
+    let id = started["run"].as_str().unwrap();
+    let has_sensitive = |saved: &Value| {
+        saved["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "sensitive-code")
+    };
+    assert!(!has_sensitive(&r.saved(id)));
+    support::planning::write_plan(&r.repo, id);
+    if after_questions {
+        let packet = r.call(&["done"]);
+        assert_eq!(packet["step"], "questions", "{packet}");
+        assert!(!has_sensitive(&r.saved(id)));
+    }
+    let spec = support::planning::SPEC.replace("Add a text writer.", "Edit `auth/README.md`.");
+    std::fs::write(r.repo.join(format!(".adlc/changes/{id}/spec.md")), spec).unwrap();
+    r.commit_all();
+    let packet = r.call(&["done"]);
+    let saved = r.saved(id);
+    assert!(has_sensitive(&saved), "{saved}");
+    assert!(
+        saved["signals"].as_array().unwrap().iter().any(|s| {
+            s["id"] == "sensitive-code"
+                && s["from"] == "request"
+                && s["reason"].as_str().unwrap().contains("auth/README.md")
+        }),
+        "{saved}"
+    );
+    let steps = saved["steps"].as_array().unwrap();
+    let position = |step| steps.iter().position(|s| s == step).unwrap();
+    assert!(
+        position("plan-approval") < position("second-opinion"),
+        "{saved}"
+    );
+    // The signal also asks about the unavailable premortem before approval.
+    // The core's ticket update must be committed before this step can finish.
+    assert_eq!(packet["refusal"]["code"], "waiting-for-owner", "{packet}");
+    let waiting = r.call(&["next"]);
+    assert_eq!(
+        waiting["questions"][0]["id"], "not-run-premortem",
+        "{waiting}"
+    );
+    let continued = r.call(&["answer", "not-run-premortem", "continue"]);
+    assert_eq!(continued["ok"], true, "{continued}");
+    let packet = r.call(&["done"]);
+    let next_step = if after_questions {
+        "plan-approval"
+    } else {
+        "questions"
+    };
+    assert_eq!(packet["step"], next_step, "{packet}");
+    assert_eq!(r.stub.requests().len(), 1, "only start asks the judge");
+}
+
+#[test]
 fn diff_uses_removed_base_patterns_and_adds_steps() {
     if signing_fixture::isolated("diff_uses_removed_base_patterns_and_adds_steps") {
         return;
