@@ -8,6 +8,8 @@ const nativeTimeout = setTimeout, nativeNow = Date.now;
 const actions = [];
 for await (const line of createInterface({ input: process.stdin })) actions.push(JSON.parse(line));
 const options = actions[0]?.harness ?? {}, timers = [], core = [];
+for (const name of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"]) delete process.env[name];
+Object.assign(process.env, options.pluginEnv);
 let coreReady = Promise.resolve(), slowDone, pending = 0, budget, spawns = 0;
 const count = chunk => chunk.toString().split("\n").length - 1;
 const waiting = delta => { pending = Math.max(0, pending + delta); budget?.(); };
@@ -53,8 +55,9 @@ childProcess.spawn = (bin, args, opts) => {
 syncBuiltinESMExports();
 const scale = options.clockScale ?? 1, epoch = nativeNow();
 const real = new Set(options.realTimeouts ?? []);
-let timerCount = 0;
-Date.now = () => epoch + (nativeNow() - epoch) / scale;
+let timerCount = 0, manualTime = options.manualClock ? epoch : undefined;
+// Backoff tests advance Date.now() without changing request timers or action deadlines.
+Date.now = () => manualTime ?? epoch + (nativeNow() - epoch) / scale;
 globalThis.setTimeout = (callback, ms, ...args) => {
   const unscaled = timerCount++ < (options.realFirst ?? 0) || real.has(ms);
   timers.push(ms); return nativeTimeout(callback, unscaled ? ms : ms * scale, ...args);
@@ -71,7 +74,11 @@ try {
   for (const action of actions) {
     let deadline, remaining = action.deadline ?? 2000, started;
     try {
-      const value = action.kind === "clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : action.kind === "core" ? core.splice(0) : await Promise.race([
+      if (action.kind === "advance-clock") {
+        if (manualTime === undefined) throw new Error("advance-clock requires manualClock");
+        manualTime += action.ms;
+      }
+      const value = action.kind === "clock" || action.kind === "advance-clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : action.kind === "core" ? core.splice(0) : await Promise.race([
         action.kind === "serve-spawns" ? spawns : fake.drive(action), new Promise((_, reject) => {
           // Pause the limit only while the real core or the approval child works.
           budget = () => {

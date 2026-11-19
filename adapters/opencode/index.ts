@@ -10,13 +10,13 @@ export default { id: "adlc-next", async setup(ctx) {
   const text = path => { if (!statSync(path).isFile()) throw new Error("Not a file"); return readFileSync(path, "utf8").trim(); };
   const directory = (base, path) => { if (!path) throw new Error("Missing Git directory"); const dir = realpathSync(resolve(base, path));
     if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory"); return dir; };
-  const openRun = () => { try { let dir = realpathSync(cwd), dot = join(dir, ".git");
+  const openRun = () => { try { if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
+    let dir = realpathSync(cwd), dot = join(dir, ".git");
     while (!exists(dot)) { const parent = dirname(dir); if (parent === dir) return false; dir = parent; dot = join(dir, ".git"); }
     const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
     const common = join(git, "commondir"), runs = join(exists(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
-    return exists(runs) && readdirSync(runs, { withFileTypes: true }).some(e => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(e.name) && // ids::is_ticket_id
-      (e.isDirectory() || e.isSymbolicLink()) && !["finished", "stopped"].includes(JSON.parse(text(join(runs, e.name, "state.json")))?.status));
-  } catch { return true; } };
+    return exists(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name) && // ids::is_ticket_id
+      !["finished", "stopped"].includes(JSON.parse(text(join(runs, name, "state.json")))?.status)); } catch { return true; } };
   const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map(), notices = new Set();
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]);
   const callID = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]), tracked = e => !["adlc_next", "execute"].includes(e.tool);

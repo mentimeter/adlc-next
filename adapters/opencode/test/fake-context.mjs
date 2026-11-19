@@ -57,7 +57,6 @@ export function fakeContext(directory, options = {}) {
   return { ctx, stop: () => controller.abort(), installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }), async drive(action) {
     if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
     if (action.kind === "prompts") return prompts.splice(0);
-    if (action.kind === "wait") { await delay(action.ms); return null; }
     if (action.kind === "copy") { const { copyFile } = await import("node:fs/promises"); await copyFile(action.from, action.to); return null; }
     if (action.kind === "write-file") {
       const { mkdir, writeFile } = await import("node:fs/promises"), { dirname } = await import("node:path");

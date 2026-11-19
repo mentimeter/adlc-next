@@ -728,12 +728,9 @@ fn opencode_finds_an_open_run_from_a_symlinked_project_path() {
     let outside =
         adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "shim-project-link")
             .unwrap();
-    let real_outside = outside.path.canonicalize().unwrap();
-    assert!(
-        real_outside
-            .ancestors()
-            .all(|dir| !dir.join(".git").exists())
-    );
+    let Some(real_outside) = shim::outside_git("symlinked-project", &outside.path) else {
+        return;
+    };
     let link = real_outside.join("project");
     std::os::unix::fs::symlink(&subdir, &link).unwrap();
     let Some(r) = drive(
@@ -771,6 +768,55 @@ fn opencode_ignores_non_ticket_folders_during_an_outage() {
         return;
     };
     assert_eq!(r[0]["decision"], "allow", "only non-ticket folders: {r:?}");
+}
+
+#[test]
+fn opencode_blocks_writes_when_git_directories_are_overridden() {
+    let repo = scratch_repo("shim-git-overrides");
+    let mut writes = Vec::new();
+    for name in ["GIT_DIR", "GIT_COMMON_DIR"] {
+        for value in ["other-git-directory", ""] {
+            let Some(r) = drive(
+                "git-directory-override",
+                &repo.join("missing"),
+                &repo,
+                &[
+                    json!({"harness":{"pluginEnv":{(name):value}},"tool":"write"}),
+                    json!({"tool":"read"}),
+                ],
+            ) else {
+                return;
+            };
+            assert_eq!(r[1]["decision"], "allow", "{name}: {r:?}");
+            writes.push((name, value, r[0].clone()));
+        }
+    }
+    assert!(
+        writes.iter().all(|(_, _, r)| r["decision"] == "deny"),
+        "{writes:?}"
+    );
+    for (_, _, reply) in writes {
+        assert_install_message(&reply["message"]);
+    }
+}
+
+#[test]
+fn opencode_blocks_writes_for_a_ticket_id_that_is_a_file() {
+    let repo = scratch_repo("shim-run-file");
+    let state = run_state(&repo);
+    let ticket = state.parent().unwrap();
+    std::fs::create_dir_all(ticket.parent().unwrap()).unwrap();
+    std::fs::write(ticket, "not a run directory").unwrap();
+    let Some(r) = drive(
+        "run-file",
+        &repo.join("missing"),
+        &repo,
+        &[json!({"tool":"write"})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "unreadable run entry: {r:?}");
+    assert_install_message(&r[0]["message"]);
 }
 
 #[test]
@@ -853,9 +899,9 @@ fn opencode_retries_a_missing_binary_on_a_later_call() {
         &bin,
         &repo,
         &[
-            json!({"harness":{"clockScale":0.05,"realTimeouts":[10000]},"args":{"action":"status"}}),
+            json!({"harness":{"clockScale":0.05,"realTimeouts":[10000],"manualClock":true},"args":{"action":"status"}}),
             json!({"kind":"copy","from":BIN,"to":bin}),
-            json!({"kind":"wait","ms":300}),
+            json!({"kind":"advance-clock","ms":6000}),
             json!({"args":{"action":"status"}}),
         ],
     ) else {
@@ -873,7 +919,7 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
     let Some(r) = fake_scaled_in(
         "exit",
         0.1,
-        json!({"coreRetries":["exit-on-bash"]}),
+        json!({"coreRetries":["exit-on-bash"],"manualClock":true}),
         &repo,
         &[
             json!({"tool":"write"}),
@@ -881,7 +927,7 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
             json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"open"}"#}),
             json!({"tool":"write"}),
             json!({"kind":"serve-spawns"}),
-            json!({"kind":"wait","ms":600}),
+            json!({"kind":"advance-clock","ms":6000}),
             json!({"kind":"parallel","actions":[{"tool":"write"},{"tool":"write"}]}),
             json!({"kind":"core"}),
             json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"stopped"}"#}),
@@ -981,7 +1027,7 @@ fn opencode_command_and_turn_requests_time_out() {
     let Some(r) = fake_scaled_in(
         "silent-command",
         0.01,
-        json!({}),
+        json!({"manualClock":true}),
         &repo,
         &[json!({"kind":"command"}), json!({"tool":"write","args":{}})],
     ) else {
@@ -993,7 +1039,7 @@ fn opencode_command_and_turn_requests_time_out() {
     let Some(r) = fake_scaled_in(
         "silent-turn-ended",
         0.01,
-        json!({}),
+        json!({"manualClock":true}),
         &repo,
         &[json!({"kind":"turn"}), json!({"tool":"write","args":{}})],
     ) else {

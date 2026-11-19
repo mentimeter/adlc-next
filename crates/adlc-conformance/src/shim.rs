@@ -1,7 +1,7 @@
 //! Drive the installed-shape plugin context without a model.
 use crate::core;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -27,11 +27,35 @@ pub fn run(test: &str, bin: &Path, cwd: &Path, actions: &[Value]) -> Option<Vec<
     Some(replies.into_iter().map(|r| r["value"].clone()).collect())
 }
 
+/// Return the physical fixture path if no Git metadata can mask discovery.
+pub fn outside_git(test: &str, path: &Path) -> Option<PathBuf> {
+    let path = path.canonicalize().unwrap();
+    for dir in path.ancestors() {
+        let dot = dir.join(".git");
+        match dot.symlink_metadata() {
+            Ok(_) => {
+                let message = format!(
+                    "fixture needs a Git-free temp directory; found {} ({test})",
+                    dot.display()
+                );
+                assert!(std::env::var_os("CI").is_none(), "{message}");
+                core::say(&format!("skipped: {message}"));
+                return None;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("could not check {} for {test}: {e}", dot.display()),
+        }
+    }
+    Some(path)
+}
+
 pub fn binary_missing(base: &Path, setup: &str) {
     let scratch = crate::fixture::Scratch::new(base, "binary-missing").unwrap();
     let cwd = &scratch.path;
     if setup == "no-repo" {
-        assert!(cwd.ancestors().all(|dir| !dir.join(".git").exists()));
+        if outside_git("adapter_binary_missing_no_repo", cwd).is_none() {
+            return;
+        }
     } else {
         let output = Command::new("git")
             .args(["init", "--quiet"])
