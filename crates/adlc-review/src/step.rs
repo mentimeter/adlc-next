@@ -130,6 +130,8 @@ pub struct Context<'a> {
 pub enum Action {
     Pass,
     Continue,
+    Waiting(String),
+    StaleVerdict { message: String, next: String },
     Owner(String),
     NotRun,
     Failed,
@@ -721,40 +723,44 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
         return Ok(Action::Pass);
     }
     state::write(ctx.run_dir, &ctx.kind.file("-findings.json"), &findings)?;
-    // A verdict reply may already be committed. Leave it untouched: strict
-    // round-scoped finding ids reject stale verdicts until the verifier replaces
-    // and commits its reply. Checks must never dirty the worktree themselves.
+    // Leave any prior verdict reply untouched. The verifier must change it
+    // from this snapshot and use this round's finding ids.
     state.to = crate::snapshot::tree(ctx.top)?;
     state.phase = Phase::Verifying;
     Ok(Action::Continue)
 }
 fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let after = crate::snapshot::tree(ctx.top)?;
-    let response_path = format!(
-        ".adlc/changes/{}/{}",
-        ctx.run,
-        ctx.kind.file("-verdicts.json")
-    );
-    if crate::snapshot::paths(ctx.top, &state.to, &after)?
-        .iter()
-        .any(|path| path != &response_path)
-    {
+    let filename = ctx.kind.file("-verdicts.json");
+    let response_path = format!(".adlc/changes/{}/{filename}", ctx.run);
+    let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
+    if changed.iter().any(|path| path != &response_path) {
         return Err(format!(
-            "Verifier changed files outside its reply. Restore the code and write only {}, then call done.",
-            ctx.kind.file("-verdicts.json")
+            "Verifier changed files outside its reply. Restore the code and write only {filename}, then call done."
         ));
     }
-    let bytes = std::fs::read(verdict_file(ctx)).map_err(|_| {
-        format!(
-            "Verifier output is missing. Dispatch the verifier to write {}, then call done.",
-            ctx.kind.file("-verdicts.json")
-        )
-    })?;
+    let unreadable =
+        || format!("Cannot read verifier output. Make {filename} readable, then call done.");
+    match std::fs::symlink_metadata(verdict_file(ctx)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Action::Waiting(format!(
+                "The verifier was already dispatched and has not written {filename} yet."
+            )));
+        }
+        Err(_) => return Err(unreadable()),
+        Ok(_) => {}
+    }
+    if !changed.contains(&response_path) {
+        return Ok(Action::StaleVerdict {
+            message: format!(
+                "{filename} still holds the earlier round's verdicts. The verifier has not written this round's verdicts yet."
+            ),
+            next: "If you cannot dispatch, return to the main agent. If the verifier is still running, wait for it to return, commit its file, then call done. If it ended without writing the file, call next to see its dispatch again.".into(),
+        });
+    }
+    let bytes = std::fs::read(verdict_file(ctx)).map_err(|_| unreadable())?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
-        format!(
-            "Invalid verifier JSON. Rewrite {} with strict verdicts and retry done.",
-            ctx.kind.file("-verdicts.json")
-        )
+        format!("Invalid verifier JSON. Rewrite {filename} with strict verdicts and retry done.")
     })?;
     let findings: Vec<Finding> = state
         .results
@@ -764,7 +770,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .cloned()
         .collect();
     let mut decisions = verify::parse_verdicts(&value, &findings)
-        .map_err(|error| error.replace("review-verdicts.json", &ctx.kind.file("-verdicts.json")))?;
+        .map_err(|error| error.replace("review-verdicts.json", &filename))?;
     for decision in &mut decisions {
         decision.reason = crate::scrub::evidence_text(&decision.reason);
     }

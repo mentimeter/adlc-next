@@ -22,6 +22,8 @@ pub mod adapter;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
 pub const FLAIL_LIMIT: u32 = 3;
+/// How many consecutive `done` calls may wait for dispatched output without spending a try.
+const WAIT_LIMIT: u32 = 10;
 
 /// The ops the engine answers.
 pub const OPS: [&str; 7] = [
@@ -35,6 +37,7 @@ pub const OPS: [&str; 7] = [
 ];
 
 const HANDOVER_PREFIX: &str = "handover-";
+const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 
 pub struct Engine {
     cwd: PathBuf,
@@ -529,6 +532,7 @@ impl Engine {
                 open: 0,
                 status: RunStatus::Open,
                 flail: BTreeMap::new(),
+                waits: BTreeMap::new(),
                 waiting_for: WaitingFor::Agent,
                 questions: Vec::new(),
                 answers: Vec::new(),
@@ -579,6 +583,8 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
     ) -> Result<Value, Refusal> {
+        // Only a waiting check carries the previous wait count forward.
+        let waits = std::mem::take(&mut st.waits);
         match st.status {
             RunStatus::Finished => return self.packet(st, repo),
             RunStatus::Stopped => {
@@ -741,6 +747,27 @@ impl Engine {
             crate::statements::Recorded::default()
         };
         let review_notice = review_record.notice;
+        if matches!(
+            outcome,
+            Outcome::Waiting { .. } | Outcome::WaitingRefusal { .. }
+        ) {
+            let count = waits.get(open.id).copied().unwrap_or(0).saturating_add(1);
+            st.waits.insert(open.id.to_string(), count);
+            if count > WAIT_LIMIT {
+                let next = if st.builder.as_deref() == Some(st.session.as_str()) {
+                    crate::build_steps::HAND_BACK
+                } else {
+                    "If the verifier is still running, wait for it to return, commit its file, then call done. If it ended without writing, call next to see its dispatch again."
+                };
+                return Err(self.flail(
+                    st,
+                    open.id,
+                    "not-ready",
+                    "The verifier has not written its verdict file after many checks.".into(),
+                    next.into(),
+                ));
+            }
+        }
         match outcome {
             Outcome::Refused(refusal) => {
                 Err(self.flail(st, open.id, refusal.code, refusal.message, refusal.next))
@@ -751,6 +778,16 @@ impl Engine {
                 }
                 st.flail.remove(open.id);
                 self.packet(st, repo)
+            }
+            Outcome::Waiting { message } => {
+                let mut packet = self.packet(st, repo)?;
+                if !packet["dispatch"].is_null() {
+                    packet["instruction"] = json!(format!("{message} {WAIT_FOR_DISPATCH}"));
+                }
+                Ok(packet)
+            }
+            Outcome::WaitingRefusal { message, next } => {
+                Err(Refusal::new("not-ready", message, next))
             }
             Outcome::Ask { questions } => {
                 if terminal_review {
@@ -1049,6 +1086,7 @@ impl Engine {
             match choice.as_str() {
                 "retry" => {
                     st.flail.remove(step);
+                    st.waits.remove(step);
                 }
                 "stop" => st.status = RunStatus::Stopped,
                 _ => {}

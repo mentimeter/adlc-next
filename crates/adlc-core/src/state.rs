@@ -103,6 +103,9 @@ pub struct RunState {
     pub status: RunStatus,
     /// Refused `done` calls, by step id.
     pub flail: BTreeMap<String, u32>,
+    /// Consecutive waits for dispatched output, by step id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub waits: BTreeMap<String, u32>,
     pub waiting_for: WaitingFor,
     /// Open questions only; an answered question moves to `answers`.
     pub questions: Vec<Question>,
@@ -477,6 +480,7 @@ mod tests {
             open: 1,
             status: RunStatus::Open,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
+            waits: BTreeMap::new(),
             waiting_for: WaitingFor::Agent,
             questions: vec![Question {
                 id: "q-1".into(),

@@ -464,6 +464,208 @@ fn confirmed_finding_leads_to_fixer_dispatch() {
     );
 }
 #[test]
+fn a_running_verifier_does_not_spend_tries() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+
+    for _ in 0..5 {
+        let reply = ask(&engine, "done");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+        assert_eq!(reply["waitingFor"], "agent", "{reply}");
+        assert!(reply["questions"].is_null(), "{reply}");
+        assert!(
+            reply["instruction"].as_str().unwrap().starts_with(
+                "The verifier was already dispatched and has not written review-verdicts.json yet."
+            ),
+            "{reply}"
+        );
+    }
+
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+}
+
+#[test]
+fn a_waiting_verifier_keeps_an_earlier_count() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+
+    let path = format!(".adlc/changes/{run}/review-verdicts.json");
+    let invalid = || {
+        repo.write(&path, "{");
+        commit(&repo);
+    };
+    let refuse_invalid = || {
+        let reply = ask(&engine, "done");
+        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Invalid verifier JSON"),
+            "{reply}"
+        );
+    };
+    invalid();
+    refuse_invalid();
+    std::fs::remove_file(repo.top.join(&path)).unwrap();
+    commit(&repo);
+
+    for _ in 0..2 {
+        let reply = ask(&engine, "done");
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+
+    invalid();
+    refuse_invalid();
+    assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
+    refuse_invalid();
+    assert_eq!(
+        review_handover(&ask(&engine, "next"))["options"],
+        json!(["retry", "stop"])
+    );
+}
+
+#[test]
+fn a_builder_done_while_the_verifier_runs_hands_back_without_a_try() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+
+    let common = repo.top.join(".git");
+    let mut state = adlc_core::state::load(&common, &run).unwrap();
+    state.builder = Some(state.session.clone());
+    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, &run), &state).unwrap();
+
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["dispatch"].is_null(), "{reply}");
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent now"),
+        "{reply}"
+    );
+    let after = adlc_core::state::load(&common, &run).unwrap();
+    assert_eq!(after.flail, state.flail);
+}
+
+#[test]
+fn a_stale_verdict_refuses_without_a_try() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    repo.write("src/a.rs", "still bad\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+
+    let refused =
+        engine.handle(&json!({"session":"review-fixture","op":"done","step":"not-a-step"}));
+    assert_eq!(refused["refusal"]["code"], "unknown-step", "{refused}");
+    let common = repo.top.join(".git");
+    let before = adlc_core::state::load(&common, &run).unwrap();
+    assert_eq!(before.flail.get("review"), Some(&1));
+
+    for _ in 0..adlc_core::engine::FLAIL_LIMIT + 2 {
+        let reply = ask(&engine, "done");
+        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+        let next = ask(&engine, "next");
+        assert_eq!(next["waitingFor"], "agent", "{next}");
+        assert!(next["questions"].is_null(), "{next}");
+        assert_eq!(next["dispatch"]["role"], "verifier", "{next}");
+    }
+    let after = adlc_core::state::load(&common, &run).unwrap();
+    assert_eq!(after.flail, before.flail);
+
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+}
+
+#[test]
+fn waits_past_the_limit_count_as_tries() {
+    for stale in [false, true] {
+        let repo = Repo::default();
+        let engine = engine(&repo);
+        let run = start(&repo, &engine);
+        repo.write("src/a.rs", "changed\n");
+        commit(&repo);
+        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+        if stale {
+            verdict(&repo, &run, "confirmed");
+            assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+            repo.write("src/a.rs", "still bad\n");
+            commit(&repo);
+            assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+        }
+
+        let wait_without_a_try = || {
+            let reply = ask(&engine, "done");
+            if stale {
+                assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+                assert!(
+                    reply["refusal"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("earlier round")
+                );
+            } else {
+                assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+            }
+            let next = ask(&engine, "next");
+            assert_eq!(next["dispatch"]["role"], "verifier", "{next}");
+            assert_eq!(next["waitingFor"], "agent", "{next}");
+            assert!(next["questions"].is_null(), "{next}");
+            assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
+        };
+        for _ in 0..10 {
+            wait_without_a_try();
+        }
+        for count in 1..=adlc_core::engine::FLAIL_LIMIT {
+            let reply = ask(&engine, "done");
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+            assert!(
+                reply["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("after many checks"),
+                "{reply}"
+            );
+            assert_eq!(ask(&engine, "status")["flail"]["count"], count);
+            let next = ask(&engine, "next");
+            if count < adlc_core::engine::FLAIL_LIMIT {
+                assert_eq!(next["waitingFor"], "agent", "{next}");
+                assert!(next["questions"].is_null(), "{next}");
+            } else {
+                assert_eq!(review_handover(&next)["options"], json!(["retry", "stop"]));
+            }
+        }
+
+        assert_eq!(answer_review(&engine, "retry")["waitingFor"], "agent");
+        wait_without_a_try();
+        verdict(&repo, &run, "confirmed");
+        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    }
+}
+
+#[test]
 fn dismissed_high_finding_waits_for_owner() {
     let repo = Repo::default();
     let engine = engine(&repo);

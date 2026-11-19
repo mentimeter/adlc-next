@@ -100,9 +100,26 @@ pub enum Outcome {
     Refused(crate::refusal::Refusal),
     Pass,
     Continue,
-    Ask { questions: Vec<Question> },
-    NotReady { message: String, next: String },
-    Progressed { message: String, next: String },
+    /// A dispatched role has not written its output yet. Adds no try.
+    Waiting {
+        message: String,
+    },
+    /// Refuse while a dispatched role's output is stale. Adds no try.
+    WaitingRefusal {
+        message: String,
+        next: String,
+    },
+    Ask {
+        questions: Vec<Question>,
+    },
+    NotReady {
+        message: String,
+        next: String,
+    },
+    Progressed {
+        message: String,
+        next: String,
+    },
 }
 
 /// One step. A check may run commands only when `CheckCtx::on_done` is true.
