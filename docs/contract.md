@@ -412,6 +412,40 @@ To rewrite a test that is not covered by approval, start a new run and get the c
 `plan` refuses before approval unless it names each affected test file in `B..H`; revise the plan, not the tests.
 A `minimal` run with this signal must name the affected files in its plan, get approval, and build before it can close.
 
+**Proposed (#464, #465).** Two settings change who settles `plan-approval`. Both are off by default, and eval runs
+ignore both (§7.5). With both off, the approval request, the packet, the chat prompt, the statement and the gate are
+unchanged; [`plan_review.rs`](../crates/adlc-core/tests/plan_review.rs)'s `off_keeps_the_approval_packet` pins the
+packet byte for byte.
+
+- **Team review (#464).** When team review is on (§12), the approval request that opens for a covered plan first opens
+  that plan for review on the host. The core pushes `refs/heads/<run branch>` to HEAD, fast-forward only, through
+  the publication rules of §9.3. It then posts a comment on the open pull request of that branch, or opens a draft
+  pull request against origin's default branch when there is none. The text shows the covered plan as the chat prompt
+  renders it, its digest and the plan commit, and asks the named reviewers to read it; it requests their review on the
+  host. A reviewer approves by submitting an approving review of that commit. It counts when its author is not the pull
+  request's author, is one of the named reviewers when any are named, and the author's latest decisive review of that
+  commit is still the approval. While no review counts, the approval question stays open but neither approval source
+  signs: both refuse `team-review-pending`, naming the pull request and
+  `adlc-next approve --without-team-review`. The packet carries `planReview` (§7.2) and no `approvalPrompt`.
+  `next`, `done` and `approve` read the reviews again; a failed read keeps the wait and says why, and is never an
+  approval. Once a review counts, both sources sign as before. A changed covered plan pushes again, asks again on the
+  same pull request, and needs a new review of the new commit. The core never rewrites a pushed commit and never
+  forces the branch. A run on origin's default branch, a detached HEAD, a missing token or a failed push or host call
+  records the failure in the review state and leaves only `--without-team-review` to continue. When the core opened
+  a draft pull request, the `pull-request` step names it: update its description with `gh pr edit` and mark it ready
+  with `gh pr ready`, instead of `gh pr create`. The covered plan
+  becomes visible on the host before the code; a repository that must not show it keeps the setting off.
+- **Express lane (#465).** With personal `approval.express` on and team review off, the core approves the plan itself in
+  the `done` that would open the approval request, and moves on without a `plan-approval` packet. It does so only when
+  the ticket's `size` is `standard`; the run has none of `sensitive-code`, `trust-root-change`, `unclear-request`,
+  `existing-work`, `existing-test-change` (or `hard-to-undo`, once it exists); the covered spec has no
+  `## Changed tests` section; and the plan and decision checks that a person's approval runs all pass. Otherwise the
+  request opens for a person as usual. Every reason that schedules `plan-approval` in a real run today is one of these
+  conditions, so express does not fire in today's real runs; it applies when a later rule schedules approval for a
+  run without risk. The statement is the person approval's statement, signed by the run's signer with
+  `Adlc-Actor: express` (§9.3). The answer, the `plan-approved` event (`source: "express"`) and `status` record
+  `by: express`, so nobody reads it as a person's approval.
+
 **Proposed (#234).** When `behavior-change` is the run's only known signal when `test-first` passes, the builder that `test-first` dispatches
 continues into `build` in the same session. In every run, the builder that passes `build` keeps calling `done` through
 `static-checks` and `mutation`. The core names the builder (§7.4, §13); every check is the same as for two dispatches.
@@ -674,7 +708,10 @@ Both also show an “Answered while you were away” block listing each current 
 The chat prompt check requires this block inside the shown plan text.
 
 - **Terminal:** `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the person to
-  type `approve`.
+  type `approve`. **Proposed (#464).** `adlc-next approve --without-team-review` first records that the owner continues
+  without the open team review (§6), then asks for the same approval. Only a person in a terminal can choose it; the
+  shell guard denies it to agents as it denies `approve`. The choice holds for the current covered plan, even when the
+  person then cancels; it is not part of the statement.
 - **Chat (proposed, #276):** with an adapter that reports `approvalPrompt` (§8), the step packet carries the prompt
   (§7.2). The agent shows it with the harness's own question prompt, which only the person's client answers. The
   person picks `Approve` or `Change` in the chat that holds the run, or in an ancestor of it (the chat that started the
@@ -718,6 +755,9 @@ warnings has `warnings:[]`.
 
 Each run's JSON includes `awayAnswers`: `{question, text, by: "away", at}` entries, with `at` in Unix milliseconds.
 The table adds one footer line per run with current away answers and their times, within the terminal width.
+**Proposed (#464).** A run with team review state also has `planReview` (§13), which `status` shows too; other runs
+omit the field. While it waits, the table adds a footer line `Team review: waiting on #<N> since <time>`, or names the
+failure. Neither `status` nor the dashboard calls the host.
 
 The columns are a state symbol, `#`, Repo, Branch, Request, Progress and In step. Headers are capitalised and bold
 only on a capable terminal. All rows use column widths from `COLUMNS` (a positive integer), else `tput cols`
@@ -1102,6 +1142,11 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   run, and the shown text, bind the answer to the plan.
 
   The agent calls the tool once with `args` exactly and never answers the prompt itself.
+- `planReview` (**proposed**, #464) is present only in `plan-approval` while team review applies to the open approval
+  request. It holds `state` (`waiting`, `approved`, `skipped` or `failed`), `number`, `url`, `commit`, `reviewers`
+  and, when known, `approvedBy` or `error`. While `state` is `waiting` or `failed`, `approvalPrompt` is absent and the
+  instruction asks the agent to tell the owner where to review, to call `next` to check again, and that only the owner
+  can continue without it, in a terminal.
 
 A **refusal** always names the next action (**decided**):
 
@@ -1356,6 +1401,8 @@ Signed eval runs whose records lack the key digest and public key must be restar
 
 The engine refuses to start an eval run whose signals give it the minimal path, which has no plan to approve.
 It schedules `plan-approval` in every eval run with a `plan` step and settles it with the `planApproval` policy.
+**Proposed (#464, #465).** Eval runs ignore `planReview.team`, the repository's `planReview` section and
+`approval.express`: no team review opens and no express approval is written.
 Under `stop`, the run stops there instead of finishing with a chain that cannot verify.
 
 Before replying, the engine settles each open owner question, except deferred owner-model calls below. An answer can expose another question;
@@ -2176,7 +2223,7 @@ A real run accepts only a `person` plan approval and a real chain. The
   successfully published ref tips; a failed publication leaves them unchanged, so unchecked retries still publish.
   A checked step's retry still attempts publication. Unchanged refs need no push. This lets
   the host see each statement commit and record its verification before certification.
-- At close, the push also sets `refs/heads/<run branch>` to the certified commit, unless origin's default branch is the run's branch. Earlier publications never push the branch, and run state's published tips cover only `refs/adlc/…`. The branch is never forced. When origin's branch exists and the certified commit does not contain it, publication pushes nothing and names the conflict. A rebase changes the certified change, so the owner either replaces origin's branch by hand or starts a new run on a new branch.
+- At close, the push also sets `refs/heads/<run branch>` to the certified commit, unless origin's default branch is the run's branch. Earlier publications never push the branch, except team review (§6, **Proposed #464**), which pushes it fast-forward only to the plan commit; run state's published tips cover only `refs/adlc/…`. The branch is never forced. When origin's branch exists and the certified commit does not contain it, publication pushes nothing and names the conflict. A rebase changes the certified change, so the owner either replaces origin's branch by hand or starts a new run on a new branch.
 - Read the default branch from `refs/remotes/origin/HEAD` and from each push URL's HEAD with `ls-remote --symref`. Either one counts: if any names the run's branch, leave it out of every push. A failed query refuses publication before anything is pushed.
 - The first supported host is GitHub. Another host needs its own verification adapter.
 - Publication's remote queries, config preflight, `ls-remote` and push use trusted git with its filtered PATH, not git
@@ -2218,7 +2265,11 @@ A real run accepts only a `person` plan approval and a real chain. The
   cannot be allowed. `verified: true` alone is never enough: a host-signed commit with a noreply email is evidence only.
 - Each statement commit carries `Adlc-Actor: run`, or `Adlc-Actor: person` when written by a person's approval. A
   person approval also carries `Adlc-Approval-Source: terminal` or `chat` (**proposed**, #276), before
-  `Adlc-Signer`. A person approval without the trailer is from the terminal. The source is a record; the gate accepts
+  `Adlc-Signer`. **Proposed (#465).** An express approval (§6) carries `Adlc-Actor: express` and no approval source,
+  and is signed by the run's signer. It is evidence only (`approval-by-express`) unless the verifier allows express
+  approvals; then it is judged like a person's approval. The gate allows them only with `gate.allowExpress` (§10);
+  `verify --chain` and the core's own summary read that key from the config at the run's base commit, never the
+  working tree. A person approval without the trailer is from the terminal. The source is a record; the gate accepts
   both. When the same person already approved the same plan, the existing statement and its first source stay. The run
   log also gets a `plan-approved` event with `source`, `commit` and `digest`. A
   `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`). Approval binds the ticket,
@@ -2316,6 +2367,13 @@ the chain has no plan approval, the approval covers other text, or the eval poli
 The flag changes nothing for real `--chain` checks. See the
 [verify tests](../crates/adlc-core/tests/verify.rs) and
 [gate tests](../crates/adlc-gate/tests/gate.rs).
+
+**Proposed (#465).** `gate.allowExpress` is a boolean, false by default, read like `gate.allowEval` from the trusted
+base config or its trusted-base policy; a pull request's config cannot enable it. Without it, an express plan
+approval is the finding `Plan approval by the express lane is not accepted here (gate.allowExpress); a person must
+approve the plan in a new run.` and the chain is not certified. With it, the approval counts as a person's approval,
+and the status comment says `Plan approved by the express lane; no person approved the plan.` A chain with a person
+approval reads exactly as before.
 
 **Proposed (#15).** The gate requires no `pull-request` statement. The ticket's planned steps omit this personal
 workflow tail; the certificate remains the last statement.
@@ -2614,7 +2672,7 @@ Three levels (**decided**). A lower level cannot change what a higher level lock
 |---|---|---|
 | Organisation | A policy file, named by `policy` in the repository's `.adlc/config.json` (**decided**) | Release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate mode |
 | Repository | `.adlc/config.json` | Language packs and test commands, signals added or relaxed per directory, review rounds, rule packs, gate mode, `signing: { mode: "git" \| "unsigned", emailDomain }` |
-| Personal | `~/.config/adlc/settings.json` (`USERPROFILE` replaces `~` off Unix); `ADLC_NEXT_SETTINGS` overrides the path, with an empty value selecting personal defaults for reads and refusing writes | `pullRequest.hold` (boolean, default false) finishes after certification without a pull request; `worktree.mode` (`reuse` by default, `new`, `ask` or `off`) is read but its behaviour belongs to #325; `owner.away` (`off` by default, `5m`, `10m`, `30m` or `1h`) takes due planning recommendations |
+| Personal | `~/.config/adlc/settings.json` (`USERPROFILE` replaces `~` off Unix); `ADLC_NEXT_SETTINGS` overrides the path, with an empty value selecting personal defaults for reads and refusing writes | `pullRequest.hold` (boolean, default false) finishes after certification without a pull request; `worktree.mode` (`reuse` by default, `new`, `ask` or `off`) is read but its behaviour belongs to #325; `owner.away` (`off` by default, `5m`, `10m`, `30m` or `1h`) takes due planning recommendations; **Proposed (#464, #465):** `planReview.team` (boolean, default false) opens the plan for team review before approval; `approval.express` (boolean, default false) lets the core approve a plan without risk (§6) |
 
 A missing personal settings file uses defaults. The settings JSON lists these three keys, with title, meaning,
 labelled and described options, default, current, source and `lockedBy`. Sources are `default`, `repository`, `personal`
@@ -2627,6 +2685,16 @@ steps load only the personal file, validate `worktree.mode`, and read `pullReque
 `owner.away` uses `{"owner":{"away":"10m"}}`, not an object with an `after` field.
 Only a person in a terminal enables it. The wait counts from the first asked time, even when enabled later.
 No gate enforces a worktree mode. Outside git, only personal choices and defaults apply.
+
+**Proposed (#464, #465).** The settings JSON also lists `planReview.team` and `approval.express`, after the three
+keys above. `.adlc/config.json` may hold `{"planReview":{"team":true,"reviewers":["<login>",…]}}`: `team` is a
+boolean, `reviewers` a list of at most 15 distinct GitHub logins; other keys refuse `config` with the key and its fix.
+Team review is on for a run when personal `planReview.team` is true or the repository's `planReview.team` is true.
+The repository value can only turn it on: a repository `false` or a missing key never turns off a personal `true`,
+and a personal `false` does not turn off a repository `true`. The engine reads the repository section and its
+reviewers from the config at the run's base commit, so a run cannot change them for itself. `settings` shows source
+`repository` when the working tree's config turns it on and no personal value is set. `approval.express` is personal
+only; no repository or policy key turns it on.
 
 An unreadable file, invalid JSON, duplicate key at the top level or in a touched section, non-object,
 non-boolean `pullRequest.hold`, invalid `worktree.mode` or invalid `owner.away` refuses
@@ -2679,7 +2747,7 @@ the eval record and every existing statement. Real processes inspect only the ch
 eval mark; append and normal evidence checks still reject mixed chains.
 
 - `state.json` keeps `asked`, first asked Unix milliseconds by planning question id. Answers hold `by`
-  (`owner`, `away` or `eval`, defaulting to `owner` for older state) and `at` (Unix milliseconds).
+  (`owner`, `away`, `eval` or, **Proposed #465**, `express`, defaulting to `owner` for older state) and `at` (Unix milliseconds).
   `away-answer` log events record `ts`, `question`, `answer` and `setting`.
   `away-answer-replaced` records the time, question and replacement answer.
   `eval-answer` records `ts`, `moment`, `policy`, `question` and `answer`; eval approval adds `commit`.
@@ -2747,6 +2815,13 @@ their sort key. A state change invalidates a saved position even within the same
   `review-model-r<round>-<id>.json` in the state folder records the mapped gateway model of each issued reviewer
   dispatch, or `null` when its model was unmapped. A missing record also means unknown model and missing family
   independence; it must not silently become the configured other-family model.
+
+- **Proposed (#464).** `plan-review.json` (`adlc.plan-review/1`) in the run's state folder holds the team review of the
+  current covered plan: `digest`, `commit`, `number`, `url`, `reviewers`, `state` (`waiting`, `approved`, `skipped` or
+  `failed`), `openedAt`, `checkedAt` and, when known, `approvedBy` or `error`. A new covered digest replaces it. The
+  log adds `plan-review-opened`, `plan-review-approved` (with the login and commit), `plan-review-skipped` and
+  `plan-review-failed` events. Answers keep `by: express` for an express approval (§6). It is run state, not a
+  statement; the gate does not read it.
 
 - `state.json` stores the latest adapter `harness` report. Older state without it loads as no report. A valid report
   on `next` replaces it before building the packet; an invalid report changes no run state.
