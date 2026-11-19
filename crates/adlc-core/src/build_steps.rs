@@ -4,7 +4,7 @@ use adlc_packs::steps::{self, Ctx, Verdict};
 
 macro_rules! test_quality_checks {
     () => {
-        "If a test needs a tool CI does not install, make it skip when the tool is missing outside CI and fail in CI. Make filters reject edge values such as the bare `--`."
+        "If a test needs an outside tool CI may not install, make it skip when the tool is missing outside CI and fail when it is missing in CI. Make filters reject edge values such as the bare `--`."
     };
 }
 
@@ -568,8 +568,8 @@ mod tests {
             JOINED_TEST_INSTRUCTION,
         ] {
             for required in [
-                "If a test needs a tool CI does not install",
-                "make it skip when the tool is missing outside CI and fail in CI",
+                "If a test needs an outside tool CI may not install",
+                "make it skip when the tool is missing outside CI and fail when it is missing in CI",
                 "Make filters reject edge values such as the bare `--`",
             ] {
                 assert!(brief.contains(required), "missing {required}: {brief}");

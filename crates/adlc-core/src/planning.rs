@@ -55,7 +55,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserv
 "#,
     existing_test_plan!(),
     r#"
-Under ### Test plan, name the CI step that installs each outside tool, or make the test skip when the tool is missing outside CI and fail in CI. Name edge values filters must reject, such as bare `--`.
+Under ### Test plan, name the CI step that installs each outside tool, and make the test skip when the tool is missing outside CI and fail when it is missing in CI. Name edge values filters must reject, such as bare `--`.
 Keep one Check N under ### Checks per Done-when line. A check may quote an argument (`--name="two words"`); put pipes, redirects, `;`, `&&` and `$` in a repository script. Keep commands, other paths and code below ---.
 Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for approval of the revised covered plan. On uncommitted-changes, repeat both commands and done; the core updates run fields first."#
 );
@@ -66,7 +66,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answ
 "#,
     existing_test_plan!(),
     r#"
-Under ### Test plan, name the CI step that installs each outside tool, or make the test skip when the tool is missing outside CI and fail in CI. Name edge values filters must reject, such as bare `--`.
+Under ### Test plan, name the CI step that installs each outside tool, and make the test skip when the tool is missing outside CI and fail when it is missing in CI. Name edge values filters must reject, such as bare `--`.
 Keep one runnable Check N under ### Checks per Done-when line. Keep other paths, commands and code below ---. A check may quote an argument (`--name="two words"`); put pipes, redirects, `;`, `&&` and `$` in a repository script.
 Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for new approval. If core fields change, commit again and call done."#
 );

@@ -36,6 +36,7 @@ fn tests_prompt_flags_missing_ci_tools_and_filter_edges() {
     for required in [
         "tool CI does not install",
         "skip when it is missing outside CI",
+        "skips when a required tool is missing in CI",
         "filter or matcher",
         "bare `--`",
         "empty string",
