@@ -1,23 +1,22 @@
 import { spawn } from "node:child_process";
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync as exists, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 export default { id: "adlc-next", async setup(ctx) {
   const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. The plugin retries on a later call.";
   const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor; the plugin retries on a later call. If it persists, restart OpenCode.";
-  const bin = () => { const override = process.env.ADLC_NEXT_BIN; if (override) return override;
-    try { const pin = JSON.parse(text(new URL("./binary.json", import.meta.url))); if (isAbsolute(pin)) return pin; } catch { /* No usable pin. */ }
-    return "adlc-next"; }, cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
-  const exists = path => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] }, present = p => !!lstatSync(p, { throwIfNoEntry: false });
+  const bin = () => { try { return process.env.ADLC_NEXT_BIN || pinned() || "adlc-next"; } catch { return "adlc-next"; } },
+    pinned = () => { const pin = JSON.parse(text(new URL("./binary.json", import.meta.url))); return isAbsolute(pin) && exists(pin) && pin; };
   const text = path => { if (!statSync(path).isFile()) throw new Error("Not a file"); return readFileSync(path, "utf8").trim(); };
   const directory = (base, path) => { if (!path) throw new Error("Missing Git directory"); const dir = realpathSync(resolve(base, path));
     if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory"); return dir; };
   const openRun = () => { try { if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
     let dir = realpathSync(cwd), dot = join(dir, ".git");
-    while (!exists(dot)) { const parent = dirname(dir); if (parent === dir) return false; dir = parent; dot = join(dir, ".git"); }
+    while (!present(dot)) { const parent = dirname(dir); if (parent === dir) return false; dir = parent; dot = join(dir, ".git"); }
     const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
-    const common = join(git, "commondir"), runs = join(exists(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
-    return exists(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name) && // ids::is_ticket_id
+    const common = join(git, "commondir"), runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
+    return present(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name) && // ids::is_ticket_id
       !["finished", "stopped"].includes(JSON.parse(text(join(runs, name, "state.json")))?.status)); } catch { return true; } };
   const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map(), notices = new Set();
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]);
@@ -51,7 +50,8 @@ export default { id: "adlc-next", async setup(ctx) {
       if (!parents.has(e.sessionID)) parents.set(e.sessionID, (await ctx.session.get({ sessionID: e.sessionID })).parentID ?? null);
       const r = await ask(e.sessionID, "tool-before", { tool: e.tool, args: e.input, parentSession: parents.get(e.sessionID) }, c);
       if (r.ok !== true || r.decision !== "allow") throw new Error([r.reason ?? r.refusal?.message ?? "The core did not allow this call.",
-        r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" ")); } catch (error) { const read = isRead(e.tool);
+        r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" "));
+    } catch (error) { const read = isRead(e.tool);
       if (!c?.failure || error !== c.failure || (!read && (e.tool === "adlc_next" || openRun()))) { finish(e); throw error; }
       const sessionID = e.sessionID, text = `${error.message} Tools still work because no adlc-next run is open here.`;
       if (!read && !notices.has(sessionID)) { notices.add(sessionID); void Promise.resolve().then(() =>

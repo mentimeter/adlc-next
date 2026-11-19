@@ -206,24 +206,42 @@ pub fn plugin_path(config_dir: &Path) -> PathBuf {
 }
 
 pub fn install_plugin(config_dir: &Path) -> io::Result<PluginState> {
-    install_plugin_with_temp_names(config_dir, temp_name).map(|(state, _)| state)
+    install_plugin_with_temp_names(config_dir, temp_name)
 }
 
 fn install_plugin_with_temp_names(
     config_dir: &Path,
     temp_name: impl Fn(&Path) -> PathBuf,
-) -> io::Result<(PluginState, PathBuf)> {
+) -> io::Result<PluginState> {
+    install_plugin_files(config_dir, &encode_pin(&running_binary()?)?, temp_name)
+}
+
+fn running_binary() -> io::Result<PathBuf> {
+    std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|e| {
+            io::Error::other(format!(
+                "Cannot locate the running binary: {e}. Run doctor from an installed adlc-next binary"
+            ))
+        })
+}
+
+fn encode_pin(pin: &Path) -> io::Result<String> {
+    serde_json::to_string(pin).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot encode the binary pin: {e}. Use a UTF-8 path for adlc-next"
+        ))
+    })
+}
+
+fn install_plugin_files(
+    config_dir: &Path,
+    pin: &str,
+    temp_name: impl Fn(&Path) -> PathBuf,
+) -> io::Result<PluginState> {
     if !safe_config(config_dir) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
     }
-    let running = std::env::current_exe()
-        .and_then(|path| path.canonicalize())
-        .map_err(|e| io::Error::other(format!("Cannot locate the running binary: {e}. Run doctor from an installed adlc-next binary")))?;
-    let pin = serde_json::to_string(&running).map_err(|e| {
-        io::Error::other(format!(
-            "Cannot encode the running binary path: {e}. Install adlc-next at a UTF-8 path"
-        ))
-    })?;
     let dir = plugin_path(config_dir);
     let existed = dir.join("index.ts").exists() || dir.join("package.json").exists();
     std::fs::create_dir_all(&dir)?;
@@ -231,7 +249,7 @@ fn install_plugin_with_temp_names(
     for (name, content) in [
         ("index.ts", OPENCODE_PLUGIN),
         ("package.json", PACKAGE),
-        ("binary.json", pin.as_str()),
+        ("binary.json", pin),
     ] {
         let target = dir.join(name);
         if std::fs::read(&target).is_ok_and(|bytes| bytes == content.as_bytes()) {
@@ -240,14 +258,13 @@ fn install_plugin_with_temp_names(
         write_plugin_file(&target, content, &temp_name(&target))?;
         changed = true;
     }
-    let state = if !changed {
+    Ok(if !changed {
         PluginState::UpToDate
     } else if existed {
         PluginState::Updated
     } else {
         PluginState::Installed
-    };
-    Ok((state, running))
+    })
 }
 
 fn temp_name(target: &Path) -> PathBuf {
@@ -297,7 +314,18 @@ pub fn run(out: &mut impl Write) -> i32 {
 fn checks(out: &mut impl Write) -> io::Result<()> {
     let config = opencode_config_dir(|name| std::env::var_os(name))
         .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
-    let (state, running) = install_plugin_with_temp_names(&config, temp_name).map_err(|e| {
+    let running = running_binary()?;
+    let path_check = check_binary(std::env::var_os("PATH"), &running);
+    let pin = match &path_check {
+        BinaryCheck::Found(path) => std::path::absolute(path).map_err(|e| {
+            io::Error::other(format!(
+                "Cannot make the binary pin absolute: {e}. Put an absolute adlc-next folder on PATH"
+            ))
+        })?,
+        _ => running.clone(),
+    };
+    let pin_json = encode_pin(&pin)?;
+    let state = install_plugin_files(&config, &pin_json, temp_name).map_err(|e| {
         io::Error::other(format!(
             "Cannot install the plugin in {}: {e}. Check that the folder is writable",
             config.display()
@@ -309,7 +337,7 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         PluginState::UpToDate => "up to date",
     };
     writeln!(out, "plugin: {label} ({})", plugin_path(&config).display())?;
-    writeln!(out, "plugin-binary: {} (pinned)", running.display())?;
+    writeln!(out, "plugin-binary: {} (pinned)", pin.display())?;
     if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
         && reads != config
     {
@@ -331,11 +359,11 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         ) {
             writeln!(
                 out,
-                "opencode-path: note: Cannot inspect the running server's PATH. The default macOS desktop PATH ({DESKTOP_PATH}) would not find this adlc-next. No PATH change is needed for OpenCode: the plugin uses the pin unless ADLC_NEXT_BIN is set."
+                "opencode-path: pinned; the default macOS desktop PATH ({DESKTOP_PATH}) would not find adlc-next"
             )?;
         }
     }
-    match check_binary(std::env::var_os("PATH"), &running) {
+    match path_check {
         BinaryCheck::Found(path) => writeln!(out, "binary: {} (doctor PATH)", path.display())?,
         BinaryCheck::Missing => {
             return Err(io::Error::other(

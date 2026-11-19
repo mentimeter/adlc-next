@@ -564,12 +564,56 @@ fn doctor_updates_and_reports_the_binary_pin() {
     let output = doctor(&root, true, binary_dir());
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
-    let running = Path::new(BIN).canonicalize().unwrap();
-    let installed: String = serde_json::from_slice(&std::fs::read(&pin).unwrap()).unwrap();
-    assert_eq!(Path::new(&installed), running);
+    assert_binary_pin(&pin, Path::new(BIN), &text);
+
+    let modified = pin.metadata().unwrap().modified().unwrap();
+    let output = doctor(&root, true, binary_dir());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("plugin: up to date ("), "{text}");
+    assert_eq!(text.lines().last(), Some("OK"));
+    assert_eq!(pin.metadata().unwrap().modified().unwrap(), modified);
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_pins_the_symlink_that_selects_the_running_binary() {
+    let root = scratch_repo("doctor-binary-link");
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let link = bin.join("adlc-next");
+    std::os::unix::fs::symlink(BIN, &link).unwrap();
+
+    let output = doctor(&root, true, &bin);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert_binary_pin(
+        &root.join("config/opencode/plugins/adlc-next/binary.json"),
+        &link,
+        &text,
+    );
+}
+
+#[test]
+fn doctor_pins_the_canonical_binary_before_reporting_it_missing_on_path() {
+    let root = scratch_repo("doctor-binary-pin-no-path");
+    let output = doctor(&root, true, &root);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{text}");
+    assert_binary_pin(
+        &root.join("config/opencode/plugins/adlc-next/binary.json"),
+        &Path::new(BIN).canonicalize().unwrap(),
+        &text,
+    );
+    assert!(text.contains("adlc-next is not on PATH"), "{text}");
+}
+
+fn assert_binary_pin(pin: &Path, expected: &Path, text: &str) {
+    let installed: String = serde_json::from_slice(&std::fs::read(pin).unwrap()).unwrap();
+    assert_eq!(Path::new(&installed), expected);
     assert!(
         text.lines()
-            .any(|line| line == format!("plugin-binary: {} (pinned)", running.display())),
+            .any(|line| line == format!("plugin-binary: {} (pinned)", expected.display())),
         "{text}"
     );
 }
@@ -581,16 +625,9 @@ fn doctor_notes_that_macos_desktop_path_misses_the_running_binary() {
     let output = doctor(&root, true, binary_dir());
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
-    let note = text
-        .lines()
-        .find(|line| line.starts_with("opencode-path: note:"))
-        .expect("desktop PATH advisory");
-    for expected in [
-        "Cannot inspect the running server's PATH",
-        "/usr/bin:/bin:/usr/sbin:/sbin",
-        "would not find this adlc-next",
-        "the plugin uses the pin unless ADLC_NEXT_BIN is set",
-    ] {
-        assert!(note.contains(expected), "{note}");
-    }
+    assert!(
+        text.lines().any(|line| line
+            == "opencode-path: pinned; the default macOS desktop PATH (/usr/bin:/bin:/usr/sbin:/sbin) would not find adlc-next"),
+        "{text}"
+    );
 }
