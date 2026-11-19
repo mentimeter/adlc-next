@@ -49,6 +49,7 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
     scenario_with_signals(pack, held, eval, owner_model, eval);
 }
 fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, unclear: bool) {
+    assert!(eval || !unclear, "the real scenario has no unclear request");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../conformance/packs/{pack}/test-repo"));
     if pack == "typescript" {

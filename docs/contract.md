@@ -1227,6 +1227,7 @@ Signed eval runs whose records lack the key digest and public key must be restar
 `open` keeps the pull-request step. Both override the personal `pullRequest.hold` setting.
 
 The engine schedules `plan-approval` in every eval run with a `plan` step and settles it with the `planApproval` policy.
+Under `stop`, such a run stops there instead of finishing with a chain that cannot verify.
 
 Before replying, the engine settles each open owner question, except deferred owner-model calls below. An answer can expose another question;
 the loop is bounded to 128 answers per request and stops terminally if that limit is reached.
