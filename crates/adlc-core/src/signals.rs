@@ -51,16 +51,30 @@ fn test_path_matcher() -> Result<impl Fn(&str) -> bool, Refusal> {
     Ok(move |path: &str| packs.iter().any(|pack| pack.is_test(path)))
 }
 
+struct ExistingTestChange<'a> {
+    path: &'a str,
+    marker_line: Option<(&'a str, &'a str)>,
+}
+
+#[cfg(test)]
 fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
+    Ok(existing_test_change_details(diff)?
+        .into_iter()
+        .map(|change| change.path)
+        .collect())
+}
+
+fn existing_test_change_details(diff: &Diff) -> Result<Vec<ExistingTestChange<'_>>, Refusal> {
     use adlc_signals::Status;
     let packs = test_packs()?;
-    let mut paths = Vec::new();
+    let mut changes = Vec::new();
     for file in &diff.files {
         let path = file.status.renamed_from().unwrap_or(&file.path);
         let mut matching_packs = packs.iter().filter(|pack| pack.is_test(path)).peekable();
         if matching_packs.peek().is_none() {
             continue;
         }
+        let mut marker_line = None;
         let changed = match file.status {
             Status::Added => false,
             Status::Deleted | Status::Renamed { .. } => true,
@@ -85,15 +99,25 @@ fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
                     appended = rest;
                     next == line
                 });
-                !keeps_old || matching_packs.any(|pack| pack.has_test_focus_skip_marker(appended))
+                if keeps_old
+                    && let Some((marker, offset)) =
+                        matching_packs.find_map(|pack| pack.find_test_focus_skip_marker(appended))
+                {
+                    let start = appended[..offset].rfind('\n').map_or(0, |pos| pos + 1);
+                    let end = appended[offset..]
+                        .find('\n')
+                        .map_or(appended.len(), |pos| offset + pos);
+                    marker_line = Some((marker, &appended[start..end]));
+                }
+                !keeps_old || marker_line.is_some()
             }
         };
         if changed {
-            paths.push(path);
+            changes.push(ExistingTestChange { path, marker_line });
         }
     }
-    paths.sort_unstable();
-    Ok(paths)
+    changes.sort_unstable_by_key(|change| change.path);
+    Ok(changes)
 }
 
 fn existing_test_signal() -> Signal {
@@ -127,12 +151,49 @@ fn mentioned_tests(covered: &adlc_ticket::approval::Covered) -> std::collections
     covered.changed_test_paths().collect()
 }
 
-fn display_test_paths(paths: &[&str]) -> String {
-    paths
+fn display_test_paths(changes: &[ExistingTestChange<'_>]) -> String {
+    changes
         .iter()
-        .map(|path| format!("`{path}`"))
+        .map(|change| format!("`{}`", change.path))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn existing_test_refusal(
+    changes: &[ExistingTestChange<'_>],
+    mut message: String,
+    mut next: String,
+) -> Refusal {
+    let mut has_marker = false;
+    for change in changes {
+        let Some((marker, line)) = change.marker_line else {
+            continue;
+        };
+        has_marker = true;
+        let line = adlc_evidence::scrub(line.trim(), &[])
+            .replace(|c: char| c.is_control() || c == '`', " ");
+        let start = line
+            .find(marker)
+            .and_then(|offset| line[..offset].char_indices().rev().nth(39))
+            .map_or(0, |(pos, _)| pos);
+        let end = line[start..]
+            .char_indices()
+            .nth(100)
+            .map_or(line.len(), |(pos, _)| start + pos);
+        let before = if start > 0 { "…" } else { "" };
+        let after = if end < line.len() { "…" } else { "" };
+        message.push_str(&format!(
+            " `{}` adds `{marker}` in `{before}{}{after}`.",
+            change.path,
+            &line[start..end]
+        ));
+    }
+    if has_marker {
+        next.push_str(
+            " If a match is not a focus or skip marker, reword the line. Otherwise, list the file with a reason under ## Changed tests.",
+        );
+    }
+    Refusal::new("existing-test-change", message, next)
 }
 
 /// Check the paths the core found before planning (B..H for existing work).
@@ -153,19 +214,19 @@ pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal
         return Ok(());
     };
     let diff = committed_test_diff(ctx.top, &st, &head)?;
-    let mut missing = existing_test_changes(&diff)?;
+    let mut missing = existing_test_change_details(&diff)?;
     if missing.is_empty() {
         return Ok(());
     }
     let covered = crate::planning::covered_plan(ctx.top, ctx.run)?;
     let named = mentioned_tests(&covered);
-    missing.retain(|path| !named.contains(path));
+    missing.retain(|change| !named.contains(change.path));
     if missing.is_empty() {
         return Ok(());
     }
     let paths = display_test_paths(&missing);
-    Err(Refusal::new(
-        "existing-test-change",
+    Err(existing_test_refusal(
+        &missing,
         format!("The plan does not give a reason for each existing test change: {paths}."),
         format!(
             "Revise spec.md to list {paths} under ## Changed tests with a reason for each file. Commit the plan and call done."
@@ -182,7 +243,7 @@ pub(crate) fn check_existing_tests(
     mode: Option<&crate::eval::EvalMode>,
 ) -> Result<(), Refusal> {
     let diff = committed_test_diff(&repo.top, st, head)?;
-    let paths = existing_test_changes(&diff)?;
+    let paths = existing_test_change_details(&diff)?;
     if paths.is_empty() {
         return Ok(());
     }
@@ -201,7 +262,7 @@ pub(crate) fn check_existing_tests(
     if !named.is_empty()
         && crate::planning::has_approval_for_digest(&repo.top, &st.run, mode, &covered.hash())?
     {
-        missing.retain(|path| !named.contains(path));
+        missing.retain(|change| !named.contains(change.path));
     }
     if missing.is_empty() {
         return Ok(());
@@ -227,8 +288,8 @@ pub(crate) fn check_existing_tests(
             "Restore the existing tests in {paths}. Add new tests after the existing ones without focus or skip markers, commit and call done. {recovery}If you still need to change these tests, start a new run with each file and its reason under ## Changed tests."
         )
     };
-    Err(Refusal::new(
-        "existing-test-change",
+    Err(existing_test_refusal(
+        &missing,
         format!(
             "The committed diff changes existing tests without an approved reason in ## Changed tests: {paths}."
         ),
@@ -1027,7 +1088,7 @@ pub(crate) fn start(
             work["head"].as_str().unwrap(),
         )
         .map_err(diff_failure)?;
-        if !existing_test_changes(&diff)?.is_empty() {
+        if !existing_test_change_details(&diff)?.is_empty() {
             signals.merge([existing_test_signal()]);
         }
         let outcome = adlc_signals::diff_rules(&diff, &rules);
@@ -1308,7 +1369,7 @@ pub(crate) fn after_with_eval(
     added.extend(adlc_signals::plan_rules(&question_ids, &[]));
     if (step == "minimal" || (last && !run.derived.steps.iter().any(|step| step == "build")))
         && let Some(head) = head(&repo.top)?
-        && !existing_test_changes(&committed_test_diff(&repo.top, st, &head)?)?.is_empty()
+        && !existing_test_change_details(&committed_test_diff(&repo.top, st, &head)?)?.is_empty()
     {
         added.push(existing_test_signal());
     }

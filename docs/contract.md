@@ -284,8 +284,8 @@ Rules (**decided**):
   those globs are not checked by this rule. An existing test file counts if it is deleted, renamed away, or changes
   to or from a symlink. Otherwise, the old lines must remain an exact prefix of the new file, ignoring trailing
   blank lines in the old file. Appended lines count as a change if they contain a focus or skip marker from a pack
-  whose `testFiles` match that path. Normal runs treat the starting tests as passing; `base-proof` checks the base when
-  required for existing work.
+  whose `testFiles` match that path. The rule still trusts other appended code, such as hoisted mocks or top-level
+  hooks. Normal runs treat the starting tests as passing; `base-proof` checks the base when required for existing work.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
@@ -2352,7 +2352,7 @@ The manifest:
   "id": "typescript",
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
-  "testFocusSkipMarkers": [".only", ".skip", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
+  "testFocusSkipMarkers": [".only", ".skip", ".fixme", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": "junit" },
   "staticChecks": [{ "id": "security-lint", "lint": "lint.json", "testFirst": {} }],
   "syntaxCheck": "…",

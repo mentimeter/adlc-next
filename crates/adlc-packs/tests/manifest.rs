@@ -245,6 +245,17 @@ fn focus_and_skip_markers_match_at_identifier_boundaries() {
 }
 
 #[test]
+fn playwright_fixme_matches_at_identifier_boundaries() {
+    let pack = builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "typescript")
+        .unwrap();
+    assert!(pack.has_test_focus_skip_marker("test.fixme('unfinished', check);"));
+    assert!(!pack.has_test_focus_skip_marker("test.fixmeLater();"));
+}
+
+#[test]
 fn manifest_accepts_optional_test_focus_skip_markers() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value

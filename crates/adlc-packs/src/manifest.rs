@@ -46,22 +46,23 @@ impl Pack {
         adlc_paths::glob::any_match(&self.test_files, path)
     }
     pub fn has_test_focus_skip_marker(&self, text: &str) -> bool {
-        self.test_focus_skip_markers.iter().any(|marker| {
-            let Some(first) = marker.chars().next() else {
-                return false;
-            };
+        self.find_test_focus_skip_marker(text).is_some()
+    }
+    /// Returns the matching marker and its byte offset in `text`.
+    pub fn find_test_focus_skip_marker(&self, text: &str) -> Option<(&str, usize)> {
+        self.test_focus_skip_markers.iter().find_map(|marker| {
+            let first = marker.chars().next()?;
             let starts_identifier = is_identifier_char(first);
             let ends_identifier = marker.chars().next_back().is_some_and(is_identifier_char);
-            text.match_indices(first).any(|(start, _)| {
-                let Some(after) = text[start..].strip_prefix(marker.as_str()) else {
-                    return false;
-                };
-                (!starts_identifier
+            text.match_indices(first).find_map(|(start, _)| {
+                let after = text[start..].strip_prefix(marker.as_str())?;
+                let at_boundary = (!starts_identifier
                     || !text[..start]
                         .chars()
                         .next_back()
                         .is_some_and(is_identifier_char))
-                    && (!ends_identifier || !after.chars().next().is_some_and(is_identifier_char))
+                    && (!ends_identifier || !after.chars().next().is_some_and(is_identifier_char));
+                at_boundary.then_some((marker.as_str(), start))
             })
         })
     }
