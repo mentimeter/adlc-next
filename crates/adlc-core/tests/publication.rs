@@ -108,6 +108,231 @@ fn unchanged_plan_passes_with_unreachable_origin() {
     assert_eq!(reply["step"], "questions", "{reply}");
 }
 
+#[cfg(unix)]
+#[test]
+fn unchecked_done_sends_the_host_window_before_a_slow_push() {
+    let Some(marker) = slow_push_marker("unchecked_done_sends_the_host_window_before_a_slow_push")
+    else {
+        return;
+    };
+    let (repo, engine, run) = setup();
+    adlc_evidence::not_run(&adlc_evidence::NotRun {
+        repo: &repo.0,
+        ticket: &run,
+        step: "review",
+        reason: "No reviewer.",
+        signals: &[],
+        signer: &adlc_evidence::Signer::Unsigned,
+    })
+    .unwrap();
+    let reply = serve_before_slow_push(&engine, marker, "done");
+    assert_eq!(reply["step"], "questions");
+    assert_eq!(
+        adlc_evidence::local_refs(&repo.0, &run).unwrap(),
+        adlc_evidence::local_refs(&repo.0.join(".git/remote.git"), &run).unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn start_sends_the_host_window_before_a_slow_push() {
+    let Some(marker) = slow_push_marker("start_sends_the_host_window_before_a_slow_push") else {
+        return;
+    };
+    let repo = signal_start_repo();
+    let remote = repo.bare();
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = serve_before_slow_push(&engine, marker, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let run = reply["run"].as_str().unwrap();
+    let local = adlc_evidence::local_refs(&repo.0, run).unwrap();
+    assert!(!local.is_empty());
+    assert_eq!(adlc_evidence::local_refs(&remote, run).unwrap(), local);
+}
+
+fn signal_start_repo() -> Repo {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(".adlc/config.json", r#"{"signing":{"mode":"unsigned"}}"#);
+    repo
+}
+
+#[test]
+fn start_with_missing_checks_and_no_origin_sends_only_the_final_reply() {
+    let repo = signal_start_repo();
+    assert!(git(&repo.0, &["remote"]).is_empty());
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let mut out = Vec::new();
+    adlc_models::stub::without_provider_env(|| {
+        adlc_core::serve::serve(&engine, &b"{\"id\":1,\"session\":\"publication-test\",\"op\":\"start\",\"request\":\"Clarify documentation\",\"replyBudget\":true}\n"[..], &mut out)
+    }).unwrap();
+    let replies: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 1, "no publication frame without origin");
+    assert_eq!(replies[0]["ok"], true, "{replies:?}");
+    assert!(replies[0].get("phase").is_none());
+    let run = replies[0]["run"].as_str().unwrap();
+    assert!(
+        adlc_evidence::read_chain(&repo.0, run)
+            .unwrap()
+            .iter()
+            .any(|(_, bytes)| {
+                let statement: Value = serde_json::from_slice(bytes).unwrap();
+                statement["predicate"]["result"] == "not-run"
+            })
+    );
+}
+
+#[cfg(unix)]
+fn slow_push_marker(test: &str) -> Option<std::path::PathBuf> {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    const MARKER: &str = "ADLC_TEST_SLOW_PUSH_MARKER";
+    if std::env::var_os(MARKER).is_none() {
+        let fixture = Repo::empty();
+        let paths = std::env::var_os("PATH").unwrap();
+        let real_git = std::env::split_paths(&paths)
+            .map(|p| p.join("git"))
+            .find(|p| p.is_absolute() && p.is_file())
+            .unwrap();
+        let wrapper = fixture.0.join("git");
+        let marker = fixture.0.join("push");
+        let quote =
+            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nmarker={}\nreal={}\n{}",
+                quote(&marker),
+                quote(&real_git),
+                r#"
+for arg do
+    if [ "$arg" = push ] && [ -f "$marker.on" ]; then
+        : > "$marker"
+        sleep 2
+        break
+    fi
+done
+exec "$real" "$@"
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(MARKER, marker)
+            .env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(fixture.0.clone()).chain(std::env::split_paths(&paths)),
+                )
+                .unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return None;
+    }
+    std::env::var_os(MARKER).map(Into::into)
+}
+
+#[cfg(unix)]
+fn serve_before_slow_push(engine: &Engine, marker: std::path::PathBuf, op: &str) -> Value {
+    use std::{
+        io::{self, Write},
+        path::PathBuf,
+    };
+    #[derive(Default)]
+    struct Wire {
+        bytes: Vec<u8>,
+        marker: PathBuf,
+        push_started: Vec<bool>,
+    }
+    impl Write for Wire {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.push_started.push(self.marker.exists());
+            Ok(())
+        }
+    }
+    std::fs::write(marker.with_extension("on"), []).unwrap();
+    let mut wire = Wire {
+        marker,
+        ..Wire::default()
+    };
+    let request = json!({"id":1,"session":"publication-test","op":op,"request":"Clarify documentation","replyBudget":true});
+    adlc_models::stub::without_provider_env(|| {
+        adlc_core::serve::serve(engine, format!("{request}\n").as_bytes(), &mut wire)
+    })
+    .unwrap();
+    let replies: Vec<Value> = String::from_utf8(wire.bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        replies[0],
+        json!({"id":1,"replyTimeoutMs":600000,"phase":"publication"}),
+        "{replies:?}"
+    );
+    assert_eq!(
+        wire.push_started,
+        [false, true],
+        "send the limit before git push"
+    );
+    replies[1].clone()
+}
+
+#[test]
+fn build_done_keeps_its_check_budget_and_announces_publication_separately() {
+    let (repo, engine, run) = setup();
+    assert_eq!(call(&engine, "done")["step"], "questions");
+    assert_eq!(call(&engine, "done")["step"], "build");
+    adlc_evidence::put_evidence(
+        &repo.0,
+        &run,
+        adlc_evidence::EvidenceKind::Lesson,
+        b"Synthetic post-check evidence\n",
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    adlc_core::serve::serve(
+        &engine,
+        &b"{\"id\":1,\"session\":\"publication-test\",\"op\":\"done\",\"replyBudget\":true}\n"[..],
+        &mut out,
+    )
+    .unwrap();
+    let lines: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        lines[0],
+        json!({"id":1,"replyTimeoutMs":(adlc_packs::steps::STEP_BUDGET + std::time::Duration::from_secs(60)).as_millis()})
+    );
+    assert_eq!(
+        lines[1],
+        json!({"id":1,"replyTimeoutMs":600000,"phase":"publication"}),
+        "{lines:?}"
+    );
+    assert_eq!(lines[2]["step"], "finish");
+    assert_eq!(
+        adlc_evidence::local_refs(&repo.0, &run).unwrap(),
+        adlc_evidence::local_refs(&repo.0.join(".git/remote.git"), &run).unwrap()
+    );
+}
+
 #[test]
 fn unchanged_questions_pass_with_unreachable_origin() {
     let (repo, engine, _) = setup();

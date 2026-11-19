@@ -90,7 +90,11 @@ pub fn read_host_with(
     (facts, title, body)
 }
 
-pub fn first_done(repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
+pub(crate) fn first_done(
+    repo: &Repo,
+    st: &mut RunState,
+    before_read: impl FnOnce(),
+) -> Result<bool, Refusal> {
     let Some(work) = st.existing_work.as_ref() else {
         return Ok(false);
     };
@@ -99,6 +103,7 @@ pub fn first_done(repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
     }
     let head = work["head"].as_str().unwrap();
     let base = work["base"].as_str().unwrap();
+    before_read();
     let (facts, title, body) = read_host(repo, head, st.branch.as_deref().unwrap_or_default());
     let owner = owner::decide(
         &facts,

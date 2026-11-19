@@ -54,6 +54,11 @@ pub enum ProviderError {
         message: String,
         next: &'static str,
     },
+    Timeout {
+        call_limit: std::time::Duration,
+        message: String,
+        next: &'static str,
+    },
     BadReply {
         message: String,
         usage: Option<Usage>,
@@ -81,7 +86,9 @@ impl fmt::Display for ProviderError {
                 f,
                 "AI Gateway returned HTTP {status}: {body}. Check AI_GATEWAY_API_KEY and the model id, then retry."
             ),
-            Self::Transport { message, next } => write!(f, "{message} {next}"),
+            Self::Transport { message, next } | Self::Timeout { message, next, .. } => {
+                write!(f, "{message} {next}")
+            }
             Self::BadReply { message, .. } => write!(f, "{message} {}", self.next_action()),
         }
     }
@@ -97,7 +104,7 @@ impl ProviderError {
             }
             Self::NoKey => "Set AI_GATEWAY_API_KEY or use the harness route.",
             Self::Http { .. } => "Check AI_GATEWAY_API_KEY and the model id, then retry.",
-            Self::Transport { next, .. } => next,
+            Self::Transport { next, .. } | Self::Timeout { next, .. } => next,
             Self::BadReply { next, .. } => next,
         }
     }
@@ -106,6 +113,9 @@ impl ProviderError {
 pub trait Provider: Send + Sync {
     fn lists(&self, _model: &ModelId) -> Option<bool> {
         None
+    }
+    fn lists_as_non_language(&self, _model: &ModelId) -> bool {
+        false
     }
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError>;
 }

@@ -5,7 +5,7 @@
 //! - `adlc-next conformance <area>`: JSON Lines in, one reply line per
 //!   input line, in order. This entry point exists for the suite.
 //! - `adlc-next serve`: the long-lived mode of contract section 7.3, one
-//!   request and one reply at a time.
+//!   request and one final reply at a time, with an optional budget line.
 
 use serde_json::Value;
 use std::ffi::OsStr;
@@ -236,6 +236,10 @@ impl Serve {
         writeln!(stdin, "{line}")
             .and_then(|()| stdin.flush())
             .map_err(|e| format!("cannot write to `serve`: {e}"))?;
+        self.read_reply(timeout)
+    }
+
+    fn read_reply(&self, timeout: Duration) -> Result<Value, String> {
         let reply = match self.lines.recv_timeout(timeout) {
             Ok(reply) => reply,
             Err(RecvTimeoutError::Timeout) => {
@@ -292,7 +296,21 @@ pub fn run_serve_vectors(bin: &Path, scratch_base: &Path) {
     for case in &cases {
         let scratch = Scratch::new(scratch_base, "serve").expect("cannot make a scratch folder");
         git_init(&scratch.path);
-        let mut serve = Serve::start(bin, &scratch.path).unwrap_or_else(|e| panic!("{e}"));
+        let mut serve = if case.value["providerFixture"] == true {
+            // Enable the model path without making an HTTP request.
+            Serve::start_with_env(
+                bin,
+                &scratch.path,
+                &[
+                    ("AI_GATEWAY_API_KEY", &["synthetic", "key"].join("-")),
+                    ("ADLC_AI_GATEWAY_URL", "http://127.0.0.1/v1"),
+                    ("ADLC_CURL", scratch.path.join("no-curl").to_str().unwrap()),
+                ],
+            )
+        } else {
+            Serve::start(bin, &scratch.path)
+        }
+        .unwrap_or_else(|e| panic!("{e}"));
         for (index, step) in case
             .get("exchange")
             .as_array()
@@ -305,7 +323,16 @@ pub fn run_serve_vectors(bin: &Path, scratch_base: &Path) {
                 (None, Some(raw)) => raw.as_str().unwrap_or("").to_string(),
                 (None, None) => unreachable!("checked by the schema"),
             };
-            let reply = match serve.ask(&line, REPLY) {
+            let reply = match serve.ask(&line, REPLY).and_then(|first| {
+                let Some(ms) = step["expect"]["replyTimeoutMs"].as_u64() else {
+                    return Ok(first);
+                };
+                let expected = serde_json::json!({"id":step["send"]["id"], "replyTimeoutMs":ms});
+                if first != expected {
+                    return Err(format!("expected budget {expected}, got {first}"));
+                }
+                serve.read_reply(REPLY)
+            }) {
                 Ok(reply) => reply,
                 Err(e) => {
                     errors.push(format!("{} step {index}: {e}", case.at()));
@@ -331,6 +358,9 @@ pub fn run_serve_vectors(bin: &Path, scratch_base: &Path) {
 
 fn check_serve_reply(step: &Value, reply: &Value) -> Option<String> {
     let expect = &step["expect"];
+    if reply.get("replyTimeoutMs").is_some() {
+        return Some("unexpected reply budget line".into());
+    }
     if expect["idNull"] == Value::Bool(true) {
         if !reply["id"].is_null() {
             return Some("the reply's id should be null".into());

@@ -15,8 +15,8 @@ use std::{
     },
 };
 
-// Measured from request entry, not after a potentially slow step check. Only
-// done has an adapter budget large enough for owner calls (600 s, vs 10 s).
+// Measured from request entry, not after a potentially slow step check.
+// Only done gives the eval owner an adapter budget large enough for model calls.
 pub(crate) const OWNER_SETTLE_LIMIT: Duration = Duration::from_secs(120);
 const OWNER_PACKET_LIMIT: usize = 64 * 1024;
 
@@ -471,8 +471,12 @@ fn moment(q: &Question) -> &'static str {
 }
 
 impl EvalMode {
-    pub(crate) fn owner_model_pending(&self, st: &RunState) -> bool {
+    pub(crate) fn uses_owner_model(&self) -> bool {
         matches!(self.config.questions, Some(Questions::OwnerModel { .. }))
+    }
+
+    pub(crate) fn owner_model_pending(&self, st: &RunState) -> bool {
+        self.uses_owner_model()
             && st
                 .questions
                 .first()
@@ -750,7 +754,7 @@ impl crate::engine::Engine {
                 && matches!(mode.config.questions, Some(Questions::OwnerModel { .. }))
             {
                 let Some(deadline) = deadline else {
-                    // status, next, start and adapter operations have only 10 s.
+                    // Only done reserves time for model calls by the eval owner.
                     // Keep the internal question; the reply asks the agent for done.
                     return true;
                 };

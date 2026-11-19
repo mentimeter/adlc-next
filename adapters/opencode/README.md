@@ -85,7 +85,9 @@ need the core. A failed spawn gives installation instructions. If the core start
 `adlc-next doctor`. The plugin retries on a later call at least five seconds after the failure. Restart OpenCode
 only if the problem persists. A core failure drops pending away-mode wake timers. After recovery, the next turn end
 in each session lets the core schedule a new wake if needed.
-Only the oldest pending request runs a timer: 10 seconds, or 10 minutes for `done`'s step check.
+Only the oldest pending request runs a timer: 10 seconds until the core supplies a limit or replies.
+After preflight, the core can send a limit for model calls or a long step check.
+If `start` or `done` reaches publication to `origin`, the core can send a separate publication limit.
 Queued requests get their full timeout once earlier replies arrive; waiting behind `done` does not use it up.
 A reply for a non-head request does not extend the oldest request's clock.
 

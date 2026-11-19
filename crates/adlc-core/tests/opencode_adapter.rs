@@ -1049,9 +1049,96 @@ fn opencode_command_and_turn_requests_time_out() {
     assert_recovery_message(&r[1]);
 }
 #[test]
-fn opencode_done_has_a_longer_but_finite_request_deadline() {
+fn opencode_rejects_invalid_or_repeated_reply_budget_lines() {
+    for mode in [
+        "double-budget",
+        "double-publication-budget",
+        "work-after-publication",
+        "unknown-budget-phase",
+        "budget-zero",
+        "budget-fraction",
+        "budget-overflow",
+        "budget-string",
+    ] {
+        let Some(r) = fake(
+            mode,
+            &[json!({"args":{"action":"start","request":"Edit README.md"}})],
+        ) else {
+            return;
+        };
+        assert_recovery_message(&r[0]);
+    }
+}
+
+#[test]
+fn opencode_rejects_a_phase_without_a_limit() {
+    let Some(r) = fake(
+        "phase-without-budget",
+        &[json!({"args":{"action":"start"}})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "{r:?}");
+    assert_recovery_message(&r[0]);
+}
+
+#[test]
+fn opencode_rejects_a_publication_limit_for_status() {
+    let Some(r) = fake(
+        "publication-for-status",
+        &[json!({"args":{"action":"status"}})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "{r:?}");
+    assert_recovery_message(&r[0]);
+}
+
+#[test]
+fn opencode_rejects_a_reply_budget_for_a_non_oldest_request() {
+    let Some(r) = fake_scaled_in(
+        "budget-for-later",
+        1.0,
+        json!({}),
+        &open_run_repo(),
+        &[json!({"kind":"queued-behind-done"})],
+    ) else {
+        return;
+    };
+    assert_recovery_message(&r[0]["done"]);
+    assert_recovery_message(&r[0]["write"]);
+}
+
+#[test]
+fn opencode_uses_the_publication_limit_after_the_check_limit() {
+    let Some(r) = fake(
+        "publication-budget",
+        &[json!({"args":{"action":"done"}}), json!({"kind":"timers"})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["result"]["ok"], true, "{r:?}");
+    assert_eq!(r[1], json!([10000, 0, 10000, 205000, 600000]), "{r:?}");
+}
+
+#[test]
+fn opencode_unannounced_done_uses_the_standard_preflight_limit() {
     let Some(r) = fake_scaled_with(
         "silent-done",
+        0.1,
+        json!({"realFirst":1}),
+        &[json!({"args":{"action":"done"}}), json!({"kind":"timers"})],
+    ) else {
+        return;
+    };
+    assert_recovery_message(&r[0]);
+    assert_eq!(r[1], json!([10000, 0, 10000]), "{r:?}");
+}
+
+#[test]
+fn opencode_done_has_a_longer_but_finite_request_deadline() {
+    let Some(r) = fake_scaled_with(
+        "budgeted-silent-done",
         0.01,
         json!({"coreLatency":200,"realTimeouts":[10000]}),
         &[
@@ -1062,29 +1149,50 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
         return;
     };
     assert_recovery_message(&r[0]);
-    assert_eq!(r[1], json!([10000, 0, 600000]), "{r:?}");
+    assert_eq!(r[1], json!([10000, 0, 10000, 600000]), "{r:?}");
 }
 
 #[test]
-fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
-    let source = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/index.ts"),
-    )
-    .unwrap();
-    let done_ms: u64 = source
-        .split_once("timeout: op === \"done\" ? ")
-        .expect("adapter done timeout")
-        .1
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(
-        adlc_packs::steps::STEP_BUDGET + std::time::Duration::from_secs(60)
-            <= std::time::Duration::from_millis(done_ms)
+fn opencode_start_waits_past_ten_seconds_for_a_slow_judge() {
+    use adlc_models::{
+        ApiKey, GatewayProvider,
+        stub::{Response, Stub},
+    };
+    use std::time::Duration;
+
+    let repo = scratch_repo("shim-slow-judge");
+    // The first request gets real time; start's old limit scales down to one second.
+    let stub = Stub::start(vec![Response::stall(Duration::from_secs(2))]);
+    let Some(replies) = drive(
+        "slow-judge",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{
+                "clockScale":0.1,"realFirst":1,"coreEnv":{
+                    "ADLC_NEXT_STEP_TABLE":"signals-fixture",
+                    (ApiKey::ENV):(["synthetic", "key"].join("-")),
+                    (GatewayProvider::BASE_ENV):stub.url(), (GatewayProvider::CURL_ENV):"curl"
+                }
+            }}),
+            json!({"args":{"action":"status"}}),
+            json!({"args":{"action":"done"}}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
+    assert_eq!(
+        replies[1]["result"]["run"], replies[0]["result"]["run"],
+        "{replies:?}"
     );
+    assert_eq!(stub.requests().len(), 1);
+    let timers = replies[3].as_array().unwrap();
+    assert!(timers.contains(&json!(155_000)), "{timers:?}");
+    assert!(!timers.contains(&json!(1_890_000)), "{timers:?}");
 }
+
 #[test]
 fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
     let Some(r) = fake_scaled_with(
@@ -1104,7 +1212,8 @@ fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
     assert_eq!(r[0]["prompts"][0]["sessionID"], "turn-session", "{r:?}");
     assert_eq!(r[0]["prompts"][0]["text"], "Queued turn answered.", "{r:?}");
     assert_eq!(r[1][0], 10000, "{r:?}");
-    assert_eq!(r[1][2], 600000, "{r:?}");
+    assert_eq!(r[1][2], 10000, "{r:?}");
+    assert_eq!(r[1][3], 600000, "{r:?}");
 }
 
 #[test]
@@ -1126,7 +1235,8 @@ fn opencode_queued_write_still_times_out_after_slow_done() {
     assert_recovery_message(&r[0]["write"]);
     assert!(r[0]["afterDone"].as_u64().unwrap() >= 9900, "{r:?}");
     assert_eq!(r[1][0], 10000, "{r:?}");
-    assert_eq!(r[1][2], 600000, "{r:?}");
+    assert_eq!(r[1][2], 10000, "{r:?}");
+    assert_eq!(r[1][3], 600000, "{r:?}");
 }
 
 #[test]
@@ -1152,6 +1262,7 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
     }
     let core = r[2].as_array().unwrap();
     assert_eq!(core.len(), 3, "{r:?}");
+    assert!(core.iter().all(|r| r["replyBudget"] == true), "{r:?}");
     assert_eq!(core[1]["op"], "tool-before", "{r:?}");
     assert_eq!(core[2]["op"], "done", "{r:?}");
     // Include the done's before-hook wait, but exclude its fake-core round trip.

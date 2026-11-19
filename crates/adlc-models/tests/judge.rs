@@ -285,3 +285,54 @@ fn catalogue_errors_scrub_encoded_keys_before_caching() {
     }
     assert_eq!(stub.catalogue_requests().len(), 1);
 }
+
+#[test]
+fn skips_a_catalogued_decision_model_without_a_failed_call_or_note() {
+    let decision = ModelId::parse("example/decision-model").unwrap();
+    let fallback = resolve(&support::config(), &Role::Judge).model;
+    let stub = Stub::with_catalogue(
+        vec![Response::json(200, support::completion())],
+        Response::json(
+            200,
+            json!({"data":[{"id":decision.as_str(),"type":"evaluation"}]}),
+        ),
+    );
+    // Give the built-in preference a synthetic catalogue and wire id.
+    struct CatalogueFixture {
+        gateway: GatewayProvider,
+        decision: ModelId,
+        fallback: ModelId,
+    }
+    impl Provider for CatalogueFixture {
+        fn lists(&self, _: &ModelId) -> Option<bool> {
+            self.gateway.lists(&self.decision)
+        }
+        fn lists_as_non_language(&self, _: &ModelId) -> bool {
+            self.gateway.lists_as_non_language(&self.decision)
+        }
+        fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+            let mut request = request.clone();
+            if request.model != self.fallback {
+                request.model = self.decision.clone();
+            }
+            self.gateway.send(&request)
+        }
+    }
+    let provider = CatalogueFixture {
+        gateway: provider(&stub),
+        decision,
+        fallback,
+    };
+    let answer = ask(&provider, &support::config(), None);
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&requests[0].body).unwrap()["model"],
+        provider.fallback.as_str(),
+        "the only chat request must go to the language fallback"
+    );
+    assert!(answer.reply.is_ok());
+    assert_eq!(answer.source, JudgeSource::Fallback);
+    assert!(answer.note.is_none());
+    assert_eq!(stub.catalogue_requests().len(), 1);
+}

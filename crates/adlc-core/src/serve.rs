@@ -1,8 +1,8 @@
-//! `adlc-next serve`: JSON Lines in, one reply line per request line out.
+//! `adlc-next serve`: JSON Lines in, one final reply per request line out.
 
-use crate::engine::Engine;
+use crate::engine::{Engine, ReplyBudget};
 use crate::refusal::Refusal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 /// Reads requests until the end of `input` and writes each reply, with the
@@ -22,7 +22,18 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
         let reply = match serde_json::from_str::<Value>(&text) {
             Ok(request) => {
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
-                with_id(engine.handle(&request), id)
+                let mut written = Ok(());
+                let reply = engine.handle_with_budget(&request, &mut |budget| {
+                    if written.is_ok() && request["replyBudget"] == true {
+                        let frame = match budget {
+                            ReplyBudget::Work(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis()}),
+                            ReplyBudget::Publication(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "phase": "publication"}),
+                        };
+                        written = writeln!(out, "{frame}").and_then(|()| out.flush());
+                    }
+                });
+                written?;
+                with_id(reply, id)
             }
             Err(e) => with_id(
                 Refusal::new(

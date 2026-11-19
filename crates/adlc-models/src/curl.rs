@@ -318,6 +318,10 @@ pub(crate) fn validate_base(base: &str) -> Result<bool, ProviderError> {
     Ok(loopback)
 }
 
+pub(crate) fn wall_limit(timeout: Duration) -> Duration {
+    timeout.saturating_add(Duration::from_secs(5))
+}
+
 pub(crate) fn send_until(
     program: &OsStr,
     request: &CurlRequest,
@@ -325,7 +329,7 @@ pub(crate) fn send_until(
     deadline: Option<Instant>,
 ) -> Result<(u16, String), ProviderError> {
     let started = Instant::now();
-    let limit = request.timeout.saturating_add(Duration::from_secs(5));
+    let limit = wall_limit(request.timeout);
     let limit = deadline.map_or(limit, |deadline| {
         limit.min(deadline.saturating_duration_since(started))
     });
@@ -449,16 +453,17 @@ pub(crate) fn send_until(
 }
 
 fn timeout_failure(timeout: Duration, scrubbed_stderr: &str) -> ProviderError {
-    transport(
-        &with_stderr(
+    ProviderError::Timeout {
+        call_limit: timeout,
+        message: with_stderr(
             &format!(
                 "The AI Gateway request timed out (call limit {} s; connect limit 10 s).",
                 timeout.as_secs_f64()
             ),
             scrubbed_stderr,
         ),
-        "Check ADLC_AI_GATEWAY_URL and the network. Retry once, then shorten the packet or use the harness route.",
-    )
+        next: "Check ADLC_AI_GATEWAY_URL and the network. Retry once, then shorten the packet or use the harness route.",
+    }
 }
 
 #[derive(Debug)]

@@ -535,7 +535,7 @@ pub const SPECS: &[Spec] = &[
     Spec {
         file: "adapter/serve.jsonl",
         id_prefix: "serve.",
-        fields: &[req("exchange", Ty::List)],
+        fields: &[req("exchange", Ty::List), opt("providerFixture", Ty::Bool)],
         check: check_serve,
     },
     Spec {
@@ -1097,6 +1097,7 @@ fn check_serve(v: &Value) -> Result<(), String> {
                 opt("refusal", Ty::Bool),
                 opt("nextIncludes", Ty::StrList),
                 opt("idNull", Ty::Bool),
+                opt("replyTimeoutMs", Ty::Count),
             ],
             &format!("{what}.expect"),
         )?;
