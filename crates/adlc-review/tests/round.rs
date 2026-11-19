@@ -1172,7 +1172,7 @@ fn snapshot_supports_a_repository_without_head() {
     let repo = Repo::default();
     let unborn = repo.top.join("unborn");
     std::fs::create_dir(&unborn).unwrap();
-    support::git(&unborn, &["init", "-q"]);
+    support::git(&unborn, &["init", "-q", "--initial-branch=master"]);
     std::fs::write(unborn.join("a.rs"), "new file\n").unwrap();
     let tree = adlc_review::snapshot::tree(&unborn).unwrap();
     assert_eq!(

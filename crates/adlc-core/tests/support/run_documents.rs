@@ -19,7 +19,7 @@ impl Repo {
         std::fs::create_dir(&path).unwrap();
         let repo = Self(path);
         for args in [
-            &["init", "--quiet"][..],
+            &["init", "--quiet", "--initial-branch=master"][..],
             &["config", "user.name", "Fixture"],
             &["config", "user.email", "fixture@example.test"],
             &["config", "commit.gpgsign", "false"],

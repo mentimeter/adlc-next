@@ -324,7 +324,13 @@ fn done_publishes_new_not_run_steps_in_one_push() {
     let remote = r.repo.join(".git/remote.git");
     signing_fixture::git(
         &r.repo,
-        &["init", "--bare", "--quiet", remote.to_str().unwrap()],
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=master",
+            remote.to_str().unwrap(),
+        ],
     );
     signing_fixture::git(
         &r.repo,

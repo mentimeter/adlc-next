@@ -104,7 +104,7 @@ fn inherited_git_environment_does_not_redirect_diff() {
     let other = root.join("other");
     for path in [&top, &other] {
         std::fs::create_dir_all(path).unwrap();
-        git(path, &["init", "--quiet"]);
+        git(path, &["init", "--quiet", "--initial-branch=master"]);
         let name = if path == &top {
             "change.rs"
         } else {
@@ -205,7 +205,7 @@ fn system_autocrlf_checkout_is_clean() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    git(&root, &["init", "--quiet"]);
+    git(&root, &["init", "--quiet", "--initial-branch=master"]);
     std::fs::write(root.join("a.rs"), "a\n").unwrap();
     git(&root, &["add", "."]);
     git(
@@ -295,7 +295,7 @@ fn filter_configuration_is_scanned_once_per_diff() {
     let bin = root.join("bin");
     std::fs::create_dir_all(&top).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
-    git(&top, &["init", "--quiet"]);
+    git(&top, &["init", "--quiet", "--initial-branch=master"]);
     for i in 0..20 {
         std::fs::write(top.join(format!("{i}.rs")), "a\n").unwrap();
     }

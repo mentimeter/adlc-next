@@ -21,7 +21,7 @@ impl Scenario {
         std::fs::create_dir_all(top.join("src")).unwrap();
         std::fs::write(top.join("src/sample.ts"), "export const value = 0;\n").unwrap();
         for args in [
-            vec!["init", "--quiet"],
+            vec!["init", "--quiet", "--initial-branch=master"],
             vec!["add", "."],
             vec![
                 "-c",

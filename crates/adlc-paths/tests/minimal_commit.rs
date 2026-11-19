@@ -20,7 +20,7 @@ fn git(root: &Path, args: &[&str]) {
 fn repo(label: &str) -> (Scratch, StepContext) {
     let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), label).unwrap();
     let root = scratch.path.canonicalize().unwrap();
-    git(&root, &["init", "--quiet"]);
+    git(&root, &["init", "--quiet", "--initial-branch=master"]);
     git(&root, &["config", "user.name", "Fixture"]);
     git(&root, &["config", "user.email", "fixture@example.test"]);
     git(&root, &["config", "commit.gpgsign", "false"]);

@@ -309,7 +309,7 @@ mod tests {
     fn repo(rule: &str) -> PathBuf {
         let top = crate::testutil::temp_dir("run-documents");
         for args in [
-            vec!["init", "--quiet"],
+            vec!["init", "--quiet", "--initial-branch=master"],
             vec!["config", "core.excludesFile", "empty-excludes"],
         ] {
             let output = Command::new("git")

@@ -30,7 +30,7 @@ impl Repo {
             dir
         };
         let repo = Self(dir);
-        repo.git(&["init", "--quiet"]);
+        repo.git(&["init", "--quiet", "--initial-branch=master"]);
         repo.git(&["config", "user.email", "fixture@example.test"]);
         repo
     }

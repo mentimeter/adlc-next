@@ -1025,7 +1025,7 @@ fn build_snapshots_a_nested_repository_by_its_commit() {
     let s = Scenario::new("nested-repo", false, "cargo test --offline");
     let nested = s.top.join("nested");
     std::fs::create_dir(&nested).unwrap();
-    support::git(&nested, &["init", "--quiet"]);
+    support::git(&nested, &["init", "--quiet", "--initial-branch=master"]);
     std::fs::write(nested.join("note"), "one").unwrap();
     support::commit(&nested);
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);

@@ -77,6 +77,7 @@ mod tests {
         let output = std::process::Command::new("git")
             .arg("init")
             .arg("--quiet")
+            .arg("--initial-branch=master")
             .arg(&scratch.path)
             .output()
             .unwrap();
