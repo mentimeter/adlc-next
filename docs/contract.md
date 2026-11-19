@@ -682,8 +682,7 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 |---|---|
 | `/adlc-next <request>` | Starts a run; **Proposed (#324):** on a qualifying branch with unchecked commits, starts existing work with the request as intent |
 | `/adlc-next` | Resumes the run of this branch; **Proposed (#324):** with no text, starts a run for existing work on a branch with commits that no run has checked |
-| `/adlc-next settings` | Pick personal settings with the harness question tool |
-| `/adlc-next-settings` | The same settings flow in OpenCode |
+| `/adlc-next settings` | **Proposed (#468):** one line naming the `adlc-next-user-config` skill, which holds the settings flow |
 | `/adlc-next bug-report` | Reports a bug, a wrong result, a slow run, an idea or a question |
 
 `adlc-next settings` prints settings and ready-made question arguments as JSON. `adlc-next settings set <key> <value>`
@@ -701,6 +700,20 @@ trust boundary: an away answer is marked `by: away` and is listed in the approva
 The same check covers shell wrappers and command-like arguments of unmapped tools. A session with a
 parent cannot change any personal setting, including when no run is open. These denials tell the person to run the command
 in a terminal, or retry without an open run. Bare binary names, assignments, wrappers and chained commands keep the usual guard.
+
+**Proposed (#464, #465, #468, #469).** One entry point holds the settings flow: the skill `adlc-next-user-config`,
+which `adlc-next doctor` installs next to the plugin, as `skills/adlc-next-user-config/SKILL.md` under the same
+OpenCode config folder, and refreshes on every run like `binary.json`. The skill names the pinned core by its
+absolute path and tells the agent to run `<core> settings`, ask with the printed `questions.select` and
+`questions.ask` arguments, run each chosen option's `apply.command` word for word, then give one summary line per
+setting. It holds no setting names, choices or defaults of its own. The separate `/adlc-next-settings` command is
+gone; `/adlc-next settings` answers with one line that names the skill and starts no flow. Text settings
+(`pullRequest.titleRule`, `branch.nameRule`, `session.titleRule`) have no options: their question allows a typed
+answer only, and their `apply.args` end with the placeholder `<text>`, which the agent replaces with the person's
+answer as one shell-quoted word. The guard allows a text setting for any single quoted value, with the same
+open-run rule as `pullRequest.hold`. Settings that weaken a check are a person's: like `owner.away`, the guard denies
+an agent's `settings set approval.express` to any value but `false`, and `settings set planReview.team` to any
+value but `true`, with or without an open run; the denial names the person's terminal command.
 
 A person approves the open plan in one of two places. Both show the same covered plan, and both write the same
 signed `plan-approval` statement. Both work only while `plan-approval` is open.
