@@ -1198,6 +1198,252 @@ fn judge_log_and_spend_name_the_answering_model() {
 }
 
 #[test]
+fn spec_paths_add_sensitive_code_when_plan_finishes() {
+    if signing_fixture::isolated("spec_paths_add_sensitive_code_when_plan_finishes") {
+        return;
+    }
+    spec_paths_add_sensitive_code(false);
+}
+
+#[test]
+fn spec_paths_add_sensitive_code_when_questions_finish() {
+    if signing_fixture::isolated("spec_paths_add_sensitive_code_when_questions_finish") {
+        return;
+    }
+    spec_paths_add_sensitive_code(true);
+}
+
+fn spec_paths_add_sensitive_code(after_questions: bool) {
+    let mut r = Run::with_judge(
+        "signals-plan-path",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"docs"},
+            {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
+        ]}),
+    );
+    r.table = "builtin";
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}}}"#,
+    )
+    .unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Clarify the documentation"]);
+    assert_eq!(started["step"], "plan", "{started}");
+    let id = started["run"].as_str().unwrap();
+    let has_sensitive = |saved: &Value| {
+        saved["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "sensitive-code")
+    };
+    assert!(!has_sensitive(&r.saved(id)));
+    support::planning::write_plan(&r.repo, id);
+    if after_questions {
+        let packet = r.call(&["done"]);
+        assert_eq!(packet["step"], "questions", "{packet}");
+        assert!(!has_sensitive(&r.saved(id)));
+    }
+    let spec = support::planning::SPEC.replace(
+        "Keep exported rows readable.",
+        "Keep exported rows readable in `auth/README.md`.",
+    );
+    std::fs::write(r.repo.join(format!(".adlc/changes/{id}/spec.md")), spec).unwrap();
+    r.commit_all();
+    let packet = r.call(&["done"]);
+    let saved = r.saved(id);
+    assert!(has_sensitive(&saved), "{saved}");
+    assert!(
+        saved["signals"].as_array().unwrap().iter().any(|s| {
+            s["id"] == "sensitive-code"
+                && s["from"] == "request"
+                && s["reason"].as_str().unwrap().contains("auth/README.md")
+        }),
+        "{saved}"
+    );
+    let steps = saved["steps"].as_array().unwrap();
+    let position = |step| steps.iter().position(|s| s == step).unwrap();
+    assert!(
+        position("plan-approval") < position("second-opinion"),
+        "{saved}"
+    );
+    // The signal also asks about the unavailable premortem before approval.
+    // The core's ticket update must be committed before this step can finish.
+    assert_eq!(packet["refusal"]["code"], "waiting-for-owner", "{packet}");
+    let waiting = r.call(&["next"]);
+    assert_eq!(
+        waiting["questions"][0]["id"], "not-run-premortem",
+        "{waiting}"
+    );
+    let continued = r.call(&["answer", "not-run-premortem", "continue"]);
+    assert_eq!(continued["ok"], true, "{continued}");
+    let packet = r.call(&["done"]);
+    let next_step = if after_questions {
+        "plan-approval"
+    } else {
+        "questions"
+    };
+    assert_eq!(packet["step"], next_step, "{packet}");
+    assert_eq!(r.stub.requests().len(), 1, "only start asks the judge");
+}
+
+#[test]
+fn spec_paths_ignore_appendix_and_run_folder() {
+    if signing_fixture::isolated("spec_paths_ignore_appendix_and_run_folder") {
+        return;
+    }
+    let r = Run::with_judge(
+        "signals-spec-ignore",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"docs"},
+            {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
+        ]}),
+    );
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"signals":{"sensitive-code":{"paths":["auth/**",".adlc/changes/**"]}}}"#,
+    )
+    .unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Clarify the documentation"]);
+    assert_eq!(started["step"], "plan", "{started}");
+    let id = started["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo, id);
+    let spec = support::planning::SPEC
+        .replace(
+            "Keep exported rows readable.",
+            &format!(
+                "Keep exported rows readable in `.adlc/changes/{id}/` (see `.adlc/changes/{id}/notes.txt`)."
+            ),
+        )
+        .replace("\n---\n", "\n--- \n")
+        .replace(
+            "Add a text writer.",
+            "Read `AGENTS.md`, `.adlc/config.json` and `auth/README.md`.",
+        );
+    std::fs::write(r.repo.join(format!(".adlc/changes/{id}/spec.md")), spec).unwrap();
+    let packet = r.call(&["done"]);
+    let saved = r.saved(id);
+    assert!(
+        !saved["signals"].as_array().unwrap().iter().any(|s| {
+            matches!(
+                s["id"].as_str(),
+                Some("trust-root-change" | "sensitive-code")
+            )
+        }),
+        "{saved}"
+    );
+    assert_eq!(packet["step"], "questions", "{packet}");
+}
+
+#[test]
+fn spec_paths_use_the_parser_boundary_after_the_first_section() {
+    if signing_fixture::isolated("spec_paths_use_the_parser_boundary_after_the_first_section") {
+        return;
+    }
+    let r = spec_boundary_run();
+    let started = r.call(&["start", "Clarify the documentation"]);
+    assert_eq!(started["step"], "plan", "{started}");
+    let id = started["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo, id);
+    let spec = support::planning::SPEC
+        .replace("# Export rows\n", "# Export rows\n\n---\n")
+        .replace("Keep exported rows readable.", "Edit `.adlc/config.json`.");
+    assert!(adlc_ticket::spec::parse(&spec).is_ok());
+    std::fs::write(r.repo.join(format!(".adlc/changes/{id}/spec.md")), spec).unwrap();
+    let packet = r.call(&["done"]);
+    assert_spec_trust_signal(&r.saved(id), ".adlc/config.json", &packet);
+}
+
+#[test]
+fn spec_paths_scan_all_text_when_the_spec_has_no_valid_boundary() {
+    if signing_fixture::isolated("spec_paths_scan_all_text_when_the_spec_has_no_valid_boundary") {
+        return;
+    }
+    for divider in ["\n---\n", "\n"] {
+        let r = spec_boundary_run();
+        let started = r.call(&["start", "Clarify the documentation"]);
+        assert_eq!(started["step"], "plan", "{started}");
+        let id = started["run"].as_str().unwrap();
+        support::planning::write_plan(&r.repo, id);
+        let spec = support::planning::SPEC
+            .replace("\n---\n", divider)
+            .replace("## Appendix", "## Unknown heading")
+            .replace("Add a text writer.", "Read `AGENTS.md`.");
+        assert!(adlc_ticket::spec::parse(&spec).is_err());
+        std::fs::write(r.repo.join(format!(".adlc/changes/{id}/spec.md")), spec).unwrap();
+        // `done` rejects an invalid spec before signal routing. Exercise the fallback directly.
+        let repo = adlc_core::git::discover(&r.repo).unwrap();
+        let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+        adlc_core::signals::after(
+            &repo,
+            &mut state,
+            &adlc_core::steps::signals_fixture(),
+            "plan",
+            false,
+        )
+        .unwrap();
+        assert_spec_trust_signal(&r.saved(id), "AGENTS.md", &Value::Null);
+    }
+}
+
+fn spec_boundary_run() -> Run {
+    Run::with_judge(
+        "signals-spec-boundary",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"docs"},
+            {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
+        ]}),
+    )
+}
+
+fn assert_spec_trust_signal(saved: &Value, path: &str, packet: &Value) {
+    assert!(
+        saved["signals"].as_array().unwrap().iter().any(|s| {
+            s["id"] == "trust-root-change"
+                && s["from"] == "request"
+                && s["reason"].as_str().unwrap().contains(path)
+        }),
+        "{saved}; packet: {packet}"
+    );
+}
+
+#[test]
+fn spec_paths_raise_sensitive_code_when_current_config_is_broken() {
+    if signing_fixture::isolated("spec_paths_raise_sensitive_code_when_current_config_is_broken") {
+        return;
+    }
+    let r = Run::with_judge(
+        "signals-spec-broken-config",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"docs"},
+            {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
+        ]}),
+    );
+    let started = r.call(&["start", "Clarify the documentation"]);
+    assert_eq!(started["step"], "plan", "{started}");
+    let id = started["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo, id);
+    std::fs::write(r.repo.join(".adlc/config.json"), "{").unwrap();
+    let reply = r.call(&["done"]);
+    let saved = r.saved(id);
+    assert!(
+        saved["signals"].as_array().unwrap().iter().any(|s| {
+            s["id"] == "sensitive-code"
+                && s["from"] == "repo-config"
+                && s["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Cannot read current signal config")
+        }),
+        "{saved}; packet: {reply}"
+    );
+}
+
+#[test]
 fn diff_uses_removed_base_patterns_and_adds_steps() {
     if signing_fixture::isolated("diff_uses_removed_base_patterns_and_adds_steps") {
         return;

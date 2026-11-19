@@ -11,6 +11,7 @@ pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 pub use diff::{WorkingFileError, diff_between, diff_between_matching};
 pub use rules::{
     config_unavailable, diff_rules, ignored, plan_rules, planner_signals, request_rules,
+    spec_path_signals,
 };
 use serde::{Deserialize, Serialize};
 

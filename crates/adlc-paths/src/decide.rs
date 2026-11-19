@@ -420,7 +420,7 @@ fn git_environment_denial() -> Decision {
 
 fn signing_denial(denial: shell::SigningDenial) -> Decision {
     match denial {
-        shell::SigningDenial::Eval => eval_denial(),
+        shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to run `adlc-next stop` in their terminal.".into()),
@@ -914,21 +914,22 @@ fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Opt
         if !glob::any_match(&frozen, path) && !crate::broad::is_git_dir(path) {
             continue;
         }
-        let allowed = if ctx.may_write.is_empty() {
-            "then call next to see the open step".to_string()
+        let next = if ctx.may_write.is_empty() {
+            format!(
+                "Leave `{path}` unchanged; this step writes no files; do its work without writing, then call done; call next to reread the step."
+            )
         } else {
             format!(
-                "and change files inside {}, then call done",
+                "Leave `{path}` unchanged and change files inside {}, then call done.",
                 ctx.may_write.join(", ")
             )
         };
-        let joiner = if ctx.may_write.is_empty() { ", " } else { " " };
         return Some(deny(
             format!(
                 "`{path}` is frozen in step `{}`; frozen files stay as they are.",
                 ctx.step
             ),
-            format!("Leave `{path}` unchanged{joiner}{allowed}."),
+            next,
         ));
     }
     for path in &paths.written {
@@ -1113,7 +1114,7 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
                 "Step `{}` may write no files; `{path}` is outside it.",
                 ctx.step
             ),
-            "Do not write files in this step; call next to see the open step.".to_string(),
+            "This step writes no files; do its work without writing, then call done; call next to reread the step.".to_string(),
         )
     } else {
         let allowed = ctx.may_write.join(", ");
@@ -1152,8 +1153,8 @@ pub fn session_chain(
         }
     }
     Err(deny(
-        "Cannot find the run of this session.".into(),
-        "Start the subagent from the session that holds the run.".into(),
+        "Cannot find the run of this session: its parent chain loops or exceeds the depth limit.".into(),
+        "Call adlc_next from the session that started the run, or ask the owner to run /adlc-next again.".into(),
     ))
 }
 
@@ -1188,10 +1189,13 @@ pub fn decide_for_session(
     Decision::Allow
 }
 
-fn eval_denial() -> Decision {
+const EVAL_VARIABLE_NEXT: &str =
+    "Run the command without ADLC_NEXT_EVAL; only the eval harness sets it.";
+
+fn eval_denial(next: &str) -> Decision {
     deny(
         "Eval mode is set only by the process that starts the core.".into(),
-        "Do not name ADLC_NEXT_EVAL in agent commands or access the dedicated eval folders.".into(),
+        next.into(),
     )
 }
 
@@ -1242,7 +1246,7 @@ pub fn eval_boundary_at(
         vec![]
     };
     if commands.iter().any(|s| shell::names_eval_variable(s)) {
-        return Some(eval_denial());
+        return Some(eval_denial(EVAL_VARIABLE_NEXT));
     }
     fn names(
         value: &Value,
@@ -1304,5 +1308,7 @@ pub fn eval_boundary_at(
         tool.to_ascii_lowercase().as_str(),
         "write" | "edit" | "multiedit"
     );
-    (!folders.is_empty() && names(args, &cwd, folders, 0, file_content)).then(eval_denial)
+    (!folders.is_empty() && names(args, &cwd, folders, 0, file_content)).then(|| {
+        eval_denial("Leave the eval folders unchanged and continue the step without them.")
+    })
 }

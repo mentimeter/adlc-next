@@ -1207,7 +1207,7 @@ pub(crate) fn after_with_eval(
     if table.signal_driven() {
         run = verified(&repo.top, &dir, st, &table.ids())?;
     }
-    checked_base(&dir, st, &run)?;
+    let base = checked_base(&dir, st, &run)?.base.as_deref();
     let ctx = CheckCtx {
         eval: mode,
         top: &repo.top,
@@ -1257,6 +1257,20 @@ pub(crate) fn after_with_eval(
         }
     }
     let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
+    if matches!(step, "plan" | "questions")
+        && let Ok(spec) = std::fs::read_to_string(changes.join("spec.md"))
+    {
+        let current = config(&repo.top)
+            .ok()
+            .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
+        let unavailable = current.is_none();
+        let rules = base_rules(&repo.top, base)?.union(current.unwrap_or_default());
+        let text = adlc_ticket::spec::covered_prefix(&spec).unwrap_or(&spec);
+        added.extend(adlc_signals::spec_path_signals(text, &rules));
+        if unavailable {
+            added.push(adlc_signals::config_unavailable());
+        }
+    }
     let questions: Value = std::fs::read(changes.join("questions.json"))
         .ok()
         .and_then(|s| serde_json::from_slice(&s).ok())

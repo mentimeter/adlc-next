@@ -141,7 +141,7 @@ fn a_member_does_not_hide_a_loop_later_in_its_parent_chain() {
     fake.set_step("member", build());
     assert!(matches!(
         decide_for_session(&fake, "member", "read", &json!({"filePath":"x"})),
-        Decision::Deny { reason, .. } if reason == "Cannot find the run of this session."
+        Decision::Deny { reason, .. } if reason == "Cannot find the run of this session: its parent chain loops or exceeds the depth limit."
     ));
 }
 
@@ -153,10 +153,44 @@ fn a_parent_cycle_is_denied() {
         match decide_for_session(&fake, session, "read", &json!({"filePath": "x"})) {
             Decision::Deny { reason, next } => {
                 assert!(reason.contains("find the run of this session"), "{reason}");
-                assert!(next.contains("holds the run"), "{next}");
+                assert_eq!(
+                    next,
+                    "Call adlc_next from the session that started the run, or ask the owner to run /adlc-next again."
+                );
             }
             Decision::Allow => panic!("a cycle must be denied"),
         }
+    }
+}
+
+#[test]
+fn read_only_step_denials_say_how_to_finish_without_writing() {
+    let fake = run();
+    fake.set_step("main", step("static-checks", &[], &["tests/fee_test.rs"]));
+    for (path, expected_reason, prefix) in [
+        ("src/lib.rs", "may write no files", ""),
+        (
+            "tests/fee_test.rs",
+            "is frozen",
+            "Leave `tests/fee_test.rs` unchanged; ",
+        ),
+    ] {
+        let Decision::Deny { reason, next } =
+            decide_for_session(&fake, "main", "write", &write_to(path))
+        else {
+            panic!("static-checks wrote {path}");
+        };
+        assert!(
+            reason.contains(path) && reason.contains(expected_reason),
+            "{reason}"
+        );
+        let guidance = if prefix.is_empty() { "This" } else { "this" };
+        assert_eq!(
+            next,
+            format!(
+                "{prefix}{guidance} step writes no files; do its work without writing, then call done; call next to reread the step."
+            )
+        );
     }
 }
 

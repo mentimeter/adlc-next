@@ -260,7 +260,12 @@ Identifiers of the starting list (**decided**):
 
 Rules (**decided**):
 
-- Signals are computed from the request at the start, from the diff after the build, and by CI on the trusted base.
+- Signals are computed from the request at the start, from the covered part of the plan's `spec.md` (above the
+  divider recognized by the spec parser) at `plan` and `questions`, from the diff after the build, and by CI on
+  the trusted base. If the spec cannot be parsed or has no divider, the core scans the whole text. The scan uses
+  only request path rules, without a judge, and ignores paths under `.adlc/changes/`. Path matches record
+  `from: request`. An unreadable or invalid current signal config adds `sensitive-code` from `repo-config`.
+  An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
   During a run a signal can be added, never dropped.
   Signals from the checked statement chain are merged into the run before its steps are derived.
 - **Proposed (#324).** For existing work the core computes diff signals at start from `B..H` and adds `existing-work`
@@ -654,8 +659,12 @@ The chat prompt check requires this block inside the shown plan text.
   - the prompt shows the core's rendering of the plan that is covered now;
   - the answer is `Approve`.
 
-  Any other answer signs nothing; `T` names the `change` flow. `approve --chat` takes no `--run`; the session names
-  the run. Bad JSON on stdin refuses `bad-json`.
+  Any other answer signs nothing. `T` names the `change` flow for `Change` or a typed answer; for a typed answer it
+  also asks the agent to reply and show the prompt again. Its quote removes backticks, collapses whitespace, and
+  is at most 300 characters, including an ellipsis when shortened. Malformed answers are reported separately from
+  a stopped prompt. If the person stops the prompt or types `approve` outside it, the agent says nothing was signed,
+  then shows the same prompt again or offers `adlc-next approve`.
+  `approve --chat` takes no `--run`; the session names the run. Bad JSON on stdin refuses `bad-json`.
 
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).

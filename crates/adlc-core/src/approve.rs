@@ -141,7 +141,9 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
 fn again(source: Source) -> &'static str {
     match source {
         Source::Terminal => "run adlc-next approve again",
-        Source::Chat => "approve in the chat prompt again, or run adlc-next approve in a terminal",
+        Source::Chat => {
+            "call the question tool again with the packet's approvalPrompt args exactly, or ask the owner to run `adlc-next approve` in their terminal"
+        }
     }
 }
 
@@ -343,17 +345,47 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
     let Some(approval) = st.questions.iter().find(|q| q.id.starts_with("approval-")) else {
         return refuse("There is no open plan approval, so nothing was signed. Call adlc_next with action next.".into());
     };
-    let answers = request["answers"].as_array().map(Vec::as_slice);
-    let answer = match answers {
-        Some([Value::Array(picked)]) => match picked.as_slice() {
-            [Value::String(picked)] => picked.trim(),
-            _ => "",
-        },
-        _ => "",
+    let malformed = |problem: &str| {
+        text(format!(
+            "The approval prompt came back with {problem}, so nothing was signed. For question {}, call the question tool again with the packet's approvalPrompt args exactly, or ask the owner to run `adlc-next approve` in their terminal.",
+            approval.id
+        ))
     };
-    if !answer.eq_ignore_ascii_case("approve") || question["multiple"] == true {
+    let answer = match request["answers"].as_array().map(Vec::as_slice) {
+        Some([]) => "",
+        Some([Value::Array(picked)]) => match picked.as_slice() {
+            [] => "",
+            [Value::String(picked)] => picked.as_str(),
+            [_, _, ..] => return malformed(&format!("{} answers", picked.len())),
+            _ => return malformed("an unreadable answer"),
+        },
+        Some(answers @ [_, _, ..]) => return malformed(&format!("{} answers", answers.len())),
+        _ => return malformed("an unreadable answer"),
+    };
+    let label = answer.trim();
+    if label.eq_ignore_ascii_case("change") || question["multiple"] == true {
         return text(format!(
-            "The owner answered `{answer}` in the approval prompt, so nothing was signed. If they want changes, submit `change` with answer for question {}, then submit their change word for word for the follow-up question.",
+            "The owner answered `{label}` in the approval prompt, so nothing was signed. If they want changes, submit `change` with answer for question {}, then submit their change word for word for the follow-up question.",
+            approval.id
+        ));
+    }
+    if label.is_empty() {
+        return text(format!(
+            "The owner stopped the approval prompt, so nothing was signed. For question {}, call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal.",
+            approval.id
+        ));
+    }
+    if !label.eq_ignore_ascii_case("approve") {
+        let answer = answer.replace('`', "");
+        let flat = answer.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut chars = flat.chars();
+        let mut answer: String = chars.by_ref().take(300).collect();
+        if chars.next().is_some() {
+            answer.pop();
+            answer.push('…');
+        }
+        return text(format!(
+            "The owner wrote `{answer}` in the approval prompt instead of picking an option, so nothing was signed. Reply to what they wrote. If it asks for a change, submit `change` with answer for question {}, then submit their original words exactly for the follow-up question. Then call the question tool again with the packet's approvalPrompt args exactly.",
             approval.id
         ));
     }
