@@ -2018,6 +2018,10 @@ At `start` the adapter reports the harness's **capabilities**: `toolHook`, `suba
 `questions`, `notifications`, `commandExpansion`, `approvalPrompt`. A run on a harness that lacks one still runs. The certificate lists
 what was missing, and a policy can require capabilities where the gate enforces (**decided**).
 
+**Proposed (#468, #469).** When a `start` reply carries `sessionTitle`, the adapter sets the session's title to it and
+does nothing else with it. `notifications` means the adapter shows a reply's `notification` with the harness's own
+notifications; the OpenCode plugin API has none, so the OpenCode adapter reports `false` and the core notifies.
+
 At `start` and `next`, the adapter may also report a top-level `harness` object, separate from boolean capabilities:
 
 ```json
@@ -2685,7 +2689,7 @@ Three levels (**decided**). A lower level cannot change what a higher level lock
 |---|---|---|
 | Organisation | A policy file, named by `policy` in the repository's `.adlc/config.json` (**decided**) | Release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate mode |
 | Repository | `.adlc/config.json` | Language packs and test commands, signals added or relaxed per directory, review rounds, rule packs, gate mode, `signing: { mode: "git" \| "unsigned", emailDomain }` |
-| Personal | `~/.config/adlc/settings.json` (`USERPROFILE` replaces `~` off Unix); `ADLC_NEXT_SETTINGS` overrides the path, with an empty value selecting personal defaults for reads and refusing writes | `pullRequest.hold` (boolean, default false) finishes after certification without a pull request; `worktree.mode` (`reuse` by default, `new`, `ask` or `off`) is read but its behaviour belongs to #325; `owner.away` (`off` by default, `5m`, `10m`, `30m` or `1h`) takes due planning recommendations; **Proposed (#464, #465):** `planReview.team` (boolean, default false) opens the plan for team review before approval; `approval.express` (boolean, default false) lets the core approve a plan without risk (§6) |
+| Personal | `~/.config/adlc/settings.json` (`USERPROFILE` replaces `~` off Unix); `ADLC_NEXT_SETTINGS` overrides the path, with an empty value selecting personal defaults for reads and refusing writes | `pullRequest.hold` (boolean, default false) finishes after certification without a pull request; `worktree.mode` (`reuse` by default, `new`, `ask` or `off`) is read but its behaviour belongs to #325; `owner.away` (`off` by default, `5m`, `10m`, `30m` or `1h`) takes due planning recommendations; **Proposed (#464, #465):** `planReview.team` (boolean, default false) opens the plan for team review before approval; `approval.express` (boolean, default false) lets the core approve a plan without risk (§6); **Proposed (#468, #469):** `pullRequest.draft`, `pullRequest.titleRule`, `branch.nameRule`, `session.titleRule`, `questions.level` and `notify.waiting`, below |
 
 A missing personal settings file uses defaults. The settings JSON lists these three keys, with title, meaning,
 labelled and described options, default, current, source and `lockedBy`. Sources are `default`, `repository`, `personal`
@@ -2708,6 +2712,33 @@ and a personal `false` does not turn off a repository `true`. The engine reads t
 reviewers from the config at the run's base commit, so a run cannot change them for itself. `settings` shows source
 `repository` when the working tree's config turns it on and no personal value is set. `approval.express` is personal
 only; no repository or policy key turns it on.
+
+**Proposed (#468, #469).** More personal keys, each listed in the settings JSON after those above, each with a
+default that keeps today's behaviour, and each ignored by eval runs, which use their own policies (§7.5):
+
+| Key | Values | Default | Effect |
+|---|---|---|---|
+| `pullRequest.draft` | boolean | `false` | `true` makes the `pull-request` step name `gh pr create --draft`; with a draft that team review opened (§6), `false` names `gh pr ready` and `true` leaves it a draft. The check already accepts a draft. |
+| `pullRequest.titleRule` | text | empty | The planner and builder briefs, and the `minimal` and `pull-request` instructions, end with `Title rule: <text>` for commit subjects and the pull request title. |
+| `branch.nameRule` | text | empty | Read and validated; how a run names a branch it creates belongs to #325, like `worktree.mode`. |
+| `session.titleRule` | text with `{request}`, `{repo}`, `{run}` | empty | The `start` reply carries `sessionTitle`, the rule filled in (§8). Empty leaves the harness's own title and the field absent. |
+| `questions.level` | `default`, `close-calls`, `every-choice` | `default` | The planner brief at `plan` and `questions` adds one sentence: `close-calls` asks only questions without a clear recommended answer and records the other choices in the spec; `every-choice` asks about each choice the spec makes. Core-owned questions and the steps that signals schedule do not change. |
+| `notify.waiting` | boolean | `false` | Notifications, below. |
+
+A text value is one line of at most 200 characters with no control characters; an empty value clears it. Other
+placeholders in `session.titleRule` refuse `setting-value`. Filled-in titles take the first line of the request,
+scrubbed (§9.4), without backticks, at most 80 characters with `…` when cut.
+
+**Notifications (#469, proposed).** With `notify.waiting` on, in a real run, the core sends one notification when the
+run starts waiting for its owner or an engineer (a planning or intent question, plan approval, team review, a
+handover), and one when it finishes. It does not repeat while the same questions stay open, and a stop sends none.
+The title is `adlc-next: <repository folder name>`; the text is the ticket title (before the plan, the request's
+first line), then `waits for <what>` or `finished`, shortened like `sessionTitle`. It never includes question text,
+code, paths or command output. When the adapter reports `notifications` (§8), the reply carries
+`notification: {title, text}` for the harness to show. Otherwise the core runs `ADLC_NEXT_NOTIFIER` when it is set,
+with the title and text as two arguments and no shell, or on macOS `osascript` with the same two arguments; elsewhere
+nothing is sent. A notifier gets five seconds; its failure never fails the operation. The log records a `notified`
+event with the moment and whether it was sent. State keeps the last notified moment.
 
 An unreadable file, invalid JSON, duplicate key at the top level or in a touched section, non-object,
 non-boolean `pullRequest.hold`, invalid `worktree.mode` or invalid `owner.away` refuses
