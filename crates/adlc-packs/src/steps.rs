@@ -561,9 +561,7 @@ fn static_output_failures(
         output = std::borrow::Cow::Owned(clean);
     }
     // When the compiler gives primary locations, ignore summaries, excerpts and related locations.
-    let located = output
-        .lines()
-        .any(|line| compiler_error_path(line).is_some());
+    let located = output.lines().any(|line| compiler_error(line).is_some());
     let files: Vec<_> = files
         .iter()
         .map(|file| {
@@ -574,11 +572,11 @@ fn static_output_failures(
         })
         .collect();
     let failures = output.lines().filter(|line| {
-        if allow.iter().any(|substring| line.contains(substring)) {
-            return false;
-        }
         if located {
-            compiler_error_path(line).is_some_and(|path| {
+            compiler_error(line).is_some_and(|(path, diagnostic)| {
+                if allow.iter().any(|prefix| diagnostic.starts_with(prefix)) {
+                    return false;
+                }
                 let path = normalize_output_path(path);
                 let path = path.strip_prefix("./").unwrap_or(&path);
                 files
@@ -591,15 +589,25 @@ fn static_output_failures(
                 .any(|(file, absolute)| format_output_names(line, file, absolute))
         }
     });
+    // Leave room for the omission count and its newline within the byte budget.
+    const DIAGNOSTIC_BYTES: usize = 4096 - 32;
+    const LINE_BYTES: usize = 1000;
     let mut lines = Vec::new();
+    let mut bytes = 0;
     let mut omitted = 0;
     for line in failures {
-        if lines.len() == 50 {
-            omitted += 1;
-        } else if let Some((at, _)) = line.char_indices().nth(1000) {
-            lines.push(format!("{}…", &line[..at]));
+        let line = if line.len() > LINE_BYTES {
+            let at = line.floor_char_boundary(LINE_BYTES - '…'.len_utf8());
+            std::borrow::Cow::Owned(format!("{}…", &line[..at]))
         } else {
-            lines.push(line.to_owned());
+            std::borrow::Cow::Borrowed(line)
+        };
+        let size = line.len() + 1;
+        if omitted > 0 || lines.len() == 50 || bytes + size > DIAGNOSTIC_BYTES {
+            omitted += 1;
+        } else {
+            bytes += size;
+            lines.push(line.into_owned());
         }
     }
     if omitted > 0 {
@@ -608,24 +616,24 @@ fn static_output_failures(
     lines
 }
 
-fn compiler_error_path(line: &str) -> Option<&str> {
+fn compiler_error(line: &str) -> Option<(&str, &str)> {
     if line.starts_with(char::is_whitespace) {
         return None;
     }
     let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    let path_at = |path, row, col| (number(row) && number(col)).then_some(path);
-    let plain = || {
-        let (location, _) = line.split_once("): error ")?;
-        let (path, coordinates) = location.rsplit_once('(')?;
-        let (row, col) = coordinates.split_once(',')?;
-        path_at(path, row, col)
-    };
-    plain().or_else(|| {
-        let (location, _) = line.split_once(" - error ")?;
-        let mut parts = location.rsplitn(3, ':');
-        let col = parts.next()?;
-        let row = parts.next()?;
-        path_at(parts.next()?, row, col)
+    line.match_indices("error ").find_map(|(at, _)| {
+        let (location, diagnostic) = line.split_at(at);
+        let (path, row, col) = if let Some(location) = location.strip_suffix("): ") {
+            let (path, coordinates) = location.rsplit_once('(')?;
+            let (row, col) = coordinates.split_once(',')?;
+            (path, row, col)
+        } else {
+            let mut parts = location.strip_suffix(" - ")?.rsplitn(3, ':');
+            let col = parts.next()?;
+            let row = parts.next()?;
+            (parts.next()?, row, col)
+        };
+        (number(row) && number(col)).then_some((path, diagnostic))
     })
 }
 

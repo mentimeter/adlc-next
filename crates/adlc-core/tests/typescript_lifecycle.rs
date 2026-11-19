@@ -166,6 +166,19 @@ fn test_first_allows_a_missing_export() {
 }
 
 #[test]
+fn test_first_refuses_a_missing_export_from_a_non_relative_module() {
+    let Some((mut model, run)) = at_test_first(false, false) else {
+        return;
+    };
+    let test = RED_TEST.replace(
+        "import test from 'node:test';",
+        "import { freightFee as test } from 'node:test';",
+    );
+    model.replay(vec![Call::write("test/new.test.ts", test)]);
+    assert_static_refusal(&mut model, &run, "typescript/typecheck", "TS2305");
+}
+
+#[test]
 fn test_first_refuses_a_type_error_alongside_a_missing_export() {
     let Some((mut model, run)) = at_test_first(false, true) else {
         return;

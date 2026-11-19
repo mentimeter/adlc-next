@@ -475,10 +475,12 @@ names the command and asks the builder to format the tests, commit and call done
 After format checks, `test-first` runs non-format static checks with `testFirst` from the same packs. It runs commands
 as configured, including repository replacements, without adding file arguments unless the command uses `{files}`.
 TypeScript's `tsc` runs on the whole project using its `tsconfig`; diagnostic lines are filtered by their source file.
-A failing command's lines on changed test files are refused unless they contain an `allow` substring. The TypeScript
-pack allows selected errors for code that does not exist yet, such as a missing export or a missing relative import.
-TS2339 and TS2551 can also hide a typo on an existing type; this is an accepted trade-off. The final `static-checks`
-step does not apply the allow list. For in-process lint, error findings on changed test files refuse the step;
+A failing command's lines on changed test files are refused unless the diagnostic after its file and location starts
+with an `allow` prefix. The TypeScript pack allows TS2305, TS2307, TS2459, TS2460, TS2614 and TS2724 only when
+the reported module specifier starts with `./` or `../`. TS2306 reports a resolved path, not the import specifier, so
+it is not allowed. The pack also allows TS2339, TS2551, TS2554, TS2555 and TS2353. TS2339 and TS2551 can hide a
+typo on an existing type; this is an accepted trade-off. The final `static-checks` step does not apply the allow list.
+For in-process lint, error findings on changed test files refuse the step;
 lint rules still decide whether they apply to tests. The refusal shows the check, command and failing lines, and asks
 the builder to fix the tests, commit only the test files and call done.
 
@@ -2303,8 +2305,8 @@ The manifest:
   A `lint` check runs inside the core with the pack's embedded rule data and grammars. It can be replaced like any check;
   its command label is `adlc-lint <file>`.
 - `"testFirst": {}` opts a static check into `test-first`. Command checks may set `testFirst.allow` to a list of
-  nonempty literal substrings, matched against each diagnostic line. Lint checks cannot set `allow`.
-  Unknown keys are refused. Format checks run before opted-in checks and keep their existing rules.
+  nonempty literal prefixes matched at the start of a diagnostic after its file and location. Lint checks cannot set
+  `allow`. Unknown keys are refused. Format checks cannot set `testFirst`; they already run before opted-in checks.
 - Static commands run without a shell. They split their words as checks do (§4). An unquoted standalone `{files}`
   argument expands to that pack's changed files that still exist, one argument per path. Without it, the command runs
   once for the project. Repository `.adlc/config.json`

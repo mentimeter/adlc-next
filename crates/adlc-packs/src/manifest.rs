@@ -131,6 +131,12 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             )));
         }
         let test_first = check.get("testFirst");
+        let format = check["kind"] == "format";
+        if format && test_first.is_some() {
+            return Err(error(format!(
+                "/staticChecks/{id}/testFirst: format checks already run at test-first. Remove testFirst."
+            )));
+        }
         if lint.is_some() && test_first.is_some_and(|opt| opt.get("allow").is_some()) {
             return Err(error(format!(
                 "/staticChecks/{id}/testFirst: a lint check cannot set allow. Remove allow or use a command check."
@@ -142,7 +148,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 .map(String::from)
                 .unwrap_or_else(|| format!("adlc-lint {}", lint.unwrap())),
             lint: lint.map(String::from),
-            format: check["kind"] == "format",
+            format,
             test_first: test_first.map(|opt| TestFirstCheck {
                 allow: opt.get("allow").map(strings).unwrap_or_default(),
             }),

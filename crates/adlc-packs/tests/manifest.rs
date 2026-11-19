@@ -102,6 +102,19 @@ fn test_first_static_check_manifest_rejects_unknown_keys_and_lint_allow() {
 }
 
 #[test]
+fn test_first_static_check_manifest_rejects_format_opt_in() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["staticChecks"] = json!([
+        {"id":"format","command":"git --version","kind":"format","testFirst":{}}
+    ]);
+    let error = parse("rust", &value.to_string()).unwrap_err();
+    assert!(
+        error.message.contains("testFirst") && error.message.contains("format"),
+        "{error}"
+    );
+}
+
+#[test]
 fn lint_checks_cannot_set_a_format_kind() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value["staticChecks"] = json!([{"id":"security-lint","lint":"lint.json","kind":"format"}]);

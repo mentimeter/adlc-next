@@ -84,6 +84,40 @@ fn static_output_matches_generic_paths_and_bounds_the_refusal() {
 }
 
 #[test]
+fn static_output_only_allows_a_prefix_of_the_diagnostic() {
+    let refused = r#"test/new.test.ts(5,7): error TS2322: Type '"error TS2339:"' is not assignable to type 'number'."#;
+    let output = format!(
+        "{refused}\ntest/new.test.ts:6:7 - error TS2339: Property 'missing' does not exist."
+    );
+    assert_eq!(
+        static_output_failures(
+            &output,
+            Path::new("/repo"),
+            &["test/new.test.ts".into()],
+            &["error TS2339:".into()],
+        ),
+        [refused]
+    );
+}
+
+#[test]
+fn static_output_caps_total_bytes_and_counts_omitted_lines() {
+    let line = format!("test/new.test.ts(5,7): error TS2322: {}\n", "é".repeat(950));
+    let lines = static_output_failures(
+        &line.repeat(20),
+        Path::new("/repo"),
+        &["test/new.test.ts".into()],
+        &[],
+    );
+    assert!(lines.join("\n").len() <= 4096);
+    assert!(lines[0].starts_with("test/new.test.ts(5,7): error TS2322:"));
+    assert_eq!(
+        lines.last().unwrap(),
+        &format!("and {} more", 21 - lines.len())
+    );
+}
+
+#[test]
 fn format_path_matching_accepts_windows_absolute_and_verbatim_paths() {
     for top in [r"C:\repo\tests\a.rs", r"\\?\C:\repo\tests\a.rs"] {
         for output in [
