@@ -73,28 +73,18 @@ fn reference_char(c: char) -> bool {
     word(c) || matches!(c, '-' | '/')
 }
 
-fn issue_word_before(prefix: &str) -> bool {
+fn issue_word_before(prefix: &str, at_request_start: bool) -> bool {
     let trimmed = prefix.trim_end();
-    trimmed.len() < prefix.len()
-        && matches!(
-            trimmed
-                .rsplit(|c| !word(c))
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .as_str(),
-            "do" | "fix"
-                | "fixes"
-                | "fixed"
-                | "close"
-                | "closes"
-                | "closed"
-                | "resolve"
-                | "resolves"
-                | "resolved"
-                | "issue"
-                | "implement"
-        )
+    if trimmed.len() == prefix.len() {
+        return false;
+    }
+    let preceding = trimmed.rsplit(|c| !word(c)).next().unwrap_or_default();
+    match preceding.to_ascii_lowercase().as_str() {
+        "do" => at_request_start && trimmed.trim_start().eq_ignore_ascii_case("do"),
+        "fix" | "fixes" | "fixed" | "close" | "closes" | "closed" | "resolve" | "resolves"
+        | "resolved" | "issue" | "implement" => true,
+        _ => false,
+    }
 }
 
 fn code_span_end(mut text: &str, ticks: usize) -> Option<&str> {
@@ -108,7 +98,7 @@ fn code_span_end(mut text: &str, ticks: usize) -> Option<&str> {
     None
 }
 
-fn first_in_prose(prose: &str) -> Option<Reference<'_>> {
+fn first_in_prose(prose: &str, at_request_start: bool) -> Option<Reference<'_>> {
     let mut rest = prose;
     let mut left = None;
     while let Some(ch) = rest.chars().next() {
@@ -122,7 +112,8 @@ fn first_in_prose(prose: &str) -> Option<Reference<'_>> {
         }
         if boundary && let Some((reference, tail)) = at(rest) {
             let matches = if reference.repo.is_none() {
-                !tail.starts_with(word) && issue_word_before(&prose[..prose.len() - rest.len()])
+                !tail.starts_with(word)
+                    && issue_word_before(&prose[..prose.len() - rest.len()], at_request_start)
             } else {
                 !tail.starts_with(reference_char)
                     && !tail
@@ -162,7 +153,9 @@ pub(crate) fn first(request: &str) -> Option<Reference<'_>> {
         if let Some((marker, length, tail)) = fence_at(line) {
             match fence {
                 None if marker == b'~' || !tail.contains('`') => {
-                    if let Some(reference) = first_in_prose(&request[prose_start..offset]) {
+                    if let Some(reference) =
+                        first_in_prose(&request[prose_start..offset], prose_start == 0)
+                    {
                         return Some(reference);
                     }
                     fence = Some((marker, length));
@@ -183,7 +176,7 @@ pub(crate) fn first(request: &str) -> Option<Reference<'_>> {
     if fence.is_some() {
         return None;
     }
-    first_in_prose(&request[prose_start..])
+    first_in_prose(&request[prose_start..], prose_start == 0)
 }
 
 impl Reference<'_> {
@@ -300,25 +293,29 @@ fn fetch(repo: &Repo, slug: &str, number: u64, limit: Duration) -> Result<Issue,
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match child.try_wait() {
-                Ok(Some(status)) if status.success() => {
-                    let bytes = receive
+                Ok(Some(status)) => {
+                    let output = receive
                         .recv_timeout(remaining)
-                        .map_err(|_| "gh output did not arrive before the deadline")?
-                        .map_err(|_| "gh output could not be read")?;
-                    if bytes.len() > OUTPUT_LIMIT {
+                        .map_err(|_| "gh output did not arrive before the deadline")
+                        .and_then(|result| result.map_err(|_| "gh output could not be read"));
+                    // Closing the pipe at the cap can make gh exit with an error.
+                    if output
+                        .as_ref()
+                        .is_ok_and(|bytes| bytes.len() > OUTPUT_LIMIT)
+                    {
                         return Err("gh output exceeded the read limit");
                     }
-                    let issue: Issue = serde_json::from_slice(&bytes)
+                    if !status.success() {
+                        return Err(
+                            "gh issue view failed; check access to the issue and gh authentication",
+                        );
+                    }
+                    let issue: Issue = serde_json::from_slice(&output?)
                         .map_err(|_| "gh returned invalid issue JSON")?;
                     if issue.number != number {
                         return Err("gh returned a different issue number");
                     }
                     return Ok(issue);
-                }
-                Ok(Some(_)) => {
-                    return Err(
-                        "gh issue view failed; check access to the issue and gh authentication",
-                    );
                 }
                 Err(_) => return Err("gh could not be checked"),
                 Ok(None) if remaining.is_zero() => return Err("gh timed out"),
@@ -340,6 +337,34 @@ fn quote(label: &str, text: &str) -> String {
     format!("{label}:\n{fence}\n{text}\n{fence}\n\n")
 }
 
+fn format_character(c: char) -> bool {
+    // Unicode General_Category=Format (Cf), unchanged in Unicode 15–17.
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
+}
+
 fn write_context(markdown: &mut String, issue: Issue) -> Option<String> {
     let known: Vec<_> = ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
         .iter()
@@ -349,19 +374,10 @@ fn write_context(markdown: &mut String, issue: Issue) -> Option<String> {
     let clean = |text: &str, limit| {
         let mut text = adlc_evidence::scrub(text, &known);
         let before = text.len();
-        text.retain(|c| {
-            matches!(c, '\n' | '\t')
-                || (!c.is_control()
-                    && !matches!(
-                        c,
-                        '\u{ad}'
-                            | '\u{200b}'..='\u{200f}'
-                            | '\u{202a}'..='\u{202e}'
-                            | '\u{2060}'..='\u{2064}'
-                            | '\u{2066}'..='\u{2069}'
-                            | '\u{feff}'
-                    ))
-        });
+        text.retain(|c| matches!(c, '\n' | '\t') || (!c.is_control() && !format_character(c)));
+        if text.contains(['\u{2028}', '\u{2029}']) {
+            text = text.replace(['\u{2028}', '\u{2029}'], "\n");
+        }
         if text.len() != before {
             // Removing invisible characters can bring the pieces of a secret together.
             text = adlc_evidence::scrub(&text, &known);
@@ -405,6 +421,19 @@ fn write_context(markdown: &mut String, issue: Issue) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::first;
+
+    #[test]
+    fn do_only_names_an_issue_at_the_start_of_the_request() {
+        for (text, expected) in [
+            ("do #358", Some(358)),
+            (" \tDO #358.", Some(358)),
+            ("Please do #1 first", None),
+            ("```\nexample\n```\ndo #1", None),
+            ("Please do #1 first, then fix #2", Some(2)),
+        ] {
+            assert_eq!(first(text).map(|issue| issue.number), expected, "{text}");
+        }
+    }
 
     #[test]
     fn bare_references_require_an_issue_word_or_the_whole_request() {

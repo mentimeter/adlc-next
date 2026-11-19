@@ -895,11 +895,13 @@ as the run's change; the core cannot tell it apart.
 `N` is a positive integer that fits in 64 unsigned bits and ends at a word boundary. Issue URLs may end in `/`.
 A bare reference must be the entire trimmed request or follow whitespace and one of these words (case is ignored):
 `do`, `fix`, `fixes`, `fixed`, `close`, `closes`, `closed`, `resolve`, `resolves`, `resolved`, `issue`, `implement`.
+`do` counts only as the first word of the trimmed request.
 A bare reference uses `origin` and is read only if that remote is on `github.com`. Eval runs skip issue reads.
 The core calls `gh issue view` without prompts and caps the read. It saves the title, URL, body and comments in
 `issue.md` beside `request.txt`, not in the working tree. It scrubs secrets, removes control characters other than
-newlines and tabs and strips Unicode format characters, then scrubs again and marks cuts. A failed read does not
-stop `start`; the file gives a short reason instead.
+newlines and tabs, removes format characters (Unicode category `Cf`), and turns line and paragraph separators into
+newlines. Then it scrubs again and marks cuts. A failed read does not stop `start`; the file gives a short reason
+instead.
 
 **Proposed (#324).** Without a request, `start` requires a clean tree even with a fixed step table. Its next action is:
 

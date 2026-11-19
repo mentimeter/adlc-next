@@ -313,6 +313,26 @@ exec /bin/cat "$GH_RESPONSE"
     }
 
     #[test]
+    fn issue_read_reports_the_output_limit_when_the_writer_loses_its_pipe() {
+        let mut fx = Fixture::new(None, false);
+        fs::write(&fx.response, vec![b'x'; 4 * 1024 * 1024]).unwrap();
+        let (issue, _, _) = fx.start(&format!("Do {URL}."));
+        let text = fs::read_to_string(issue).unwrap();
+        assert!(text.contains("gh output exceeded the read limit"), "{text}");
+    }
+
+    #[test]
+    fn issue_context_removes_unicode_format_characters_and_normalizes_separators() {
+        let mut fx = Fixture::new(None, false);
+        let mut response: Value = serde_json::from_slice(&fs::read(&fx.response).unwrap()).unwrap();
+        response["body"] = json!("One\u{e0041}\u{e0042}\u{e007f}\u{61c}\u{2028}Two\u{2029}Three.");
+        fs::write(&fx.response, response.to_string()).unwrap();
+        let (issue, _, _) = fx.start(&format!("Do {URL}."));
+        let text = fs::read_to_string(issue).unwrap();
+        assert!(text.contains("```\nOne\nTwo\nThree.\n```"), "{text:?}");
+    }
+
+    #[test]
     fn read_issue_keeps_signal_free_steps_and_informs_the_main_agent() {
         let curl = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|dir| dir.join("curl"))
