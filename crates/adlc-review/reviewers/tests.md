@@ -1,1 +1,5 @@
-Find missing or ineffective tests of the changed behavior. Check the spec and base review rules. Cite the affected changed source path and new-side line. Return only the required findings JSON; do not invent finding ids.
+Find missing or ineffective tests of the changed behavior. Check the spec and base review rules. Cite the affected changed source path and new-side line.
+
+- Flag a test that needs a tool CI does not install and does not skip when it is missing outside CI, or a filter or matcher that accepts an edge value it should reject, such as a bare `--`, an empty string or a lone `-`.
+
+Return only the required findings JSON; do not invent finding ids.

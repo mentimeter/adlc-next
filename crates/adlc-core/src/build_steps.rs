@@ -2,6 +2,12 @@
 use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step, StepTable};
 use adlc_packs::steps::{self, Ctx, Verdict};
 
+macro_rules! test_quality_checks {
+    () => {
+        "Before done, check that required tools are installed in CI (or tests skip if missing outside CI and fail in CI) and filters reject edge values like bare `--`."
+    };
+}
+
 macro_rules! test_brief {
     (head, $caller:literal, $tail:literal) => {
         test_brief!($caller, "and requires a nonzero exit code.", $tail)
@@ -10,7 +16,7 @@ macro_rules! test_brief {
         test_brief!($caller, "on the run's starting tree. The command must pass on that tree alone and fail with the committed tests overlaid.", $tail)
     };
     ($caller:literal, $proof:literal, $tail:literal) => {
-        concat!("Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done", $caller,
+        concat!("Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. ", test_quality_checks!(), " Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done", $caller,
         "; the core runs test.command, or the test.scopes command that covers the whole change, ", $proof,
         " At test-first, it freezes the tests, .adlc/config.json and ticket.json. Do not change the implementation", $tail)
     };
@@ -26,7 +32,11 @@ const TEST_BRIEF_AT_START: &str = test_brief!(start, "", ".");
 const JOINED_TEST_BRIEF_AT_START: &str = joined_test_brief!(start);
 const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. Change the implementation so the test command and every Check N in the Appendix pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
 const STATIC_FIX_BRIEF: &str = "Call done to run the applicable language packs' static checks. If a check fails, fix it without changing the frozen tests, .adlc/config.json and ticket.json. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. If a refusal says to dispatch the builder, do that work yourself. Keep following \"Continue as the builder\" in this session. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
-pub(crate) const JOINED_TEST_INSTRUCTION: &str = "Dispatch the builder once to write the failing test for the approved plan. It calls done itself and continues in its own session through build, static-checks and mutation while told \"Continue as the builder\". It must not change the implementation before test-first passes; the tests, .adlc/config.json and ticket.json are then frozen. The builder follows these rules: Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done. A skip needs tests.skipReason in the ticket. When the builder returns, call next and follow that packet.";
+pub(crate) const JOINED_TEST_INSTRUCTION: &str = concat!(
+    "Dispatch the builder once to write the failing test for the approved plan. It calls done itself and continues in its own session through build, static-checks and mutation while told \"Continue as the builder\". It must not change the implementation before test-first passes; the tests, .adlc/config.json and ticket.json are then frozen. The builder follows these rules: ",
+    test_quality_checks!(),
+    " Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done. A skip needs tests.skipReason in the ticket. When the builder returns, call next and follow that packet."
+);
 pub(crate) const HAND_BACK: &str = "Return to the main agent now with a one-line result. Do not dispatch and do not answer questions; the main agent continues the run.";
 pub(crate) const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
 
@@ -547,6 +557,26 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn test_first_briefs_check_tool_availability_and_filter_edges() {
+        for brief in [
+            test_first_brief(false, false),
+            test_first_brief(false, true),
+            test_first_brief(true, false),
+            test_first_brief(true, true),
+            JOINED_TEST_INSTRUCTION,
+        ] {
+            for required in [
+                "installed in CI",
+                "skip if missing outside CI and fail in CI",
+                "filters reject",
+                "bare `--`",
+            ] {
+                assert!(brief.contains(required), "missing {required}: {brief}");
+            }
+        }
+    }
 
     #[test]
     fn joined_texts_fit_and_name_the_rules() {
