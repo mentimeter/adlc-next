@@ -10,6 +10,7 @@ adlc-next doctor
 
 Doctor installs [index.ts](index.ts), [package.json](package.json), and `binary.json` in
 `$XDG_CONFIG_HOME/opencode/plugins/adlc-next/`, or `$HOME/.config/opencode/plugins/adlc-next/`.
+It also installs the [report skill](skills/adlc-next-report-issue/SKILL.md) in the config folder's `skills/` directory.
 Relative `XDG_CONFIG_HOME` values are ignored. On Windows, `USERPROFILE` replaces an unset `HOME`.
 The selected config folder must be absolute and contain no `..` components.
 OpenCode 2.2.7 reads a non-empty `OPENCODE_CONFIG_DIR` first, then a non-empty

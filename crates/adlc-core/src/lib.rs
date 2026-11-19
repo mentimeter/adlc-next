@@ -19,6 +19,7 @@ pub mod planning;
 mod publication;
 pub mod pull_request_step;
 pub mod refusal;
+mod report;
 pub mod review_step;
 mod run_documents;
 pub mod second_opinion_step;

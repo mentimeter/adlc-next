@@ -51,14 +51,15 @@ Go back to your repository (`cd` into it) and run doctor there:
 adlc-next doctor
 ```
 
-Doctor installs or updates the OpenCode plugin. **Restart OpenCode or OpenChamber** after that, so it loads the plugin.
+Doctor installs or updates the OpenCode plugin and report skill. **Restart OpenCode or OpenChamber** after that.
 If OpenChamber connects to an OpenCode server on another machine, install and run doctor there. Run doctor again.
-A final `OK` only means the plugin is current. Missing prerequisites still exit zero, so read every line.
+A final `OK` means the plugin and skill are current. Missing prerequisites still exit zero, so read every line.
 
 | Line | What it means | How to fix it |
 |---|---|---|
-| `doctor:` | Doctor stopped (exit 1): PATH or the plugin folder is wrong. | Follow the fix it prints. |
+| `doctor:` | Doctor stopped (exit 1). | Follow the fix it prints. |
 | `plugin:` | The plugin folder. | Nothing to do. |
+| `skill:` | The report skill's status and path. | Nothing to do. |
 | `opencode: warning:` | OpenCode reads another config folder. | Unset the variable it names, then rerun doctor. |
 | `binary:` | The `adlc-next` that this shell finds. | Nothing to do. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |
@@ -114,22 +115,20 @@ You can go back to the earlier tool at any time. adlc-next does not change it, a
 Stop any open adlc-next run first with `adlc-next stop`. Use separate branches for the two tools; see
 [next to the earlier process tool](../adapters/opencode/README.md#next-to-the-earlier-process-tool) for why.
 
-To uninstall the plugin, remove the folder that doctor's `plugin:` line names (usually
-`~/.config/opencode/plugins/adlc-next`). Then restart OpenCode or OpenChamber. You can also delete
-`~/.local/bin/adlc-next`.
+To uninstall, remove the folder that doctor's `plugin:` line names (usually `~/.config/opencode/plugins/adlc-next`)
+and the skill's folder (usually `~/.config/opencode/skills/adlc-next-report-issue`). Then restart OpenCode or
+OpenChamber. You can also delete `~/.local/bin/adlc-next`.
 
 ## When something breaks
 
-Send these:
+In OpenCode or OpenChamber, type `@adlc-next-report-issue` to load the skill, or ask to report a problem.
+It asks what you expected and what happened, shows you the full issue, and files it only when you agree.
 
-- What you asked for, and what happened.
-- The run id and step: run `adlc-next status` on the run's branch and copy `run` and `step`.
-- The refusal text, word for word.
-- The output of `adlc-next --version`, and your OpenCode or OpenChamber version.
-
-Open a [tester report](https://github.com/mentimeter/adlc-next/issues/new?template=tester-report.md), or send a Slack
-DM to the maintainer. This repository will become public, issues included. Do not paste secrets, private code or
-customer data in an issue; send those by DM.
+To report it yourself, open a [tester report](https://github.com/mentimeter/adlc-next/issues/new?template=tester-report.md)
+or send a Slack DM to the maintainer. Say what you asked for, what you expected, and what happened. Run
+`adlc-next report` on the run's branch to get the run id, step, refusal and versions to paste.
+This repository will become public, issues included. Do not paste secrets, private code or customer data in an issue;
+send those by DM.
 
 ## Known limits
 

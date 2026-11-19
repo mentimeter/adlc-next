@@ -1,5 +1,7 @@
 //! Install the user-level adapter.
 pub const OPENCODE_PLUGIN: &str = include_str!("../../../adapters/opencode/index.ts");
+pub const REPORT_SKILL: &str =
+    include_str!("../../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md");
 pub const SIGNING_KEY_NOTE: &str = "signing: note: a process started earlier (in a build step, in the background, or outside a run) can still drive adlc-next approve or answer the chat approval prompt. Use a signing key that needs a touch or a passphrase for each signature to close that.";
 
 use std::ffi::OsString;
@@ -201,6 +203,16 @@ pub enum PluginState {
     UpToDate,
 }
 
+impl PluginState {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Installed => "installed",
+            Self::Updated => "updated",
+            Self::UpToDate => "up to date",
+        }
+    }
+}
+
 pub fn plugin_path(config_dir: &Path) -> PathBuf {
     config_dir.join("plugins/adlc-next")
 }
@@ -267,6 +279,20 @@ fn install_plugin_files(
     })
 }
 
+fn install_report_skill(target: &Path) -> io::Result<PluginState> {
+    if std::fs::read(target).is_ok_and(|bytes| bytes == REPORT_SKILL.as_bytes()) {
+        return Ok(PluginState::UpToDate);
+    }
+    let existed = target.exists();
+    std::fs::create_dir_all(target.parent().expect("skill folder"))?;
+    write_plugin_file(target, REPORT_SKILL, &temp_name(target))?;
+    Ok(if existed {
+        PluginState::Updated
+    } else {
+        PluginState::Installed
+    })
+}
+
 fn temp_name(target: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -327,13 +353,21 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
             config.display()
         ))
     })?;
-    let label = match state {
-        PluginState::Installed => "installed",
-        PluginState::Updated => "updated",
-        PluginState::UpToDate => "up to date",
-    };
-    writeln!(out, "plugin: {label} ({})", plugin_path(&config).display())?;
+    writeln!(
+        out,
+        "plugin: {} ({})",
+        state.label(),
+        plugin_path(&config).display()
+    )?;
     writeln!(out, "plugin-binary: {} (pinned)", pin.display())?;
+    let skill = config.join("skills/adlc-next-report-issue/SKILL.md");
+    let skill_state = install_report_skill(&skill).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot install the report skill at {}: {e}. Check that its folder is writable",
+            skill.display()
+        ))
+    })?;
+    writeln!(out, "skill: {} ({})", skill_state.label(), skill.display())?;
     if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
         && reads != config
     {
@@ -402,7 +436,7 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     }
     model_checks(out)?;
     writeln!(out, "{SIGNING_KEY_NOTE}")?;
-    if state == PluginState::UpToDate {
+    if state == PluginState::UpToDate && skill_state == PluginState::UpToDate {
         writeln!(out, "OK")?;
     }
     Ok(())

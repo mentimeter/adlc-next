@@ -1,6 +1,6 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | serve | conformance <area>`.
+//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | serve | conformance <area>`.
 //! `adlc-next -V | --version` prints the version.
 
 use crate::engine::Engine;
@@ -25,6 +25,7 @@ Verbs:
   serve                   JSON Lines on stdin and stdout, for harness plugins
   approve [--run ID]      approve the covered plan in a person's terminal
   stop [--run ID]         stop an open run in a person's terminal
+  report [--run ID]       print a scrubbed diagnostic bundle
   approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
   verify --chain TICKET [--mode warn|enforce] [--repo owner/name] [--allow-eval]
                           check one statement chain's links and identities
@@ -33,7 +34,7 @@ Verbs:
                           check the pull request with trusted-base policy
   conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub, substitute, run-tests or mutate
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
-  doctor                  install the OpenCode plugin and check signing, gateway key and gh
+  doctor                  install the OpenCode plugin and report skill; check signing, gateway key and gh
   init                    add missing repository test, signing and model settings
   settings [set <key> <value>]  show settings or change a personal choice
 
@@ -58,12 +59,11 @@ fn usage(message: &str) -> Usage {
 
 fn run(args: Vec<String>) -> Result<i32, Usage> {
     let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists."))?;
-    let eval = crate::eval::EvalMode::from_env(&cwd)
-        .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut rest = args.into_iter();
     let mut session = "cli".to_string();
     let mut explicit_session = false;
     let mut run_id: Option<String> = None;
+    let mut repeated_run = false;
     let verb = loop {
         match rest.next().as_deref() {
             Some("--session") => {
@@ -73,6 +73,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     .ok_or_else(|| usage("--session needs a value."))?;
             }
             Some("--run") => {
+                repeated_run |= run_id.is_some();
                 run_id = Some(rest.next().ok_or_else(|| usage("--run needs a run id."))?);
             }
             Some("-h" | "--help" | "help") => {
@@ -88,6 +89,30 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
     };
     let rest: Vec<String> = rest.collect();
+    if verb == "report" {
+        const FORM: &str = "Use adlc-next report [--run ID], without --session.";
+        if explicit_session || repeated_run {
+            return Err(usage(FORM));
+        }
+        let run = match rest.as_slice() {
+            [] => run_id.as_deref(),
+            [flag, id] if flag == "--run" && run_id.is_none() => Some(id.as_str()),
+            _ => return Err(usage(FORM)),
+        };
+        // Loading eval mode can write temporary signing files. Report only reads.
+        return Ok(match crate::report::bundle(&cwd, run) {
+            Ok(text) => {
+                print!("{text}");
+                0
+            }
+            Err(error) => {
+                eprintln!("adlc-next: {error}");
+                1
+            }
+        });
+    }
+    let eval = crate::eval::EvalMode::from_env(&cwd)
+        .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
         "dashboard" | "dash" => {

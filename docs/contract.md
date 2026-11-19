@@ -626,6 +626,11 @@ answers. Discovery failures never fail doctor. Outside a repository, doctor uses
   binary, it prints `opencode-path: pinned; the default macOS desktop PATH (/usr/bin:/bin:/usr/sbin:/sbin) would not find this adlc-next`.
   Other desktop launches can also have a shorter PATH; the pin covers them too.
   This does not fail doctor or change its separate check of the PATH it inherited.
+- **Proposed (#463).** `adlc-next report [--run ID]` shows the branch's run or the named run: id, branch, step,
+  status, who it waits for, title, last refusal, up to five log events, OS, and core and harness versions.
+  It scrubs the whole bundle like evidence and writes nothing. With no run it prints `run: none` and exits 0;
+  an unknown or invalid run id exits 1. Doctor installs the `adlc-next-report-issue` skill next to the plugin,
+  prints `skill:`, and prints `OK` only when both are current.
 
 One command, `/adlc-next` for now and `/adlc` after the final switch (**decided**):
 
@@ -1142,6 +1147,7 @@ Without it, eval evidence exits 1 in warn as well as enforce mode.
 | `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (**decided**, spike 4) |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, lists model choices, and names the signing-key limit of section 8 |
+| `adlc-next report` | Prints a scrubbed report bundle without writing anything |
 
 `adlc-next verify --chain <ticket> [--mode warn|enforce] [--repo owner/name]` checks one chain's links and signatures.
 It reads signing settings from the working tree's `.adlc/config.json`, not the trusted base branch. It does not yet
