@@ -46,6 +46,35 @@ pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
     ChangeSnapshot::read(top, &base(run_dir)?)?.snapshot()
 }
 
+/// Identify the current HEAD and Git-visible working files without running checkout filters.
+/// An unreadable snapshot cannot establish that two checkouts match.
+pub fn checkout_fingerprint(top: &Path) -> Option<String> {
+    let head = git(top, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()?;
+    let commit = match head.status.code()? {
+        0 => String::from_utf8(head.stdout).ok()?.trim().to_owned(),
+        1 => String::new(), // An unborn branch has no starting commit.
+        _ => return None,
+    };
+    let base = if commit.is_empty() {
+        empty_tree(top).ok()?
+    } else {
+        commit.clone()
+    };
+    let change = ChangeSnapshot::read(top, &base).ok()?;
+    let mut digest = Sha256::new();
+    digest.update(commit.as_bytes());
+    digest.update([0]);
+    digest.update(serde_json::to_vec(&change.snapshot().ok()?).ok()?);
+    #[cfg(unix)]
+    for path in &change.paths {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::symlink_metadata(top.join(path)) {
+            digest.update(meta.permissions().mode().to_le_bytes());
+        }
+    }
+    Some(format!("{:x}", digest.finalize()))
+}
+
 fn snapshot_paths(top: &Path, paths: &[String]) -> Result<Value, PackError> {
     let mut files = Vec::new();
     for path in paths {

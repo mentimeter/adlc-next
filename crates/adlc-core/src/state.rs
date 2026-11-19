@@ -67,6 +67,15 @@ pub struct SignalBase {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CountedRefusal {
+    pub step: String,
+    pub message: String,
+    pub next: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub eval: bool,
@@ -101,11 +110,14 @@ pub struct RunState {
     /// Index of the open step. Equals the number of steps when finished.
     pub open: usize,
     pub status: RunStatus,
-    /// Refused `done` calls, by step id.
+    /// Counted tries, by step id.
     pub flail: BTreeMap<String, u32>,
     /// Consecutive waits for dispatched output, by step id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waits: BTreeMap<String, u32>,
+    /// Last counted refusal, until another `done` or handover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted_refusal: Option<CountedRefusal>,
     pub waiting_for: WaitingFor,
     /// Open questions only; an answered question moves to `answers`.
     pub questions: Vec<Question>,
@@ -126,6 +138,12 @@ pub struct RunState {
     /// The signal engine's original diff boundaries, independent of signals.json.
     #[serde(default)]
     pub signal_base: Option<SignalBase>,
+    /// Last commit checked at minimal or a later escalation that adds test-first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimal_head: Option<String>,
+    /// The later escalation can still have work left to prove at HEAD.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minimal_head_advanced: bool,
     /// Digest of the exact core-written signals.json bytes; guarded by path rules, not a key.
     #[serde(default)]
     pub signals_sha256: Option<String>,
@@ -481,6 +499,7 @@ mod tests {
             status: RunStatus::Open,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
             waits: BTreeMap::new(),
+            counted_refusal: None,
             waiting_for: WaitingFor::Agent,
             questions: vec![Question {
                 id: "q-1".into(),
@@ -501,6 +520,8 @@ mod tests {
             harness: None,
             nudges: BTreeMap::new(),
             signal_base: None,
+            minimal_head: None,
+            minimal_head_advanced: false,
             signals_sha256: None,
             previous_signals_sha256: None,
             published_refs: vec![("refs/adlc/cert/synthetic".into(), "a".repeat(40))],

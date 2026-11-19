@@ -277,6 +277,74 @@ pub(crate) fn frozen_base(top: &Path, run: &str, dir: &Path) -> Result<Option<St
     Ok(Some(start))
 }
 
+pub(crate) fn minimal_test_base(
+    top: &Path,
+    run: &str,
+    dir: &Path,
+) -> Result<Option<(String, bool)>, Refusal> {
+    // Fixed step tables used by pack checks have no signal state.
+    if load(dir)?.is_none() {
+        return Ok(None);
+    }
+    let st = state::load_from_dir(dir, run)?;
+    let Some(minimal) = st.minimal_head.as_deref() else {
+        return Ok(None);
+    };
+    let start = st
+        .signal_base
+        .as_ref()
+        .and_then(|base| base.start_head.as_deref());
+    let start = match (start, frozen_base(top, run, dir)?.as_deref()) {
+        (Some(start), Some(frozen)) if start == frozen => start,
+        _ => {
+            return Err(Refusal::new(
+                "signals-state",
+                "The run's starting HEAD changed since minimal.",
+                restart_next(dir),
+            ));
+        }
+    };
+    for (before, after) in [(start, minimal), (minimal, "HEAD")] {
+        if !is_ancestor(top, before, after)? {
+            return Err(Refusal::new(
+                "not-ready",
+                "HEAD no longer has the history checked at minimal.",
+                "Restore the commit from minimal and its history, then call done.",
+            ));
+        }
+    }
+    if has_non_test_change(top, run, minimal, "HEAD")? {
+        return Err(Refusal::new(
+            "not-ready",
+            "Files outside tests and this run's planning folder changed since minimal.",
+            format!(
+                "Run `git diff --name-only {minimal} HEAD` to find those files. Ask the owner to restore them to the recorded commit {minimal} and commit the restoration, then call done. Make further implementation changes in build."
+            ),
+        ));
+    }
+    Ok(Some((start.into(), st.minimal_head_advanced)))
+}
+
+fn is_ancestor(top: &Path, before: &str, after: &str) -> Result<bool, Refusal> {
+    Ok(reader(top)?
+        .args(["merge-base", "--is-ancestor", before, after])
+        .output()
+        .map_err(diff_failure)?
+        .status
+        .success())
+}
+
+fn has_non_test_change(top: &Path, run: &str, before: &str, after: &str) -> Result<bool, Refusal> {
+    let packs = adlc_packs::manifest::builtin().map_err(|error| failure(error.message))?;
+    let plan = format!(".adlc/changes/{run}/");
+    let diff = adlc_signals::diff_between(top, before, after).map_err(diff_failure)?;
+    Ok(diff.files.iter().any(|file| {
+        std::iter::once(file.path.as_str())
+            .chain(file.status.renamed_from())
+            .any(|path| !path.starts_with(&plan) && !packs.iter().any(|pack| pack.is_test(path)))
+    }))
+}
+
 fn load_for_table(dir: &Path, table: &StepTable) -> Result<Option<RunSignals>, Refusal> {
     let run = load(dir)?;
     if run.is_none() && table.signal_driven() {
@@ -874,6 +942,14 @@ pub(crate) fn after_with_eval(
     );
     let mut derived = adlc_signals::steps::derive(&run.signals, &available(table, mode)?);
     derived.reviewers = adlc_review::reviewers::select(&run.signals);
+    let escalating_minimal = derived.steps.iter().any(|id| id == "test-first")
+        && !run.derived.steps.iter().any(|id| id == "test-first")
+        && run
+            .derived
+            .steps
+            .iter()
+            .take(st.open)
+            .any(|id| id == "minimal");
     run.derived.steps =
         adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
     run.derived.not_run = derived.not_run;
@@ -970,6 +1046,32 @@ pub(crate) fn after_with_eval(
                     "Call next and ask the owner before starting build.",
                 ));
             }
+        }
+    }
+    if step == "minimal" {
+        st.minimal_head = if let (Some(start), Some(head)) = (
+            checked_base(&dir, st, &run)?.start_head.as_deref(),
+            head(&repo.top)?,
+        ) && start != head
+        {
+            has_non_test_change(&repo.top, &st.run, start, &head)?.then_some(head)
+        } else {
+            None
+        };
+        st.minimal_head_advanced = false;
+    } else if escalating_minimal {
+        let before = match st.minimal_head.as_deref() {
+            Some(commit) => Some(commit),
+            None => checked_base(&dir, st, &run)?.start_head.as_deref(),
+        };
+        if let Some(before) = before
+            && let Some(head) = head(&repo.top)?
+            && before != head
+            && is_ancestor(&repo.top, before, &head)?
+            && has_non_test_change(&repo.top, &st.run, before, &head)?
+        {
+            st.minimal_head = Some(head);
+            st.minimal_head_advanced = true;
         }
     }
     save(&dir, &run, st)?;

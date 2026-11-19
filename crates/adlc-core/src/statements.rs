@@ -736,23 +736,26 @@ pub(crate) fn record(
     ) {
         record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
     }
-    if step == "base-proof" {
-        let bytes =
-            std::fs::read(state::run_dir(&repo.common_dir, &st.run).join("base-proof.json"))
-                .map_err(|error| {
-                    Refusal::new(
-                        "evidence",
-                        format!("Cannot read base-proof evidence: {error}."),
-                        "Call done to rerun base-proof.",
-                    )
-                })?;
-        evidence.push(structured_evidence(
-            &repo.top,
-            &st.run,
-            "base-proof",
-            &bytes,
-        )?);
-        evidence.extend(existing_work_evidence(repo, st)?);
+    if matches!(step, "base-proof" | "test-first") {
+        match std::fs::read(state::run_dir(&repo.common_dir, &st.run).join("base-proof.json")) {
+            Ok(bytes) => evidence.push(structured_evidence(
+                &repo.top,
+                &st.run,
+                "base-proof",
+                &bytes,
+            )?),
+            Err(error) if step == "test-first" && error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Refusal::new(
+                    "evidence",
+                    format!("Cannot read base-proof evidence: {error}."),
+                    format!("Call done to rerun {step}."),
+                ));
+            }
+        }
+        if step == "base-proof" {
+            evidence.extend(existing_work_evidence(repo, st)?);
+        }
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;

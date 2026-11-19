@@ -2,13 +2,42 @@
 use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step, StepTable};
 use adlc_packs::steps::{self, Ctx, Verdict};
 
-const TEST_BRIEF: &str = "Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs test.command, or the test.scopes command that covers the whole change, and requires a nonzero exit code. At test-first, it freezes the tests, .adlc/config.json and ticket.json. Do not change the implementation.";
-pub(crate) const JOINED_TEST_BRIEF: &str = "Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done yourself; the core runs test.command, or the test.scopes command that covers the whole change, and requires a nonzero exit code. At test-first, it freezes the tests, .adlc/config.json and ticket.json. Do not change the implementation before test-first passes. When the reply says \"Continue as the builder\", follow it in this session through build, static-checks and mutation; do not dispatch. When a refusal says to dispatch the builder, you are the builder: do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
+macro_rules! test_brief {
+    (head, $caller:literal, $tail:literal) => {
+        test_brief!($caller, "and requires a nonzero exit code.", $tail)
+    };
+    (start, $caller:literal, $tail:literal) => {
+        test_brief!($caller, "on the run's starting tree. The command must pass on that tree alone and fail with the committed tests overlaid.", $tail)
+    };
+    ($caller:literal, $proof:literal, $tail:literal) => {
+        concat!("Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done", $caller,
+        "; the core runs test.command, or the test.scopes command that covers the whole change, ", $proof,
+        " At test-first, it freezes the tests, .adlc/config.json and ticket.json. Do not change the implementation", $tail)
+    };
+}
+macro_rules! joined_test_brief {
+    ($tree:ident) => {
+        test_brief!($tree, " yourself", " before test-first passes. When the reply says \"Continue as the builder\", follow it in this session through build, static-checks and mutation; do not dispatch. When a refusal says to dispatch the builder, you are the builder: do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.")
+    };
+}
+const TEST_BRIEF: &str = test_brief!(head, "", ".");
+const JOINED_TEST_BRIEF: &str = joined_test_brief!(head);
+const TEST_BRIEF_AT_START: &str = test_brief!(start, "", ".");
+const JOINED_TEST_BRIEF_AT_START: &str = joined_test_brief!(start);
 const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. Change the implementation so the test command and every Check N in the Appendix pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
 const STATIC_FIX_BRIEF: &str = "Call done to run the applicable language packs' static checks. If a check fails, fix it without changing the frozen tests, .adlc/config.json and ticket.json. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. If a refusal says to dispatch the builder, do that work yourself. Keep following \"Continue as the builder\" in this session. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
 pub(crate) const JOINED_TEST_INSTRUCTION: &str = "Dispatch the builder once to write the failing test for the approved plan. It calls done itself and continues in its own session through build, static-checks and mutation while told \"Continue as the builder\". It must not change the implementation before test-first passes; the tests, .adlc/config.json and ticket.json are then frozen. The builder follows these rules: Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done. A skip needs tests.skipReason in the ticket. When the builder returns, call next and follow that packet.";
 pub(crate) const HAND_BACK: &str = "Return to the main agent now with a one-line result. Do not dispatch and do not answer questions; the main agent continues the run.";
 pub(crate) const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
+
+pub(crate) fn test_first_brief(joined: bool, at_start: bool) -> &'static str {
+    match (joined, at_start) {
+        (false, false) => TEST_BRIEF,
+        (false, true) => TEST_BRIEF_AT_START,
+        (true, false) => JOINED_TEST_BRIEF,
+        (true, true) => JOINED_TEST_BRIEF_AT_START,
+    }
+}
 macro_rules! existing_build_brief {
     () => {
         "Call done. Only change code to make a failing check pass; never change the frozen tests."
@@ -41,11 +70,11 @@ pub(crate) fn builder_packet(
     joined: bool,
     builder_step: Option<&str>,
     existing_work: bool,
+    test_at_start: bool,
     request: &str,
 ) -> String {
     let brief = match step {
-        "test-first" if joined => JOINED_TEST_BRIEF,
-        "test-first" => TEST_BRIEF,
+        "test-first" => test_first_brief(joined, test_at_start),
         "build"
             if joined || matches!(builder_step, Some("build" | "static-checks" | "mutation")) =>
         {
@@ -98,7 +127,63 @@ fn dispatch(brief: &'static str) -> Option<Dispatch> {
     })
 }
 fn test_first(ctx: &CheckCtx) -> Outcome {
-    check(ctx, "test-first", steps::test_first)
+    check(ctx, "test-first", |pack| {
+        // The statement may only attach proof from this check, not an earlier attempt.
+        if let Err(error) = std::fs::remove_file(ctx.state_dir.join("base-proof.json"))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Verdict::NotReady {
+                message: format!("Cannot clear earlier base-proof evidence: {error}."),
+                next: "Make the run folder writable, then call done.".into(),
+            };
+        }
+        let (base, advanced) =
+            match crate::signals::minimal_test_base(ctx.top, ctx.run, ctx.state_dir) {
+                Ok(Some(base)) => base,
+                Ok(None) => return steps::test_first(pack),
+                Err(refusal) => {
+                    return Verdict::NotReady {
+                        message: refusal.message,
+                        next: refusal.next,
+                    };
+                }
+            };
+        let _lock = machine_lock(pack.deadline);
+        let proof = match steps::test_first_on_base(pack, &base, advanced) {
+            Ok(Some(proof)) => proof,
+            Ok(None) => return Verdict::Pass,
+            Err(error) => return error.into(),
+        };
+        match save_base_proof(ctx, "test-first", &proof) {
+            Ok(()) => Verdict::Pass,
+            Err(error) => Verdict::NotReady {
+                message: error.message,
+                next: error.next,
+            },
+        }
+    })
+}
+
+fn save_base_proof(
+    ctx: &CheckCtx,
+    step: &str,
+    proof: &adlc_packs::base_proof::Proof,
+) -> Result<(), crate::refusal::Refusal> {
+    use crate::refusal::Refusal;
+    let bytes = serde_json::to_vec(&proof.evidence()).map_err(|e| {
+        Refusal::new(
+            "evidence",
+            format!("Cannot encode base-proof evidence: {e}."),
+            format!("Call done to rerun {step}."),
+        )
+    })?;
+    std::fs::write(ctx.state_dir.join("base-proof.json"), bytes).map_err(|e| {
+        Refusal::new(
+            "evidence",
+            format!("Cannot save base-proof evidence: {e}."),
+            "Make the run folder writable, then call done.",
+        )
+    })
 }
 pub(crate) fn base_proof_step() -> Step {
     Step {
@@ -128,21 +213,7 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
                 }
                 Refusal::new(e.code(), e.message, e.next)
             })?;
-            let bytes = serde_json::to_vec(&proof.evidence()).map_err(|e| {
-                Refusal::new(
-                    "evidence",
-                    format!("Cannot encode base-proof evidence: {e}."),
-                    "Call done to rerun base-proof.",
-                )
-            })?;
-            std::fs::write(ctx.state_dir.join("base-proof.json"), bytes).map_err(|e| {
-                Refusal::new(
-                    "evidence",
-                    format!("Cannot save base-proof evidence: {e}."),
-                    "Make the run folder writable, then call done.",
-                )
-            })?;
-            Ok(())
+            save_base_proof(ctx, "base-proof", &proof)
         })();
         match result {
             Ok(()) => Verdict::Pass,
@@ -492,12 +563,19 @@ mod tests {
             JOINED_TEST_BRIEF.to_string(),
             JOINED_TEST_INSTRUCTION.into(),
         ];
+        for joined in [false, true] {
+            let brief = test_first_brief(joined, true);
+            assert!(brief.contains("The command must pass on that tree alone"));
+            assert_eq!(brief.contains("call done yourself"), joined);
+            texts.push(brief.into());
+        }
         for step in ["test-first", "build", "static-checks", "mutation"] {
             let text = builder_packet(
                 &ctx,
                 step,
                 true,
                 Some("test-first"),
+                false,
                 false,
                 "Synthetic request",
             );
@@ -532,26 +610,34 @@ mod tests {
         assert!(crate::steps::word_count(HAND_BACK) <= 300);
         assert!(HAND_BACK.contains("Do not dispatch and do not answer questions"));
         assert_eq!(
-            builder_packet(&ctx, "build", false, Some("test-first"), false, ""),
+            builder_packet(&ctx, "build", false, Some("test-first"), false, false, ""),
             HAND_BACK
         );
         for named in ["build", "static-checks", "mutation"] {
             assert!(
-                builder_packet(&ctx, "build", false, Some(named), false, "")
+                builder_packet(&ctx, "build", false, Some(named), false, false, "")
                     .starts_with("Continue as the builder")
             );
         }
-        let test = builder_packet(&ctx, "test-first", false, Some("test-first"), false, "");
+        let test = builder_packet(
+            &ctx,
+            "test-first",
+            false,
+            Some("test-first"),
+            false,
+            false,
+            "",
+        );
         assert!(test.starts_with("Continue as the builder"));
         assert!(!test.contains("through build, static-checks and mutation"));
         assert!(JOINED_TEST_INSTRUCTION.contains("A skip needs tests.skipReason in the ticket."));
         for step in ["review", "second-opinion", "pull-request", ""] {
             assert_eq!(
-                builder_packet(&ctx, step, true, Some("test-first"), false, ""),
+                builder_packet(&ctx, step, true, Some("test-first"), false, false, ""),
                 HAND_BACK
             );
         }
-        let existing = builder_packet(&ctx, "build", false, Some("build"), true, "");
+        let existing = builder_packet(&ctx, "build", false, Some("build"), true, false, "");
         assert_eq!(
             existing,
             format!(
@@ -647,6 +733,7 @@ mod tests {
             "mutation",
             true,
             Some("test-first"),
+            false,
             false,
             "Synthetic request",
         );
