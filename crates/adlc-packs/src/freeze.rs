@@ -93,6 +93,13 @@ pub(crate) fn boundary(run_dir: &Path) -> &'static str {
     if existing { "base-proof" } else { "test-first" }
 }
 impl Frozen {
+    /// Read a file only if these exact bytes match its frozen digest.
+    pub fn read_matching(&self, top: &Path, path: &str) -> Option<Vec<u8>> {
+        let file = self.files.iter().find(|file| file.path == path)?;
+        let bytes = read(top, path).ok()?;
+        (format!("{:x}", Sha256::digest(&bytes)) == file.sha256).then_some(bytes)
+    }
+
     pub fn save(&self, top: &Path, run_dir: &Path) -> Result<(), PackError> {
         let mut ticket = None;
         for file in &self.files {

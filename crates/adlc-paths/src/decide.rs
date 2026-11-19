@@ -38,6 +38,7 @@ pub struct Listed {
     pub assignments: usize,
 }
 
+/// A literal command word or a placeholder for one or more file arguments.
 pub enum ListedWord {
     Fixed(String),
     Files,
@@ -209,7 +210,7 @@ pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Valu
                 && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 && root_workdir(&ctx.root, args)
                 && let Some(runner) = args["command"].as_str().and_then(shell::simple_runner)
-                && listed.iter().any(|entry| entry.matches(&ctx.root, &runner))
+                && listed.iter().any(|entry| entry.matches(ctx, &runner))
             {
                 return check_runners(ctx, [&runner]).unwrap_or(Decision::Allow);
             }
@@ -645,7 +646,7 @@ fn root_workdir(root: &str, args: &Value) -> bool {
 }
 
 impl Listed {
-    fn matches(&self, root: &str, runner: &shell::Runner) -> bool {
+    fn matches(&self, ctx: &StepContext, runner: &shell::Runner) -> bool {
         if self.assignments != runner.program_word || self.words.len() > runner.words.len() {
             return false;
         }
@@ -659,9 +660,10 @@ impl Listed {
                     matches!(pattern, ListedWord::Fixed(expected) if expected == word)
                 });
         }
-        let Ok(root) = std::fs::canonicalize(root) else {
+        let Ok(root) = std::fs::canonicalize(&ctx.root) else {
             return false;
         };
+        let frozen = frozen_spellings(ctx, true);
         // Track the matching prefixes after each listed word. A file placeholder
         // can extend its own match, but must first consume at least one file.
         let mut prefixes = vec![false; runner.words.len() + 1];
@@ -679,7 +681,8 @@ impl Listed {
                     let mut previous = std::mem::replace(&mut prefixes[0], false);
                     for (i, word) in runner.words.iter().enumerate() {
                         let matches = (previous || prefixes[i])
-                            && *files[i].get_or_insert_with(|| listed_file(&root, word));
+                            && *files[i]
+                                .get_or_insert_with(|| listed_file(ctx, &root, &frozen, word));
                         previous = std::mem::replace(&mut prefixes[i + 1], matches);
                     }
                 }
@@ -689,9 +692,9 @@ impl Listed {
     }
 }
 
-fn listed_file(root: &std::path::Path, word: &str) -> bool {
+fn listed_file(ctx: &StepContext, root: &std::path::Path, frozen: &[String], word: &str) -> bool {
     let metadata_dir = |part: &str| crate::broad::is_git_dir(part);
-    if word.starts_with(['-', '/', '\\'])
+    if word.starts_with(['-', '@', '+', '/', '\\'])
         || shell::has_drive(word)
         || word
             .split(['/', '\\'])
@@ -699,14 +702,34 @@ fn listed_file(root: &std::path::Path, word: &str) -> bool {
     {
         return false;
     }
-    root.join(word).canonicalize().is_ok_and(|path| {
-        path.strip_prefix(root).is_ok_and(|relative| {
-            !relative
-                .iter()
-                .any(|part| metadata_dir(&part.to_string_lossy()))
-                && path.is_file()
+    let Ok(path) = root.join(word).canonicalize() else {
+        return false;
+    };
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    if relative
+        .iter()
+        .any(|part| metadata_dir(&part.to_string_lossy()))
+        || !path.is_file()
+    {
+        return false;
+    }
+    let Ok(mut paths) = resolve(&ctx.root, None, word) else {
+        return false;
+    };
+    // Check the real spelling too, even on hosts where resolve is text-only.
+    paths.written.push(
+        relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+    );
+    !frozen_paths(ctx, &paths)
+        .iter()
+        .any(|path| glob::any_match(frozen, path))
+        && !paths.text.iter().chain(&paths.written).any(|path| {
+            glob::any_match(&ctx.may_write, path) || glob::any_match(&ctx.harness_owned, path)
         })
-    })
 }
 
 fn check_runners<'a>(
@@ -1236,6 +1259,7 @@ pub trait RunLookup {
     /// Refuses a loop or an overlong caller chain, even if a run was found earlier.
     fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision>;
 
+    /// Commands that this run's open step may list for shell calls.
     fn listed_commands(&self, _run: &str) -> Vec<Listed> {
         Vec::new()
     }
@@ -1279,10 +1303,14 @@ pub fn decide_for_session(
         Err(denial) => return denial,
     };
     let multiple = steps.len() > 1;
+    let shell = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell");
     for (run, ctx) in steps {
-        if let Decision::Deny { reason, next } =
+        let decision = if shell {
             decide_with(&ctx, &runs.listed_commands(&run), tool, args)
-        {
+        } else {
+            decide(&ctx, tool, args)
+        };
+        if let Decision::Deny { reason, next } = decision {
             return Decision::Deny {
                 reason: if multiple {
                     format!("Run {run}: {reason}")

@@ -136,14 +136,17 @@ impl RunLookup for StoreLookup<'_> {
         {
             return Vec::new();
         }
-        read_listed_commands(&self.repo.top).unwrap_or_default()
+        read_listed_commands(&self.repo.top, &dir).unwrap_or_default()
     }
 }
 
-fn read_listed_commands(top: &Path) -> Option<Vec<Listed>> {
+fn read_listed_commands(top: &Path, dir: &Path) -> Option<Vec<Listed>> {
+    let frozen = adlc_packs::freeze::Frozen::load(dir).ok()??;
+    let bytes = frozen.read_matching(top, ".adlc/config.json")?;
+    let text = std::str::from_utf8(&bytes).ok()?;
     let packs = adlc_packs::manifest::builtin().ok()?;
-    let overrides = adlc_packs::config::static_checks(top, packs).ok()?;
-    let tests = adlc_packs::config::test_commands(top).ok()?;
+    let overrides = adlc_packs::config::static_checks_from(text, packs).ok()?;
+    let tests = adlc_packs::config::test_commands_from(text).ok()?;
     let checks = packs.iter().flat_map(|pack| {
         pack.static_checks.iter().filter_map(|check| {
             overrides
@@ -151,31 +154,33 @@ fn read_listed_commands(top: &Path) -> Option<Vec<Listed>> {
                 .or_else(|| check.lint.is_none().then_some(&check.command))
         })
     });
-    tests
-        .iter()
-        .map(|command| (command, false))
-        .chain(checks.map(|command| (command, true)))
-        .map(|(command, expand_files)| {
-            let words = adlc_ticket::program::words(command).ok()?;
-            let assignments = words.iter().take_while(|word| word.assignment_ok).count();
-            let words = words
-                .into_iter()
-                .enumerate()
-                .map(|(index, word)| {
-                    if expand_files
-                        && index > assignments
-                        && word.unquoted
-                        && word.text == "{files}"
-                    {
-                        ListedWord::Files
-                    } else {
-                        ListedWord::Fixed(word.text)
-                    }
-                })
-                .collect();
-            Some(Listed { words, assignments })
-        })
-        .collect()
+    Some(
+        tests
+            .iter()
+            .map(|command| (command, false))
+            .chain(checks.map(|command| (command, true)))
+            .filter_map(|(command, expand_files)| {
+                let words = adlc_ticket::program::words(command).ok()?;
+                let assignments = words.iter().take_while(|word| word.assignment_ok).count();
+                let words = words
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, word)| {
+                        if expand_files
+                            && index > assignments
+                            && word.unquoted
+                            && word.text == "{files}"
+                        {
+                            ListedWord::Files
+                        } else {
+                            ListedWord::Fixed(word.text)
+                        }
+                    })
+                    .collect();
+                Some(Listed { words, assignments })
+            })
+            .collect(),
+    )
 }
 
 impl StoreLookup<'_> {

@@ -17,6 +17,7 @@ const TEST: &str = "node --test test/a.test.js";
 struct Fixture {
     engine: Engine,
     repo: Repo,
+    run: String,
 }
 
 impl Fixture {
@@ -39,11 +40,11 @@ impl Fixture {
             )
             .unwrap(),
         );
-        let fixture = Self { engine, repo };
-        let run = fixture.start("reviewer");
+        let run = start(&engine, "reviewer");
+        let fixture = Self { engine, repo, run };
         if matches!(step, "review" | "second-opinion") {
             save_kind(
-                &fixture.repo.top.join(format!(".git/adlc-next/runs/{run}")),
+                &fixture.run_dir(),
                 &State {
                     schema: "adlc.review/1".into(),
                     round: 1,
@@ -75,15 +76,22 @@ impl Fixture {
             .unwrap();
         }
         fixture.repo.write(".adlc/config.json", &config.to_string());
+        fixture.freeze(&[".adlc/config.json"]);
         fixture
     }
 
-    fn start(&self, session: &str) -> String {
-        let reply = self
-            .engine
-            .handle(&json!({"op":"start","session":session,"request":"Check a synthetic change"}));
-        assert_eq!(reply["ok"], true, "{reply}");
-        reply["run"].as_str().unwrap().into()
+    fn run_dir(&self) -> std::path::PathBuf {
+        self.repo
+            .top
+            .join(format!(".git/adlc-next/runs/{}", self.run))
+    }
+
+    fn freeze(&self, paths: &[&str]) {
+        let paths: Vec<_> = paths.iter().map(|path| (*path).into()).collect();
+        adlc_packs::freeze::freeze(&self.repo.top, &paths)
+            .unwrap()
+            .save(&self.repo.top, &self.run_dir())
+            .unwrap();
     }
 
     fn shell(&self, command: &str, workdir: Option<&str>) -> Value {
@@ -97,6 +105,28 @@ impl Fixture {
         let reply = self.shell(command, None);
         assert_eq!(reply["decision"], expected, "{command}: {reply}");
     }
+
+    fn assert_unknown(&self, command: &str) {
+        assert_unknown(command, &self.shell(command, None));
+    }
+}
+
+fn start(engine: &Engine, session: &str) -> String {
+    let reply = engine
+        .handle(&json!({"op":"start","session":session,"request":"Check a synthetic change"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["run"].as_str().unwrap().into()
+}
+
+fn assert_unknown(command: &str, reply: &Value) {
+    assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+    assert!(
+        reply["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Cannot find what this shell command writes"),
+        "{command}: {reply}"
+    );
 }
 
 fn with_test(step: &'static str, command: &str) -> Fixture {
@@ -134,28 +164,21 @@ fn review_honors_configured_assignment() {
     for command in [
         "node --test",
         "FOO=1 NODE_ENV=test node --test",
+        "LD_PRELOAD=x NODE_ENV=test node --test",
         "'NODE_ENV=test' node --test",
     ] {
-        fixture.assert_shell(command, "deny");
+        fixture.assert_unknown(command);
     }
 }
 
 #[test]
 fn review_denies_extra_args() {
-    let reply = with_test("review", TEST).shell(&format!("{TEST} --eval x"), None);
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    assert!(
-        reply["reason"]
-            .as_str()
-            .unwrap()
-            .contains("Cannot find what this shell command writes"),
-        "{reply}"
-    );
+    with_test("review", TEST).assert_unknown(&format!("{TEST} --eval x"));
 }
 
 #[test]
 fn review_denies_unlisted_node() {
-    with_test("review", TEST).assert_shell("node -e 'console.log(1)'", "deny");
+    with_test("review", TEST).assert_unknown("node -e 'console.log(1)'");
 }
 
 #[test]
@@ -172,10 +195,23 @@ fn review_denies_chained_listed_command() {
         " &",
         ";",
     ] {
-        fixture.assert_shell(&format!("{TEST}{suffix}"), "deny");
+        fixture.assert_unknown(&format!("{TEST}{suffix}"));
     }
     fixture.repo.write("sub/file", "");
-    fixture.assert_shell(&format!("cd sub && {TEST}"), "deny");
+    fixture.assert_unknown(&format!("cd sub && {TEST}"));
+}
+
+#[test]
+fn review_denies_shell_prefixes_and_nonliteral_spelling() {
+    let fixture = with_test("review", TEST);
+    for command in [
+        format!("exec {TEST}"),
+        format!("env {TEST}"),
+        format!("{TEST}\r"),
+        "node --test $'test/a.test.js'".into(),
+    ] {
+        fixture.assert_unknown(&command);
+    }
 }
 
 #[test]
@@ -183,7 +219,7 @@ fn review_denies_listed_command_outside_root() {
     let fixture = with_test("review", TEST);
     fixture.repo.write("sub/file", "");
     let reply = fixture.shell(TEST, Some("sub"));
-    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert_unknown(TEST, &reply);
     let reply = fixture.shell(TEST, Some("."));
     assert_eq!(reply["decision"], "allow", "{reply}");
 }
@@ -197,36 +233,147 @@ fn review_static_check_files() {
     fixture.repo.write("src/a.ts", "");
     fixture.repo.write("src/b.ts", "");
     fixture.repo.write("-fix.ts", "");
+    fixture.repo.write("@args.ts", "");
+    fixture.repo.write("+args.ts", "");
+    for path in [".GIT/config", ".git./config"] {
+        if !fixture.repo.top.join(path).exists() {
+            fixture.repo.write(path, "");
+        }
+    }
     fixture.assert_shell("node lint.js src/a.ts src/b.ts", "allow");
     for args in [
         "src/a.ts --fix",
         "-fix.ts",
+        "@args.ts",
+        "+args.ts",
+        "/src/a.ts",
         "src/../src/a.ts",
         "../x.js",
         "src/missing.ts",
         "src",
         "src/*.ts",
         ".git/config",
+        ".GIT/config",
+        ".git./config",
         "",
     ] {
-        fixture.assert_shell(&format!("node lint.js {args}"), "deny");
+        fixture.assert_unknown(&format!("node lint.js {args}"));
     }
+}
+
+#[test]
+fn review_static_check_files_excludes_writable_and_frozen_paths() {
+    let fixture = Fixture::new(
+        "review",
+        json!({
+            "staticChecks":{"typescript/typecheck":"node lint.js {files}"},
+            "harnessOwned":["scratch/**"]
+        }),
+    );
+    let verdict = format!(".adlc/changes/{}/review-verdicts.json", fixture.run);
+    for path in [verdict.as_str(), "scratch/data", "src/frozen.ts"] {
+        fixture.repo.write(path, "");
+    }
+    fixture.freeze(&[".adlc/config.json", "src/frozen.ts"]);
+    for path in [&verdict, "scratch/data", "src/frozen.ts"] {
+        fixture.assert_unknown(&format!("node lint.js {path}"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn review_static_check_files_denies_symlink_escapes() {
+    let fixture = Fixture::new(
+        "review",
+        json!({"staticChecks":{"typescript/typecheck":"node lint.js {files}"}}),
+    );
+    let outside = Repo::default();
+    fixture.assert_unknown(&format!(
+        "node lint.js '{}'",
+        fixture.repo.top.join("src/a.rs").display()
+    ));
+    for (name, target) in [
+        ("outside.ts", outside.top.join("src/a.rs")),
+        ("metadata.ts", fixture.repo.top.join(".git/config")),
+    ] {
+        std::os::unix::fs::symlink(target, fixture.repo.top.join(name)).unwrap();
+        fixture.assert_unknown(&format!("node lint.js {name}"));
+    }
+}
+
+#[test]
+fn review_static_check_expands_each_placeholder() {
+    let fixture = Fixture::new(
+        "review",
+        json!({"staticChecks":{"typescript/typecheck":"n {files} -- {files}"}}),
+    );
+    fixture.repo.write("src/a.ts", "");
+    fixture.repo.write("src/b.ts", "");
+    fixture.assert_shell("n src/a.ts -- src/b.ts src/a.ts", "allow");
+    for command in ["n -- src/b.ts", "n src/a.ts --"] {
+        fixture.assert_unknown(command);
+    }
+}
+
+#[test]
+fn review_lists_only_overridden_lint_commands() {
+    let fixture = Fixture::new(
+        "review",
+        json!({"staticChecks":{"typescript/security-lint":"node lint.js"}}),
+    );
+    fixture.assert_shell("node lint.js", "allow");
+    fixture.assert_unknown("adlc-lint lint.json");
+}
+
+#[test]
+fn review_test_files_word_is_literal() {
+    let fixture = with_test("review", "node --test {files}");
+    fixture.assert_shell("node --test '{files}'", "allow");
+    fixture.assert_unknown("node --test src/a.rs");
 }
 
 #[test]
 fn review_unreadable_config_lists_nothing() {
     let fixture = with_test("review", TEST);
     fixture.repo.write(".adlc/config.json", "{");
-    fixture.assert_shell(TEST, "deny");
+    fixture.freeze(&[".adlc/config.json"]);
+    fixture.assert_unknown(TEST);
 }
 
 #[test]
-fn review_unsplittable_config_lists_nothing() {
-    Fixture::new(
+fn review_skips_unsplittable_listed_command() {
+    let fixture = Fixture::new(
         "review",
         json!({"test":{"command":TEST,"scopes":[{"paths":["src/**"],"command":"node --test '"}]}}),
-    )
-    .assert_shell(TEST, "deny");
+    );
+    fixture.assert_shell(TEST, "allow");
+    fixture.assert_unknown("node --test '");
+}
+
+#[test]
+fn review_drifted_config_lists_nothing() {
+    let fixture = with_test("review", TEST);
+    fixture.assert_shell(TEST, "allow");
+    let new = "node --test test/b.test.js";
+    fixture.repo.write(
+        ".adlc/config.json",
+        &json!({
+            "test":{"command":new,"scopes":[{"paths":["src/**"],"command":TEST}]}
+        })
+        .to_string(),
+    );
+    for command in [new, TEST] {
+        fixture.assert_unknown(command);
+    }
+}
+
+#[test]
+fn review_config_without_frozen_record_lists_nothing() {
+    let fixture = with_test("review", TEST);
+    fixture.freeze(&[]);
+    fixture.assert_unknown(TEST);
+    std::fs::remove_file(fixture.run_dir().join("frozen.json")).unwrap();
+    fixture.assert_unknown(TEST);
 }
 
 #[test]
@@ -243,7 +390,7 @@ fn listed_command_needs_every_run() {
     git(&fixture.repo.top, &["branch", "other"]);
     git(&fixture.repo.top, &["switch", "other"]);
     git(&fixture.repo.top, &["restore", ".adlc/config.json"]);
-    let run = fixture.start("verifier");
+    let run = start(&fixture.engine, "verifier");
     let store = fixture.repo.top.join(".git");
     let mut state = adlc_core::state::load(&store, &run).unwrap();
     state.open = 1;
