@@ -99,6 +99,21 @@ pub fn set_run_fields(
         ticket["existingWork"] = existing_work.clone();
     } else {
         ticket.as_object_mut().unwrap().remove("existingWork");
+        if let Some(issue) = baseline.get("namedIssue") {
+            let invalid =
+                || std::io::Error::other("Fix /request and /links to be objects in ticket.json.");
+            ticket["request"]
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .insert(
+                    "source".into(),
+                    serde_json::json!({"kind":"issue", "ref":issue["ref"]}),
+                );
+            ticket["links"]
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .insert("issue".into(), issue["url"].clone());
+        }
     }
     ticket["tests"] = if behavior {
         serde_json::json!({"required":true,"skipReason":null})

@@ -250,7 +250,7 @@ pub(crate) fn check_existing_tests(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
     if !run.signals.merge([existing_test_signal()]).is_empty() {
-        let mut derived = derive_run_steps(&run.signals, table, mode)?;
+        let mut derived = derive_run_steps(&run.signals, table, mode, st.named_issue.is_some())?;
         derived.steps =
             adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
         run.derived = derived;
@@ -827,6 +827,8 @@ pub(crate) struct Judge {
     window: Option<JudgeWindow>,
 }
 
+pub(crate) const START_JUDGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+
 struct JudgeWindow {
     budget: std::time::Duration,
     deadline: std::time::Instant,
@@ -964,8 +966,21 @@ fn derive_run_steps(
     signals: &SignalSet,
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
+    has_named_issue: bool,
 ) -> Result<RunSteps, Refusal> {
-    let mut derived = adlc_signals::steps::derive(signals, &available(table, mode)?);
+    let available = available(table, mode)?;
+    let mut derived = adlc_signals::steps::derive(signals, &available);
+    // An issue may supply the whole request. Give the planner a chance to read it
+    // even if the request text alone did not schedule any planning work.
+    if has_named_issue && derived.steps.first().is_some_and(|step| step == "minimal") {
+        derived.steps.splice(
+            ..1,
+            ["plan", "build"]
+                .into_iter()
+                .filter(|step| available.contains(step))
+                .map(str::to_owned),
+        );
+    }
     if mode.is_some()
         && !derived.steps.iter().any(|step| step == "plan-approval")
         && let Some(plan) = derived.steps.iter().position(|step| step == "plan")
@@ -1027,6 +1042,12 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
                 .unwrap()
                 .clone(),
         );
+    }
+    if st.existing_work.is_none()
+        && let Some(issue) = &st.named_issue
+    {
+        ticket["request"]["source"] = json!({"kind": "issue", "ref": issue.reference});
+        ticket["links"]["issue"] = json!(issue.url);
     }
     // Keep schema first so the inline shape is easy to find. Escape string
     // whitespace so signal reasons keep their values without spending brief words.
@@ -1096,7 +1117,14 @@ pub(crate) fn start(
     } else {
         None
     };
-    let request = adlc_signals::request_rules(&st.request, &rules);
+    let mut request = adlc_signals::request_rules(&st.request, &rules);
+    if st.named_issue.is_some() {
+        // Only the planner reads the issue, so the text-only judge cannot decide
+        // whether the request is clear. Missing context is not itself a question.
+        request
+            .undecided
+            .retain(|u| u.id != SignalId::UnclearRequest);
+    }
     let judge_request = !request.undecided.is_empty();
     let judge_diff = branch
         .as_ref()
@@ -1105,7 +1133,7 @@ pub(crate) fn start(
         Judge::configured(models).map(|judge| {
             // Two judgments can share one model window. Cap stronger settings at three
             // minutes so start cannot block queued tool hooks for a full frontier call.
-            let budget = judge.budget().min(std::time::Duration::from_secs(180));
+            let budget = judge.budget().min(START_JUDGE_LIMIT);
             let judge = judge.with_budget(budget, judge_request && judge_diff);
             announce(ReplyBudget::Work(
                 budget + std::time::Duration::from_secs(10),
@@ -1133,7 +1161,7 @@ pub(crate) fn start(
         request,
         Source::Request,
     )?);
-    let derived = derive_run_steps(&signals, table, mode)?;
+    let derived = derive_run_steps(&signals, table, mode, st.named_issue.is_some())?;
     if mode.is_some() && derived.steps.iter().any(|step| step == "minimal") {
         return Err(Refusal::new(
             "eval-minimal",
@@ -1378,7 +1406,7 @@ pub(crate) fn after_with_eval(
         adlc_evidence::chain_signals(&repo.top, &st.run)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
-    let mut derived = derive_run_steps(&run.signals, table, mode)?;
+    let mut derived = derive_run_steps(&run.signals, table, mode, st.named_issue.is_some())?;
     // A planner can request approval of an expectation change, but the
     // actual signal still comes only from committed test edits.
     if matches!(step, "plan" | "questions")
@@ -1425,6 +1453,11 @@ pub(crate) fn after_with_eval(
         verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         let expected = adlc_packs::freeze::sealed_ticket_digest(&dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+        if st.existing_work.is_none()
+            && let Some(issue) = &st.named_issue
+        {
+            baseline["namedIssue"] = json!(issue);
+        }
         let fields = run_fields(&run, st, Some(&baseline));
         let steps: Vec<String> =
             serde_json::from_value(fields["steps"].clone()).map_err(failure)?;

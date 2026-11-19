@@ -33,6 +33,18 @@ impl Dispatch {
         request_file: &Path,
         ticket_shape: &str,
     ) -> String {
+        self.brief_with_context(run, request, request_file, ticket_shape, self.brief, "")
+    }
+
+    pub(crate) fn brief_with_context(
+        &self,
+        run: &str,
+        request: &str,
+        request_file: &Path,
+        ticket_shape: &str,
+        template: &str,
+        context: &str,
+    ) -> String {
         let (label, request, request_file) = self
             .input
             .as_ref()
@@ -40,14 +52,15 @@ impl Dispatch {
                 (input.label, input.text.as_str(), input.file.as_path())
             });
         let path = request_file.to_string_lossy();
-        let template = fill(self.brief, run).replace("{requestFile}", &path);
+        let template = fill(template, run).replace("{requestFile}", &path);
         // Insert the shape last: signal reasons are data, not placeholders.
         let render = |request: &str| {
-            template
+            let brief = template
                 .split("{ticketShape}")
                 .map(|part| part.replace("{request}", request))
                 .collect::<Vec<_>>()
-                .join(ticket_shape)
+                .join(ticket_shape);
+            format!("{context}{brief}")
         };
         let full = render(request);
         // Reserve seven words for the harness mapping's role prompt.

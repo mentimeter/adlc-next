@@ -75,6 +75,14 @@ pub struct CountedRefusal {
     pub fingerprint: Option<String>,
 }
 
+/// The core's provenance for a named issue. Issue text lives only in issue.md.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedIssue {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -91,6 +99,12 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub existing_work: Option<Value>,
+    #[serde(
+        default,
+        rename = "namedIssue",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub named_issue: Option<NamedIssue>,
     pub run: String,
     pub request: String,
     pub branch: Option<String>,
@@ -488,6 +502,7 @@ mod tests {
             interventions: None,
             stopped: None,
             existing_work: None,
+            named_issue: None,
             run: "T-0000000000000000000000000A".into(),
             request: "do a thing".into(),
             branch: Some("main".into()),

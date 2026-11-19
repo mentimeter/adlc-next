@@ -645,6 +645,7 @@ impl Engine {
                 interventions: self.eval.as_ref().map(|_| BTreeMap::new()),
                 stopped: None,
                 existing_work,
+                named_issue: None,
                 run,
                 request,
                 branch: Some(branch.clone()),
@@ -680,12 +681,32 @@ impl Engine {
                 let path = dir.join("request.txt");
                 std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
             }
+            let mut issue_budget = false;
+            if let Some(reference) = crate::named_issue::first(&st.request) {
+                let (issue, markdown) = reference.capture(repo, || {
+                    issue_budget = true;
+                    // The adapter accepts one work frame per request. Include the
+                    // largest start judge window in case there is a judgment next.
+                    announce(ReplyBudget::Work(
+                        crate::named_issue::TIMEOUT
+                            + crate::signals::START_JUDGE_LIMIT
+                            + Duration::from_secs(10),
+                    ));
+                });
+                let path = dir.join("issue.md");
+                std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
+                st.named_issue = Some(issue);
+            }
             crate::signals::start(
                 repo,
                 &mut st,
                 &self.table,
                 self.eval.as_ref(),
-                announce,
+                &mut |budget| {
+                    if !issue_budget || !matches!(budget, ReplyBudget::Work(_)) {
+                        announce(budget);
+                    }
+                },
                 |announce| {
                     announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
                 },
@@ -1725,12 +1746,19 @@ impl Engine {
                 } else {
                     String::new()
                 };
-                let brief = d.brief_for_with_ticket_shape(
-                    &st.run,
-                    &st.request,
-                    &state_dir.join("request.txt"),
-                    &shape,
-                );
+                let brief = if step.as_str() == Some("plan")
+                    && d.role == "planner"
+                    && st.named_issue.is_some()
+                {
+                    crate::planning::issue_brief(d, &st.run, &st.request, &state_dir, &shape)
+                } else {
+                    d.brief_for_with_ticket_shape(
+                        &st.run,
+                        &st.request,
+                        &state_dir.join("request.txt"),
+                        &shape,
+                    )
+                };
                 if st.capabilities.get("modelPerDispatch") == Some(&true) {
                     let config = crate::models::load(&repo.top)?;
                     let role = adlc_models::Role::parse(&d.role).map_err(|message| {

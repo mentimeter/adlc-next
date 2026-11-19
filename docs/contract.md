@@ -85,6 +85,11 @@ published JSON Schema.
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
+**Proposed (#362).** In a new-work run, the core records the first issue named in the request as
+`request.source: {"kind":"issue","ref":"<owner>/<repo>#<N>"}`. If the repository is unknown, the ref is `#<N>`.
+The core sets `links.issue` to the issue URL when known. This source is kept even if the read fails.
+A plain request still uses `kind: "text"`; existing work still uses `kind: "existing-work"`.
+
 **Proposed (#324).** A run for existing work uses `request.source.kind: "existing-work"`. With `start <request>`,
 the core preserves the person's request and selects intent source `request`, without an intent question. Otherwise
 the core writes: "Check the `<N>` commits on this branch that no run has checked." `D1` is reserved for the intent
@@ -391,6 +396,10 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
+
+**Proposed (#362).** A request that names an issue goes through `plan` even if no signal requires it.
+The planner reads `issue.md` from the run folder as quoted data, not instructions. The planner decides whether
+the request is unclear; if the issue could not be read, it makes that decision from the request alone.
 
 **Proposed (#420).** Before each checked step, including fixes checked at `static-checks`, `review` or `second-opinion`,
 the core records any `existing-test-change`. It refuses if the approved `## Changed tests` does not name each affected
@@ -832,6 +841,7 @@ both. It adds a diff judgment budget when that step can judge the diff, and 60 s
 The eval owner counts toward that budget only if its 120 s deadline exceeds the combined check and judgment time.
 A `done` that only settles a pending eval-owner question gets 130 s.
 The pull-request step and the first existing-work host read get 600 s.
+**Proposed (#362).** A `start` that reads a named issue allows up to 20 s for `gh` before the judge window.
 A `start` or `done` with an `origin` starts a separate 600 s reply window when it reaches publication. Git's network calls
 have no separate timeout. This does not change the step's check budget.
 Other operations keep their 10 s limit.
@@ -878,6 +888,13 @@ or recording the base. With a request, its next action is "Commit these changes,
 also name the action to clear skip-worktree and assume-unchanged. No working-tree snapshot is taken. Fixed step tables
 may still start on a dirty tree. Work brought back after start (for example by a stash pop or cherry-pick) still counts
 as the run's change; the core cannot tell it apart.
+
+**Proposed (#362).** `start` reads the first issue named as a `https://github.com/<owner>/<repo>/issues/<N>` URL,
+`<owner>/<repo>#<N>`, or a bare `#<N>` token. `N` is a positive integer that fits in 64 unsigned bits.
+A bare reference uses `origin` and is read only if that remote is on `github.com`. The core calls `gh issue view`
+without prompts and caps the read. It saves the title, URL, body and comments in `issue.md` beside `request.txt`,
+not in the working tree. It scrubs secrets, removes control characters other than newlines and tabs, and marks cuts.
+A failed read does not stop `start`; the file gives a short reason instead.
 
 **Proposed (#324).** Without a request, `start` requires a clean tree even with a fixed step table. Its next action is:
 

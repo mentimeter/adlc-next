@@ -742,6 +742,14 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
     Ok(base_read_command(repo, &trusted_program("git", repo)?))
 }
 
+/// Resolve the host CLI with the same checkout exclusions as other inspection tools.
+pub fn gh_read_command(repo: &Path) -> Result<Command, Error> {
+    let trusted = trusted_program("gh", repo)?;
+    let mut command = Command::new(&trusted.executable);
+    command.current_dir(repo).env("PATH", &trusted.path);
+    Ok(command)
+}
+
 fn publish_base(repo: &Path, trusted: &TrustedProgram) -> (Command, PathBuf) {
     let mut command = Command::new(&trusted.executable);
     command
