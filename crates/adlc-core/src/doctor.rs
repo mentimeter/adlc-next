@@ -280,6 +280,9 @@ fn install_plugin_files(
 }
 
 fn install_report_skill(target: &Path) -> io::Result<PluginState> {
+    if !safe_config(target) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
+    }
     if std::fs::read(target).is_ok_and(|bytes| bytes == REPORT_SKILL.as_bytes()) {
         return Ok(PluginState::UpToDate);
     }
@@ -721,6 +724,20 @@ mod tests {
             );
         }
         assert!(!root.join("nested").exists());
+    }
+    #[test]
+    fn skill_install_rejects_relative_and_parent_components_before_writing() {
+        let root = crate::testutil::temp_dir("doctor-invalid-skill");
+        for path in [
+            PathBuf::from("relative-config/skills/adlc-next-report-issue/SKILL.md"),
+            root.join("nested/../skills/adlc-next-report-issue/SKILL.md"),
+        ] {
+            let error = install_report_skill(&path).expect_err("unsafe skill path must be refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(!root.join("nested").exists());
+        assert!(!root.join("skills").exists());
+        assert!(!Path::new("relative-config").exists());
     }
     #[test]
     fn install_does_not_overwrite_an_existing_temp_file() {
