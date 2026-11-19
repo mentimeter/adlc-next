@@ -509,7 +509,12 @@ impl Engine {
                 ),
             ]
             .into_iter()
-            .find(|(_, spelling, _, _)| commands.iter().any(|command| command.contains(spelling)))
+            .find(|(key, spelling, _, _)| {
+                setting.as_ref().map_or_else(
+                    || commands.iter().any(|command| command.contains(spelling)),
+                    |(setting, _)| setting == key,
+                )
+            })
         } else {
             None
         };
@@ -541,7 +546,14 @@ impl Engine {
             match runs.runs_for_session(session) {
                 Err(denial) => denial.to_json(),
                 Ok(open)
-                    if matches!(key, "pullRequest.hold" | "owner.away") && !open.is_empty() =>
+                    if matches!(
+                        key,
+                        "pullRequest.hold"
+                            | "owner.away"
+                            | "pullRequest.titleRule"
+                            | "branch.nameRule"
+                            | "session.titleRule"
+                    ) && !open.is_empty() =>
                 {
                     let command = crate::settings::terminal_set_command(key, &value);
                     json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner to run `{command}` in their terminal, or retry when no run is open.")})

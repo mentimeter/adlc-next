@@ -23,7 +23,7 @@ fn personal_settings_questions_and_round_trip() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let reply = run(&["settings"]);
-    assert_eq!(reply["settings"].as_array().unwrap().len(), 5);
+    assert_eq!(reply["settings"].as_array().unwrap().len(), 11);
     assert_eq!(reply["settings"][1]["key"], "worktree.mode");
     assert_eq!(reply["settings"][1]["current"], "reuse");
     assert_eq!(reply["settings"][1]["source"], "default");
@@ -157,10 +157,14 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
             .ask(&request.to_string(), Duration::from_secs(10))
             .unwrap()
     };
-    let reply = ask(json!({"session":"owner","op":"command","arguments":"settings"}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    let (_, settings) = reply["text"].as_str().unwrap().split_once("\n\n").unwrap();
-    let settings: Value = serde_json::from_str(settings).unwrap();
+    let listing = core::isolated_command(&bin)
+        .current_dir(&repo.0)
+        .env("ADLC_NEXT_SETTINGS", &file)
+        .arg("settings")
+        .output()
+        .unwrap();
+    assert!(listing.status.success(), "{listing:?}");
+    let settings: Value = serde_json::from_slice(&listing.stdout).unwrap();
     let options = settings["settings"]
         .as_array()
         .unwrap()
@@ -213,6 +217,35 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
         ("owner", None, quoted.as_str(), "worktree.mode NEW", "allow"),
         ("owner", None, wrong.as_str(), "worktree.mode NEW", "deny"),
         ("owner", None, exe, "pullRequest.hold true", "deny"),
+        (
+            "owner",
+            None,
+            exe,
+            "pullRequest.titleRule 'Use short titles'",
+            "deny",
+        ),
+        (
+            "free",
+            None,
+            exe,
+            "branch.nameRule 'a $word; `name`; owner.away'",
+            "allow",
+        ),
+        (
+            "free",
+            None,
+            exe,
+            "session.titleRule 'It'\\''s {repo}'",
+            "allow",
+        ),
+        ("child", Some("free"), exe, "branch.nameRule ''", "deny"),
+        (
+            "owner",
+            None,
+            exe,
+            "branch.nameRule 'short'; touch src/lib.rs; 'rest'",
+            "deny",
+        ),
         ("free", None, exe, "owner.away 10m", "deny"),
         ("free", None, exe, "owner.away off", "allow"),
         (

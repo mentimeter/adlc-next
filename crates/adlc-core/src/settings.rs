@@ -20,6 +20,15 @@ pub enum WorktreeMode {
     Off,
 }
 
+#[derive(Debug, Default, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuestionsLevel {
+    #[default]
+    Default,
+    CloseCalls,
+    EveryChoice,
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub pull_request_hold: bool,
@@ -27,6 +36,12 @@ pub struct Settings {
     pub owner_away: String,
     pub plan_review_team: bool,
     pub approval_express: bool,
+    pub pull_request_draft: bool,
+    pub pull_request_title_rule: String,
+    pub branch_name_rule: String,
+    pub session_title_rule: String,
+    pub questions_level: QuestionsLevel,
+    pub notify_waiting: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -36,6 +51,12 @@ impl Default for Settings {
             owner_away: "off".into(),
             plan_review_team: false,
             approval_express: false,
+            pull_request_draft: false,
+            pull_request_title_rule: String::new(),
+            branch_name_rule: String::new(),
+            session_title_rule: String::new(),
+            questions_level: QuestionsLevel::default(),
+            notify_waiting: false,
         }
     }
 }
@@ -54,11 +75,23 @@ struct Definition {
     options: Vec<OptionValue>,
     default: Value,
 }
+impl Definition {
+    fn is_text(&self) -> bool {
+        self.options.is_empty()
+    }
+}
 fn definitions() -> Vec<Definition> {
     let option = |value, label, description| OptionValue {
         value,
         label,
         description,
+    };
+    let text = |key, title, meaning| Definition {
+        key,
+        title,
+        meaning,
+        default: json!(""),
+        options: vec![],
     };
     vec![
         Definition {
@@ -164,17 +197,115 @@ fn definitions() -> Vec<Definition> {
                 ),
             ],
         },
+        Definition {
+            key: "pullRequest.draft",
+            title: "Draft pull request",
+            meaning: "Leave the pull request as a draft after certification.",
+            default: json!(false),
+            options: vec![
+                option(
+                    json!(false),
+                    "Ready",
+                    "Leave the pull request ready for review.",
+                ),
+                option(json!(true), "Draft", "Leave the pull request as a draft."),
+            ],
+        },
+        text(
+            "pullRequest.titleRule",
+            "Pull request title rule",
+            "Type a rule for commit subjects and pull request titles. An empty answer clears it.",
+        ),
+        text(
+            "branch.nameRule",
+            "Branch name rule",
+            "Type a rule for branch names. It is saved but does not name branches yet. An empty answer clears it.",
+        ),
+        text(
+            "session.titleRule",
+            "Session title rule",
+            "Type a title template using {request}, {repo} or {run}. An empty answer keeps the harness title.",
+        ),
+        Definition {
+            key: "questions.level",
+            title: "Planning questions",
+            meaning: "Choose which choices the planner asks about.",
+            default: json!("default"),
+            options: vec![
+                option(
+                    json!("default"),
+                    "Default",
+                    "Use the usual planning questions.",
+                ),
+                option(
+                    json!("close-calls"),
+                    "Close calls",
+                    "Ask only when there is no clear recommended answer.",
+                ),
+                option(
+                    json!("every-choice"),
+                    "Every choice",
+                    "Ask about each choice the spec makes.",
+                ),
+            ],
+        },
+        Definition {
+            key: "notify.waiting",
+            title: "Waiting notifications",
+            meaning: "Save a preference for notifications when the run waits or finishes.",
+            default: json!(false),
+            options: vec![
+                option(json!(false), "Off", "Do not send waiting notifications."),
+                option(
+                    json!(true),
+                    "On",
+                    "Send waiting notifications once supported.",
+                ),
+            ],
+        },
     ]
 }
-const KNOWN_KEYS: &str =
-    "pullRequest.hold, worktree.mode, owner.away, planReview.team, approval.express";
+fn known_keys() -> String {
+    definitions()
+        .iter()
+        .map(|d| d.key)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn valid_text(key: &str, text: &str) -> bool {
+    if text.chars().count() > 200
+        || text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return false;
+    }
+    if key != "session.titleRule" {
+        return true;
+    }
+    let mut rest = text;
+    while let Some((index, brace)) = rest.char_indices().find(|(_, c)| matches!(c, '{' | '}')) {
+        if brace == '}' {
+            return false;
+        }
+        let Some(after) = ["{request}", "{repo}", "{run}"]
+            .iter()
+            .find_map(|placeholder| rest[index..].strip_prefix(placeholder))
+        else {
+            return false;
+        };
+        rest = after;
+    }
+    true
+}
 
 fn invalid(path: &Path, key: &str) -> Refusal {
     Refusal::new(
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use a boolean for pullRequest.hold, planReview.team and approval.express, reuse, new, ask or off for worktree.mode, and off, 5m, 10m, 30m or 1h for owner.away. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, and default, close-calls or every-choice for questions.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -183,7 +314,17 @@ fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
     read_sections(
         path,
         optional,
-        &["pullRequest", "worktree", "owner", "planReview", "approval"],
+        &[
+            "pullRequest",
+            "worktree",
+            "owner",
+            "planReview",
+            "approval",
+            "branch",
+            "session",
+            "questions",
+            "notify",
+        ],
     )
 }
 fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value, Refusal> {
@@ -192,19 +333,19 @@ fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value
         Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(json!({}));
         }
-        Err(_) => return Err(invalid(path, KNOWN_KEYS)),
+        Err(_) => return Err(invalid(path, &known_keys())),
     };
     let object: Ordered = serde_json::from_str(&text)
-        .map_err(|error| invalid(path, &format!("{KNOWN_KEYS}: {error}")))?;
+        .map_err(|error| invalid(path, &format!("{}: {error}", known_keys())))?;
     for (key, raw) in &object.0 {
         if sections.contains(&key.as_str()) {
             let _: Ordered = serde_json::from_str(raw.get())
                 .map_err(|error| invalid(path, &format!("{key}: {error}")))?;
         }
     }
-    let value: Value = serde_json::from_str(&text).map_err(|_| invalid(path, KNOWN_KEYS))?;
+    let value: Value = serde_json::from_str(&text).map_err(|_| invalid(path, &known_keys()))?;
     if !value.is_object() {
-        return Err(invalid(path, KNOWN_KEYS));
+        return Err(invalid(path, &known_keys()));
     }
     Ok(value)
 }
@@ -225,11 +366,17 @@ fn selected(value: &Value, definition: &Definition, path: &Path) -> Result<Optio
         .transpose()
 }
 fn validate(value: &Value, definition: &Definition, path: &Path) -> Result<Value, Refusal> {
-    if definition
-        .options
-        .iter()
-        .any(|option| option.value == *value)
-    {
+    let valid = if definition.is_text() {
+        value
+            .as_str()
+            .is_some_and(|text| valid_text(definition.key, text))
+    } else {
+        definition
+            .options
+            .iter()
+            .any(|option| option.value == *value)
+    };
+    if valid {
         Ok(value.clone())
     } else {
         Err(invalid(path, definition.key))
@@ -271,23 +418,38 @@ impl Settings {
             read_object(path, true)?
         };
         let definitions = definitions();
-        let boolean = |index| -> Result<bool, Refusal> {
-            Ok(selected(&value, &definitions[index], path)?
-                .is_some_and(|value| value.as_bool() == Some(true)))
+        let get = |key| -> Result<Value, Refusal> {
+            let definition = definitions
+                .iter()
+                .find(|d| d.key == key)
+                .expect("known setting");
+            Ok(selected(&value, definition, path)?.unwrap_or_else(|| definition.default.clone()))
+        };
+        let boolean =
+            |key| -> Result<bool, Refusal> { Ok(get(key)?.as_bool().expect("validated boolean")) };
+        let text = |key| -> Result<String, Refusal> {
+            Ok(get(key)?.as_str().expect("validated text").to_owned())
         };
         Ok(Self {
-            pull_request_hold: boolean(0)?,
-            worktree_mode: serde_json::from_value(
-                selected(&value, &definitions[1], path)?.unwrap_or(json!("reuse")),
-            )
-            .expect("validated mode"),
-            owner_away: selected(&value, &definitions[2], path)?
-                .unwrap_or(json!("off"))
-                .as_str()
-                .expect("validated away setting")
-                .into(),
-            plan_review_team: !eval && boolean(3)?,
-            approval_express: !eval && boolean(4)?,
+            pull_request_hold: boolean("pullRequest.hold")?,
+            worktree_mode: serde_json::from_value(get("worktree.mode")?).expect("validated mode"),
+            owner_away: text("owner.away")?,
+            ..if eval {
+                Self::default()
+            } else {
+                Self {
+                    plan_review_team: boolean("planReview.team")?,
+                    approval_express: boolean("approval.express")?,
+                    pull_request_draft: boolean("pullRequest.draft")?,
+                    pull_request_title_rule: text("pullRequest.titleRule")?,
+                    branch_name_rule: text("branch.nameRule")?,
+                    session_title_rule: text("session.titleRule")?,
+                    questions_level: serde_json::from_value(get("questions.level")?)
+                        .expect("validated questions level"),
+                    notify_waiting: boolean("notify.waiting")?,
+                    ..Self::default()
+                }
+            }
         })
     }
 
@@ -454,16 +616,10 @@ impl Context {
                     .zip(&resolved.definition.options)
                 {
                     let answer = option_text(option);
-                    let args = ["settings", "set", resolved.definition.key, answer.as_str()];
-                    let command = format!(
-                        "{} {}",
-                        shell_quote(exe),
-                        args.iter()
-                            .map(|arg| shell_quote(arg))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    );
-                    printed["apply"] = json!({"args":args,"command":command});
+                    printed["apply"] = apply(exe, resolved.definition.key, &answer);
+                }
+                if resolved.definition.is_text() {
+                    value["apply"] = apply(exe, resolved.definition.key, "<text>");
                 }
                 value
             })
@@ -475,6 +631,19 @@ impl Context {
                 continue;
             }
             let definition = &resolved.definition;
+            if definition.is_text() {
+                let current = resolved.current.as_str().expect("validated text");
+                let label = if current.is_empty() {
+                    "(empty)"
+                } else {
+                    current
+                };
+                options
+                    .push(json!({"label":definition.title,"description":format!("Now: {label}")}));
+                // The harness adds a free-form answer. No choices makes it the only answer.
+                ask.insert(definition.key.into(), json!({"questions":[{"header":definition.title,"question":definition.meaning,"options":[]}]}));
+                continue;
+            }
             let label = definition
                 .options
                 .iter()
@@ -489,6 +658,15 @@ impl Context {
         json!({"ok":true,"file":self.file,"settings":settings,"questions":{
             "select":{"questions":[{"header":"Settings","question":"Which settings do you want to change?","multiple":true,"options":options}]},"ask":ask}})
     }
+}
+fn apply(exe: &str, key: &str, answer: &str) -> Value {
+    let args = ["settings", "set", key, answer];
+    let command = format!(
+        "{} settings set {key} {}",
+        shell_quote(exe),
+        shell_quote(answer)
+    );
+    json!({"args":args,"command":command})
 }
 pub fn list(cwd: &Path) -> Result<Value, Refusal> {
     let exe = current_core().ok_or_else(|| {
@@ -529,6 +707,16 @@ pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static 
         .iter()
         .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings set ")))?;
     let (key, token) = rest.split_once(' ')?;
+    let definition = definitions()
+        .into_iter()
+        .find(|definition| definition.key == key)?;
+    if definition.is_text() {
+        let text = token
+            .strip_prefix('\'')?
+            .strip_suffix('\'')?
+            .replace("'\\''", "'");
+        return (single_quote(&text) == token).then(|| (definition.key, json!(text)));
+    }
     let answer = if (token.starts_with('\'') && token.ends_with('\''))
         || (token.starts_with('"') && token.ends_with('"'))
     {
@@ -539,15 +727,7 @@ pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static 
         }
         token
     };
-    definitions()
-        .into_iter()
-        .find(|definition| definition.key == key && match_answer(definition, answer).is_some())
-        .map(|definition| {
-            (
-                definition.key,
-                match_answer(&definition, answer).expect("matched value"),
-            )
-        })
+    match_answer(&definition, answer).map(|value| (definition.key, value))
 }
 
 fn shell_quote(text: &str) -> String {
@@ -561,7 +741,7 @@ fn shell_quote(text: &str) -> String {
         single_quote(text)
     }
 }
-fn single_quote(text: &str) -> String {
+pub(crate) fn single_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 pub(crate) fn terminal_set_command(key: &str, value: &Value) -> String {
@@ -577,6 +757,9 @@ fn option_text(option: &OptionValue) -> String {
         .map_or_else(|| option.value.to_string(), str::to_string)
 }
 fn match_answer(definition: &Definition, answer: &str) -> Option<Value> {
+    if definition.is_text() {
+        return valid_text(definition.key, answer).then(|| json!(answer));
+    }
     definition
         .options
         .iter()
@@ -595,10 +778,22 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
             Refusal::new(
                 "setting-unknown",
                 format!("Unknown setting: {key}."),
-                format!("Use one of {KNOWN_KEYS}, then retry."),
+                format!("Use one of {}, then retry.", known_keys()),
             )
         })?;
     let value = match_answer(&definition, answer).ok_or_else(|| {
+        if definition.is_text() {
+            let placeholders = if key == "session.titleRule" {
+                " Use only {request}, {repo} and {run} as placeholders."
+            } else {
+                ""
+            };
+            return Refusal::new(
+                "setting-value",
+                format!("Invalid text for {key}."),
+                format!("Use one line of at most 200 characters with no control characters, or an empty value to clear it.{placeholders}"),
+            );
+        }
         Refusal::new(
             "setting-value",
             format!("Invalid value for {key}: {answer}."),

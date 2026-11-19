@@ -23,12 +23,12 @@ fn config(repo: &fixture::Repo, value: Value) {
     std::fs::write(repo.0.join(".adlc/config.json"), value.to_string()).unwrap();
 }
 #[test]
-fn settings_lists_both_defaults_and_matching_questions() {
+fn settings_lists_all_defaults_and_matching_questions() {
     let repo = fixture::Repo::new();
     let (code, reply) = command(&repo, &["settings"]);
     assert_eq!(code, 0, "{reply}");
     let settings = reply["settings"].as_array().unwrap();
-    assert_eq!(settings.len(), 5);
+    assert_eq!(settings.len(), 11);
     assert_eq!(settings[0]["key"], "pullRequest.hold");
     assert_eq!(settings[0]["current"], false);
     assert_eq!(settings[1]["key"], "worktree.mode");
@@ -54,6 +54,92 @@ fn settings_lists_both_defaults_and_matching_questions() {
             question["options"].as_array().unwrap().len(),
             setting["options"].as_array().unwrap().len()
         );
+    }
+}
+
+#[test]
+fn new_personal_settings_round_trip_and_refuse_invalid_values() {
+    let repo = fixture::Repo::new();
+    let (_, initial) = command(&repo, &["settings"]);
+    let too_long = "é".repeat(201);
+    let max = "é".repeat(200);
+    for (key, default, input, expected, invalid) in [
+        (
+            "pullRequest.draft",
+            json!(false),
+            "true",
+            json!(true),
+            "yes",
+        ),
+        (
+            "pullRequest.titleRule",
+            json!(""),
+            "Keep it short",
+            json!("Keep it short"),
+            "two\nlines",
+        ),
+        (
+            "branch.nameRule",
+            json!(""),
+            max.as_str(),
+            json!(max),
+            too_long.as_str(),
+        ),
+        (
+            "session.titleRule",
+            json!(""),
+            "{repo}: {request} ({run})",
+            json!("{repo}: {request} ({run})"),
+            "{other}",
+        ),
+        (
+            "questions.level",
+            json!("default"),
+            "every-choice",
+            json!("every-choice"),
+            "sometimes",
+        ),
+        ("notify.waiting", json!(false), "true", json!(true), "yes"),
+    ] {
+        let find = |listing: &Value| {
+            listing["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|setting| setting["key"] == key)
+                .unwrap()
+                .clone()
+        };
+        let entry = find(&initial);
+        assert_eq!(entry["default"], default, "{key}");
+        assert_eq!(entry["current"], default, "{key}");
+        if default == "" {
+            assert_eq!(entry["options"], json!([]));
+            assert_eq!(
+                entry["apply"]["args"],
+                json!(["settings", "set", key, "<text>"])
+            );
+            let question = &initial["questions"]["ask"][key]["questions"][0];
+            assert_eq!(question["options"], json!([]));
+            assert!(question.get("multiple").is_none());
+        }
+        let (code, result) = command(&repo, &["settings", "set", key, input]);
+        assert_eq!(code, 0, "{result}");
+        assert_eq!(result["to"], expected);
+        let (code, result) = command(&repo, &["settings", "set", key, invalid]);
+        assert_eq!(code, 1, "{result}");
+        assert_eq!(result["refusal"]["code"], "setting-value", "{result}");
+        let (_, listing) = command(&repo, &["settings"]);
+        assert_eq!(find(&listing)["current"], expected);
+        assert_eq!(find(&listing)["source"], "personal");
+        if default == "" {
+            assert_eq!(
+                command(&repo, &["settings", "set", key, "\u{7f}"]).1["refusal"]["code"],
+                "setting-value"
+            );
+            assert_eq!(command(&repo, &["settings", "set", key, ""]).1["to"], "");
+            assert_eq!(find(&command(&repo, &["settings"]).1)["current"], "");
+        }
     }
 }
 
@@ -562,6 +648,12 @@ fn explicit_personal_choices_are_written_even_when_effective_values_match() {
         ("owner.away", "off"),
         ("planReview.team", "false"),
         ("approval.express", "false"),
+        ("pullRequest.draft", "false"),
+        ("pullRequest.titleRule", ""),
+        ("branch.nameRule", ""),
+        ("session.titleRule", ""),
+        ("questions.level", "default"),
+        ("notify.waiting", "false"),
     ] {
         let (code, reply) = command(&repo, &["settings", "set", key, value]);
         assert_eq!(code, 0, "{reply}");
