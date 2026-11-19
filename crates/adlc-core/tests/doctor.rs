@@ -388,6 +388,79 @@ fn doctor_installs_then_reports_ok() {
 }
 
 #[test]
+fn doctor_installs_and_updates_the_report_skill() {
+    let root = scratch_repo("doctor-report-skill");
+    let skill = root.join("config/opencode/skills/adlc-next-report-issue/SKILL.md");
+    let run = |expected: &str, ok: bool| {
+        let output = doctor(&root, true, binary_dir());
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut lines = text.lines();
+        assert!(lines.any(|line| line.starts_with("plugin:")), "{text}");
+        let expected_line = format!("skill: {expected} ({})", skill.display());
+        assert!(lines.any(|line| line == expected_line), "{text}");
+        assert!(
+            lines.any(|line| line.starts_with("signing: note:")),
+            "{text}"
+        );
+        assert_eq!(text.lines().last() == Some("OK"), ok, "{text}");
+    };
+    run("installed", false);
+    let source = std::fs::read_to_string(report_skill_source()).unwrap();
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), source);
+    run("up to date", true);
+    std::fs::write(&skill, "stale").unwrap();
+    run("updated", false);
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), source);
+}
+
+#[test]
+fn doctor_does_not_install_the_report_skill_if_plugin_install_fails() {
+    let root = scratch_repo("doctor-report-skill-blocked");
+    let config = root.join("config/opencode");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("plugins"), "not a directory").unwrap();
+    let output = doctor(&root, true, binary_dir());
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!config.join("skills").exists());
+}
+
+fn report_skill_source() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md")
+}
+
+#[test]
+fn report_skill_matches_the_tester_report_template() {
+    let skill = std::fs::read_to_string(report_skill_source()).unwrap();
+    let template = include_str!("../../../.github/ISSUE_TEMPLATE/tester-report.md");
+    assert!(skill.starts_with("---\nname: adlc-next-report-issue\n"));
+    let prefix = template
+        .lines()
+        .find_map(|line| line.strip_prefix("title: "))
+        .unwrap()
+        .trim_matches('"');
+    assert!(skill.contains(prefix), "{prefix}");
+    let comment = template
+        .lines()
+        .find(|line| line.starts_with("<!--"))
+        .unwrap();
+    assert!(skill.contains(comment), "{comment}");
+    let mut headings = skill.lines().filter(|line| line.starts_with("### "));
+    for expected in template.lines().filter(|line| line.starts_with("### ")) {
+        assert_eq!(headings.next(), Some(expected));
+    }
+    assert_eq!(headings.next(), Some("### Report bundle"));
+}
+
+#[test]
+fn report_skill_uses_single_quoted_arguments_and_tilde_fences() {
+    let skill = std::fs::read_to_string(report_skill_source()).unwrap();
+    assert!(skill.contains("--title '<title>' --body-file '<file>'"));
+    assert_eq!(skill.matches("~~~~text").count(), 2);
+}
+
+#[test]
 fn doctor_warns_when_opencode_reads_an_override_folder() {
     let root = scratch_repo("doctor-override");
     let reads = root.join("override");

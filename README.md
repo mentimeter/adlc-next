@@ -7,6 +7,7 @@ repository and review the result yourself.
 **[Try a first change](docs/getting-started.md)** in OpenCode or OpenChamber connected to OpenCode.
 
 Testing the pre-release? Start with the [tester guide](docs/testers.md).
+Use the [`@adlc-next-report-issue` skill](docs/testers.md#when-something-breaks) to report a problem or share an idea.
 
 ## How a run goes
 
