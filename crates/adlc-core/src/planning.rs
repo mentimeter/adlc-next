@@ -18,14 +18,14 @@ pub(crate) use existing_test_plan;
 
 const BRIEF: &str = concat!(
     r#"Plan {run}. Read the full request verbatim in `{requestFile}`. Request: {request}
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1, D2…. Give exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer. Never repeat options. If unsure, append {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve answers exactly. Link decisions to changed sections above ---, or set noChange true with specSection null.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Give exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer. Never repeat options. If unsure, append {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve answers exactly. Link decisions to changed sections above ---, or set noChange true with specSection null.
 Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, repeat both commands and done; the core updates run fields first.
 Fill ticket <placeholders>; preserve signals, steps, size and tests. Append new signals.
 {ticketShape}
 "#,
     existing_test_plan!(),
     r#"
-Above ---, write for a product manager: plain words. Paths, code and commands go below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Checks may quote an argument (`--name="two words"`). Put pipes/redirects/`;`/`&&`/`$` in repo scripts. The core runs the test command itself; checks must not repeat it or part of it. Name narrower checks, e.g. one test. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
+Above ---, write for a product manager: plain words. Other paths, code and commands go below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Checks may quote an argument (`--name="two words"`). Put pipes/redirects/`;`/`&&`/`$` in repo scripts. The core runs the test command itself; checks must not repeat it or part of it. Name narrower checks, e.g. one test. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
