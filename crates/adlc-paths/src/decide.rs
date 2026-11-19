@@ -1,6 +1,6 @@
 //! The `tool-before` decision (contract section 8).
 //!
-//! Reads are always allowed. A write is checked path by path, in this order:
+//! After the guard's other checks, a write is checked path by path, in this order:
 //!
 //! 1. outside the repository: deny;
 //! 2. frozen: deny, even when the step may write it;
@@ -1195,6 +1195,21 @@ fn eval_denial() -> Decision {
     )
 }
 
+/// Denies a direct harness prompt in a governed eval run. The core settles its
+/// own owner moments without calling the harness question tool.
+pub fn eval_question_denial(tool: &str) -> Option<Decision> {
+    is_question(tool).then(|| {
+        deny(
+            "Eval runs cannot ask a person through the harness question tool.".into(),
+            "Decide for yourself or call done to report what is blocked.".into(),
+        )
+    })
+}
+
+fn is_question(tool: &str) -> bool {
+    tool.eq_ignore_ascii_case("question")
+}
+
 /// Global checks apply even without an open run. File contents are not commands.
 pub fn eval_boundary(tool: &str, args: &Value, folders: &[std::path::PathBuf]) -> Option<Decision> {
     eval_boundary_at(std::path::Path::new("."), tool, args, folders)
@@ -1206,6 +1221,10 @@ pub fn eval_boundary_at(
     args: &Value,
     folders: &[std::path::PathBuf],
 ) -> Option<Decision> {
+    // A question's arguments are prompt text, not commands or paths.
+    if is_question(tool) {
+        return None;
+    }
     let commands = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
         vec![args["command"].as_str().unwrap_or("").to_string()]
     } else if crate::tools::check_command_arguments(tool) {

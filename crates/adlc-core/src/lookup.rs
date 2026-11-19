@@ -89,6 +89,11 @@ impl<'a> StoreLookup<'a> {
         Ok(())
     }
 
+    /// The same distinct open runs used for path decisions, without resolving steps.
+    pub(crate) fn governing_runs(&self) -> &[state::RunState] {
+        self.runs.as_deref().unwrap_or_default()
+    }
+
     /// A fresh single-run lookup for callers inspecting one run's current phase.
     pub fn step_of(&self, session: &str) -> Option<StepContext> {
         let run = state::find_open_run_of(&self.repo.common_dir, session)?;

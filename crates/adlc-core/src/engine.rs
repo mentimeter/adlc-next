@@ -11,7 +11,7 @@ use crate::refusal::Refusal;
 use crate::state::{self, Answer, AnswerBy, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
 use crate::timing;
-use adlc_paths::decide::{RunLookup, decide_for_session};
+use adlc_paths::decide::{Decision, RunLookup, decide_for_session, eval_question_denial};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io;
@@ -367,8 +367,8 @@ impl Engine {
     }
 
     /// Answers a tool call from `session`. The run is found by session, not by
-    /// branch, and nothing is saved: a subagent's call must not take the run
-    /// over, and a tool call is not a step of the run.
+    /// branch. A tool call never takes over or advances the run. Denied eval
+    /// question calls are counted as interventions.
     fn tool_before(
         &self,
         repo: &Repo,
@@ -419,6 +419,29 @@ impl Engine {
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
+        }
+        if let Some(Decision::Deny { mut reason, next }) = eval_question_denial(tool) {
+            let governing = runs.governing_runs();
+            let mut eval_runs = governing.iter().filter(|run| run.eval).peekable();
+            if let Some(run) = eval_runs.peek() {
+                if governing.len() > 1 {
+                    reason = format!("Run {}: {reason}", run.run);
+                }
+                for run in eval_runs {
+                    if let Err(error) = record_eval_question_denial(repo, &run.run) {
+                        reason.push_str(&format!(
+                            " Could not count the denial for run {}: ",
+                            run.run
+                        ));
+                        if error.code == "run-busy" {
+                            reason.push_str("Another operation holds the run lock.");
+                        } else {
+                            reason.push_str(&format!("{} {}", error.message, error.next));
+                        }
+                    }
+                }
+                return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
+            }
         }
         let setting = crate::settings::literal_set_command(tool, args);
         let away_command = (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -1801,6 +1824,24 @@ fn tool_name(obj: &Map<String, Value>) -> &str {
     obj.get("tool").and_then(Value::as_str).unwrap_or("")
 }
 
+fn record_eval_question_denial(repo: &Repo, run: &str) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, run);
+    // The guard must not wait behind a long-running step check.
+    let _lock = state::try_lock(&dir)?;
+    let mut st = state::load(&repo.common_dir, run)?;
+    // The run may have closed since the guard took its snapshot.
+    if st.status != RunStatus::Open {
+        return Ok(());
+    }
+    st.count_intervention("harness-question", "deny");
+    state::append_log(
+        &dir,
+        &json!({"ts":now_millis(),"event":"eval-question-denied","interventions":st.interventions}),
+    )
+    .map_err(|e| state_io(&dir, &e))?;
+    state::save_atomic(&dir, &st).map_err(|e| state_io(&dir, &e))
+}
+
 /// Makes the folder of a new run. A folder that exists means an id clash, so
 /// a new id is minted.
 fn new_run_dir(common_dir: &Path) -> Result<(String, PathBuf), Refusal> {
@@ -1909,6 +1950,30 @@ mod tests {
             req[k] = v.clone();
         }
         adlc_models::stub::without_provider_env(|| engine.handle(&req))
+    }
+
+    #[test]
+    fn question_denial_does_not_count_after_the_run_closes() {
+        let top = temp_repo("eval-guard-closed");
+        let started = ask(
+            &engine(&top),
+            "start",
+            json!({"request":"Synthetic request"}),
+        );
+        let run = started["run"].as_str().unwrap();
+        let repo = git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, run);
+        let mut st = state::load(&repo.common_dir, run).unwrap();
+        st.eval = true;
+        st.interventions = Some(BTreeMap::new());
+        for status in [RunStatus::Finished, RunStatus::Stopped] {
+            st.status = status;
+            state::save_atomic(&dir, &st).unwrap();
+            // Simulate a guard that saw the run open before it acquired the lock.
+            record_eval_question_denial(&repo, run).unwrap();
+            let saved = state::load(&repo.common_dir, run).unwrap();
+            assert_eq!(saved.interventions, st.interventions);
+        }
     }
 
     fn write_note(repo: &Path, run: &str, step: &str) {

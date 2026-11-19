@@ -119,10 +119,13 @@ and spend failures disable further calls too. Expiry records `provider-call-fail
 Packets over 64 KiB after JSON serialization use `packet-too-large` and `otherwise` without sending.
 Tiny-deadline loopback and scripted tests pin the deadline, call count and fallback behavior.
 
-`RunState.interventions` counts simulated answers and eval stops by moment and policy:
-`{"questions":{"owner-model":2},"plan-approval":{"approve":1},"handover":{"retry":1}}`.
-Counts share the state write with the answer or stop, survive restart, and appear in status and
-answer/stop log events. A simulated stop answer and the resulting stop each count once.
+`RunState.interventions` counts simulated answers and eval stops by moment and policy. It also
+counts denied calls to the harness `question` tool as `{"harness-question":{"deny":1}}`.
+The guard uses a nonblocking run lock to record a denial. A busy lock, a run that closed after
+lookup, or an invalid caller chain still denies the call without incrementing the count.
+Counts survive restart and appear in status and in `eval-answer`, `eval-stop` and
+`eval-question-denied` log events. The denial event does not store the prompt text.
+A simulated stop answer and the resulting stop each count once.
 Real runs omit the field. Counting real owner answers remains work for #365.
 
 The closing statement adds one `eval-record` reference to scrubbed raw evidence:

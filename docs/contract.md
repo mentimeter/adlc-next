@@ -1357,6 +1357,12 @@ A settlement failure stops terminally with `by: eval`, `policy: error` and that 
 and logs `eval-stop`. In eval, a `config` refusal that comes with a settlement saves the settled
 state rather than rolling it back. This prevents repeating an owner moment that was already settled.
 
+For unattended runs, forward every tool call to `tool-before` as usual. The core settles its own
+prompts by policy and denies the harness `question` tool in every step of an open eval run, including
+child sessions. This also denies calls that use core-issued approval or settings prompts, which are
+for a person to answer. The denial tells the agent to decide for itself or call `done`. The harness
+does not need its own eval rule for this tool. Real runs keep the usual behavior.
+
 A refusal that does not count as a try, or an agent that stops calling the core, never reaches a
 handover. The harness needs its own time limit. Read the end of a run from `status`: `finished` or
 `stopped`; the latter includes the `stopped` record.
@@ -1371,11 +1377,17 @@ To stop an eval run personally, run `adlc-next stop --run ID` in a terminal with
 Status and packets carry `eval: true`, as do dashboard rows. Each simulated answer logs `eval-answer`
 with its moment, policy, question, answer and `ts` (Unix milliseconds); approval also records the statement
 commit. Replies carry a `notice` naming the simulated answers. Recorded answers have `by: eval`.
-Eval state and status include `interventions`, a map from moment to policy to count, for example
+Eval state and status include `interventions`, a map from moment or intervention type to policy or outcome to count, for example
 `{"questions":{"owner-model":2},"plan-approval":{"approve":1},"handover":{"retry":1}}`.
 Every simulated answer and every eval stop increments its own entry in the same state write.
+A denied `question` call increments `interventions["harness-question"]["deny"]` once per governing
+eval run and logs `eval-question-denied`, without storing the question text or advancing the step.
+The guard does not wait for a busy run lock; it still denies the call and reports that it could not
+count it for that run. It does not count a run that closed after lookup. An invalid caller chain
+(a loop or too many parent links) denies the call without counting it, since the guard cannot
+identify the governing runs.
 A simulated stop answer counts both the answer and the resulting stop. Repeated status reads do not
-increment counts. Answer and stop log events include the current counts; restarts retain them.
+increment counts. Answer, stop and question-denial log events include the current counts; restarts retain them.
 Real runs omit the field. The closing statement references an `eval-record` with the config digest,
 policy names and counts (§9.2).
 
@@ -2594,8 +2606,10 @@ eval mark; append and normal evidence checks still reject mixed chains.
   `away-answer-replaced` records the time, question and replacement answer.
   `eval-answer` records `ts`, `moment`, `policy`, `question` and `answer`; eval approval adds `commit`.
   `eval-stop` records `ts` and the terminal `stopped` record (§7.5).
-  Both events include `interventions`, a moment → policy → count map. `owner-model` answers also
-  record `cause` (null on success); fallback stops name the cause in `stopped.reason`.
+  `eval-question-denied` records `ts` but not the prompt text (§7.5).
+  All three events include `interventions`, keyed by moment and policy for answers and stops, or by
+  `harness-question` and `deny` for tool denials. `owner-model` answers also record `cause` (null on
+  success); fallback stops name the cause in `stopped.reason`.
   `planning_questions` retains each original planner question, including the options checked for a late answer.
 
 - **Proposed (#324).** `state.json` stores `existingWork` for these runs. Before the first `done` of `plan`, it has

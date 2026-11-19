@@ -258,6 +258,13 @@ fn path_rules_tool_before() {
             {
                 return Some(format!("reason should contain {reason:?}"));
             }
+            if let Some(next) = case.get("expect")["nextContains"].as_str()
+                && !reply["next"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(next))
+            {
+                return Some(format!("next should contain {next:?}"));
+            }
             None
         },
     );
