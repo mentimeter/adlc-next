@@ -23,12 +23,16 @@ fn personal_settings_questions_and_round_trip() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let reply = run(&["settings"]);
-    assert_eq!(reply["settings"].as_array().unwrap().len(), 3);
+    assert_eq!(reply["settings"].as_array().unwrap().len(), 5);
     assert_eq!(reply["settings"][1]["key"], "worktree.mode");
     assert_eq!(reply["settings"][1]["current"], "reuse");
     assert_eq!(reply["settings"][1]["source"], "default");
     assert_eq!(reply["settings"][2]["key"], "owner.away");
     assert_eq!(reply["settings"][2]["current"], "off");
+    assert_eq!(reply["settings"][3]["key"], "planReview.team");
+    assert_eq!(reply["settings"][3]["current"], false);
+    assert_eq!(reply["settings"][4]["key"], "approval.express");
+    assert_eq!(reply["settings"][4]["current"], false);
     assert_eq!(
         reply["questions"]["select"]["questions"][0]["multiple"],
         true
@@ -56,6 +60,14 @@ fn personal_settings_questions_and_round_trip() {
     assert_eq!(run(&["settings"])["settings"][1]["source"], "personal");
     assert_eq!(run(&["settings", "set", "owner.away", "10m"])["to"], "10m");
     assert_eq!(run(&["settings"])["settings"][2]["source"], "personal");
+    assert_eq!(
+        run(&["settings", "set", "planReview.team", "true"])["to"],
+        true
+    );
+    assert_eq!(
+        run(&["settings", "set", "approval.express", "true"])["to"],
+        true
+    );
     assert_eq!(
         run(&["settings", "set", "worktree.mode", "new"])["unchanged"],
         true
@@ -116,7 +128,7 @@ fn settings_refusal_codes_and_locked_questions() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        4
     );
 }
 
