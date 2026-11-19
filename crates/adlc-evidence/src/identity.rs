@@ -57,13 +57,33 @@ pub enum Outcome {
 }
 
 pub fn judge(v: &HostVerification, domain: &Domain, step: &str, actor: &str) -> Outcome {
+    judge_with_express(v, domain, step, actor, false)
+}
+
+pub(crate) fn approval_refusal(step: &str, actor: &str, allow_express: bool) -> Option<Outcome> {
+    let reason = match (step, actor) {
+        ("plan-approval", "express") if !allow_express => "approval-by-express",
+        ("plan-approval", "person" | "express") => return None,
+        ("plan-approval", _) => "approval-by-run",
+        _ => return None,
+    };
+    Some(Outcome::EvidenceOnly {
+        reason: reason.into(),
+    })
+}
+
+pub fn judge_with_express(
+    v: &HostVerification,
+    domain: &Domain,
+    step: &str,
+    actor: &str,
+    allow_express: bool,
+) -> Outcome {
     if actor == "eval" {
         return Outcome::Eval;
     }
-    if step == "plan-approval" && actor != "person" {
-        return Outcome::EvidenceOnly {
-            reason: "approval-by-run".into(),
-        };
+    if let Some(refusal) = approval_refusal(step, actor, allow_express) {
+        return refusal;
     }
     if !v.verified && v.reason == "unsigned" {
         return Outcome::Unsigned;

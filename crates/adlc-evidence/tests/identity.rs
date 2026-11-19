@@ -1,4 +1,4 @@
-use adlc_evidence::{Domain, HostVerification, Outcome, judge};
+use adlc_evidence::{Domain, HostVerification, Outcome, judge, judge_with_express};
 
 #[test]
 fn identity_requires_verified_exact_domain_and_person_approval() {
@@ -86,11 +86,12 @@ fn signing_vectors_match_identity_judgments() {
         }
         let verification: HostVerification =
             serde_json::from_value(v["verification"].clone()).unwrap();
-        let outcome = judge(
+        let outcome = judge_with_express(
             &verification,
             &domain.unwrap(),
             v["step"].as_str().unwrap(),
             v["actor"].as_str().unwrap(),
+            v["allowExpress"].as_bool().unwrap_or(false),
         );
         assert_eq!(
             serde_json::to_value(outcome).unwrap()["outcome"],

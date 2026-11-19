@@ -73,9 +73,18 @@ pub(crate) fn read_statement(repo: &Path, commit: &str) -> Result<Vec<u8>, Error
 
 /// Checks exact stored bytes and every link. Unsigned mode is not authentication.
 pub fn check_chain(repo: &Path, ticket: &str, verify: &Verify) -> Result<ChainReport, Error> {
+    check_chain_with_express(repo, ticket, verify, false)
+}
+
+pub fn check_chain_with_express(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    allow_express: bool,
+) -> Result<ChainReport, Error> {
     crate::reuse_object_reads(|| {
         let entries = read_chain(repo, ticket)?;
-        check_chain_entries(repo, ticket, verify, &entries)
+        check_chain_entries(repo, ticket, verify, &entries, allow_express)
     })
 }
 
@@ -84,6 +93,7 @@ fn check_chain_entries(
     ticket: &str,
     verify: &Verify,
     entries: &[(String, Vec<u8>)],
+    allow_express: bool,
 ) -> Result<ChainReport, Error> {
     check_entries(repo, ticket, verify, entries)?;
     let mut signatures = Vec::new();
@@ -95,10 +105,10 @@ fn check_chain_entries(
         }
         let outcome = if st.predicate.eval {
             crate::Outcome::Eval
-        } else if st.predicate.step == "plan-approval" && actor != "person" {
-            crate::Outcome::EvidenceOnly {
-                reason: "approval-by-run".into(),
-            }
+        } else if let Some(refusal) =
+            crate::identity::approval_refusal(&st.predicate.step, &actor, allow_express)
+        {
+            refusal
         } else if !sign::has_signature(repo, commit)? {
             crate::Outcome::Unsigned
         } else if let Verify::Host(host, domain) = verify {
@@ -106,7 +116,7 @@ fn check_chain_entries(
             if answer.sha != *commit {
                 return Err(invalid(commit, "host verification SHA does not match"));
             }
-            crate::judge(&answer, domain, &st.predicate.step, &actor)
+            crate::judge_with_express(&answer, domain, &st.predicate.step, &actor, allow_express)
         } else {
             crate::Outcome::EvidenceOnly {
                 reason: "identity-not-checked".into(),
@@ -131,7 +141,7 @@ fn check_chain_entries(
 /// A ticket without a certificate ref has no chain signals.
 pub fn chain_signals(repo: &Path, ticket: &str) -> Result<Vec<String>, Error> {
     let entries = read_chain(repo, ticket)?;
-    check_chain_entries(repo, ticket, &Verify::Unsigned, &entries)?;
+    check_chain_entries(repo, ticket, &Verify::Unsigned, &entries, false)?;
     let mut signals = Vec::new();
     for (commit, bytes) in entries {
         for id in statement::decode(&commit, &bytes)?.predicate.signals {
@@ -284,6 +294,26 @@ pub fn append_local(
     append_actor(repo, ticket, st, signer, "run", None, false)
 }
 
+/// Stages a real express approval for publication with the rest of the step.
+pub fn append_express(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+) -> Result<String, Error> {
+    if st.predicate.step != "plan-approval"
+        || st.predicate.result != crate::StepResult::Pass
+        || st.predicate.eval
+        || matches!(signer, Signer::Eval { .. })
+    {
+        return Err(Error::new(
+            "Express statements are only passing real plan approvals.",
+            "Use append_local for other engine statements.",
+        ));
+    }
+    append_actor(repo, ticket, st, signer, "express", None, false)
+}
+
 /// The terminal approval boundary uses `person`; the engine always uses `append`.
 pub fn append_person(
     repo: &Path,
@@ -402,11 +432,20 @@ fn append_actor(
         actor,
         source,
     )?;
-    if actor == "person" && matches!(signer, Signer::Git) && !sign::signature_shaped(repo, &commit)?
+    if matches!(actor, "person" | "express")
+        && matches!(signer, Signer::Git)
+        && !sign::signature_shaped(repo, &commit)?
     {
+        let (who, retry) = if actor == "person" {
+            ("person", "approve again")
+        } else {
+            ("express", "done again")
+        };
         return Err(Error::new(
-            "The person approval does not carry one OpenPGP or SSH signature header.",
-            "Use an OpenPGP or SSH signing key (gpg.format openpgp or ssh), then run approve again.",
+            format!("The {who} approval does not carry one OpenPGP or SSH signature header."),
+            format!(
+                "Use an OpenPGP or SSH signing key (gpg.format openpgp or ssh), then run {retry}."
+            ),
         ));
     }
     git::update(repo, &reference, &commit, parent)?;

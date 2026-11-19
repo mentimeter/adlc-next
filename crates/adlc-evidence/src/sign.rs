@@ -269,6 +269,8 @@ pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
         "person"
     } else if values == ["eval"] {
         "eval"
+    } else if values == ["express"] {
+        "express"
     } else {
         "run"
     }
