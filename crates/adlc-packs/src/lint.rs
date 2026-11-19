@@ -85,9 +85,18 @@ pub(crate) fn run(
     snapshot: &mut ChangeSnapshot<'_>,
     docs: Vec<Doc>,
 ) -> Result<Report, PackError> {
+    run_files(top, snapshot, docs, &snapshot.paths.clone())
+}
+
+pub(crate) fn run_files(
+    top: &Path,
+    snapshot: &mut ChangeSnapshot<'_>,
+    docs: Vec<Doc>,
+    paths: &[String],
+) -> Result<Report, PackError> {
     let packs = manifest::builtin()?;
     let mut inputs = Vec::new();
-    'files: for path in snapshot.paths.clone() {
+    'files: for path in paths {
         let mut full = top.to_path_buf();
         let mut components = Path::new(&path).components().peekable();
         while let Some(component) = components.next() {
@@ -109,15 +118,15 @@ pub(crate) fn run(
                 }
             }
         }
-        let changed = snapshot.changed_lines(&path)?;
-        let bytes = std::fs::read(top.join(&path)).map_err(|e| {
+        let changed = snapshot.changed_lines(path)?;
+        let bytes = std::fs::read(top.join(path)).map_err(|e| {
             PackError::new(
                 format!("Cannot read `{path}` for lint: {e}."),
                 "Make the changed file readable, then call done.",
             )
         })?;
-        let renamed_from = snapshot.renamed_from(&path, &bytes)?;
-        let mut input = input(path, bytes, changed, packs);
+        let renamed_from = snapshot.renamed_from(path, &bytes)?;
+        let mut input = input(path.clone(), bytes, changed, packs);
         input.renamed_from = renamed_from.map(|from| {
             let test = packs.iter().any(|pack| pack.is_test(&from));
             (from, test)

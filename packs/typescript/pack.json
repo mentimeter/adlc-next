@@ -5,8 +5,32 @@
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "test": { "command": null, "results": null },
   "staticChecks": [
-    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit" },
-    { "id": "security-lint", "lint": "lint.json" }
+    {
+      "id": "typecheck",
+      "command": "node node_modules/typescript/bin/tsc --noEmit",
+      "testFirst": {
+        "allow": [
+          "error TS2305: Module '\"./",
+          "error TS2305: Module '\"../",
+          "error TS2307: Cannot find module './",
+          "error TS2307: Cannot find module '../",
+          "error TS2339:",
+          "error TS2459: Module '\"./",
+          "error TS2459: Module '\"../",
+          "error TS2460: Module '\"./",
+          "error TS2460: Module '\"../",
+          "error TS2551:",
+          "error TS2554:",
+          "error TS2555:",
+          "error TS2353:",
+          "error TS2614: Module '\"./",
+          "error TS2614: Module '\"../",
+          "error TS2724: '\"./",
+          "error TS2724: '\"../"
+        ]
+      }
+    },
+    { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "node node_modules/typescript/bin/tsc --noEmit --noCheck",
   "grammars": [

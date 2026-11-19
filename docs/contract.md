@@ -369,7 +369,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `plan-approval` | Shows the approval request; commits any changed plan files | A person's `plan-approval` statement, from the terminal or the chat prompt, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
-| `test-first` | Writes the failing test | The test command fails and no format check of the packs that own the changed test files fails on a changed test file; the test files are then frozen | `behavior-change` |
+| `test-first` | Writes the failing test | The test command fails, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` (**Proposed #324**) | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
@@ -460,7 +460,7 @@ paths. The run's starting HEAD must precede the last recorded commit, and that c
 history. Only tests and files in this run's planning folder may differ after that commit and before `test-first`.
 Run A tests the starting tree alone and must pass. Run B tests a fresh export of that same tree with the committed
 test-first files overlaid and must fail. A timeout or signal is not proof. The two runs use the same isolated exports
-as `base-proof`, never write the checkout, and share the `test-first` budget with the format checks. Logs go to
+as `base-proof`, never write the checkout, and share the `test-first` budget with the pre-freeze checks. Logs go to
 `output/test-first/run-a.log` and `output/test-first/run-b.log`. This does not change the freeze or `build`: the
 tests and Appendix checks must still pass on the final tree. Other `test-first` runs still require failure at HEAD.
 If a later step moved the boundary and Run A exits nonzero, the normal failure-at-HEAD check may pass `test-first`
@@ -470,10 +470,23 @@ An allowed test skip freezes without running either proof or recording proof evi
 Before freezing, `test-first` runs each `"kind": "format"` static check of a pack whose `testFiles` match a changed test
 file. It uses the repository replacement when set. `{files}` expands to that pack's changed test files that still exist.
 If a check fails and its output names a changed test file, the step is refused and nothing is frozen. The next action
-names the command and asks the builder to format the tests, commit and call done. Other format failures are left to
-`static-checks`. A check that changes the tree is refused as in `static-checks`. A skipped `test-first` runs no format check.
-A format check whose program cannot start or is not found passes through to `static-checks`.
-Running out of the step budget during a format check refuses the step and freezes nothing.
+names the command and asks the builder to format the tests, commit and call done.
+
+After format checks, `test-first` runs non-format static checks with `testFirst` from the same packs. It runs commands
+as configured, including repository replacements, without adding file arguments unless the command uses `{files}`.
+TypeScript's `tsc` runs on the whole project using its `tsconfig`; diagnostic lines are filtered by their source file.
+A failing command's lines on changed test files are refused unless the diagnostic after its file and location starts
+with an `allow` prefix. The TypeScript pack allows TS2305, TS2307, TS2459, TS2460, TS2614 and TS2724 only when
+the reported module specifier starts with `./` or `../`. TS2306 reports a resolved path, not the import specifier, so
+it is not allowed. The pack also allows TS2339, TS2551, TS2554, TS2555 and TS2353. TS2339 and TS2551 can hide a
+typo on an existing type; this is an accepted trade-off. The final `static-checks` step does not apply the allow list.
+For in-process lint, error findings on changed test files refuse the step;
+lint rules still decide whether they apply to tests. The refusal shows the check, command and failing lines, and asks
+the builder to fix the tests, commit only the test files and call done.
+
+Failures only outside changed test files and programs that cannot start or are not found pass through to `static-checks`.
+Changing the tree, changing frozen inputs during a check, or running out of the step budget refuses the step and
+freezes nothing. A skipped `test-first` runs none of these checks.
 
 `test-first` freezes the whole ticket, tests and repository config. Build preparation without `test-first` freezes the
 ticket and config too. Mutation requires tests when either the sealed ticket's `tests.required` or the core's verified
@@ -2297,7 +2310,7 @@ The manifest:
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "test": { "command": null, "results": "junit" },
-  "staticChecks": [{ "id": "security-lint", "lint": "lint.json" }],
+  "staticChecks": [{ "id": "security-lint", "lint": "lint.json", "testFirst": {} }],
   "syntaxCheck": "…",
   "grammars": [
     { "files": ["**/*.tsx"], "wasm": "tsx.wasm" },
@@ -2308,8 +2321,8 @@ The manifest:
 ```
 
 - `test.command` is `null` in the shipped pack; the repository sets it. Results are read as JUnit XML or TAP.
-- `testFiles` also names JavaScript tests. The pack's `files` stay TypeScript, so a JavaScript-only project runs no
-  TypeScript checks.
+- `testFiles` also names JavaScript tests, so they count for `test-first`. The pack's `files` stay TypeScript,
+  so a JavaScript-only project runs no TypeScript checks at `static-checks`.
 - **Proposed (#202).** Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step
   selects from its checked tree using the packs' changed-file reader, including deleted and renamed-away paths.
   Drop run data exempted by §5. If exactly one entry's relative path globs cover every remaining file, run its command.
@@ -2322,6 +2335,9 @@ The manifest:
 - A static check names exactly one of `command` and `lint`. A command check may set `"kind": "format"`; a lint check cannot.
   A `lint` check runs inside the core with the pack's embedded rule data and grammars. It can be replaced like any check;
   its command label is `adlc-lint <file>`.
+- `"testFirst": {}` opts a static check into `test-first`. Command checks may set `testFirst.allow` to a list of
+  nonempty literal prefixes matched at the start of a diagnostic after its file and location. Lint checks cannot set
+  `allow`. Unknown keys are refused. Format checks cannot set `testFirst`; they already run before opted-in checks.
 - Static commands run without a shell. They split their words as checks do (§4). An unquoted standalone `{files}`
   argument expands to that pack's changed files that still exist, one argument per path. Without it, the command runs
   once for the project. Repository `.adlc/config.json`

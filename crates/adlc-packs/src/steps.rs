@@ -288,7 +288,7 @@ fn test_first_check(
         ).with_cause("frozen-changed"));
     }
     let proof = proof?;
-    test_file_format_checks(ctx, packs, &frozen_paths, &frozen)?;
+    test_file_checks(ctx, packs, &tests, &frozen)?;
     frozen.save(ctx.top, ctx.run_dir)?;
     Ok(proof)
 }
@@ -317,96 +317,169 @@ fn test_first_at_head(ctx: &Ctx, command: &str) -> Result<(), PackError> {
     Ok(())
 }
 
-fn test_file_format_checks(
+fn test_file_checks(
     ctx: &Ctx,
     packs: &[manifest::Pack],
     tests: &[String],
     frozen: &freeze::Frozen,
 ) -> Result<(), PackError> {
     let overrides = config::static_checks(ctx.top, packs)?;
-    for pack in packs {
-        let files: Vec<_> = tests
-            .iter()
-            .filter(|file| ctx.top.join(file).is_file() && pack.is_test(file))
-            .cloned()
-            .collect();
-        if files.is_empty() {
-            continue;
-        }
-        for check in pack.static_checks.iter().filter(|check| check.format) {
-            let key = format!("{}/{}", pack.id, check.id);
-            let command = overrides.get(&key).unwrap_or(&check.command);
-            let id = format!("{}-{}", pack.id, check.id);
-            let before = changes::snapshot(ctx.top, ctx.run_dir)?;
-            let limit = limits(ctx, "test-first", &id)?;
-            let ran = crate::trace::without_causes(|| {
-                command::run_args(ctx.top, command, &files, &limit)
-            });
-            let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
-            if !paths.is_empty() {
-                return Err(code_changed("A format check", &paths));
-            }
-            if !freeze::drift(ctx.top, frozen).is_empty() {
-                return Err(PackError::new(
-                    "Test files or config changed while a format check ran.",
-                    "Restore the tests and config, remove the self-editing behaviour, then call done again.",
-                ).with_cause("frozen-changed"));
-            }
-            let ran = match ran {
-                Ok(ran) => Some(ran),
-                Err(error) if error.kind == crate::ErrorKind::ProgramUnavailable => None,
-                Err(error) => {
-                    if let Some(cause) = error.cause {
-                        crate::trace::cause(cause);
-                    }
-                    return Err(error);
-                }
-            };
-            format_budget(ctx.deadline, &key, ran.as_ref())?;
-            // Only an unavailable program passes through to static-checks.
-            let Some(ran) = ran else { continue };
-            if ran.passed() {
-                continue;
-            }
-            let log = limit.log.as_ref().expect("step limits always set a log");
-            let output = std::fs::read(log).map_err(|e| {
-                PackError::new(
-                    format!("Cannot read format check output `{}`: {e}.", log.display()),
-                    "Make the command log readable, then call done again.",
-                )
-            })?;
-            let output = String::from_utf8_lossy(&output);
-            let unformatted: Vec<_> = files
+    let files_by_pack = packs
+        .iter()
+        .map(|pack| {
+            let files = tests
                 .iter()
-                .filter(|file| {
-                    format_output_names(&output, file, &ctx.top.join(file).to_string_lossy())
-                })
-                .map(|file| format!("`{file}`"))
-                .collect();
-            if unformatted.is_empty() {
-                continue;
+                .filter(|file| ctx.top.join(file).is_file() && pack.is_test(file))
+                .cloned()
+                .collect::<Vec<_>>();
+            (pack, files)
+        })
+        .filter(|(_, files)| !files.is_empty())
+        .collect::<Vec<_>>();
+    for format in [true, false] {
+        for (pack, files) in &files_by_pack {
+            for check in pack
+                .static_checks
+                .iter()
+                .filter(|check| check.format == format && (format || check.test_first.is_some()))
+            {
+                let key = format!("{}/{}", pack.id, check.id);
+                let id = format!("{}-{}", pack.id, check.id);
+                let replacement = overrides.get(&key);
+                let command = replacement.unwrap_or(&check.command);
+                if let Some(file) = check.lint.as_ref().filter(|_| replacement.is_none()) {
+                    let report = guard_test_file_check(ctx, frozen, format, || {
+                        limits(ctx, "test-first", &id)?;
+                        let mut changed =
+                            changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+                        let doc = crate::lint::document(pack, file)?;
+                        crate::lint::run_files(ctx.top, &mut changed, vec![doc], files)
+                    })?;
+                    test_file_check_budget(ctx.deadline, &key, None)?;
+                    if let Some(message) = crate::lint::failure(&report) {
+                        return Err(static_test_error(&key, command, &message));
+                    }
+                    continue;
+                }
+                let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
+                    let mut limit = limits(ctx, "test-first", &id)?;
+                    if !format {
+                        limit.kind = Kind::Static;
+                    }
+                    let ran = crate::trace::without_causes(|| {
+                        command::run_args(ctx.top, command, files, &limit)
+                    });
+                    Ok((ran, limit))
+                })?;
+                check_test_file_output(ctx, check, &key, command, files, &limit, ran)?;
             }
-            let exit = match ran.exit {
-                Exit::Code(code) => format!("exit code {code}"),
-                Exit::Signal => "a signal".into(),
-                Exit::TimedOut => "a timeout".into(),
-            };
-            return Err(PackError::new(
-                format!(
-                    "Static check `{key}` (`{command}`) failed with {exit}.\nUnformatted test files: {}.\n{}",
-                    unformatted.join(", "),
-                    ran.tail
-                ),
-                format!(
-                    "Format the test files named above so `{command}` passes (for cargo fmt --check, run cargo fmt and commit only the test-file changes), then call done."
-                ),
-            ).with_cause("format-failed"));
         }
     }
     Ok(())
 }
 
-fn format_budget(
+fn guard_test_file_check<T>(
+    ctx: &Ctx,
+    frozen: &freeze::Frozen,
+    format: bool,
+    run: impl FnOnce() -> Result<T, PackError>,
+) -> Result<T, PackError> {
+    let label = if format {
+        "format check"
+    } else {
+        "static check"
+    };
+    let before = changes::snapshot(ctx.top, ctx.run_dir)?;
+    let result = run();
+    let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
+    if !paths.is_empty() {
+        return Err(code_changed(&format!("A {label}"), &paths));
+    }
+    if !freeze::drift(ctx.top, frozen).is_empty() {
+        return Err(PackError::new(
+            format!("Test files or config changed while a {label} ran."),
+            "Restore the tests and config, remove the self-editing behaviour, then call done again.",
+        ).with_cause("frozen-changed"));
+    }
+    result
+}
+
+fn check_test_file_output(
+    ctx: &Ctx,
+    check: &manifest::StaticCheck,
+    key: &str,
+    command: &str,
+    files: &[String],
+    limit: &Limits,
+    ran: Result<command::Ran, PackError>,
+) -> Result<(), PackError> {
+    let ran = match ran {
+        Ok(ran) => Some(ran),
+        Err(error) if error.kind == crate::ErrorKind::ProgramUnavailable => None,
+        Err(error) => return Err(error),
+    };
+    test_file_check_budget(ctx.deadline, key, ran.as_ref())?;
+    let Some(ran) = ran.filter(|ran| !ran.passed()) else {
+        return Ok(());
+    };
+    let log = limit.log.as_ref().expect("step limits always set a log");
+    let label = if check.format {
+        "format check"
+    } else {
+        "static check"
+    };
+    let output = std::fs::read(log).map_err(|e| {
+        PackError::new(
+            format!("Cannot read {label} output `{}`: {e}.", log.display()),
+            "Make the command log readable, then call done again.",
+        )
+    })?;
+    let output = String::from_utf8_lossy(&output);
+    if !check.format {
+        let allow = check
+            .test_first
+            .as_ref()
+            .expect("check opted in to test-first");
+        let lines = static_output_failures(&output, ctx.top, files, &allow.allow);
+        return if lines.is_empty() {
+            Ok(())
+        } else {
+            Err(static_test_error(key, command, &lines.join("\n")))
+        };
+    }
+    let unformatted: Vec<_> = files
+        .iter()
+        .filter(|file| format_output_names(&output, file, &ctx.top.join(file).to_string_lossy()))
+        .map(|file| format!("`{file}`"))
+        .collect();
+    if unformatted.is_empty() {
+        return Ok(());
+    }
+    let exit = match ran.exit {
+        Exit::Code(code) => format!("exit code {code}"),
+        Exit::Signal => "a signal".into(),
+        Exit::TimedOut => "a timeout".into(),
+    };
+    Err(PackError::new(
+        format!(
+            "Static check `{key}` (`{command}`) failed with {exit}.\nUnformatted test files: {}.\n{}",
+            unformatted.join(", "),
+            ran.tail
+        ),
+        format!(
+            "Format the test files named above so `{command}` passes (for cargo fmt --check, run cargo fmt and commit only the test-file changes), then call done."
+        ),
+    ).with_cause("format-failed"))
+}
+
+fn static_test_error(key: &str, command: &str, lines: &str) -> PackError {
+    PackError::new(
+        format!("Static check `{key}` (`{command}`) failed on changed test files.\n{lines}"),
+        format!("Fix the test files so `{command}` reports no errors in them other than allowed errors for missing code under test, commit only the test files, then call done."),
+    ).with_cause("static-failed")
+}
+
+fn test_file_check_budget(
     deadline: Instant,
     key: &str,
     ran: Option<&command::Ran>,
@@ -423,12 +496,13 @@ fn format_budget(
     Ok(())
 }
 
+fn normalize_output_path(path: &str) -> String {
+    path.replace('\\', "/")
+        .replace("//?/UNC/", "//")
+        .replace("//?/", "")
+}
+
 fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
-    fn normalize(path: &str) -> String {
-        path.replace('\\', "/")
-            .replace("//?/UNC/", "//")
-            .replace("//?/", "")
-    }
     fn quote(c: char) -> bool {
         matches!(c, '\'' | '"' | '`')
     }
@@ -439,9 +513,9 @@ fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
             .is_none_or(|c| c.is_whitespace() || quote(c))
     }
 
-    let output = normalize(output);
-    let file = normalize(file);
-    let absolute = normalize(absolute);
+    let output = normalize_output_path(output);
+    let file = normalize_output_path(file);
+    let absolute = normalize_output_path(absolute);
     output.match_indices(&file).any(|(at, _)| {
         let after = &output[at + file.len()..];
         if !after
@@ -459,6 +533,107 @@ fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
             || output[..at + file.len()]
                 .strip_suffix(&absolute)
                 .is_some_and(token_start)
+    })
+}
+
+fn static_output_failures(
+    output: &str,
+    top: &Path,
+    files: &[String],
+    allow: &[String],
+) -> Vec<String> {
+    // Pretty compiler output can color the path, location and error separately.
+    let mut output = std::borrow::Cow::Borrowed(output);
+    if output.contains("\x1b[") {
+        let mut parts = output.split("\x1b[");
+        let mut clean = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            if let Some(rest) = part
+                .trim_start_matches(|c: char| c.is_ascii_digit() || c == ';')
+                .strip_prefix('m')
+            {
+                clean.push_str(rest);
+            } else {
+                clean.push_str("\x1b[");
+                clean.push_str(part);
+            }
+        }
+        output = std::borrow::Cow::Owned(clean);
+    }
+    // When the compiler gives primary locations, ignore summaries, excerpts and related locations.
+    let located = output.lines().any(|line| compiler_error(line).is_some());
+    let files: Vec<_> = files
+        .iter()
+        .map(|file| {
+            (
+                normalize_output_path(file),
+                normalize_output_path(&top.join(file).to_string_lossy()),
+            )
+        })
+        .collect();
+    let failures = output.lines().filter(|line| {
+        if located {
+            compiler_error(line).is_some_and(|(path, diagnostic)| {
+                if allow.iter().any(|prefix| diagnostic.starts_with(prefix)) {
+                    return false;
+                }
+                let path = normalize_output_path(path);
+                let path = path.strip_prefix("./").unwrap_or(&path);
+                files
+                    .iter()
+                    .any(|(file, absolute)| path == file || path == absolute)
+            })
+        } else {
+            files
+                .iter()
+                .any(|(file, absolute)| format_output_names(line, file, absolute))
+        }
+    });
+    // Leave room for the omission count and its newline within the byte budget.
+    const DIAGNOSTIC_BYTES: usize = 4096 - 32;
+    const LINE_BYTES: usize = 1000;
+    let mut lines = Vec::new();
+    let mut bytes = 0;
+    let mut omitted = 0;
+    for line in failures {
+        let line = if line.len() > LINE_BYTES {
+            let at = line.floor_char_boundary(LINE_BYTES - '…'.len_utf8());
+            std::borrow::Cow::Owned(format!("{}…", &line[..at]))
+        } else {
+            std::borrow::Cow::Borrowed(line)
+        };
+        let size = line.len() + 1;
+        if omitted > 0 || lines.len() == 50 || bytes + size > DIAGNOSTIC_BYTES {
+            omitted += 1;
+        } else {
+            bytes += size;
+            lines.push(line.into_owned());
+        }
+    }
+    if omitted > 0 {
+        lines.push(format!("and {omitted} more"));
+    }
+    lines
+}
+
+fn compiler_error(line: &str) -> Option<(&str, &str)> {
+    if line.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    line.match_indices("error ").find_map(|(at, _)| {
+        let (location, diagnostic) = line.split_at(at);
+        let (path, row, col) = if let Some(location) = location.strip_suffix("): ") {
+            let (path, coordinates) = location.rsplit_once('(')?;
+            let (row, col) = coordinates.split_once(',')?;
+            (path, row, col)
+        } else {
+            let mut parts = location.strip_suffix(" - ")?.rsplitn(3, ':');
+            let col = parts.next()?;
+            let row = parts.next()?;
+            (parts.next()?, row, col)
+        };
+        (number(row) && number(col)).then_some((path, diagnostic))
     })
 }
 

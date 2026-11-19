@@ -3,10 +3,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 use support::model::{Call, Model, assert_refusal};
 
-#[test]
-fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
+fn at_test_first(source_error: bool, pretty: bool) -> Option<(Model, String)> {
     if !adlc_conformance::mutator::needs_node("typescript lifecycle") {
-        return;
+        return None;
     }
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/typescript/test-repo");
@@ -18,10 +17,13 @@ fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
         eprintln!(
             "skipped: run npm ci in conformance/packs/typescript/test-repo (typescript lifecycle)"
         );
-        return;
+        return None;
     }
     let mut model = Model::builtin("typescript-lifecycle");
-    let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"node --test test/new.test.ts test/hollow.test.ts"}});
+    let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":"node --test test/new.test.ts test/hollow.test.ts"}});
+    if pretty {
+        config["staticChecks"] = json!({"typescript/typecheck":"node node_modules/typescript/bin/tsc --noEmit --pretty"});
+    }
     let mut calls = vec![Call::write(".adlc/config.json", config.to_string())];
     for file in [
         ".gitignore",
@@ -31,12 +33,13 @@ fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
         "src/shipping.ts",
         "test/hollow.test.ts",
     ] {
-        calls.push(Call::write(
-            file,
-            std::fs::read_to_string(fixture.join(file))
-                .unwrap()
-                .replace("\r\n", "\n"),
-        ));
+        let mut contents = std::fs::read_to_string(fixture.join(file))
+            .unwrap()
+            .replace("\r\n", "\n");
+        if source_error && file == "src/shipping.ts" {
+            contents.push_str("\nconst bad: number = 'x';\n");
+        }
+        calls.push(Call::write(file, contents));
     }
     model.replay(calls);
     for args in [
@@ -113,7 +116,128 @@ fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
     )
     .unwrap();
     assert_eq!(model.one(Call::send("done"))["step"], "test-first");
-    model.replay(vec![Call::write("test/new.test.ts", "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { shippingFee } from '../src/shipping.ts';\ntest('freight at 30', () => assert.equal(shippingFee(30, false), 9900));\n")]);
+    Some((model, run))
+}
+
+const RED_TEST: &str = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { shippingFee } from '../src/shipping.ts';\ntest('freight at 30', () => assert.equal(shippingFee(30, false), 9900));\n";
+const TYPE_ERROR: &str = "\nconst bad: number = 'x';\n";
+
+fn missing_export_test() -> String {
+    RED_TEST.replace("shippingFee", "freightFee")
+}
+
+fn assert_static_refusal(model: &mut Model, run: &str, check: &str, diagnostic: &str) -> Value {
+    let denied = model.one(Call::send("done"));
+    assert_refusal(&denied, "not-ready");
+    let message = denied["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(check), "{denied}");
+    assert!(message.contains("test/new.test.ts"), "{denied}");
+    assert!(message.contains(diagnostic), "{denied}");
+    let next = denied["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("commit only the test files"), "{denied}");
+    let state = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    assert!(!state.join("frozen.json").exists());
+    let log = std::fs::read_to_string(state.join("log.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["cause"], "static-failed", "{last}");
+    denied
+}
+
+#[test]
+fn test_first_refuses_a_new_test_with_a_type_error() {
+    let Some((mut model, run)) = at_test_first(false, false) else {
+        return;
+    };
+    model.replay(vec![Call::write(
+        "test/new.test.ts",
+        format!("{RED_TEST}{TYPE_ERROR}"),
+    )]);
+    assert_static_refusal(&mut model, &run, "typescript/typecheck", "TS2322");
+}
+
+#[test]
+fn test_first_allows_a_missing_export() {
+    let Some((mut model, _)) = at_test_first(false, false) else {
+        return;
+    };
+    model.replay(vec![Call::write("test/new.test.ts", missing_export_test())]);
+    let done = model.one(Call::send("done"));
+    assert_eq!(done["step"], "build", "{done}");
+}
+
+#[test]
+fn test_first_refuses_a_missing_export_from_a_non_relative_module() {
+    let Some((mut model, run)) = at_test_first(false, false) else {
+        return;
+    };
+    let test = RED_TEST.replace(
+        "import test from 'node:test';",
+        "import { freightFee as test } from 'node:test';",
+    );
+    model.replay(vec![Call::write("test/new.test.ts", test)]);
+    assert_static_refusal(&mut model, &run, "typescript/typecheck", "TS2305");
+}
+
+#[test]
+fn test_first_refuses_a_type_error_alongside_a_missing_export() {
+    let Some((mut model, run)) = at_test_first(false, true) else {
+        return;
+    };
+    model.replay(vec![Call::write(
+        "test/new.test.ts",
+        format!("{}{TYPE_ERROR}", missing_export_test()),
+    )]);
+    let denied = assert_static_refusal(&mut model, &run, "--pretty", "TS2322");
+    assert!(
+        !denied["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("TS2305"),
+        "{denied}"
+    );
+}
+
+#[test]
+fn test_first_leaves_non_test_type_errors_to_static_checks() {
+    let Some((mut model, run)) = at_test_first(true, false) else {
+        return;
+    };
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+    let done = model.one(Call::send("done"));
+    assert_eq!(done["step"], "build", "{done}");
+    let log = std::fs::read_to_string(model.repo.join(format!(
+        ".git/adlc-next/runs/{run}/output/test-first/typescript-typecheck.log"
+    )))
+    .unwrap();
+    assert!(
+        log.contains("src/shipping.ts") && log.contains("TS2322"),
+        "{log}"
+    );
+}
+
+#[test]
+fn test_first_refuses_a_lint_error_in_a_new_test() {
+    let Some((mut model, run)) = at_test_first(false, false) else {
+        return;
+    };
+    model.replay(vec![Call::write(
+        "test/new.test.ts",
+        format!("// @ts-nocheck\n{RED_TEST}"),
+    )]);
+    assert_static_refusal(
+        &mut model,
+        &run,
+        "typescript/security-lint",
+        "lint-off-blanket",
+    );
+}
+
+#[test]
+fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
+    let Some((mut model, run)) = at_test_first(false, false) else {
+        return;
+    };
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
     assert_eq!(model.one(Call::send("done"))["step"], "build");
     let source = std::fs::read_to_string(model.repo.join("src/shipping.ts")).unwrap();
     model.replay(vec![Call::write(
