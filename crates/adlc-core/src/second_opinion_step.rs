@@ -144,6 +144,8 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
     match result {
         Ok(Action::Pass) => Outcome::Pass,
         Ok(Action::Continue) => Outcome::Continue,
+        Ok(Action::Waiting(message)) => Outcome::Waiting { message },
+        Ok(Action::StaleVerdict { message, next }) => Outcome::WaitingRefusal { message, next },
         Ok(Action::Owner(text)) => handover(ctx, "second-opinion", text),
         Ok(Action::NotRun)
             if ctx.answers.iter().any(|a| {

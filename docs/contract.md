@@ -989,6 +989,19 @@ Rules for `done` (**decided**, spike 6):
   earlier count. Other `not-ready` results count as before. The pinning tests are
   `progressing_not_ready_does_not_count_a_try` and `progress_keeps_an_earlier_count` in
   [`engine.rs`](../crates/adlc-core/src/engine.rs).
+- (**proposed**, #300) In `review` and `second-opinion`, `done` with no verdict file on disk answers with the step
+  packet and the verifier dispatch again. The instruction says to wait if the verifier is still running. A builder
+  gets the hand-back packet without a dispatch. A verdict file unchanged since the dispatch answers `not-ready`;
+  wait for the verifier, or call `next` to see its dispatch again if it ended without writing. The refusal tells a
+  session that cannot dispatch to return to the main agent. The wait is bounded: the first 10 consecutive
+  waits (`WAIT_LIMIT`) add no tries and keep the earlier try and nudge counts. Each further wait refuses and spends
+  a normal try. A non-waiting `done`, a step change, or an owner's `retry` resets the wait count. Calling `next` or
+  dispatching the verifier again does not reset it.
+  The pinning tests are `a_running_verifier_does_not_spend_tries`, `a_waiting_verifier_keeps_an_earlier_count`,
+  `a_stale_verdict_refuses_without_a_try`, `a_builder_done_while_the_verifier_runs_hands_back_without_a_try`, and
+  `waits_past_the_limit_count_as_tries` in [`review.rs`](../crates/adlc-core/tests/review.rs), and
+  `second_opinion_waits_for_a_new_verdict_each_round` and `second_opinion_waits_without_redispatching_a_running_verifier`
+  in [`second_opinion.rs`](../crates/adlc-core/tests/second_opinion.rs).
 - Each step gets at most three end-of-turn nudges. A counted try, an owner's `retry`, or mutation progress starts a
   new nudge count for that step. The progress check is `turn_ended_nudges_again_after_progress` in
   [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs).

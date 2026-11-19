@@ -951,8 +951,17 @@ pub(crate) fn after_with_eval(
         match crate::build_steps::prepare_without_test_first(&ctx) {
             Outcome::Pass => {}
             Outcome::Refused(refusal) => return Err(refusal),
-            Outcome::NotReady { message, next } | Outcome::Progressed { message, next } => {
+            Outcome::NotReady { message, next }
+            | Outcome::Progressed { message, next }
+            | Outcome::WaitingRefusal { message, next } => {
                 return Err(Refusal::new("not-ready", message, next));
+            }
+            Outcome::Waiting { message } => {
+                return Err(Refusal::new(
+                    "not-ready",
+                    message,
+                    "Wait for the dispatched role's output, then call done.",
+                ));
             }
             Outcome::Ask { .. } | Outcome::Continue => {
                 return Err(Refusal::new(

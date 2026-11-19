@@ -236,6 +236,61 @@ fn one_another_round_answer_grants_one_second_opinion_round() {
 }
 
 #[test]
+fn second_opinion_waits_without_redispatching_a_running_verifier() {
+    let (repo, engine, run) = run(until_good, "sensitive-code");
+    assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
+    for _ in 0..5 {
+        let reply = done(&engine);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+        assert_eq!(reply["waitingFor"], "agent", "{reply}");
+        assert!(reply["questions"].is_null(), "{reply}");
+        let instruction = reply["instruction"].as_str().unwrap();
+        assert!(
+            instruction.contains("has not written second-opinion-verdicts.json yet"),
+            "{reply}"
+        );
+        assert!(
+            instruction.ends_with("Dispatch it again only if it ended without writing the file."),
+            "{reply}"
+        );
+    }
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
+}
+
+#[test]
+fn second_opinion_waits_for_a_new_verdict_each_round() {
+    let (repo, engine, run) = run(until_good, "sensitive-code");
+    assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
+    repo.write("src/a.rs", "still bad\n");
+    commit(&repo);
+    assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
+
+    let reply = done(&engine);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("second-opinion-verdicts.json"), "{reply}");
+    assert!(message.contains("earlier round"), "{reply}");
+    let action = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        action.contains("wait for it to return, commit its file, then call done"),
+        "{reply}"
+    );
+    assert!(action.contains("call next"), "{reply}");
+    assert!(action.contains("return to the main agent"), "{reply}");
+    let packet = next(&engine);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    assert_eq!(packet["waitingFor"], "agent", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
+}
+
+#[test]
 fn dismissed_high_second_opinion_handover_offers_only_stop() {
     let (repo, engine, run) = run(until_good, "sensitive-code");
     assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
