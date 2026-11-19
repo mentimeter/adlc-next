@@ -700,6 +700,26 @@ impl Engine {
         if self.table.signal_driven() {
             crate::settings::Settings::load()?;
         }
+        if (crate::statements::checked(open.id) || crate::second_opinion_step::review_like(open.id))
+            && let Some(head) = checked_head.as_deref()
+            && self.table.signal_driven()
+            && let Err(refusal) = crate::signals::check_existing_tests(
+                repo,
+                st,
+                &self.table,
+                head,
+                self.eval.as_ref(),
+            )
+        {
+            return Err(self.flail(
+                st,
+                repo,
+                open.id,
+                refusal.code,
+                refusal.message,
+                refusal.next,
+            ));
+        }
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
@@ -1252,7 +1272,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change.",
                             self.table.ids().join(", ")
                         ),
                     ));
@@ -1381,6 +1401,12 @@ impl Engine {
         if crate::second_opinion_step::review_like(step.as_str().unwrap_or_default()) {
             may_write =
                 crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
+        }
+        if step == "plan-approval"
+            && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
+        {
+            may_write = paths;
+            instruction.push_str(" The ticket is frozen. If the owner asks for a change, edit only spec.md and scope both git commands to that file, not the run folder.");
         }
         let pending_existing_read = step == "plan"
             && st

@@ -12,6 +12,17 @@ pub use snapshot::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 
 /// Reads two committed trees only. No index, worktree, filters or submodule programs.
 pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
+    diff_between_matching(top, base, head, |_| true)
+}
+
+/// Filters committed paths before opening their blobs. Renames are read as a
+/// deletion at the old path and an addition at the new path.
+pub fn diff_between_matching(
+    top: &Path,
+    base: &str,
+    head: &str,
+    include: impl Fn(&str) -> bool,
+) -> io::Result<Diff> {
     let top = absolute_top(top)?;
     let top = top.as_path();
     let read = |args: &[&str]| -> io::Result<Vec<u8>> {
@@ -76,6 +87,9 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
                 .to_vec(),
         )
         .map_err(io::Error::other)?;
+        if !include(&path) {
+            continue;
+        }
         let before = parts[0].trim_start_matches(':');
         let after = parts[1];
         let status = match parts[4] {
@@ -113,9 +127,14 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
             new: new.and_then(|b| String::from_utf8(b).ok()),
             binary,
             mode_changed,
+            symlink_changed: symlink_changed(before, after),
         });
     }
     Ok(Diff { files })
+}
+
+fn symlink_changed(before: &str, after: &str) -> bool {
+    before != "000000" && after != "000000" && (before == "120000") != (after == "120000")
 }
 #[derive(Clone)]
 struct Git {
@@ -778,6 +797,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 new,
                 binary: true,
                 mode_changed,
+                symlink_changed: symlink_changed(old_mode, new_mode),
             });
             continue;
         }
@@ -833,6 +853,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             new: new_bytes.and_then(|b| String::from_utf8(b).ok()),
             binary,
             mode_changed,
+            symlink_changed: symlink_changed(old_mode, new_mode),
         });
     }
     let mut untracked = git(&["ls-files", "--others", "-z"])?;
@@ -878,6 +899,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 new,
                 binary: true,
                 mode_changed: false,
+                symlink_changed: false,
             });
             continue;
         }
@@ -891,6 +913,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             new: String::from_utf8(data).ok(),
             binary,
             mode_changed,
+            symlink_changed: false,
         });
     }
     Ok(Diff { files })

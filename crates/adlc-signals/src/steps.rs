@@ -71,6 +71,7 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::TrustRootChange => &["plan-approval", "second-opinion"],
         SignalId::UnclearRequest => &["questions", "plan-approval"],
         SignalId::ExistingWork => &["plan-approval", "base-proof", "review"],
+        SignalId::ExistingTestChange => &["plan-approval", "review"],
     }
 }
 /// Explains recorded requirements without replacing the run's decisions with current defaults.

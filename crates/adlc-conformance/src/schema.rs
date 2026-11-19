@@ -446,6 +446,7 @@ pub const SPECS: &[Spec] = &[
                     req("steps", Ty::StrList),
                     req("notRun", Ty::List),
                     req("size", Ty::OneOf(&["small", "standard", "deep"])),
+                    opt("reviewers", Ty::StrList),
                 ],
                 "expect",
             )?;
@@ -654,6 +655,7 @@ const SIGNAL_IDS: &[&str] = &[
     "trust-root-change",
     "unclear-request",
     "existing-work",
+    "existing-test-change",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {

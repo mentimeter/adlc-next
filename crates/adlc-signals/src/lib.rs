@@ -8,7 +8,7 @@ pub mod steps;
 pub use adlc_paths::config::ConfigError;
 pub use diff::read_diff;
 pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
-pub use diff::{WorkingFileError, diff_between};
+pub use diff::{WorkingFileError, diff_between, diff_between_matching};
 pub use rules::{
     config_unavailable, diff_rules, ignored, plan_rules, planner_signals, request_rules,
 };
@@ -22,14 +22,16 @@ pub enum SignalId {
     TrustRootChange,
     UnclearRequest,
     ExistingWork,
+    ExistingTestChange,
 }
 impl SignalId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
         Self::UnclearRequest,
         Self::ExistingWork,
+        Self::ExistingTestChange,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -38,6 +40,7 @@ impl SignalId {
             Self::TrustRootChange => "trust-root-change",
             Self::UnclearRequest => "unclear-request",
             Self::ExistingWork => "existing-work",
+            Self::ExistingTestChange => "existing-test-change",
         }
     }
     pub fn parse(id: &str) -> Option<Self> {
@@ -217,6 +220,7 @@ pub struct FileChange {
     pub new: Option<String>,
     pub binary: bool,
     pub mode_changed: bool,
+    pub symlink_changed: bool,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Diff {

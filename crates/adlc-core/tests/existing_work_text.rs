@@ -21,6 +21,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new(label: &str) -> Self {
+        Self::with_existing_test(label, false)
+    }
+
+    fn with_existing_test(label: &str, rewrite: bool) -> Self {
         let repo = support::scratch_repo(label);
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
@@ -29,6 +33,14 @@ impl Fixture {
         )
         .unwrap();
         support::planning::commit(&repo, ".adlc");
+        if rewrite {
+            std::fs::write(
+                repo.join("expected.test.js"),
+                "if (1 !== 1) throw new Error();\n",
+            )
+            .unwrap();
+            support::planning::commit(&repo, "expected.test.js");
+        }
         let base = git(&repo, &["rev-parse", "HEAD"]);
         git(&repo, &["update-ref", "refs/remotes/origin/main", &base]);
         git(
@@ -42,6 +54,14 @@ impl Fixture {
         git(&repo, &["checkout", "-q", "-b", "topic"]);
         std::fs::write(repo.join("README.md"), "Synthetic work\n").unwrap();
         support::planning::commit(&repo, "README.md");
+        if rewrite {
+            std::fs::write(
+                repo.join("expected.test.js"),
+                "if (1 !== 2) throw new Error();\n",
+            )
+            .unwrap();
+            support::planning::commit(&repo, "expected.test.js");
+        }
         let head = git(&repo, &["rev-parse", "HEAD"]);
         let serve = Serve::start_with_env(Path::new(support::BIN), &repo, &[]).unwrap();
         Self {
@@ -103,6 +123,54 @@ impl Fixture {
         }
         unreachable!()
     }
+}
+
+#[test]
+fn existing_work_plan_names_changed_tests_before_approval() {
+    let mut f = Fixture::with_existing_test("existing-test-in-plan", true);
+    let started = f.ask("start", json!({"request":"Expect two results"}));
+    let run = started["run"].as_str().unwrap().to_owned();
+    assert_eq!(f.ask("done", json!({}))["dispatch"]["role"], "planner");
+    support::planning::write_plan(&f.repo, &run);
+    let folder = format!(".adlc/changes/{run}");
+    let ticket = f.repo.join(&folder).join("ticket.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
+    value["request"] =
+        json!({"text":"Expect two results","source":{"kind":"existing-work","ref":null}});
+    std::fs::write(ticket, value.to_string()).unwrap();
+    let spec = f.repo.join(&folder).join("spec.md");
+    let gaps = support::planning::SPEC.replace("\n---", "\n## Known gaps\nNone.\n\n---");
+    std::fs::write(&spec, gaps.replace("## Intent", "## Unexpected")).unwrap();
+    support::planning::commit(&f.repo, &folder);
+    let malformed = f.ask("done", json!({}));
+    assert_eq!(malformed["refusal"]["code"], "not-ready", "{malformed}");
+    let message = malformed["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("spec.md:3: Heading `## Unexpected`"),
+        "{message}"
+    );
+    std::fs::write(&spec, &gaps).unwrap();
+    support::planning::commit(&f.repo, &folder);
+    let mut checked = f.ask("done", json!({}));
+    if support::planning::commit_after_refusal(&f.repo, &checked) {
+        checked = f.ask("done", json!({}));
+    }
+    assert_eq!(
+        checked["refusal"]["code"], "existing-test-change",
+        "{checked}"
+    );
+    let next = checked["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("expected.test.js") && next.contains("Revise") && !next.contains("Restore"),
+        "{next}"
+    );
+    std::fs::write(&spec, gaps.replace("\n---", "\n## Changed tests\n- `expected.test.js`: The existing check now expects two results.\n\n---")).unwrap();
+    support::planning::commit(&f.repo, &folder);
+    let mut checked = f.ask("done", json!({}));
+    if support::planning::commit_after_refusal(&f.repo, &checked) {
+        checked = f.ask("done", json!({}));
+    }
+    assert_eq!(checked["step"], "questions", "{checked}");
 }
 
 #[test]

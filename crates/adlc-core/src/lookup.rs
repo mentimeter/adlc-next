@@ -192,6 +192,10 @@ impl StoreLookup<'_> {
                     adlc_review::step::Kind::for_step(step.id),
                 )
                 .unwrap_or_default()
+            } else if step.id == "plan-approval"
+                && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
+            {
+                paths
             } else {
                 step.may_write_for(&run.run)
             },

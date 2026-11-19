@@ -1,4 +1,4 @@
-//! Persistence and model wiring for the signal engine. Detection lives in adlc-signals.
+//! Persistence, model wiring and run-specific checks for the signal engine.
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -39,6 +39,191 @@ fn diff_failure(error: impl std::fmt::Display) -> Refusal {
         error.to_string(),
         "Check the named git command, repository path and run base, then retry done.",
     )
+}
+
+fn test_path_matcher() -> Result<impl Fn(&str) -> bool, Refusal> {
+    let packs = adlc_packs::manifest::builtin()
+        .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+    Ok(move |path: &str| packs.iter().any(|pack| pack.is_test(path)))
+}
+
+fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
+    use adlc_signals::Status;
+    let is_test = test_path_matcher()?;
+    let mut paths = Vec::new();
+    for file in &diff.files {
+        let path = file.status.renamed_from().unwrap_or(&file.path);
+        if !is_test(path) {
+            continue;
+        }
+        let changed = match file.status {
+            Status::Added => false,
+            Status::Deleted | Status::Renamed { .. } => true,
+            _ if file.symlink_changed => true,
+            Status::ModeOnly => false,
+            Status::Modified if file.binary => true,
+            Status::Modified => {
+                // Inserting anything inside existing tests can disable them.
+                // Keep the old lines intact through the last non-blank line.
+                let mut old: Vec<_> = file
+                    .old
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split('\n')
+                    .collect();
+                while old.last().is_some_and(|line| line.trim().is_empty()) {
+                    old.pop();
+                }
+                let mut new = file.new.as_deref().unwrap_or_default().split('\n');
+                !old.into_iter().all(|line| new.next() == Some(line))
+            }
+        };
+        if changed {
+            paths.push(path);
+        }
+    }
+    paths.sort_unstable();
+    Ok(paths)
+}
+
+fn existing_test_signal() -> Signal {
+    Signal {
+        id: SignalId::ExistingTestChange,
+        from: Source::Diff,
+        reason: "The committed diff rewrites or removes an existing test.".into(),
+    }
+}
+
+fn committed_test_diff(top: &Path, st: &RunState, head: &str) -> Result<Diff, Refusal> {
+    let base = st
+        .existing_work
+        .as_ref()
+        .and_then(|work| work["base"].as_str())
+        .or_else(|| {
+            st.signal_base
+                .as_ref()
+                .and_then(|base| base.start_head.as_deref().or(base.base.as_deref()))
+        });
+    base.filter(|base| *base != head).map_or_else(
+        || Ok(Diff::default()),
+        |base| {
+            adlc_signals::diff_between_matching(top, base, head, test_path_matcher()?)
+                .map_err(diff_failure)
+        },
+    )
+}
+
+fn mentioned_tests(covered: &adlc_ticket::approval::Covered) -> std::collections::BTreeSet<&str> {
+    covered.changed_test_paths().collect()
+}
+
+fn display_test_paths(paths: &[&str]) -> String {
+    paths
+        .iter()
+        .map(|path| format!("`{path}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Check the paths the core found before planning (B..H for existing work).
+pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal> {
+    if !load(ctx.state_dir)?.is_some_and(|run| {
+        run.signals.contains(SignalId::ExistingWork)
+            || run.signals.contains(SignalId::ExistingTestChange)
+    }) {
+        return Ok(());
+    }
+    let st = state::load_from_dir(ctx.state_dir, ctx.run)?;
+    let planned_head = if let Some(work) = &st.existing_work {
+        work["head"].as_str().map(str::to_owned)
+    } else {
+        head(ctx.top)?
+    };
+    let Some(head) = planned_head else {
+        return Ok(());
+    };
+    let diff = committed_test_diff(ctx.top, &st, &head)?;
+    let mut missing = existing_test_changes(&diff)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let covered = crate::planning::covered_plan(ctx.top, ctx.run)?;
+    let named = mentioned_tests(&covered);
+    missing.retain(|path| !named.contains(path));
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let paths = display_test_paths(&missing);
+    Err(Refusal::new(
+        "existing-test-change",
+        format!("The plan does not give a reason for each existing test change: {paths}."),
+        format!(
+            "Revise spec.md to list {paths} under ## Changed tests with a reason for each file. Commit the plan and call done."
+        ),
+    ))
+}
+
+/// Record the signal even on a refused check, before a statement can pass.
+pub(crate) fn check_existing_tests(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    head: &str,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<(), Refusal> {
+    let diff = committed_test_diff(&repo.top, st, head)?;
+    let paths = existing_test_changes(&diff)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    if !run.signals.merge([existing_test_signal()]).is_empty() {
+        let mut derived = derive_run_steps(&run.signals, table, mode)?;
+        derived.steps =
+            adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
+        run.derived = derived;
+        save(&dir, &run, st)?;
+    }
+    let mut missing = paths;
+    let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+    let named = mentioned_tests(&covered);
+    if !named.is_empty()
+        && crate::planning::has_approval_for_digest(&repo.top, &st.run, mode, &covered.hash())?
+    {
+        missing.retain(|path| !named.contains(path));
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let paths = display_test_paths(&missing);
+    let approval_pending = run
+        .derived
+        .steps
+        .iter()
+        .skip(st.open + 1)
+        .any(|step| step == "plan-approval");
+    let next = if st.existing_work.is_some() {
+        format!(
+            "Use the approved spec if it covers {paths}. Otherwise, start a new run and revise the plan to list each file and its reason under ## Changed tests. Add new tests after the existing ones."
+        )
+    } else {
+        let recovery = if approval_pending {
+            "At the scheduled plan-approval, the owner can choose Change to revise the spec. "
+        } else {
+            "Restore the previously approved spec if it covers these changes. "
+        };
+        format!(
+            "Restore the existing assertions in {paths}. Add new tests after the existing ones, commit and call done. {recovery}If you still need to rewrite these tests, start a new run with each file and its reason under ## Changed tests."
+        )
+    };
+    Err(Refusal::new(
+        "existing-test-change",
+        format!(
+            "The committed diff changes existing tests without an approved reason in ## Changed tests: {paths}."
+        ),
+        next,
+    ))
 }
 pub fn load(dir: &Path) -> Result<Option<RunSignals>, Refusal> {
     match std::fs::read(dir.join("signals.json")) {
@@ -758,6 +943,9 @@ pub fn start(
             work["head"].as_str().unwrap(),
         )
         .map_err(diff_failure)?;
+        if !existing_test_changes(&diff)?.is_empty() {
+            signals.merge([existing_test_signal()]);
+        }
         signals.merge(judge(
             &dir,
             text.as_deref(),
@@ -926,6 +1114,12 @@ pub(crate) fn after_with_eval(
         &run.signals,
     ));
     added.extend(adlc_signals::plan_rules(&question_ids, &[]));
+    if (step == "minimal" || (last && !run.derived.steps.iter().any(|step| step == "build")))
+        && let Some(head) = head(&repo.top)?
+        && !existing_test_changes(&committed_test_diff(&repo.top, st, &head)?)?.is_empty()
+    {
+        added.push(existing_test_signal());
+    }
     if ["build", "minimal"].contains(&step) || last {
         let text = config(&repo.top);
         let current = text
@@ -959,7 +1153,21 @@ pub(crate) fn after_with_eval(
         adlc_evidence::chain_signals(&repo.top, &st.run)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
-    let derived = derive_run_steps(&run.signals, table, mode)?;
+    let mut derived = derive_run_steps(&run.signals, table, mode)?;
+    // A planner can request approval of an expectation change, but the
+    // actual signal still comes only from committed test edits.
+    if matches!(step, "plan" | "questions")
+        && !derived.steps.iter().any(|id| id == "plan-approval")
+        && let Some(at) = derived
+            .steps
+            .iter()
+            .position(|id| id == "test-first" || id == "build")
+        && table.index_of("plan-approval").is_some()
+        && crate::planning::covered_plan(&repo.top, &st.run)
+            .is_ok_and(|plan| plan.changed_tests.is_some())
+    {
+        derived.steps.insert(at, "plan-approval".into());
+    }
     let escalating_minimal = derived.steps.iter().any(|id| id == "test-first")
         && !run.derived.steps.iter().any(|id| id == "test-first")
         && run
@@ -1194,6 +1402,33 @@ mod planted_tests {
     use super::planted_fixture as fixture;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn committed_test_diff_skips_unrelated_blobs_but_keeps_renamed_away_tests() {
+        let repo = fixture::Repo::new();
+        repo.commit("before.test.js", "// The original test.\n");
+        let base = repo.commit("guide.md", "# Unrelated old text\n");
+        let engine = crate::engine::Engine::new(repo.0.clone(), crate::steps::stubs());
+        let started = engine
+            .handle(&json!({"session":"filtered-diff","op":"start","request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let mut st = state::load(&repo.0.join(".git"), run).unwrap();
+        st.signal_base = Some(SignalBase {
+            base: Some(base.clone()),
+            start_head: Some(base.clone()),
+        });
+
+        fixture::git(&repo.0, &["mv", "before.test.js", "renamed.js"]);
+        fixture::git(&repo.0, &["commit", "-qm", "Move the test out of its pack"]);
+        let head = repo.commit("guide.md", "# Unrelated new text\n");
+        let blob = fixture::git(&repo.0, &["rev-parse", &format!("{base}:guide.md")]);
+        let (prefix, suffix) = blob.split_at(2);
+        std::fs::remove_file(repo.0.join(".git/objects").join(prefix).join(suffix)).unwrap();
+
+        let diff = committed_test_diff(&repo.0, &st, &head).unwrap();
+        assert_eq!(existing_test_changes(&diff).unwrap(), ["before.test.js"]);
+        assert_eq!(diff.files.len(), 1, "{diff:?}");
+    }
 
     #[test]
     fn applicability_keeps_chain_behavior_and_test_first_without_live_signals() {
