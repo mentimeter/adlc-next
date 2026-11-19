@@ -438,3 +438,53 @@ fn answer_sync_uses_the_before_hooks_digest_and_keeps_the_typed_refusal() {
     assert!(error.get_ref().unwrap().is::<adlc_ticket::Changed>());
     assert_eq!(std::fs::read(path).unwrap(), edit);
 }
+
+#[test]
+fn an_answer_can_link_to_a_new_changed_tests_section() {
+    use adlc_ticket::plan::{CheckError, Stage, check_decisions, check_plan, check_step};
+    let original = ticket();
+    let top = original.parent().unwrap();
+    let run = "T-00000000000000000000000000";
+    let change = top.join(".adlc/changes").join(run);
+    let state = top.join("state");
+    std::fs::create_dir_all(&change).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    let path = change.join("ticket.json");
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&original).unwrap()).unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let spec = include_str!("fixtures/specs/good.md");
+    std::fs::write(change.join("spec.md"), spec).unwrap();
+    std::fs::write(change.join("questions.json"), json!([{"id":"D1","text":"Change the expected count?","options":[],"recommended":"Yes","reason":"Count all rows."}]).to_string()).unwrap();
+    let lookup = adlc_ticket::program::Lookup::from_env(top);
+    let answers = [("D1", "Yes")];
+    // Sync D1 before the planner links the answer to a spec change.
+    assert!(matches!(
+        check_step(
+            top,
+            run,
+            &state,
+            &answers,
+            &lookup,
+            Stage::Questions,
+            &mut |_| Ok(None)
+        ),
+        Err(CheckError::Problems(_))
+    ));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(ticket["decisions"][0]["answer"], "Yes");
+    ticket["decisions"][0]["specSection"] = json!("Changed tests");
+    std::fs::write(path, ticket.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        spec.replace(
+            "\n---",
+            "\n## Changed tests\n- `tests/count.rs`: Count all rows.\n\n---",
+        ),
+    )
+    .unwrap();
+    let plan = check_plan(top, run, &lookup).unwrap();
+    let problems = check_decisions(&plan, &state, &answers);
+    assert!(problems.is_empty(), "{problems:?}");
+}

@@ -12,6 +12,17 @@ pub use snapshot::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 
 /// Reads two committed trees only. No index, worktree, filters or submodule programs.
 pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
+    diff_between_matching(top, base, head, |_| true)
+}
+
+/// Filters committed paths before opening their blobs. Renames are read as a
+/// deletion at the old path and an addition at the new path.
+pub fn diff_between_matching(
+    top: &Path,
+    base: &str,
+    head: &str,
+    include: impl Fn(&str) -> bool,
+) -> io::Result<Diff> {
     let top = absolute_top(top)?;
     let top = top.as_path();
     let read = |args: &[&str]| -> io::Result<Vec<u8>> {
@@ -76,6 +87,9 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
                 .to_vec(),
         )
         .map_err(io::Error::other)?;
+        if !include(&path) {
+            continue;
+        }
         let before = parts[0].trim_start_matches(':');
         let after = parts[1];
         let status = match parts[4] {

@@ -270,8 +270,9 @@ Rules (**decided**):
   starting commit, or `B` for existing work. Only files that match a pack's `testFiles` globs count. Tests outside
   those globs are not checked by this rule. An existing test file counts if it is deleted, renamed away, or changes
   to or from a symlink. Otherwise, the old lines must remain an exact prefix of the new file, ignoring trailing
-  blank lines in the old file. Additions are allowed only after the last old non-blank line. Normal runs treat the
-  starting tests as passing; `base-proof` checks the base when required for existing work.
+  blank lines in the old file. The rule trusts lines appended after the last old non-blank line. An append can still
+  disable tests, for example with a focused-test marker. A later issue may add per-pack checks. Normal runs treat
+  the starting tests as passing; `base-proof` checks the base when required for existing work.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
@@ -380,8 +381,10 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 
 **Proposed (#420).** Before each checked step, including fixes checked at `static-checks`, `review` or `second-opinion`,
 the core records any `existing-test-change`. It refuses if the approved `## Changed tests` does not name each affected
-file and give a reason. Restore the existing tests and put new tests after them, commit, then call done. If this
-schedules `plan-approval`, the owner can choose Change to revise the spec; the ticket and frozen tests stay locked.
+file and give a reason. Restore the existing tests and put new tests after them, commit, then call done. Restoring
+the tests does not drop the signal. Retry the refused check, then finish the remaining steps, including any
+mid-run `plan-approval` the signal scheduled. At that approval, the owner can choose Change to revise the spec;
+the ticket and frozen tests stay locked.
 To rewrite a test that is not covered by approval, start a new run and get the change approved. For existing work,
 `plan` refuses before approval unless it names each affected test file in `B..H`; revise the plan, not the tests.
 A `minimal` run with this signal must name the affected files in its plan, get approval, and build before it can close.

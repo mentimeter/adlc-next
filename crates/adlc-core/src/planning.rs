@@ -150,9 +150,6 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
             next: error.next,
         };
     }
-    if let Err(error) = crate::signals::check_planned_existing_tests(ctx) {
-        return Outcome::Refused(error);
-    }
     check_with_ticket_write(ctx, stage, editable, &mut |write| {
         match write {
             plan::TicketWrite::Before => {
@@ -266,6 +263,13 @@ fn check_with_ticket_write(
         }
         progress => progress,
     };
+    // Preserve ordinary plan feedback for malformed drafts. Check coverage
+    // before advancing or exposing a question, including an approval request.
+    if checked.is_ok()
+        && let Err(error) = crate::signals::check_planned_existing_tests(ctx)
+    {
+        return Outcome::Refused(error);
+    }
     match checked {
         Ok(Progress::Pass) => Outcome::Pass,
         Ok(Progress::Ask(questions)) => Outcome::Ask {

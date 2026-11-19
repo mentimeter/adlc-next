@@ -41,14 +41,19 @@ fn diff_failure(error: impl std::fmt::Display) -> Refusal {
     )
 }
 
-fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
-    use adlc_signals::Status;
+fn test_path_matcher() -> Result<impl Fn(&str) -> bool, Refusal> {
     let packs = adlc_packs::manifest::builtin()
         .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+    Ok(move |path: &str| packs.iter().any(|pack| pack.is_test(path)))
+}
+
+fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
+    use adlc_signals::Status;
+    let is_test = test_path_matcher()?;
     let mut paths = Vec::new();
     for file in &diff.files {
         let path = file.status.renamed_from().unwrap_or(&file.path);
-        if !packs.iter().any(|pack| pack.is_test(path)) {
+        if !is_test(path) {
             continue;
         }
         let changed = match file.status {
@@ -101,7 +106,10 @@ fn committed_test_diff(top: &Path, st: &RunState, head: &str) -> Result<Diff, Re
         });
     base.filter(|base| *base != head).map_or_else(
         || Ok(Diff::default()),
-        |base| adlc_signals::diff_between(top, base, head).map_err(diff_failure),
+        |base| {
+            adlc_signals::diff_between_matching(top, base, head, test_path_matcher()?)
+                .map_err(diff_failure)
+        },
     )
 }
 
@@ -1394,6 +1402,33 @@ mod planted_tests {
     use super::planted_fixture as fixture;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn committed_test_diff_skips_unrelated_blobs_but_keeps_renamed_away_tests() {
+        let repo = fixture::Repo::new();
+        repo.commit("before.test.js", "// The original test.\n");
+        let base = repo.commit("guide.md", "# Unrelated old text\n");
+        let engine = crate::engine::Engine::new(repo.0.clone(), crate::steps::stubs());
+        let started = engine
+            .handle(&json!({"session":"filtered-diff","op":"start","request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let mut st = state::load(&repo.0.join(".git"), run).unwrap();
+        st.signal_base = Some(SignalBase {
+            base: Some(base.clone()),
+            start_head: Some(base.clone()),
+        });
+
+        fixture::git(&repo.0, &["mv", "before.test.js", "renamed.js"]);
+        fixture::git(&repo.0, &["commit", "-qm", "Move the test out of its pack"]);
+        let head = repo.commit("guide.md", "# Unrelated new text\n");
+        let blob = fixture::git(&repo.0, &["rev-parse", &format!("{base}:guide.md")]);
+        let (prefix, suffix) = blob.split_at(2);
+        std::fs::remove_file(repo.0.join(".git/objects").join(prefix).join(suffix)).unwrap();
+
+        let diff = committed_test_diff(&repo.0, &st, &head).unwrap();
+        assert_eq!(existing_test_changes(&diff).unwrap(), ["before.test.js"]);
+        assert_eq!(diff.files.len(), 1, "{diff:?}");
+    }
 
     #[test]
     fn applicability_keeps_chain_behavior_and_test_first_without_live_signals() {

@@ -140,6 +140,15 @@ fn existing_work_plan_names_changed_tests_before_approval() {
     std::fs::write(ticket, value.to_string()).unwrap();
     let spec = f.repo.join(&folder).join("spec.md");
     let gaps = support::planning::SPEC.replace("\n---", "\n## Known gaps\nNone.\n\n---");
+    std::fs::write(&spec, gaps.replace("## Intent", "## Unexpected")).unwrap();
+    support::planning::commit(&f.repo, &folder);
+    let malformed = f.ask("done", json!({}));
+    assert_eq!(malformed["refusal"]["code"], "not-ready", "{malformed}");
+    let message = malformed["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("spec.md:3: Heading `## Unexpected`"),
+        "{message}"
+    );
     std::fs::write(&spec, &gaps).unwrap();
     support::planning::commit(&f.repo, &folder);
     let mut checked = f.ask("done", json!({}));
