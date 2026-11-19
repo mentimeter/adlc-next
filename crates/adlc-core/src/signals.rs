@@ -632,6 +632,26 @@ fn available(
         .collect())
 }
 
+fn derive_run_steps(
+    signals: &SignalSet,
+    table: &StepTable,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<RunSteps, Refusal> {
+    let mut derived = adlc_signals::steps::derive(signals, &available(table, mode)?);
+    if mode.is_some()
+        && !derived.steps.iter().any(|step| step == "plan-approval")
+        && let Some(plan) = derived.steps.iter().position(|step| step == "plan")
+    {
+        let approval = match derived.steps.get(plan + 1).map(String::as_str) {
+            Some("questions") => plan + 2,
+            _ => plan + 1,
+        };
+        derived.steps.insert(approval, "plan-approval".into());
+    }
+    derived.reviewers = adlc_review::reviewers::select(signals);
+    Ok(derived)
+}
+
 fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Value {
     let tests = run.signals.contains(SignalId::BehaviorChange)
         || baseline.is_some_and(|fields| fields["tests"]["required"] == true);
@@ -755,8 +775,7 @@ pub fn start(
         adlc_signals::request_rules(&st.request, &rules),
         Source::Request,
     ));
-    let mut derived = adlc_signals::steps::derive(&signals, &available(table, mode)?);
-    derived.reviewers = adlc_review::reviewers::select(&signals);
+    let derived = derive_run_steps(&signals, table, mode)?;
     st.signal_base = Some(SignalBase {
         base: base.clone(),
         start_head: start_head.clone(),
@@ -940,8 +959,7 @@ pub(crate) fn after_with_eval(
         adlc_evidence::chain_signals(&repo.top, &st.run)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
-    let mut derived = adlc_signals::steps::derive(&run.signals, &available(table, mode)?);
-    derived.reviewers = adlc_review::reviewers::select(&run.signals);
+    let derived = derive_run_steps(&run.signals, table, mode)?;
     let escalating_minimal = derived.steps.iter().any(|id| id == "test-first")
         && !run.derived.steps.iter().any(|id| id == "test-first")
         && run

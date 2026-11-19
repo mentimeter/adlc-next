@@ -46,6 +46,9 @@ fn scenario_with_eval(pack: &str, held: bool, eval: bool) {
     scenario_with_owner_model(pack, held, eval, false);
 }
 fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bool) {
+    scenario_with_signals(pack, held, eval, owner_model, eval);
+}
+fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, unclear: bool) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../conformance/packs/{pack}/test-repo"));
     if pack == "typescript" {
@@ -128,7 +131,7 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
     let server = pull_server::Server::new();
     let mut replies = vec![
         reply(
-            json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},{"signal":"unclear-request","verdict":if eval { "add" } else { "none" },"reason":"Synthetic boundary choice"}]}),
+            json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},{"signal":"unclear-request","verdict":if unclear { "add" } else { "none" },"reason":"Synthetic boundary choice"}]}),
         ),
         reply(
             json!({"findings":if pack == "rust" { json!([{"severity":"medium","path":source,"line":13,"text":"Check synthetic boundary"}]) } else { json!([]) }}),
@@ -190,7 +193,7 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo.0, run);
     let changes = repo.0.join(format!(".adlc/changes/{run}"));
-    if eval {
+    if unclear {
         std::fs::write(
             changes.join("questions.json"),
             json!([{
@@ -206,7 +209,7 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
         support::planning::SPEC.replace("cargo test", check),
     )
     .unwrap();
-    if eval {
+    if unclear {
         let first = ask(&mut serve, "done");
         assert!(
             support::planning::commit_after_refusal(&repo.0, &first),
@@ -234,8 +237,18 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
         assert!(approved["questions"].is_null(), "{approved}");
     }
     let first = ask(&mut serve, "done");
-    let planned = if eval {
+    let planned = if unclear {
         first
+    } else if eval {
+        // The eval policy settles plan approval even without an approval signal.
+        assert!(
+            support::planning::commit_after_refusal(&repo.0, &first),
+            "{first}"
+        );
+        let approved = ask(&mut serve, "done");
+        assert_eq!(approved["step"], "plan-approval", "{approved}");
+        assert!(approved["questions"].is_null(), "{approved}");
+        ask(&mut serve, "done")
     } else {
         assert!(
             support::planning::commit_after_refusal(&repo.0, &first),
@@ -407,8 +420,10 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
         "review",
     ];
     if eval {
+        expected.insert(1, "plan-approval");
+    }
+    if unclear {
         expected.insert(1, "questions");
-        expected.insert(2, "plan-approval");
     }
     if !held {
         expected.push("pull-request");
@@ -469,7 +484,9 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
             "recommended"
         };
         let mut counts = json!({"plan-approval":{"approve":1},"handover":{"retry":1}});
-        counts["questions"] = json!({policy:1});
+        if unclear {
+            counts["questions"] = json!({policy:1});
+        }
         let status = ask(&mut serve, "status");
         assert_eq!(status["interventions"], counts, "{status}");
         let state: Value =
@@ -503,15 +520,22 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
         assert_eq!(record["digest"], adlc_evidence::sha256(&config_bytes));
         assert_eq!(record["policies"]["questions"], policy);
         let answers: Vec<_> = log.iter().filter(|e| e["event"] == "eval-answer").collect();
-        assert_eq!(answers.len(), 3, "{answers:?}");
-        assert_eq!(answers[0]["policy"], policy);
-        assert_eq!(answers[2]["interventions"], counts);
+        let moments: &[&str] = if unclear {
+            &["questions", "plan-approval", "handover"]
+        } else {
+            &["plan-approval", "handover"]
+        };
+        assert_eq!(answers.len(), moments.len(), "{answers:?}");
+        if unclear {
+            assert_eq!(answers[0]["policy"], policy);
+        }
+        assert_eq!(answers.last().unwrap()["interventions"], counts);
         assert_eq!(
             answers
                 .iter()
                 .map(|e| e["moment"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["questions", "plan-approval", "handover"]
+            moments
         );
         assert!(
             log.iter().all(|e| e["reply"]["waitingFor"] != "owner"),
@@ -579,6 +603,11 @@ fn held_pull_request_finishes_after_certificate() {
 #[test]
 fn eval_run_reaches_the_certificate_with_no_person() {
     scenario_with_eval("rust", true, true);
+}
+
+#[test]
+fn eval_run_without_an_approval_signal_verifies_with_allow_eval() {
+    scenario_with_signals("rust", true, true, false, false);
 }
 
 #[test]
