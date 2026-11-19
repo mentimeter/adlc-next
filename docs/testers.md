@@ -17,7 +17,8 @@ each step and runs the checks itself.
 The repository is private for now, so you need read access to it. If the
 [releases page](https://github.com/mentimeter/adlc-next/releases) shows a 404, ask the maintainer for access.
 
-Download the newest pre-release and its `SHA256SUMS` with the GitHub CLI, then check the download:
+Download the newest pre-release and its `SHA256SUMS` with the GitHub CLI, then check the download. If a flag is
+unknown, update `gh` first (`brew upgrade gh`).
 
 ```sh
 TAG=$(gh release list --repo mentimeter/adlc-next --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
@@ -27,7 +28,9 @@ gh release download "$TAG" --repo mentimeter/adlc-next --clobber --pattern "$ASS
 grep -F "  $ASSET" SHA256SUMS | shasum -a 256 --check
 ```
 
-Go on only if the last line ends in `OK`. Then put the binary on PATH as `adlc-next`:
+Go on only if the last line ends in `OK`. If you downloaded both files in a browser instead, set `ASSET` to the
+binary's file name, run the `grep` line in that folder, then run `xattr -d com.apple.quarantine "$ASSET"` before you
+install it, so macOS does not block it. Then put the binary on PATH as `adlc-next`:
 
 ```sh
 mkdir -p ~/.local/bin
@@ -36,51 +39,56 @@ export PATH="$HOME/.local/bin:$PATH"
 adlc-next --version
 ```
 
-Add the `export` line to `~/.zshrc` so new shells find it. If you downloaded in a browser instead, macOS may block
-the binary. After the checksum check, run `xattr -d com.apple.quarantine "$ASSET"`. To update later, run both blocks
-again, then `adlc-next doctor`.
+Add the `export` line to `~/.zshrc` so new shells find it. If macOS blocks an installed copy, run
+`xattr -d com.apple.quarantine ~/.local/bin/adlc-next`. To update later, run both blocks again, then run
+`adlc-next doctor` in your repository and restart OpenCode or OpenChamber.
 
 ## Run doctor
 
-Run doctor in your repository:
+Go back to your repository (`cd` into it) and run doctor there:
 
 ```sh
 adlc-next doctor
 ```
 
 Doctor installs or updates the OpenCode plugin. **Restart OpenCode or OpenChamber** after that, so it loads the plugin.
-If OpenChamber connects to an OpenCode server on another machine, install and run doctor there. Run doctor again: a
-healthy, unchanged install ends with `OK`. Missing pieces still exit zero, so read every line.
+If OpenChamber connects to an OpenCode server on another machine, install and run doctor there. Run doctor again.
+A final `OK` only means the plugin is current. Missing prerequisites still exit zero, so read every line.
 
 | Line | What it means | How to fix it |
 |---|---|---|
-| `plugin:` | The plugin folder. | If doctor cannot write it, make the folder writable. |
+| `doctor:` | Doctor stopped (exit 1): PATH or the plugin folder is wrong. | Follow the fix it prints. |
+| `plugin:` | The plugin folder. | Nothing to do. |
 | `opencode: warning:` | OpenCode reads another config folder. | Unset the variable it names, then rerun doctor. |
-| `binary:` | The `adlc-next` that this shell finds. | Put `~/.local/bin` first on PATH. |
+| `binary:` | The `adlc-next` that this shell finds. | Nothing to do. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |
-| `git-signing:` | A git signing key is set. | See below. |
+| `git-signing:` | A git signing key is set. A `note:` line is information only. | See below. |
 | `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See below. |
 | `gh-auth:` | The GitHub CLI is signed in. | Run `gh auth login` with your work account. |
 | `run-documents:` | Run records under `.adlc/changes/` can be committed. | Follow the fix it prints. |
+| `models:` | The models settings in `.adlc/config.json` cannot be read. | Follow the fix it prints. |
 | `model …` | The model each role uses. | Nothing to do. |
-| `signing: note:` | A key without a touch or passphrase is weaker. | Optional: use a key that asks each time. |
+| `signing: note:` | Another process could approve with a silent key. | Optional: use a key that needs a touch. |
 
 **Signing.** Doctor checks only that a key is set. GitHub must also recognise it with your company email:
 
 - Set `git config --global user.email` to your company email, and verify that email on your GitHub account.
+  Inside the repository, `git config user.email` must print it too; a repository setting wins over the global one.
 - Add the public key to GitHub as a **signing key**. For SSH keys, an authentication key alone is not enough.
 - If your recent commits show **Verified** on GitHub with your company email, you are set.
 
 **Gateway key.** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode, not just in the
 terminal where you run doctor. An app started from the Dock may not see your shell profile. Starting it from a
-terminal where the key is set works. Without the key, every change asks questions and needs plan approval, and review
-cannot run. The same goes for PATH: if `/adlc-next` cannot start the core, set `ADLC_NEXT_BIN` to the binary's
-absolute path in the app's environment. See [if something stops](getting-started.md#if-something-stops) for more.
+terminal where the key is set works. Without the key, every change asks questions and needs plan approval, and the
+second-opinion review is skipped. If `/adlc-next` cannot start the core, the app does not see your PATH: set
+`ADLC_NEXT_BIN` to the binary's absolute path in the app's environment.
+See [if something stops](getting-started.md#if-something-stops) for more.
 
 ## The repository is already set up
 
-The monorepo that most testers work in already has adlc-next's settings committed in `.adlc/config.json`. Do not run
-`adlc-next init` there. Run init only in a repository nobody has set up yet; follow
+The maintainer sets up the monorepo that most testers work in. Do not run `adlc-next init` there. Its
+`.adlc/config.json` on the default branch has `test` and `signing` sections once it is ready. If they are missing,
+tell the maintainer. Run init only in a repository nobody has set up yet; follow
 [step 3 of getting started](getting-started.md#3-prepare-and-commit-repository-settings).
 
 Before your first run, install dependencies (`pnpm install`) and run the tests of the package you plan to change once.
@@ -88,7 +96,8 @@ A cold first build eats into a step's time budget.
 
 ## Daily use
 
-1. Start a new branch from an up-to-date default branch. Do not start a run on the default branch.
+1. Start a new branch from an up-to-date default branch. Do not start a run on the default branch. If the earlier
+   tool's enforcement is on with an open ticket, turn enforcement off first: it refuses adlc-next's calls.
 2. In OpenCode or OpenChamber, type `/adlc-next <request>`. Say what to change and how you will know it is done.
    Mention any repository rule the agent must follow, such as a pull request title format.
 3. Answer questions in the prompt the chat shows. A plain chat message is not an answer.
