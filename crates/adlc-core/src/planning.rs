@@ -453,11 +453,7 @@ pub(crate) fn check_answer_sources(
     };
     for decision in adlc_ticket::ticket::decisions(&ticket) {
         if let Some(answer) = answers.iter().find(|a| a.question == decision.id) {
-            let by = match answer.by {
-                crate::state::AnswerBy::Owner => "owner",
-                crate::state::AnswerBy::Away => "away",
-                crate::state::AnswerBy::Eval => "eval",
-            };
+            let by = answer.by.as_str();
             if decision.by != by {
                 return Err(crate::refusal::Refusal::new(
                     "not-ready",
@@ -587,9 +583,14 @@ pub(crate) fn approval_coverage(
         if st.predicate.step != "plan-approval"
             || st.predicate.eval != eval
             || st.predicate.result != StepResult::Pass
-            || actor(top, &commit).map_err(crate::signing::evidence_error)?
-                != if eval { "eval" } else { "person" }
         {
+            continue;
+        }
+        let actor = actor(top, &commit).map_err(crate::signing::evidence_error)?;
+        if !matches!(
+            (eval, actor.as_str()),
+            (true, "eval") | (false, "person" | "express")
+        ) {
             continue;
         }
         let expected = match digest.or(current_digest.as_deref()) {

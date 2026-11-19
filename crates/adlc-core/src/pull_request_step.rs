@@ -206,7 +206,7 @@ pub fn check(ctx: &CheckCtx) -> Outcome {
             "Call done to check the pull request.",
         );
     }
-    let settings = match Settings::load() {
+    let settings = match Settings::load_for_run(ctx.eval.is_some()) {
         Ok(settings) => settings,
         Err(error) => return not_ready(error.message, error.next),
     };

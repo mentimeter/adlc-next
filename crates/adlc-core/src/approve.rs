@@ -1,6 +1,4 @@
-//! Person approval entry points: `adlc-next approve` in a terminal, and
-//! `adlc-next approve --chat` for the harness chat prompt. No engine or serve
-//! operation calls this module.
+//! Person approvals from the terminal or chat, and approvals from engine policies.
 use crate::{
     git::Repo,
     planning,
@@ -466,7 +464,130 @@ pub(crate) fn approve_eval(
     Ok(commit)
 }
 
-fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
+const EXPRESS_BLOCKERS: &[&str] = &[
+    "sensitive-code",
+    "trust-root-change",
+    "unclear-request",
+    "existing-work",
+    "existing-test-change",
+];
+
+fn express_eligible(
+    repo: &Repo,
+    st: &state::RunState,
+    settings: &crate::settings::Settings,
+    signals: &[String],
+) -> Result<Option<Covered>, Refusal> {
+    if st.eval
+        || !settings.approval_express
+        || st.existing_work.is_some()
+        || signals
+            .iter()
+            .any(|id| EXPRESS_BLOCKERS.contains(&id.as_str()))
+    {
+        return Ok(None);
+    }
+    let Ok(plan) = check_plan_and_answers(repo, st) else {
+        return Ok(None);
+    };
+    if plan.ticket["size"] != "standard"
+        || plan.ticket["signals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|signal| {
+                signal["id"]
+                    .as_str()
+                    .is_some_and(|id| EXPRESS_BLOCKERS.contains(&id))
+            })
+    {
+        return Ok(None);
+    }
+    let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
+    if covered.changed_tests.is_some()
+        || covered.existing_work.is_some()
+        || settings.team_review(repo, st)?.team
+    {
+        return Ok(None);
+    }
+    Ok(Some(covered))
+}
+
+/// Engine-only settlement of a newly opened approval, under the run lock.
+pub(crate) fn approve_express(
+    repo: &Repo,
+    st: &mut state::RunState,
+    table: &crate::steps::StepTable,
+) -> Result<bool, Refusal> {
+    let [question] = st.questions.as_slice() else {
+        return Ok(false);
+    };
+    if st.eval || !question.id.starts_with("approval-") {
+        return Ok(false);
+    }
+    let settings = crate::settings::Settings::load()?;
+    if !settings.approval_express {
+        return Ok(false);
+    }
+    let run = &st.run;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let signals = crate::signals::signal_ids(&dir, table)?;
+    let Some(covered) = express_eligible(repo, st, &settings, &signals)? else {
+        return Ok(false);
+    };
+    let digest = covered.hash();
+    let id = format!("approval-{}", &digest[7..19]);
+    if question.id != id {
+        return Ok(false);
+    }
+    let statement = planning::approval_statement(&repo.top, run, &covered)?;
+    let signer = signing::for_run(repo, st, None)?.signer;
+    let commit = adlc_evidence::append_express(&repo.top, run, statement, &signer)
+        .map_err(signing::evidence_error)?;
+    let at = crate::engine::now_millis();
+    st.answers.push(Answer {
+        question: id,
+        text: "approve".into(),
+        by: state::AnswerBy::Express,
+        at,
+    });
+    st.questions.clear();
+    st.waiting_for = WaitingFor::Agent;
+    approval::record_person_approval(&dir, &covered).map_err(|_| {
+        Refusal::new(
+            "state-io",
+            "Cannot close the express approval phase.",
+            "Make the run folder writable and retry done.",
+        )
+    })?;
+    state::append_log(
+        &dir,
+        &json!({"ts":at,"event":"plan-approved","source":"express","commit":commit,"digest":digest}),
+    ).map_err(|_| Refusal::new("state-io", "Cannot log express approval.", "Make the run folder writable and retry done."))?;
+    Ok(true)
+}
+
+pub(crate) fn express_status(repo: &Repo, st: &state::RunState) -> Option<Value> {
+    use adlc_evidence::{Statement, StepResult, actor, read_chain};
+    if st.eval || !st.answers.iter().any(|a| a.by == state::AnswerBy::Express) {
+        return None;
+    }
+    let digest = planning::covered_plan(&repo.top, &st.run).ok()?.hash();
+    for (commit, bytes) in read_chain(&repo.top, &st.run).ok()?.into_iter().rev() {
+        let statement: Statement = serde_json::from_slice(&bytes).ok()?;
+        let predicate = statement.predicate;
+        if predicate.step == "plan-approval"
+            && predicate.result == StepResult::Pass
+            && matches!(predicate.evidence.as_slice(), [e] if e.name == "approved-plan" && e.digest == digest)
+        {
+            return (actor(&repo.top, &commit).ok()? == "express")
+                .then(|| json!({"by":"express","commit":commit,"digest":digest}));
+        }
+    }
+    None
+}
+
+fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Plan, Refusal> {
     let run = &st.run;
     let dir = state::run_dir(&repo.common_dir, run);
     let plan = plan::check_plan(&repo.top, run, &Lookup::from_env(&repo.top))
@@ -480,5 +601,154 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<(), Refus
     if !errors.is_empty() {
         return Err(planning::problems(errors));
     }
-    planning::check_answer_sources(&repo.top, run, &st.answers)
+    planning::check_answer_sources(&repo.top, run, &st.answers)?;
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod express_tests {
+    use super::*;
+    use crate::{engine::Engine, settings::Settings, steps};
+    use std::{fs, path::PathBuf};
+
+    const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
+    const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
+
+    fn fixture(edit: impl FnOnce(&mut Value, &mut String)) -> (Repo, state::RunState, Settings) {
+        let top = crate::testutil::temp_repo("express-eligibility");
+        let engine = Engine::new(top.clone(), steps::stubs());
+        let packet =
+            engine.handle(&json!({"op":"start","session":"owner","request":"Export rows"}));
+        let run = packet["run"].as_str().unwrap_or_else(|| panic!("{packet}"));
+        let repo = crate::git::discover(&top).unwrap();
+        let st = state::load(&repo.common_dir, run).unwrap();
+        let mut ticket: Value = serde_json::from_str(TICKET).unwrap();
+        ticket["id"] = json!(run);
+        ticket["decisions"] = json!([]);
+        let mut spec = SPEC.to_owned();
+        edit(&mut ticket, &mut spec);
+        let folder: PathBuf = top.join(".adlc/changes").join(run);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("spec.md"), spec).unwrap();
+        fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
+        let settings = Settings {
+            approval_express: true,
+            ..Settings::default()
+        };
+        (repo, st, settings)
+    }
+
+    #[test]
+    fn allows_a_standard_checked_plan_without_risk() {
+        let (repo, st, settings) = fixture(|_, _| {});
+        assert!(
+            express_eligible(&repo, &st, &settings, &["behavior-change".into()])
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn requires_personal_opt_in() {
+        let (repo, st, mut settings) = fixture(|_, _| {});
+        settings.approval_express = false;
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn eval_is_ineligible() {
+        let (repo, mut st, settings) = fixture(|_, _| {});
+        st.eval = true;
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn team_review_takes_precedence() {
+        let (repo, st, mut settings) = fixture(|_, _| {});
+        settings.plan_review_team = true;
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn size_must_be_standard() {
+        for size in ["small", "deep"] {
+            let (repo, st, settings) = fixture(|ticket, _| ticket["size"] = json!(size));
+            assert!(check_plan_and_answers(&repo, &st).is_ok());
+            assert!(
+                express_eligible(&repo, &st, &settings, &[])
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    macro_rules! blocks_signal {
+        ($name:ident, $id:literal) => {
+            #[test]
+            fn $name() {
+                let (repo, st, settings) = fixture(|_, _| {});
+                assert!(
+                    express_eligible(&repo, &st, &settings, &[$id.into()])
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        };
+    }
+    blocks_signal!(sensitive_code_is_ineligible, "sensitive-code");
+    blocks_signal!(trust_root_change_is_ineligible, "trust-root-change");
+    blocks_signal!(unclear_request_is_ineligible, "unclear-request");
+    blocks_signal!(existing_work_is_ineligible, "existing-work");
+    blocks_signal!(existing_test_change_is_ineligible, "existing-test-change");
+
+    #[test]
+    fn a_covered_changed_tests_section_is_ineligible() {
+        let (repo, st, settings) = fixture(|_, spec| {
+            *spec = spec.replace(
+                "\n---\n",
+                "\n## Changed tests\n- `tests/rows.rs`: Rows now have a header.\n\n---\n",
+            );
+        });
+        assert!(check_plan_and_answers(&repo, &st).is_ok());
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_plan_that_fails_the_person_check_is_ineligible() {
+        let (repo, st, settings) = fixture(|_, spec| spec.clear());
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_decision_that_fails_the_person_check_is_ineligible() {
+        let (repo, st, settings) = fixture(|ticket, _| {
+            ticket["decisions"] = json!([{"id":"D1","question":"Which format?","answer":"CSV","by":"owner","specSection":null,"noChange":true}]);
+        });
+        assert!(plan::check_plan(&repo.top, &st.run, &Lookup::from_env(&repo.top)).is_ok());
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_none()
+        );
+    }
 }

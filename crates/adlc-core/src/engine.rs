@@ -294,8 +294,25 @@ impl Engine {
                 ));
                 self.packet(&st, &repo)
             }
-            "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
-            "done" => self.done(&mut st, &repo, obj, announce),
+            "done" if refresh_approval && !st.questions.is_empty() => {
+                if st.questions.iter().any(|question| {
+                    !original
+                        .questions
+                        .iter()
+                        .any(|previous| previous.id == question.id)
+                }) {
+                    self.settle_express(&mut st, &repo).and_then(|settled| {
+                        if settled {
+                            self.done(&mut st, &repo, &Map::new(), announce, false)
+                        } else {
+                            self.packet(&st, &repo)
+                        }
+                    })
+                } else {
+                    self.packet(&st, &repo)
+                }
+            }
+            "done" => self.done(&mut st, &repo, obj, announce, true),
             "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
@@ -800,6 +817,7 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
+        may_settle_express: bool,
     ) -> Result<Value, Refusal> {
         // Only a waiting check carries the previous wait count forward.
         let waits = std::mem::take(&mut st.waits);
@@ -907,7 +925,7 @@ impl Engine {
             None
         };
         if self.table.signal_driven() {
-            crate::settings::Settings::load()?;
+            crate::settings::Settings::load_for_run(st.eval)?;
         }
         if (crate::statements::checked(open.id) || crate::second_opinion_step::review_like(open.id))
             && let Some(head) = checked_head.as_deref()
@@ -1088,6 +1106,9 @@ impl Engine {
                     publish(st)?;
                 }
                 self.apply_questions(st, questions);
+                if may_settle_express && self.settle_express(st, repo)? {
+                    return self.done(st, repo, &Map::new(), announce, false);
+                }
                 let mut packet = self.packet(st, repo)?;
                 if let Some(notice) = review_notice {
                     packet["notice"] = json!(notice);
@@ -1258,9 +1279,28 @@ impl Engine {
                 }
                 st.open += 1;
                 self.probe(st, repo);
+                if may_settle_express && self.settle_express(st, repo)? {
+                    return self.done(st, repo, &Map::new(), announce, false);
+                }
                 packet(st)
             }
         }
+    }
+
+    fn settle_express(&self, st: &mut RunState, repo: &Repo) -> Result<bool, Refusal> {
+        if self
+            .open_step(st, repo)
+            .is_none_or(|step| step.id != "plan-approval")
+        {
+            return Ok(false);
+        }
+        let settled = crate::approve::approve_express(repo, st, &self.table);
+        if settled.is_err() {
+            // No request was shown; let a later done retry opening it.
+            st.questions.clear();
+            st.waiting_for = WaitingFor::Agent;
+        }
+        settled
     }
 
     /// Counts a refused `done` against the open step. At the limit, the run
@@ -1576,6 +1616,9 @@ impl Engine {
         }
         if let Some(stop) = &st.stopped {
             reply["stopped"] = stop.clone();
+        }
+        if let Some(approval) = crate::approve::express_status(repo, st) {
+            reply["planApproval"] = approval;
         }
         reply
     }

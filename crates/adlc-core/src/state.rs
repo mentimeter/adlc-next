@@ -58,6 +58,18 @@ pub enum AnswerBy {
     Owner,
     Away,
     Eval,
+    Express,
+}
+
+impl AnswerBy {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Away => "away",
+            Self::Eval => "eval",
+            Self::Express => "express",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

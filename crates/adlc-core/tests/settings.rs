@@ -113,6 +113,34 @@ fn approval_settings_require_personal_booleans() {
 }
 
 #[test]
+fn eval_ignores_the_personal_approval_keys_and_repository_review_section() {
+    let repo = fixture::Repo::new();
+    std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+    repo.commit(".adlc/config.json", r#"{"planReview":{"typo":true}}"#);
+    let settings = repo.0.join(".git/settings.json");
+    std::fs::write(
+        &settings,
+        r#"{"approval":{"express":"yes"},"planReview":false}"#,
+    )
+    .unwrap();
+    let eval_dir = repo.0.with_extension("eval");
+    std::fs::create_dir(&eval_dir).unwrap();
+    let eval = eval_dir.canonicalize().unwrap().join("config.json");
+    std::fs::write(&eval, r#"{"schema":"adlc.eval/1"}"#).unwrap();
+    let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
+        .current_dir(&repo.0)
+        .env("ADLC_NEXT_EVAL", &eval)
+        .env("ADLC_NEXT_SETTINGS", &settings)
+        .args(["start", "Export rows"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let packet: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(packet["step"], "plan", "{packet}");
+    assert_eq!(packet["eval"], true);
+}
+
+#[test]
 fn invalid_repository_plan_review_names_the_key_and_fix() {
     let repo = fixture::Repo::new();
     for (review, key) in [

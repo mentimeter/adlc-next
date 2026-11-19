@@ -79,11 +79,7 @@ pub(crate) fn write_answer(
         &question.id,
         &question.text,
         text,
-        match by {
-            AnswerBy::Owner => "owner",
-            AnswerBy::Away => "away",
-            AnswerBy::Eval => "eval",
-        },
+        by.as_str(),
         replace,
         expected.as_deref(),
     )

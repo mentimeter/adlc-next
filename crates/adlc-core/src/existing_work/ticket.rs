@@ -65,11 +65,7 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
             &path,
             &super::planning_read::question(&work["commitCount"]),
             &answer.text,
-            match answer.by {
-                state::AnswerBy::Owner => "owner",
-                state::AnswerBy::Away => "away",
-                state::AnswerBy::Eval => "eval",
-            },
+            answer.by.as_str(),
             expected.as_deref(),
         )
         .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &e))?;

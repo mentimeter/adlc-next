@@ -250,7 +250,10 @@ fn configured_path() -> Option<PathBuf> {
 }
 impl Settings {
     pub fn load() -> Result<Self, Refusal> {
-        configured_path().map_or(Ok(Self::default()), |path| Self::read(&path))
+        Self::load_for_run(false)
+    }
+    pub(crate) fn load_for_run(eval: bool) -> Result<Self, Refusal> {
+        configured_path().map_or(Ok(Self::default()), |path| Self::read_for_run(&path, eval))
     }
     pub fn from_paths(
         override_path: Option<OsString>,
@@ -259,7 +262,14 @@ impl Settings {
         personal_path(override_path, home).map_or(Ok(Self::default()), |path| Self::read(&path))
     }
     pub fn read(path: &Path) -> Result<Self, Refusal> {
-        let value = read_object(path, true)?;
+        Self::read_for_run(path, false)
+    }
+    fn read_for_run(path: &Path, eval: bool) -> Result<Self, Refusal> {
+        let value = if eval {
+            read_sections(path, true, &["pullRequest", "worktree", "owner"])?
+        } else {
+            read_object(path, true)?
+        };
         let definitions = definitions();
         let boolean = |index| -> Result<bool, Refusal> {
             Ok(selected(&value, &definitions[index], path)?
@@ -276,8 +286,8 @@ impl Settings {
                 .as_str()
                 .expect("validated away setting")
                 .into(),
-            plan_review_team: boolean(3)?,
-            approval_express: boolean(4)?,
+            plan_review_team: !eval && boolean(3)?,
+            approval_express: !eval && boolean(4)?,
         })
     }
 
