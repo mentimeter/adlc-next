@@ -1,4 +1,4 @@
-//! Persistence and model wiring for the signal engine. Detection lives in adlc-signals.
+//! Persistence, model wiring and run-specific checks for the signal engine.
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -39,6 +39,115 @@ fn diff_failure(error: impl std::fmt::Display) -> Refusal {
         error.to_string(),
         "Check the named git command, repository path and run base, then retry done.",
     )
+}
+
+fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
+    use adlc_signals::Status;
+    let packs = adlc_packs::manifest::builtin()
+        .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+    let mut paths = Vec::new();
+    for file in &diff.files {
+        let path = file.status.renamed_from().unwrap_or(&file.path);
+        if !packs.iter().any(|pack| pack.is_test(path)) {
+            continue;
+        }
+        let changed = match file.status {
+            Status::Added | Status::ModeOnly => false,
+            Status::Deleted | Status::Renamed { .. } => true,
+            Status::Modified if file.binary => true,
+            Status::Modified => {
+                // An addition-only edit preserves every non-blank old line
+                // in order, including repeated lines. Do not parse assertions.
+                let mut new = file.new.as_deref().unwrap_or_default().lines();
+                !file
+                    .old
+                    .as_deref()
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .all(|line| new.any(|candidate| candidate == line))
+            }
+        };
+        if changed {
+            paths.push(path);
+        }
+    }
+    paths.sort_unstable();
+    Ok(paths)
+}
+
+fn existing_test_signal() -> Signal {
+    Signal {
+        id: SignalId::ExistingTestChange,
+        from: Source::Diff,
+        reason: "The committed diff rewrites or removes an existing test.".into(),
+    }
+}
+
+fn committed_test_diff(repo: &Repo, st: &RunState, head: &str) -> Result<Diff, Refusal> {
+    let base = st
+        .existing_work
+        .as_ref()
+        .and_then(|work| work["base"].as_str())
+        .or_else(|| {
+            st.signal_base
+                .as_ref()
+                .and_then(|base| base.start_head.as_deref().or(base.base.as_deref()))
+        });
+    base.filter(|base| *base != head).map_or_else(
+        || Ok(Diff::default()),
+        |base| adlc_signals::diff_between(&repo.top, base, head).map_err(diff_failure),
+    )
+}
+
+/// Record the signal even on a refused check, before a build statement can pass.
+pub(crate) fn check_existing_tests(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    head: &str,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<(), Refusal> {
+    let diff = committed_test_diff(repo, st, head)?;
+    let paths = existing_test_changes(&diff)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    if !run.signals.merge([existing_test_signal()]).is_empty() {
+        let mut derived = derive_run_steps(&run.signals, table, mode)?;
+        derived.steps =
+            adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
+        run.derived = derived;
+        save(&dir, &run, st)?;
+    }
+    let mut missing = paths;
+    if let Ok(covered) = crate::planning::covered_plan(&repo.top, &st.run) {
+        let named: std::collections::BTreeSet<_> = covered.changed_test_paths().collect();
+        if !named.is_empty()
+            && crate::planning::has_approval_for_digest(&repo.top, &st.run, mode, &covered.hash())?
+        {
+            missing.retain(|path| !named.contains(path));
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let paths = missing
+        .iter()
+        .map(|path| format!("`{path}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(Refusal::new(
+        "existing-test-change",
+        format!(
+            "The committed diff changes existing tests without an approved reason in ## Changed tests: {paths}."
+        ),
+        format!(
+            "Restore the existing assertions in {paths}, commit and call done, or stop this run and start again with a plan that lists {paths} under ## Changed tests and explains why the expected behavior changes."
+        ),
+    ))
 }
 pub fn load(dir: &Path) -> Result<Option<RunSignals>, Refusal> {
     match std::fs::read(dir.join("signals.json")) {
@@ -758,6 +867,9 @@ pub fn start(
             work["head"].as_str().unwrap(),
         )
         .map_err(diff_failure)?;
+        if !existing_test_changes(&diff)?.is_empty() {
+            signals.merge([existing_test_signal()]);
+        }
         signals.merge(judge(
             &dir,
             text.as_deref(),
@@ -926,6 +1038,12 @@ pub(crate) fn after_with_eval(
         &run.signals,
     ));
     added.extend(adlc_signals::plan_rules(&question_ids, &[]));
+    if (step == "minimal" || (last && !run.derived.steps.iter().any(|step| step == "build")))
+        && let Some(head) = head(&repo.top)?
+        && !existing_test_changes(&committed_test_diff(repo, st, &head)?)?.is_empty()
+    {
+        added.push(existing_test_signal());
+    }
     if ["build", "minimal"].contains(&step) || last {
         let text = config(&repo.top);
         let current = text
@@ -959,7 +1077,21 @@ pub(crate) fn after_with_eval(
         adlc_evidence::chain_signals(&repo.top, &st.run)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
-    let derived = derive_run_steps(&run.signals, table, mode)?;
+    let mut derived = derive_run_steps(&run.signals, table, mode)?;
+    // A planner can request approval of an expectation change, but the
+    // actual signal still comes only from committed test edits.
+    if matches!(step, "plan" | "questions")
+        && !derived.steps.iter().any(|id| id == "plan-approval")
+        && let Some(at) = derived
+            .steps
+            .iter()
+            .position(|id| id == "test-first" || id == "build")
+        && table.index_of("plan-approval").is_some()
+        && crate::planning::covered_plan(&repo.top, &st.run)
+            .is_ok_and(|plan| plan.changed_tests.is_some())
+    {
+        derived.steps.insert(at, "plan-approval".into());
+    }
     let escalating_minimal = derived.steps.iter().any(|id| id == "test-first")
         && !run.derived.steps.iter().any(|id| id == "test-first")
         && run

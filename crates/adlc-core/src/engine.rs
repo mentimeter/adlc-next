@@ -700,6 +700,19 @@ impl Engine {
         if self.table.signal_driven() {
             crate::settings::Settings::load()?;
         }
+        if matches!(open.id, "test-first" | "base-proof" | "build")
+            && let Some(head) = checked_head.as_deref()
+            && self.table.signal_driven()
+            && let Err(refusal) = crate::signals::check_existing_tests(
+                repo,
+                st,
+                &self.table,
+                head,
+                self.eval.as_ref(),
+            )
+        {
+            return Err(self.flail(st, open.id, refusal.code, refusal.message, refusal.next));
+        }
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
@@ -1252,7 +1265,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change.",
                             self.table.ids().join(", ")
                         ),
                     ));

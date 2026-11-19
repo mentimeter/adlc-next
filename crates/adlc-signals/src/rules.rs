@@ -190,7 +190,7 @@ pub fn planner_signals(entries: &serde_json::Value, current: &SignalSet) -> Vec<
         .flatten()
         .filter_map(|entry| {
             let id = SignalId::parse(entry.get("id")?.as_str()?)?;
-            if id == SignalId::ExistingWork {
+            if matches!(id, SignalId::ExistingWork | SignalId::ExistingTestChange) {
                 return None;
             }
             // Only the run's saved provenance can identify a repeated chain hint.

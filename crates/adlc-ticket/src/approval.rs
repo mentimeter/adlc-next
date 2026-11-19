@@ -18,6 +18,7 @@ pub struct Covered {
     pub behavior_choices: String,
     pub out_of_scope: String,
     pub known_gaps: Option<String>,
+    pub changed_tests: Option<String>,
     pub decisions: Vec<(String, String)>,
     /// Core-owned ticket record. Only its binding fields enter the digest.
     pub existing_work: Option<Value>,
@@ -113,6 +114,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
         behavior_choices: text(Section::BehaviorChoices),
         out_of_scope: text(Section::OutOfScope),
         known_gaps: spec.section(Section::KnownGaps).map(canonical),
+        changed_tests: spec.section(Section::ChangedTests).map(canonical),
         decisions: decisions
             .iter()
             .map(|d| (d.id.clone(), d.answer.clone()))
@@ -143,12 +145,13 @@ impl Covered {
             behavior_choices: canonical(&self.behavior_choices),
             out_of_scope: canonical(&self.out_of_scope),
             known_gaps: self.known_gaps.as_deref().map(canonical),
+            changed_tests: self.changed_tests.as_deref().map(canonical),
             decisions,
             existing_work: self.existing_work.clone(),
         }
     }
     /// The human sections in spec order, with their headings.
-    pub fn sections(&self) -> [(&'static str, &str); 5] {
+    pub fn sections(&self) -> [(&'static str, &str); 6] {
         [
             (Section::Intent.name(), &self.intent),
             (Section::DoneWhen.name(), &self.done_when),
@@ -158,7 +161,18 @@ impl Covered {
                 Section::KnownGaps.name(),
                 self.known_gaps.as_deref().unwrap_or_default(),
             ),
+            (
+                Section::ChangedTests.name(),
+                self.changed_tests.as_deref().unwrap_or_default(),
+            ),
         ]
+    }
+    pub fn changed_test_paths(&self) -> impl Iterator<Item = &str> {
+        self.changed_tests
+            .as_deref()
+            .unwrap_or_default()
+            .lines()
+            .filter_map(crate::spec::changed_test_path)
     }
     /// All covered text, as the owner reads it. An empty section is left out.
     pub fn text(&self) -> String {
@@ -210,6 +224,10 @@ impl Covered {
             field("known-gaps");
             field(gaps);
         }
+        if let Some(tests) = &normalized.changed_tests {
+            field("changed-tests");
+            field(tests);
+        }
         if let Some(work) = &normalized.existing_work {
             field("existing-work");
             for key in ["base", "head", "patchId"] {
@@ -239,6 +257,9 @@ impl Covered {
         if let Some(gaps) = &self.known_gaps {
             value["knownGaps"] = json!(gaps);
         }
+        if let Some(tests) = &self.changed_tests {
+            value["changedTests"] = json!(tests);
+        }
         if let Some(work) = &self.existing_work {
             value["existingWork"] = work.clone();
         }
@@ -259,6 +280,10 @@ impl Covered {
             known_gaps: value
                 .get("knownGaps")
                 .map(|_| text("knownGaps"))
+                .transpose()?,
+            changed_tests: value
+                .get("changedTests")
+                .map(|_| text("changedTests"))
                 .transpose()?,
             decisions: value["decisions"]
                 .as_array()

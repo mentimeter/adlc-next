@@ -127,7 +127,7 @@ impl BuilderRun {
             "{first}"
         );
         let mut planned = fixture.ask("s", "done", json!({}));
-        if second_signal || planned["step"] == "plan-approval" {
+        if second_signal || !changed_tests.is_empty() {
             assert_eq!(planned["step"], "plan-approval", "{planned}");
             support::signing::approve_signal_plan(&fixture.top, &fixture.run);
             planned = fixture.ask("s", "done", json!({}));
@@ -189,6 +189,8 @@ impl BuilderRun {
 }
 
 const BASE_TEST: &str = "#[test]\nfn not_ready() {\n    assert!(!builder_fixture::ready());\n}\n";
+const NEW_TEST: &str =
+    "\n#[test]\nfn new_requirement() {\n    assert!(builder_fixture::ready());\n}\n";
 const CHANGED_TESTS: &str = "## Changed tests\n- `tests/ready.rs`: Ready now defaults to true.\n\n";
 
 fn existing_test_signal(f: &BuilderRun) -> bool {
@@ -222,23 +224,21 @@ fn existing_assertion_rewrite_needs_an_approved_plan_line() {
     assert!(existing_test_signal(&f));
 
     let spec = f.top.join(format!(".adlc/changes/{}/spec.md", f.run));
-    let edited = std::fs::read_to_string(&spec)
-        .unwrap()
-        .replace("\n---", &format!("\n{CHANGED_TESTS}---"));
-    std::fs::write(spec, edited).unwrap();
+    let original = std::fs::read_to_string(&spec).unwrap();
+    let edited = original.replace("\n---", &format!("\n{CHANGED_TESTS}---"));
+    std::fs::write(&spec, edited).unwrap();
     commit(&f.top);
     assert_test_change_refused(&f.ask("s", "done", json!({})));
 
+    std::fs::write(spec, original).unwrap();
     std::fs::write(
         f.top.join("tests/ready.rs"),
-        format!("{BASE_TEST}\n{rewritten}").replace(
-            "\nfn not_ready() {\n    assert!(builder",
-            "\nfn now_ready() {\n    assert!(builder",
-        ),
+        format!("{BASE_TEST}{NEW_TEST}"),
     )
     .unwrap();
     commit(&f.top);
-    assert_eq!(f.ask("s", "done", json!({}))["step"], "build");
+    let checked = f.ask("s", "done", json!({}));
+    assert_eq!(checked["step"], "plan-approval", "{checked}");
     assert!(
         existing_test_signal(&f),
         "restoring the test must not drop the signal"
@@ -260,12 +260,27 @@ fn approved_existing_assertion_rewrite_passes_test_first() {
         existing_test_signal(&f),
         "approved rewrite must record the diff signal"
     );
+
+    let spec = f.top.join(format!(".adlc/changes/{}/spec.md", f.run));
+    let approved = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(&spec, approved.replace("defaults", "switches")).unwrap();
+    assert_test_change_refused(&f.green("s"));
+    assert!(!f.dir().join("output/build").exists());
+
+    std::fs::write(spec, approved).unwrap();
+    commit(&f.top);
+    let checked = f.ask("s", "done", json!({}));
+    assert_eq!(checked["step"], "static-checks", "{checked}");
 }
 
 #[test]
 fn adding_an_assertion_to_an_existing_test_file_does_not_raise_the_signal() {
     let (mut f, _) = BuilderRun::prepare(false, true, true, "");
-    std::fs::write(f.top.join("tests/ready.rs"), format!("{BASE_TEST}\n#[test]\nfn new_requirement() {{\n    assert!(builder_fixture::ready());\n}}\n")).unwrap();
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        format!("{BASE_TEST}{NEW_TEST}"),
+    )
+    .unwrap();
     commit(&f.top);
     let checked = f.ask("s", "done", json!({}));
     assert_eq!(checked["step"], "build", "{checked}");

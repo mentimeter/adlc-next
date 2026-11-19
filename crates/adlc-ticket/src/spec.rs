@@ -10,16 +10,18 @@ pub enum Section {
     BehaviorChoices,
     OutOfScope,
     KnownGaps,
+    ChangedTests,
     Appendix,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Intent,
         Self::DoneWhen,
         Self::BehaviorChoices,
         Self::OutOfScope,
         Self::KnownGaps,
+        Self::ChangedTests,
         Self::Appendix,
     ];
     pub fn name(self) -> &'static str {
@@ -29,6 +31,7 @@ impl Section {
             Self::BehaviorChoices => "Behavior choices",
             Self::OutOfScope => "Out of scope",
             Self::KnownGaps => "Known gaps",
+            Self::ChangedTests => "Changed tests",
             Self::Appendix => "Appendix",
         }
     }
@@ -44,7 +47,7 @@ impl Section {
 /// The `###` parts of the Appendix, in their required order. Only Checks is required.
 const PARTS: [&str; 4] = ["Changes", "Implementation choices", "Test plan", "Checks"];
 const CHECKS: usize = 3;
-const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, a --- line, then Appendix, in that order.";
+const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, Known gaps for existing work, optional Changed tests, a --- line, then Appendix, in that order.";
 
 #[derive(Debug)]
 pub struct DoneLine {
@@ -252,11 +255,40 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
             "Add ### Checks as the last part of the Appendix, with one Check N: `<command>` line for each Done when line.".into(),
         ));
     }
+    if let Some(body) = spec.section(Section::ChangedTests) {
+        let start = spec.starts[&Section::ChangedTests];
+        let next = "List each changed test file on its own line as - `<test file>`: <why its expected behavior changes>.";
+        if body.trim().is_empty() {
+            errors.push(problem(
+                Some(start - 1),
+                "## Changed tests is empty.".into(),
+                format!("Remove the empty section, or fill it in. {next}"),
+            ));
+        }
+        for (offset, line) in body.lines().enumerate() {
+            if !line.trim().is_empty() && changed_test_path(line).is_none() {
+                errors.push(problem(
+                    Some(start + offset),
+                    "## Changed tests needs a test path and a reason.".into(),
+                    next.into(),
+                ));
+            }
+        }
+    }
     if errors.is_empty() {
         Ok(spec)
     } else {
         Err(errors)
     }
+}
+
+pub(crate) fn changed_test_path(line: &str) -> Option<&str> {
+    let (path, reason) = line.strip_prefix("- `")?.split_once('`')?;
+    let reason = reason.strip_prefix(':')?.trim();
+    (!reason.is_empty()
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "" | "." | "..")))
+    .then_some(path)
 }
 
 /// Items with their zero-based starting line offsets. Indented lines continue

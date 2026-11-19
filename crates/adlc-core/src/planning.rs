@@ -9,11 +9,23 @@ use adlc_ticket::{
     program::Lookup,
 };
 
-const BRIEF: &str = r#"Plan run {run}. Read the full request verbatim in `{requestFile}`. The owner's request: {request}
-Write .adlc/changes/{run}/ticket.json and spec.md below. Put questions in questions.json as [{id, text, options, recommended, reason}], using D1, D2 etc. Give exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer. Never repeat options. Flag low confidence: append {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve answers exactly. Link decisions to their changed section above ---, or set noChange true with specSection null. Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, repeat both commands and done; the core updates run fields first.
-Replace ticket <placeholders>; preserve signals, steps, size and tests; append new signals.
+macro_rules! existing_test_plan {
+    () => {
+        "Check each requirement against existing code and tests it touches. If they disagree, ask a question; recommend existing behavior unless the request explicitly changes it. List changed expectations under ## Changed tests right above ---: - `<test file>`: <why its expected behavior changes>."
+    };
+}
+pub(crate) use existing_test_plan;
+
+const BRIEF: &str = concat!(
+    r#"Plan run {run}. Full request: `{requestFile}`. Owner's request: {request}
+Write .adlc/changes/{run}/ticket.json and spec.md. In questions.json use [{id, text, options, recommended, reason}] (D1, D2, …). Give exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer. Never repeat options. If unsure, append {"id":"unclear-request","from":"request","reason":"<why>"} to signals. Preserve answers exactly. Link decisions to changed sections above ---, or set noChange true with specSection null.
+Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, commit core updates and retry done.
+Replace ticket <placeholders>; preserve signals, steps, size and tests. Append new signals.
 {ticketShape}
-Above ---, write for a product manager: plain words, no paths, code or commands. Done-when line N gets exactly one Check N: `<command>` line. Commands must run in this repo. A check may quote an argument, as in `--name="two words"`; put pipes, redirects, `;`, `&&` and `$` in a repository script. The core runs the test command itself; checks must not repeat it or part of it; name a narrower command, such as one test by name. Only Intent, Done when, Out of scope and Checks are required; delete empty optional sections.
+"#,
+    existing_test_plan!(),
+    r#"
+Write for users above ---; put other paths, code and commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. A check may quote an argument (`--name="two words"`); put pipes, redirects, `;`, `&&` and `$` in a repository script. The core runs the test command itself; checks must not repeat it or part of it. Use a narrower command, e.g. one named test. Require Intent, Done when, Out of scope and Checks. Omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -33,13 +45,28 @@ spec.md:
 ### Test plan
 ### Checks
 Check 1: `<command>`
-End of spec.md."#;
+End of spec.md."#
+);
 
-const CHANGE_BRIEF: &str = "Revise the plan for run {run}. Read the full owner's change verbatim in `{requestFile}` and the original request in request.txt beside that file. The owner's change: {request}\nUpdate .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. Keep one Check N under ### Checks for each Done-when line. A check may quote an argument, as in `--name=\"two words\"`; put pipes, redirects, `;`, `&&` and `$` in a repository script. Keep commands, paths and code below the --- line. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done to request approval of the revised covered plan. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.";
+const CHANGE_BRIEF: &str = concat!(
+    r#"Revise the plan for run {run}. Read the owner's full change in `{requestFile}` and the original request in request.txt beside it. The owner's change: {request}
+Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly.
+"#,
+    existing_test_plan!(),
+    r#"
+Keep one Check N under ### Checks per Done-when line. A check may quote an argument (`--name="two words"`); put pipes, redirects, `;`, `&&` and `$` in a repository script. Keep commands, other paths and code below ---.
+Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for new approval. If core fields change, commit again and call done."#
+);
 
-const EXISTING_CHANGE_BRIEF: &str = r#"Revise the existing-work plan for run {run}. Read the owner's change verbatim in `{requestFile}` and the original request in request.txt beside it. The owner's change: {request}
-Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. Require ## Known gaps after ## Out of scope and before ---: what intent asks for but commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps. Keep one runnable Check N under ### Checks per Done-when line, and commands, paths and code below ---. A check may quote an argument, as in `--name="two words"`; put pipes, redirects, `;`, `&&` and `$` in a repository script.
-Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for a new approval request. If core fields change, commit again and call done."#;
+const EXISTING_CHANGE_BRIEF: &str = concat!(
+    r#"Revise the existing-work plan for run {run}. Read the owner's change in `{requestFile}` and the original request in request.txt beside it. Owner's change: {request}
+Update .adlc/changes/{run}/ticket.json and spec.md. Preserve answers exactly. Require ## Known gaps after ## Out of scope and before ---: what intent asks for but commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicit requests belong in ## Done when.
+"#,
+    existing_test_plan!(),
+    r#"
+Keep one runnable Check N under ### Checks per Done-when line. Keep other paths, commands and code below ---. A check may quote an argument (`--name="two words"`); put pipes, redirects, `;`, `&&` and `$` in a repository script.
+Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for new approval. If core fields change, commit again and call done."#
+);
 
 pub(crate) fn commit_next(run: &str) -> String {
     format!(
@@ -460,12 +487,20 @@ pub(crate) fn has_approval_for(
     run: &str,
     mode: Option<&crate::eval::EvalMode>,
 ) -> Result<bool, crate::refusal::Refusal> {
+    has_approval_for_digest(top, run, mode, &covered_plan(top, run)?.hash())
+}
+
+pub(crate) fn has_approval_for_digest(
+    top: &std::path::Path,
+    run: &str,
+    mode: Option<&crate::eval::EvalMode>,
+    digest: &str,
+) -> Result<bool, crate::refusal::Refusal> {
     use adlc_evidence::*;
     let eval = mode.is_some();
     if mode.is_some_and(|m| !m.approves()) {
         return Ok(false);
     }
-    let digest = covered_plan(top, run)?.hash();
     let signer = if let Some(mode) = mode {
         mode.signer(&crate::git::discover(top)?)?
     } else {
@@ -479,11 +514,7 @@ pub(crate) fn has_approval_for(
         if st.predicate.step == "plan-approval"
             && st.predicate.eval == eval
             && st.predicate.result == StepResult::Pass
-            && st.predicate.evidence
-                == [EvidenceRef {
-                    name: "approved-plan".into(),
-                    digest: digest.clone(),
-                }]
+            && matches!(st.predicate.evidence.as_slice(), [e] if e.name == "approved-plan" && e.digest == digest)
             && actor(top, &commit).map_err(crate::signing::evidence_error)?
                 == if eval { "eval" } else { "person" }
             && (matches!(signer, Signer::Unsigned | Signer::Eval { .. })
@@ -513,10 +544,13 @@ mod tests {
             answers: &[],
             on_done: false,
         };
-        let rendered =
-            planner(&ctx)
-                .unwrap()
-                .brief_for(RUN, "Count the results", &top.join("request.txt"));
+        let request = "Count the results. ".repeat(200);
+        let rendered = planner(&ctx).unwrap().brief_for_with_ticket_shape(
+            RUN,
+            &request,
+            &top.join("request.txt"),
+            r#"{"schema":"adlc.ticket/1"}"#,
+        );
         for text in [
             "each requirement against existing code and tests",
             "ask a question",
@@ -528,7 +562,7 @@ mod tests {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");
         }
         assert!(
-            crate::steps::word_count(&rendered) <= crate::steps::MAX_INSTRUCTION_WORDS,
+            crate::steps::word_count(&rendered) + 7 <= crate::steps::MAX_INSTRUCTION_WORDS,
             "{rendered}"
         );
     }

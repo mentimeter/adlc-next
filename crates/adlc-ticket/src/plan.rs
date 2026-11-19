@@ -316,6 +316,7 @@ fn sync_answers(
                 let sections: serde_json::Map<_, _> = Section::ALL
                     .into_iter()
                     .filter(|s| *s != Section::KnownGaps || plan.spec.section(*s).is_some())
+                    .filter(|s| *s != Section::ChangedTests || plan.spec.section(*s).is_some())
                     .map(|s| (s.name().to_string(), json!(section_hash(&plan.spec, s))))
                     .collect();
                 saved[&question.id] = Value::Object(sections);

@@ -147,6 +147,7 @@ fn hash_is_pinned() {
         behavior_choices: "- Rows keep their order.".into(),
         out_of_scope: "".into(),
         known_gaps: None,
+        changed_tests: None,
         decisions: vec![("D1".into(), "CSV".into())],
         existing_work: None,
     };
