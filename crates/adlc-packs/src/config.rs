@@ -7,19 +7,29 @@ pub fn static_checks(
     top: &Path,
     packs: &[crate::manifest::Pack],
 ) -> Result<std::collections::BTreeMap<String, String>, PackError> {
-    let error = |message: String| {
-        PackError::new(
-            format!(".adlc/config.json: {message}"),
-            "Set staticChecks to an object mapping known pack/check-id names to nonempty commands, then call done.",
-        )
-    };
     let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
-        Err(e) => return Err(error(format!("Cannot read the file: {e}."))),
+        Err(e) => return Err(static_check_error(format!("Cannot read the file: {e}."))),
     };
+    static_checks_from(&text, packs)
+}
+
+fn static_check_error(message: String) -> PackError {
+    PackError::new(
+        format!(".adlc/config.json: {message}"),
+        "Set staticChecks to an object mapping known pack/check-id names to nonempty commands, then call done.",
+    )
+}
+
+/// Read static check overrides from config bytes already read by the caller.
+pub fn static_checks_from(
+    text: &str,
+    packs: &[crate::manifest::Pack],
+) -> Result<std::collections::BTreeMap<String, String>, PackError> {
+    let error = static_check_error;
     let value: Value =
-        serde_json::from_str(&text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
+        serde_json::from_str(text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
     let object = value
         .as_object()
         .ok_or_else(|| error("Expected an object.".into()))?;
@@ -56,12 +66,20 @@ pub fn test_command(top: &Path) -> Result<Option<String>, PackError> {
 }
 
 pub fn test_commands(top: &Path) -> Result<Vec<String>, PackError> {
-    let Some(test) = test_config(top)? else {
-        return Ok(Vec::new());
-    };
-    Ok(std::iter::once(test.command)
-        .chain(test.scopes.into_iter().map(|scope| scope.command))
-        .collect())
+    Ok(commands(test_config(top)?))
+}
+
+/// Read test commands from config bytes already read by the caller.
+pub fn test_commands_from(text: &str) -> Result<Vec<String>, PackError> {
+    Ok(commands(parse_test_settings(text)?))
+}
+
+fn commands(test: Option<TestSettings>) -> Vec<String> {
+    test.into_iter()
+        .flat_map(|test| {
+            std::iter::once(test.command).chain(test.scopes.into_iter().map(|scope| scope.command))
+        })
+        .collect()
 }
 
 pub fn check_test_settings(text: &str) -> Result<(), PackError> {

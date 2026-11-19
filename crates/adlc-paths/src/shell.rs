@@ -2210,6 +2210,8 @@ struct Word {
     glob: bool,
     /// The word starts with an unquoted `~`.
     tilde: bool,
+    /// An unquoted `~` after `=` or `:` in an assignment value.
+    assignment_tilde: bool,
     /// A path-character escape inside an unquoted `$'…'` segment.
     ansi_escape: bool,
     /// An unquoted `\` escape, which cmd reads as a folder separator.
@@ -2392,6 +2394,10 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                 let starts_word = word.is_none();
                 let w = word.get_or_insert_with(Word::new);
                 w.tilde |= starts_word;
+                w.assignment_tilde |= w.assignment
+                    && w.text
+                        .split_once('=')
+                        .is_some_and(|(_, value)| value.is_empty() || value.ends_with(':'));
                 w.text.push('~');
             }
             ';' => {
@@ -2517,6 +2523,60 @@ fn split_commands(tokens: Vec<Token>) -> Result<Vec<Command>, String> {
         commands.push(current);
     }
     Ok(commands)
+}
+
+/// Read the words of one literal command, including its leading assignments.
+pub(crate) fn simple_runner(command: &str) -> Option<Runner> {
+    if command.contains(['\0', '\r']) || crate::broad::has_glob_markers(command) {
+        return None;
+    }
+    let words = tokenise(command.strip_suffix('\n').unwrap_or(command))
+        .ok()?
+        .into_iter()
+        .map(|token| match token {
+            Token::Word(word) if word.literal().is_ok() && !word.assignment_tilde => Some(word),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let program_words = skip_assignments(&words);
+    let program = program_words.first()?;
+    let name = program_name(program).unwrap_or(&program.text);
+    // The write parser keeps shell control words in its word list.
+    if name == "cd"
+        || (program.plain
+            && matches!(
+                name,
+                "!" | "time"
+                    | "if"
+                    | "then"
+                    | "elif"
+                    | "else"
+                    | "fi"
+                    | "case"
+                    | "esac"
+                    | "for"
+                    | "select"
+                    | "while"
+                    | "until"
+                    | "do"
+                    | "done"
+                    | "function"
+                    | "coproc"
+            ))
+    {
+        return None;
+    }
+    Some(Runner {
+        program: name.into(),
+        program_word: words.len() - program_words.len(),
+        glob_words: words
+            .iter()
+            .map(|word| crate::broad::mask_literal_globs(&word.text))
+            .collect(),
+        words: words.into_iter().map(|word| word.text).collect(),
+        ansi_escape: false,
+        folders: vec![None],
+    })
 }
 
 /// The working directories a command may run in: `None` is the root.

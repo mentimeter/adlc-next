@@ -31,6 +31,19 @@ pub struct StepContext {
     pub harness_owned: Vec<String>,
 }
 
+/// A configured command, split into literal words and standalone file placeholders.
+pub struct Listed {
+    pub words: Vec<ListedWord>,
+    /// The number of leading environment assignments, before the program.
+    pub assignments: usize,
+}
+
+/// A literal command word or a placeholder for one or more file arguments.
+pub enum ListedWord {
+    Fixed(String),
+    Files,
+}
+
 /// The answer to a tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -61,6 +74,11 @@ pub fn is_narrow(may_write: &[String]) -> bool {
 
 /// Decides one tool call against the open step.
 pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
+    decide_with(ctx, &[], tool, args)
+}
+
+/// Decides one tool call, with the commands listed for this run.
+pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Value) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
     }
@@ -187,6 +205,15 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                     shell::ReadError::Unknown(_) => {}
                 }
             }
+            if !listed.is_empty()
+                && matches!(ctx.step.as_str(), "review" | "second-opinion")
+                && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+                && root_workdir(&ctx.root, args)
+                && let Some(runner) = args["command"].as_str().and_then(shell::simple_runner)
+                && listed.iter().any(|entry| entry.matches(ctx, &runner))
+            {
+                return check_runners(ctx, [&runner]).unwrap_or(Decision::Allow);
+            }
             decide_unknown(ctx, tool, &why, args)
         }
         Access::Write(targets) => {
@@ -213,39 +240,11 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
                         );
                     }
                     Ok(line) => {
-                        let mut disk_work = crate::broad::MAX_DISK_WORK;
-                        for runner in line.commands.iter().filter_map(|cmd| cmd.runner.as_ref()) {
-                            for folder in &runner.folders {
-                                let risk = if runner.ansi_escape {
-                                    Some(
-                                        "contains an ANSI-C quoted word with a path-character escape"
-                                            .into(),
-                                    )
-                                } else {
-                                    crate::broad::runner_risk_with_budget(
-                                        runner,
-                                        folder.as_deref(),
-                                        &ctx.root,
-                                        &mut disk_work,
-                                    )
-                                };
-                                if let Some(risk) = risk {
-                                    let next = if risk.starts_with("contains a named variable") {
-                                        "Write the variable's value out in the command, such as `--target-dir target/other`."
-                                    } else if runner.ansi_escape {
-                                        "Write the path out without `$'…'` escapes."
-                                    } else {
-                                        "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
-                                    };
-                                    return deny(
-                                        format!(
-                                            "`{}` {risk}; step `{}` may write only inside the worktree.",
-                                            runner.program, ctx.step
-                                        ),
-                                        next.into(),
-                                    );
-                                }
-                            }
+                        if let Some(denial) = check_runners(
+                            ctx,
+                            line.commands.iter().filter_map(|cmd| cmd.runner.as_ref()),
+                        ) {
+                            return denial;
                         }
                         Some(line)
                     }
@@ -644,6 +643,131 @@ fn root_workdir(root: &str, args: &Value) -> bool {
     // Conformance also uses synthetic and Windows roots that do not exist on
     // this machine. Keep the same text-only fallback as the path resolver.
     crate::normalise::normalise(root, Some(cwd), ".").is_ok_and(|path| path.is_empty())
+}
+
+impl Listed {
+    fn matches(&self, ctx: &StepContext, runner: &shell::Runner) -> bool {
+        if self.assignments != runner.program_word || self.words.len() > runner.words.len() {
+            return false;
+        }
+        if !self
+            .words
+            .iter()
+            .any(|word| matches!(word, ListedWord::Files))
+        {
+            return self.words.len() == runner.words.len()
+                && self.words.iter().zip(&runner.words).all(|(pattern, word)| {
+                    matches!(pattern, ListedWord::Fixed(expected) if expected == word)
+                });
+        }
+        let Ok(root) = std::fs::canonicalize(&ctx.root) else {
+            return false;
+        };
+        let frozen = frozen_spellings(ctx, true);
+        // Track the matching prefixes after each listed word. A file placeholder
+        // can extend its own match, but must first consume at least one file.
+        let mut prefixes = vec![false; runner.words.len() + 1];
+        let mut files = vec![None; runner.words.len()];
+        prefixes[0] = true;
+        for pattern in &self.words {
+            match pattern {
+                ListedWord::Fixed(expected) => {
+                    for (i, word) in runner.words.iter().enumerate().rev() {
+                        prefixes[i + 1] = prefixes[i] && expected == word;
+                    }
+                    prefixes[0] = false;
+                }
+                ListedWord::Files => {
+                    let mut previous = std::mem::replace(&mut prefixes[0], false);
+                    for (i, word) in runner.words.iter().enumerate() {
+                        let matches = (previous || prefixes[i])
+                            && *files[i]
+                                .get_or_insert_with(|| listed_file(ctx, &root, &frozen, word));
+                        previous = std::mem::replace(&mut prefixes[i + 1], matches);
+                    }
+                }
+            }
+        }
+        prefixes[runner.words.len()]
+    }
+}
+
+fn listed_file(ctx: &StepContext, root: &std::path::Path, frozen: &[String], word: &str) -> bool {
+    let metadata_dir = |part: &str| crate::broad::is_git_dir(part);
+    if word.starts_with(['-', '@', '+', '/', '\\'])
+        || shell::has_drive(word)
+        || word
+            .split(['/', '\\'])
+            .any(|part| part == ".." || metadata_dir(part))
+    {
+        return false;
+    }
+    let Ok(path) = root.join(word).canonicalize() else {
+        return false;
+    };
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    if relative
+        .iter()
+        .any(|part| metadata_dir(&part.to_string_lossy()))
+        || !path.is_file()
+    {
+        return false;
+    }
+    let Ok(mut paths) = resolve(&ctx.root, None, word) else {
+        return false;
+    };
+    // Check the real spelling too, even on hosts where resolve is text-only.
+    paths.written.push(
+        relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+    );
+    !frozen_paths(ctx, &paths)
+        .iter()
+        .any(|path| glob::any_match(frozen, path))
+        && !paths.text.iter().chain(&paths.written).any(|path| {
+            glob::any_match(&ctx.may_write, path) || glob::any_match(&ctx.harness_owned, path)
+        })
+}
+
+fn check_runners<'a>(
+    ctx: &StepContext,
+    runners: impl IntoIterator<Item = &'a shell::Runner>,
+) -> Option<Decision> {
+    let mut disk_work = crate::broad::MAX_DISK_WORK;
+    for runner in runners {
+        for folder in &runner.folders {
+            let risk = if runner.ansi_escape {
+                Some("contains an ANSI-C quoted word with a path-character escape".into())
+            } else {
+                crate::broad::runner_risk_with_budget(
+                    runner,
+                    folder.as_deref(),
+                    &ctx.root,
+                    &mut disk_work,
+                )
+            };
+            if let Some(risk) = risk {
+                let next = if risk.starts_with("contains a named variable") {
+                    "Write the variable's value out in the command, such as `--target-dir target/other`."
+                } else if runner.ansi_escape {
+                    "Write the path out without `$'…'` escapes."
+                } else {
+                    "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
+                };
+                return Some(deny(
+                    format!(
+                        "`{}` {risk}; step `{}` may write only inside the worktree.",
+                        runner.program, ctx.step
+                    ),
+                    next.into(),
+                ));
+            }
+        }
+    }
+    None
 }
 
 fn scoped_commit_step(step: &str) -> bool {
@@ -1134,6 +1258,11 @@ pub trait RunLookup {
     /// Run ids and their open steps, in decision order, without duplicate ids.
     /// Refuses a loop or an overlong caller chain, even if a run was found earlier.
     fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision>;
+
+    /// Commands that this run's open step may list for shell calls.
+    fn listed_commands(&self, _run: &str) -> Vec<Listed> {
+        Vec::new()
+    }
 }
 
 /// Reads a caller's whole chain once. Loops and chains deeper than 32 deny.
@@ -1174,8 +1303,14 @@ pub fn decide_for_session(
         Err(denial) => return denial,
     };
     let multiple = steps.len() > 1;
+    let shell = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell");
     for (run, ctx) in steps {
-        if let Decision::Deny { reason, next } = decide(&ctx, tool, args) {
+        let decision = if shell {
+            decide_with(&ctx, &runs.listed_commands(&run), tool, args)
+        } else {
+            decide(&ctx, tool, args)
+        };
+        if let Decision::Deny { reason, next } = decision {
             return Decision::Deny {
                 reason: if multiple {
                     format!("Run {run}: {reason}")
