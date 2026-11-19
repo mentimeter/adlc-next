@@ -29,6 +29,77 @@ fn error(message: String) -> ConfigError {
     ConfigError { message }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PlanReview {
+    pub team: bool,
+    pub reviewers: Vec<String>,
+}
+
+impl PlanReview {
+    pub fn from_config(config: &Value) -> Result<Self, ConfigError> {
+        let Some(value) = config.get("planReview") else {
+            return Ok(Self::default());
+        };
+        let fix = |key, expected| error(format!("{FILE}: set {key} to {expected}, or remove it."));
+        let fields = value
+            .as_object()
+            .ok_or_else(|| fix("planReview", "an object with team and reviewers"))?;
+        let mut review = Self::default();
+        for (key, value) in fields {
+            match key.as_str() {
+                "team" => {
+                    review.team = value
+                        .as_bool()
+                        .ok_or_else(|| fix("planReview.team", "a boolean"))?;
+                }
+                "reviewers" => {
+                    let invalid = || {
+                        fix(
+                            "planReview.reviewers",
+                            "a list of at most 15 distinct GitHub logins",
+                        )
+                    };
+                    let logins = value
+                        .as_array()
+                        .filter(|list| list.len() <= 15)
+                        .ok_or_else(invalid)?;
+                    for value in logins {
+                        let login = value
+                            .as_str()
+                            .filter(|s| github_login(s))
+                            .ok_or_else(invalid)?;
+                        if review
+                            .reviewers
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(login))
+                        {
+                            return Err(invalid());
+                        }
+                        review.reviewers.push(login.into());
+                    }
+                }
+                other => {
+                    return Err(error(format!(
+                        "{FILE}: unknown key planReview.{other}. Remove it; use only team and reviewers."
+                    )));
+                }
+            }
+        }
+        Ok(review)
+    }
+}
+
+fn github_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 39
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && !login.contains("--")
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// The harness-owned patterns in the text of the config file; `None` is a
 /// missing file, which holds no patterns.
 pub fn harness_owned(config_json: Option<&str>) -> Result<Vec<String>, ConfigError> {

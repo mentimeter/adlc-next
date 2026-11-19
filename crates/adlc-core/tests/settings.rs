@@ -28,13 +28,17 @@ fn settings_lists_both_defaults_and_matching_questions() {
     let (code, reply) = command(&repo, &["settings"]);
     assert_eq!(code, 0, "{reply}");
     let settings = reply["settings"].as_array().unwrap();
-    assert_eq!(settings.len(), 3);
+    assert_eq!(settings.len(), 5);
     assert_eq!(settings[0]["key"], "pullRequest.hold");
     assert_eq!(settings[0]["current"], false);
     assert_eq!(settings[1]["key"], "worktree.mode");
     assert_eq!(settings[1]["current"], "reuse");
     assert_eq!(settings[2]["key"], "owner.away");
     assert_eq!(settings[2]["current"], "off");
+    assert_eq!(settings[3]["key"], "planReview.team");
+    assert_eq!(settings[3]["current"], false);
+    assert_eq!(settings[4]["key"], "approval.express");
+    assert_eq!(settings[4]["current"], false);
     assert_eq!(
         reply["questions"]["select"]["questions"][0]["multiple"],
         true
@@ -49,6 +53,137 @@ fn settings_lists_both_defaults_and_matching_questions() {
         assert_eq!(
             question["options"].as_array().unwrap().len(),
             setting["options"].as_array().unwrap().len()
+        );
+    }
+}
+
+#[test]
+fn approval_settings_read_repository_team_but_only_personal_express() {
+    let repo = fixture::Repo::new();
+    config(
+        &repo,
+        json!({"planReview":{"team":true,"reviewers":["sample-org", "reader2"]},"approval":{"express":true},"policy":".adlc/policy.json"}),
+    );
+    std::fs::write(
+        repo.0.join(".adlc/policy.json"),
+        r#"{"lock":{"approval.express":true,"planReview.team":false}}"#,
+    )
+    .unwrap();
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["settings"][3]["current"], true);
+    assert_eq!(reply["settings"][3]["source"], "repository");
+    assert_eq!(reply["settings"][4]["current"], false);
+    assert_eq!(reply["settings"][4]["source"], "default");
+    for (key, label) in [("planReview.team", "Off"), ("approval.express", "Express")] {
+        let (code, reply) = command(&repo, &["settings", "set", key, label]);
+        assert_eq!(code, 0, "{reply}");
+        let (_, reply) = command(&repo, &["settings", "set", key, "sometimes"]);
+        assert_eq!(reply["refusal"]["code"], "setting-value");
+    }
+    let (_, reply) = command(&repo, &["settings"]);
+    assert_eq!(reply["settings"][3]["current"], false);
+    assert_eq!(reply["settings"][3]["source"], "personal");
+    assert_eq!(reply["settings"][4]["current"], true);
+    assert_eq!(reply["settings"][4]["source"], "personal");
+}
+
+#[test]
+fn approval_settings_require_personal_booleans() {
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for (text, key) in [
+        (r#"{"approval":{"express":"Express"}}"#, "approval.express"),
+        (
+            r#"{"planReview":{"team":"Team review"}}"#,
+            "planReview.team",
+        ),
+        (
+            r#"{"approval":{"express":false,"express":true}}"#,
+            "express",
+        ),
+        (r#"{"planReview":{"team":false,"team":true}}"#, "team"),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let error = Settings::read(&path).unwrap_err();
+        assert_eq!(error.code, "settings-invalid");
+        assert!(error.message.contains(key), "{error:?}");
+    }
+}
+
+#[test]
+fn invalid_repository_plan_review_names_the_key_and_fix() {
+    let repo = fixture::Repo::new();
+    for (review, key) in [
+        (json!(false), "planReview"),
+        (json!({"team":"yes"}), "planReview.team"),
+        (json!({"typo":true}), "planReview.typo"),
+        (json!({"reviewers":"reader"}), "planReview.reviewers"),
+        (json!({"reviewers":[false]}), "planReview.reviewers"),
+        (json!({"reviewers":["one", "ONE"]}), "planReview.reviewers"),
+        (json!({"reviewers":["one--two"]}), "planReview.reviewers"),
+        (json!({"reviewers":["-one"]}), "planReview.reviewers"),
+        (json!({"reviewers":["one-"]}), "planReview.reviewers"),
+        (json!({"reviewers":["o_ne"]}), "planReview.reviewers"),
+        (
+            json!({"reviewers":["x".repeat(40)]}),
+            "planReview.reviewers",
+        ),
+        (
+            json!({"reviewers":(0..16).map(|n| format!("reader{n}")).collect::<Vec<_>>()}),
+            "planReview.reviewers",
+        ),
+    ] {
+        config(&repo, json!({"planReview": review}));
+        let (code, reply) = command(&repo, &["settings"]);
+        assert_ne!(code, 0, "{reply}");
+        assert_eq!(reply["refusal"]["code"], "config");
+        assert!(reply["refusal"]["message"].as_str().unwrap().contains(key));
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains(".adlc/config.json")
+        );
+    }
+}
+
+#[test]
+fn team_review_combines_personal_choice_and_only_the_run_base() {
+    for base_team in [false, true] {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        repo.commit(
+            ".adlc/config.json",
+            &json!({"planReview":{"team":base_team,"reviewers":["base-reader"]}}).to_string(),
+        );
+        let (code, packet) = command(&repo, &["start", "Export rows"]);
+        assert_eq!(code, 0, "{packet}");
+        config(
+            &repo,
+            json!({"planReview":{"team":!base_team,"reviewers":["other-reader"]}}),
+        );
+        let git = adlc_core::git::discover(&repo.0).unwrap();
+        let mut run =
+            adlc_core::state::load(&git.common_dir, packet["run"].as_str().unwrap()).unwrap();
+        for personal_team in [false, true] {
+            let settings = Settings {
+                plan_review_team: personal_team,
+                ..Settings::default()
+            };
+            let review = settings.team_review(&git, &run).unwrap();
+            assert_eq!(review.team, base_team || personal_team);
+            assert_eq!(review.reviewers, ["base-reader"]);
+        }
+        run.eval = true;
+        let settings = Settings {
+            plan_review_team: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.team_review(&git, &run).unwrap(),
+            Default::default()
         );
     }
 }
@@ -127,7 +262,7 @@ fn sources_and_organisation_lock() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        4
     );
     let (code, reply) = command(&repo, &["settings", "set", "worktree.mode", "reuse"]);
     assert_eq!(code, 1);
@@ -232,6 +367,63 @@ fn missing_file_uses_defaults() {
             .unwrap()
             .pull_request_hold
     );
+}
+
+#[test]
+fn agents_can_only_strengthen_approval_settings() {
+    let exe = std::env::current_exe().unwrap();
+    let exe = exe.display();
+    for open in [false, true] {
+        let repo = fixture::Repo::new();
+        let engine = adlc_core::engine::Engine::new(repo.0.clone(), adlc_core::steps::stubs());
+        if open {
+            assert_eq!(
+                engine.handle(&json!({"op":"start","session":"cli","request":"Export rows"}))["ok"],
+                true
+            );
+        }
+        for (key, answer, resolved, allowed) in [
+            ("approval.express", "true", "true", false),
+            ("approval.express", "'Express'", "true", false),
+            ("approval.express", "false", "false", true),
+            ("approval.express", "'Off'", "false", true),
+            ("planReview.team", "false", "false", false),
+            ("planReview.team", "'Off'", "false", false),
+            ("planReview.team", "true", "true", true),
+            ("planReview.team", "'Team review'", "true", true),
+        ] {
+            let shell = format!("'{exe}' settings set {key} {answer}");
+            let reply = engine.handle(&json!({
+                "op":"tool-before","session":"cli","tool":"bash","args":{"command":shell},
+            }));
+            assert_eq!(
+                reply["decision"],
+                if allowed { "allow" } else { "deny" },
+                "{shell}: {reply}"
+            );
+            if !allowed {
+                let terminal = format!("adlc-next settings set {key} {resolved}");
+                assert!(
+                    reply["next"].as_str().unwrap().contains(&terminal),
+                    "{reply}"
+                );
+            }
+        }
+        for key in ["approval.express", "planReview.team"] {
+            let shell = format!("'{exe}' settings set {key} unknown");
+            let reply = engine.handle(&json!({
+                "op":"tool-before","session":"cli","tool":"bash","args":{"command":shell},
+            }));
+            assert_eq!(reply["decision"], "deny", "{reply}");
+            assert!(
+                reply["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("adlc-next settings set {key}")),
+                "{reply}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -340,6 +532,8 @@ fn explicit_personal_choices_are_written_even_when_effective_values_match() {
         ("worktree.mode", "new"),
         ("pullRequest.hold", "false"),
         ("owner.away", "off"),
+        ("planReview.team", "false"),
+        ("approval.express", "false"),
     ] {
         let (code, reply) = command(&repo, &["settings", "set", key, value]);
         assert_eq!(code, 0, "{reply}");

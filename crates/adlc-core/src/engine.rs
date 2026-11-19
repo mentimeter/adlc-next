@@ -462,30 +462,63 @@ impl Engine {
             }
         }
         let setting = crate::settings::literal_set_command(tool, args);
-        let away_command = (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-            || !adlc_paths::tools::known_tool(tool))
-            && adlc_paths::tools::command_texts(args)
+        let guarded_setting = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+            || !adlc_paths::tools::known_tool(tool)
+        {
+            let commands = adlc_paths::tools::command_texts(args)
                 .unwrap_or_default()
-                .iter()
-                .any(|command| command.to_ascii_lowercase().contains("owner.away"));
+                .into_iter()
+                .map(|command| command.to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            [
+                (
+                    "owner.away",
+                    "owner.away",
+                    json!("off"),
+                    "turn owner.away on",
+                ),
+                (
+                    "approval.express",
+                    "approval.express",
+                    json!(false),
+                    "turn approval.express on",
+                ),
+                (
+                    "planReview.team",
+                    "planreview.team",
+                    json!(true),
+                    "turn planReview.team off",
+                ),
+            ]
+            .into_iter()
+            .find(|(_, spelling, _, _)| commands.iter().any(|command| command.contains(spelling)))
+        } else {
+            None
+        };
         let terminal_command = || {
             setting.as_ref().map_or_else(
-                || "adlc-next settings set owner.away <value>".into(),
+                || {
+                    let key = guarded_setting.as_ref().expect("guarded command").0;
+                    format!("adlc-next settings set {key} <value>")
+                },
                 |(key, value)| crate::settings::terminal_set_command(key, value),
             )
         };
-        let mut reply = if (setting.is_some() || away_command)
+        let mut reply = if (setting.is_some() || guarded_setting.is_some())
             && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
         {
             let command = terminal_command();
             json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner to run `{command}` in their terminal.")})
-        } else if away_command
+        } else if let Some((guarded, _, safe, action)) = &guarded_setting
             && setting
                 .as_ref()
-                .is_none_or(|(key, value)| *key != "owner.away" || value != "off")
+                .is_none_or(|(key, value)| key != guarded || value != safe)
         {
             let command = terminal_command();
-            json!({"decision":"deny", "reason":"Only the person in a terminal can turn owner.away on.", "next":format!("Ask the owner to run `{command}` in their terminal. An agent may only set owner.away to off.")})
+            let safe = safe
+                .as_str()
+                .map_or_else(|| safe.to_string(), str::to_owned);
+            json!({"decision":"deny", "reason":format!("Only the person in a terminal can {action}."), "next":format!("Ask the owner to run `{command}` in their terminal. An agent may only set {guarded} to {safe}.")})
         } else if let Some((key, value)) = setting {
             match runs.runs_for_session(session) {
                 Err(denial) => denial.to_json(),

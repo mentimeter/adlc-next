@@ -758,8 +758,40 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     Ok((head.into(), "HEAD".into()))
 }
 fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
+    let config = base_config(top, base)?;
+    RepoRules::from_config_json(config.as_deref().map(String::from_utf8_lossy).as_deref())
+        .map_err(config_error)
+}
+
+fn repository_rules(text: Option<&str>, eval: bool) -> Result<RepoRules, Refusal> {
+    let rules = RepoRules::from_config_json(text).map_err(config_error)?;
+    if !eval && let Some(text) = text {
+        let config = serde_json::from_str(text).map_err(config_error)?;
+        crate::settings::repository_plan_review(&config)?;
+    }
+    Ok(rules)
+}
+
+pub(crate) fn run_base_config(repo: &Repo, st: &RunState) -> Result<Option<Value>, Refusal> {
+    let base = match &st.signal_base {
+        Some(recorded) => recorded.base.clone(),
+        None => {
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            let id = adlc_packs::changes::base(&dir)
+                .map_err(|e| Refusal::new("config", e.message, e.next))?;
+            let empty = adlc_packs::changes::empty_tree(&repo.top)
+                .map_err(|e| Refusal::new("config", e.message, e.next))?;
+            (id != empty).then_some(id)
+        }
+    };
+    base_config(&repo.top, base.as_deref())?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(config_error))
+        .transpose()
+}
+
+fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u8>>, Refusal> {
     let Some(base) = base else {
-        return Ok(RepoRules::default());
+        return Ok(None);
     };
     let unreadable = |message| {
         Refusal::new(
@@ -797,14 +829,14 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     }
     let directory = read(&["ls-tree", "-z", base, "--", ".adlc"])?;
     if directory.is_empty() {
-        return Ok(RepoRules::default());
+        return Ok(None);
     }
     if !directory.starts_with(b"040000 tree ") {
         return Err(config_error("Make .adlc a directory in the base commit."));
     }
     let listing = read(&["ls-tree", "-z", base, "--", ".adlc/config.json"])?;
     if listing.is_empty() {
-        return Ok(RepoRules::default());
+        return Ok(None);
     }
     let malformed =
         || unreadable("Cannot read the base commit's .adlc/config.json tree entry.".into());
@@ -818,8 +850,7 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
             "Make .adlc/config.json a regular file in the base commit.",
         ));
     };
-    let config = read(&["cat-file", "blob", oid])?;
-    RepoRules::from_config_json(Some(&String::from_utf8_lossy(&config))).map_err(config_error)
+    read(&["cat-file", "blob", oid]).map(Some)
 }
 pub(crate) struct Judge {
     config: ModelsConfig,
@@ -1081,8 +1112,12 @@ pub(crate) fn start(
             None => (None, None),
         }
     };
-    let rules = base_rules(&repo.top, base.as_deref())?
-        .union(RepoRules::from_config_json(text.as_deref()).map_err(config_error)?);
+    let base_text = base_config(&repo.top, base.as_deref())?;
+    let rules = repository_rules(
+        base_text.as_deref().map(String::from_utf8_lossy).as_deref(),
+        st.eval,
+    )?
+    .union(repository_rules(text.as_deref(), st.eval)?);
     let models = ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
     let mut signals = SignalSet::default();
     let branch = if let Some(work) = &st.existing_work {

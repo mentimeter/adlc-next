@@ -54,6 +54,7 @@ impl BasePolicy {
     pub fn read(top: &Path, base: &str, requested: Option<Mode>) -> Result<Self, Error> {
         let bytes = git::file(top, base, ".adlc/config.json")?.unwrap_or_else(|| b"{}".to_vec());
         let config = parse(&bytes)?;
+        adlc_paths::config::PlanReview::from_config(&config).map_err(|e| error(&e.message))?;
         let text = std::str::from_utf8(&bytes).map_err(|_| error("Base config must be UTF-8."))?;
         let mut signing = signing_settings(text)?;
         let mut rules = RepoRules::from_config_json(Some(text))

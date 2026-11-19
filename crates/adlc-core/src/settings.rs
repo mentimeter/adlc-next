@@ -1,5 +1,6 @@
 //! Personal choices and advisory working-tree defaults. Worktree behaviour lives elsewhere.
 use crate::refusal::Refusal;
+pub use adlc_paths::config::PlanReview;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -24,6 +25,8 @@ pub struct Settings {
     pub pull_request_hold: bool,
     pub worktree_mode: WorktreeMode,
     pub owner_away: String,
+    pub plan_review_team: bool,
+    pub approval_express: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -31,6 +34,8 @@ impl Default for Settings {
             pull_request_hold: false,
             worktree_mode: WorktreeMode::default(),
             owner_away: "off".into(),
+            plan_review_team: false,
+            approval_express: false,
         }
     }
 }
@@ -127,20 +132,59 @@ fn definitions() -> Vec<Definition> {
                 ),
             ],
         },
+        Definition {
+            key: "planReview.team",
+            title: "Plan review",
+            meaning: "Open the plan for team review before approval.",
+            default: json!(false),
+            options: vec![
+                option(
+                    json!(false),
+                    "Off",
+                    "Do not request team review unless the repository enables it.",
+                ),
+                option(
+                    json!(true),
+                    "Team review",
+                    "Open the plan for team review when approval is required.",
+                ),
+            ],
+        },
+        Definition {
+            key: "approval.express",
+            title: "Express approval",
+            meaning: "Let the core approve eligible plans without a person.",
+            default: json!(false),
+            options: vec![
+                option(json!(false), "Off", "Do not use the express lane."),
+                option(
+                    json!(true),
+                    "Express",
+                    "Use the express lane for plans that meet its risk checks.",
+                ),
+            ],
+        },
     ]
 }
+const KNOWN_KEYS: &str =
+    "pullRequest.hold, worktree.mode, owner.away, planReview.team, approval.express";
+
 fn invalid(path: &Path, key: &str) -> Refusal {
     Refusal::new(
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use a boolean for pullRequest.hold, reuse, new, ask or off for worktree.mode, and off, 5m, 10m, 30m or 1h for owner.away. Check {key}, then retry.",
+            "Fix {} as a JSON object; use a boolean for pullRequest.hold, planReview.team and approval.express, reuse, new, ask or off for worktree.mode, and off, 5m, 10m, 30m or 1h for owner.away. Check {key}, then retry.",
             path.display()
         ),
     )
 }
 fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
-    read_sections(path, optional, &["pullRequest", "worktree", "owner"])
+    read_sections(
+        path,
+        optional,
+        &["pullRequest", "worktree", "owner", "planReview", "approval"],
+    )
 }
 fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value, Refusal> {
     let text = match fs::read_to_string(path) {
@@ -148,24 +192,19 @@ fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value
         Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(json!({}));
         }
-        Err(_) => return Err(invalid(path, "pullRequest.hold, worktree.mode, owner.away")),
+        Err(_) => return Err(invalid(path, KNOWN_KEYS)),
     };
-    let object: Ordered = serde_json::from_str(&text).map_err(|error| {
-        invalid(
-            path,
-            &format!("pullRequest.hold, worktree.mode, owner.away: {error}"),
-        )
-    })?;
+    let object: Ordered = serde_json::from_str(&text)
+        .map_err(|error| invalid(path, &format!("{KNOWN_KEYS}: {error}")))?;
     for (key, raw) in &object.0 {
         if sections.contains(&key.as_str()) {
             let _: Ordered = serde_json::from_str(raw.get())
                 .map_err(|error| invalid(path, &format!("{key}: {error}")))?;
         }
     }
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|_| invalid(path, "pullRequest.hold, worktree.mode, owner.away"))?;
+    let value: Value = serde_json::from_str(&text).map_err(|_| invalid(path, KNOWN_KEYS))?;
     if !value.is_object() {
-        return Err(invalid(path, "pullRequest.hold, worktree.mode, owner.away"));
+        return Err(invalid(path, KNOWN_KEYS));
     }
     Ok(value)
 }
@@ -222,11 +261,12 @@ impl Settings {
     pub fn read(path: &Path) -> Result<Self, Refusal> {
         let value = read_object(path, true)?;
         let definitions = definitions();
+        let boolean = |index| -> Result<bool, Refusal> {
+            Ok(selected(&value, &definitions[index], path)?
+                .is_some_and(|value| value.as_bool() == Some(true)))
+        };
         Ok(Self {
-            pull_request_hold: selected(&value, &definitions[0], path)?
-                .unwrap_or(json!(false))
-                .as_bool()
-                .expect("validated boolean"),
+            pull_request_hold: boolean(0)?,
             worktree_mode: serde_json::from_value(
                 selected(&value, &definitions[1], path)?.unwrap_or(json!("reuse")),
             )
@@ -236,8 +276,38 @@ impl Settings {
                 .as_str()
                 .expect("validated away setting")
                 .into(),
+            plan_review_team: boolean(3)?,
+            approval_express: boolean(4)?,
         })
     }
+
+    /// Resolve team review against the run's base, never the working tree.
+    pub fn team_review(
+        &self,
+        repo: &crate::git::Repo,
+        st: &crate::state::RunState,
+    ) -> Result<PlanReview, Refusal> {
+        if st.eval {
+            return Ok(PlanReview::default());
+        }
+        let mut review = crate::signals::run_base_config(repo, st)?
+            .as_ref()
+            .map(repository_plan_review)
+            .transpose()?
+            .unwrap_or_default();
+        review.team |= self.plan_review_team;
+        Ok(review)
+    }
+}
+
+pub(crate) fn repository_plan_review(value: &Value) -> Result<PlanReview, Refusal> {
+    PlanReview::from_config(value).map_err(|error| {
+        Refusal::new(
+            "config",
+            error.message,
+            "Fix .adlc/config.json, then retry.",
+        )
+    })
 }
 
 struct Resolved {
@@ -262,9 +332,10 @@ impl Context {
         let config_path = repo.as_ref().map(|repo| repo.top.join(".adlc/config.json"));
         let config = config_path
             .as_deref()
-            .map(|path| read_object(path, true))
+            .map(|path| read_sections(path, true, &["pullRequest", "worktree", "owner"]))
             .transpose()?
             .unwrap_or(json!({}));
+        let review = repository_plan_review(&config)?;
         // Mirror BasePolicy's repository-relative data-path rules, but read the working tree.
         // This is advice, not the gate's trusted-base policy enforcement.
         let policy_path = config
@@ -324,20 +395,25 @@ impl Context {
                 current = value;
                 source = "repository";
             }
+            if definition.key == "planReview.team" && review.team {
+                current = json!(true);
+                source = "repository";
+            }
             if let Some(path) = &file
                 && let Some(value) = selected(&personal, &definition, path)?
             {
                 current = value;
                 source = "personal";
             }
-            let locked_by =
-                if let Some(value) = policy.get("lock").and_then(|lock| lock.get(definition.key)) {
-                    current = validate(value, &definition, policy_path.as_deref().unwrap())?;
-                    source = "organisation";
-                    policy_path.clone()
-                } else {
-                    None
-                };
+            let locked_by = if !matches!(definition.key, "planReview.team" | "approval.express")
+                && let Some(value) = policy.get("lock").and_then(|lock| lock.get(definition.key))
+            {
+                current = validate(value, &definition, policy_path.as_deref().unwrap())?;
+                source = "organisation";
+                policy_path.clone()
+            } else {
+                None
+            };
             values.push(Resolved {
                 definition,
                 current,
@@ -509,7 +585,7 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
             Refusal::new(
                 "setting-unknown",
                 format!("Unknown setting: {key}."),
-                "Use pullRequest.hold, worktree.mode or owner.away, then retry.",
+                format!("Use one of {KNOWN_KEYS}, then retry."),
             )
         })?;
     let value = match_answer(&definition, answer).ok_or_else(|| {

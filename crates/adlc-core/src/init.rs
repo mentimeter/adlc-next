@@ -212,6 +212,7 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
     let object = value
         .as_object()
         .ok_or_else(|| refused(".adlc/config.json must be an object."))?;
+    crate::settings::repository_plan_review(&value)?;
     validate(original.as_deref().unwrap_or("{}"))?;
     let found = detect(&repo.top)?;
     let ignore_path = repo.top.join(".gitignore");
