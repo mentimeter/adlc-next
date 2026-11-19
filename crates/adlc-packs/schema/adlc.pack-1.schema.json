@@ -28,7 +28,14 @@
           "id": { "type": "string", "minLength": 1 },
           "command": { "type": "string", "minLength": 1 },
           "kind": { "enum": ["format"] },
-          "lint": { "type": "string", "minLength": 1 }
+          "lint": { "type": "string", "minLength": 1 },
+          "testFirst": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "allow": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            }
+          }
         }
       }
     },

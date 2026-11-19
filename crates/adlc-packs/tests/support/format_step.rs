@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn format_path_matching_requires_a_complete_changed_path() {
     for output in [
+        "tests/a.rs(3,5): error",
         "tests/a.rs.bak",
         "/repo/crates/x/tests/a.rs",
         "other-tests/a.rs",
@@ -35,6 +36,54 @@ fn format_path_matching_requires_a_complete_changed_path() {
 }
 
 #[test]
+fn static_output_matches_plain_and_pretty_typescript_diagnostics() {
+    let plain = "src/a.test.ts(3,5): error TS2322: Wrong type.";
+    let pretty = "\x1b[96msrc/a.test.ts\x1b[0m:\x1b[93m3\x1b[0m:5 - \x1b[91merror\x1b[0m TS2345: Wrong argument.";
+    let output = format!("{plain}\n{pretty}\n");
+    assert_eq!(
+        static_output_failures(&output, Path::new("/repo"), &["src/a.test.ts".into()], &[]),
+        [plain, "src/a.test.ts:3:5 - error TS2345: Wrong argument."]
+    );
+}
+
+#[test]
+fn static_output_ignores_typescript_continuations_and_filters_each_diagnostic() {
+    let refused = "src/a.test.ts(6,5): error TS2307: Cannot find module 'external'.";
+    let output = format!(
+        "src/a.test.ts:3:5 - error TS2305: Missing export.\n\
+         3  import {{ missing }} from './code';\n\
+         src/a.test.ts(4,5): error TS2307: Cannot find module './code'.\n\
+         src/code.ts:4:2 - error TS2322: Wrong type.\n  src/a.test.ts:5:4\n\
+         Found 2 errors in src/a.test.ts:3\n{refused}\n"
+    );
+    assert_eq!(
+        static_output_failures(
+            &output,
+            Path::new("/repo"),
+            &["src/a.test.ts".into()],
+            &[
+                "error TS2305:".into(),
+                "error TS2307: Cannot find module '.".into()
+            ],
+        ),
+        [refused]
+    );
+}
+
+#[test]
+fn static_output_matches_generic_paths_and_bounds_the_refusal() {
+    let line = "error in /repo/src/a.test.ts: invalid test";
+    let output = format!(
+        "error in src/a.test.ts.bak: ignored\n{}",
+        format!("{line}\n").repeat(51)
+    );
+    let lines = static_output_failures(&output, Path::new("/repo"), &["src/a.test.ts".into()], &[]);
+    assert_eq!(lines.len(), 51);
+    assert_eq!(lines.first().unwrap(), line);
+    assert_eq!(lines.last().unwrap(), "and 1 more");
+}
+
+#[test]
 fn format_path_matching_accepts_windows_absolute_and_verbatim_paths() {
     for top in [r"C:\repo\tests\a.rs", r"\\?\C:\repo\tests\a.rs"] {
         for output in [
@@ -63,7 +112,7 @@ fn passed_format_check_is_not_refused_after_the_deadline() {
         tail: String::new(),
         took: Duration::ZERO,
     };
-    assert!(format_budget(Instant::now(), "rust/format", Some(&ran)).is_ok());
+    assert!(test_file_check_budget(Instant::now(), "rust/format", Some(&ran)).is_ok());
 }
 
 #[test]
@@ -73,7 +122,7 @@ fn failed_format_check_is_refused_after_the_deadline() {
         tail: String::new(),
         took: Duration::ZERO,
     };
-    let error = format_budget(Instant::now(), "rust/format", Some(&ran)).unwrap_err();
+    let error = test_file_check_budget(Instant::now(), "rust/format", Some(&ran)).unwrap_err();
     assert!(
         error
             .message
@@ -90,7 +139,7 @@ fn timed_out_format_check_is_refused_before_the_step_deadline() {
         took: Duration::ZERO,
     };
     assert!(
-        format_budget(
+        test_file_check_budget(
             Instant::now() + Duration::from_secs(1),
             "rust/format",
             Some(&ran)

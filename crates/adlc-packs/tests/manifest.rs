@@ -66,6 +66,42 @@ fn static_checks_refuse_an_unknown_kind() {
 }
 
 #[test]
+fn test_first_static_check_manifest_accepts_command_allow_and_empty_lint_opt_in() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["staticChecks"] = json!([
+        {"id":"typecheck","command":"typecheck","testFirst":{"allow":["missing export"]}},
+        {"id":"security-lint","lint":"lint.json","testFirst":{}}
+    ]);
+    assert!(parse("rust", &value.to_string()).is_ok());
+}
+
+#[test]
+fn test_first_static_check_manifest_rejects_unknown_keys_and_lint_allow() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    for (check, field) in [
+        (
+            json!({"id":"typecheck","command":"typecheck","testFirst":{"unknown":[]}}),
+            "unknown",
+        ),
+        (
+            json!({"id":"typecheck","command":"typecheck","testFirst":{"allow":[""]}}),
+            "allow",
+        ),
+        (
+            json!({"id":"security-lint","lint":"lint.json","testFirst":{"allow":[]}}),
+            "allow",
+        ),
+    ] {
+        value["staticChecks"] = json!([check]);
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("testFirst") && error.message.contains(field),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn lint_checks_cannot_set_a_format_kind() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value["staticChecks"] = json!([{"id":"security-lint","lint":"lint.json","kind":"format"}]);

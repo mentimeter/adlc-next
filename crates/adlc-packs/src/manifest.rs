@@ -15,6 +15,11 @@ pub struct StaticCheck {
     pub command: String,
     pub lint: Option<String>,
     pub format: bool,
+    pub test_first: Option<TestFirstCheck>,
+}
+#[derive(Debug, Clone)]
+pub struct TestFirstCheck {
+    pub allow: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Grammar {
@@ -125,6 +130,12 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 "/staticChecks/{id}: a lint check cannot set kind. Remove kind or use a command check."
             )));
         }
+        let test_first = check.get("testFirst");
+        if lint.is_some() && test_first.is_some_and(|opt| opt.get("allow").is_some()) {
+            return Err(error(format!(
+                "/staticChecks/{id}/testFirst: a lint check cannot set allow. Remove allow or use a command check."
+            )));
+        }
         checks.push(StaticCheck {
             id: id.into(),
             command: command
@@ -132,6 +143,9 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 .unwrap_or_else(|| format!("adlc-lint {}", lint.unwrap())),
             lint: lint.map(String::from),
             format: check["kind"] == "format",
+            test_first: test_first.map(|opt| TestFirstCheck {
+                allow: opt.get("allow").map(strings).unwrap_or_default(),
+            }),
         });
     }
     if !safe_id(source) {
