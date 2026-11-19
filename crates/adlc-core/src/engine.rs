@@ -278,6 +278,7 @@ impl Engine {
             st.questions.clear();
             st.waiting_for = WaitingFor::Agent;
             self.probe(&mut st, &repo);
+            self.refresh_team_review(&st, &repo, announce)?;
         }
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
         let previous_eval_notice = self.eval.as_ref().map(|_| crate::eval::notice(&st));
@@ -764,6 +765,7 @@ impl Engine {
                 },
             )?;
             self.probe(&mut st, repo);
+            self.refresh_team_review(&st, repo, announce)?;
             if let Some(mode) = &self.eval {
                 self.settle_eval(repo, &mut st, mode, None);
             }
@@ -1106,6 +1108,7 @@ impl Engine {
                     publish(st)?;
                 }
                 self.apply_questions(st, questions);
+                self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
@@ -1279,6 +1282,7 @@ impl Engine {
                 }
                 st.open += 1;
                 self.probe(st, repo);
+                self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
@@ -1301,6 +1305,27 @@ impl Engine {
             st.waiting_for = WaitingFor::Agent;
         }
         settled
+    }
+
+    fn refresh_team_review(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        announce: &mut dyn FnMut(ReplyBudget),
+    ) -> Result<(), Refusal> {
+        if st.eval
+            || self
+                .open_step(st, repo)
+                .is_none_or(|s| s.id != "plan-approval")
+            || !st.questions.iter().any(|q| q.id.starts_with("approval-"))
+        {
+            return Ok(());
+        }
+        let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+        crate::team_review::refresh(repo, st, &covered, false, || {
+            announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
+        })?;
+        Ok(())
     }
 
     /// Counts a refused `done` against the open step. At the limit, the run
@@ -1620,6 +1645,12 @@ impl Engine {
         if let Some(approval) = crate::approve::express_status(repo, st) {
             reply["planApproval"] = approval;
         }
+        if !st.eval
+            && let Some(review) =
+                crate::team_review::stored(&state::run_dir(&repo.common_dir, &st.run))
+        {
+            reply["planReview"] = json!(review);
+        }
         reply
     }
 
@@ -1669,6 +1700,10 @@ impl Engine {
                 Vec::new(),
             ),
         };
+        let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        if step == "pull-request" && !st.eval {
+            instruction = crate::pull_request_step::instruction(&state_dir, instruction);
+        }
         let questions = if st.questions.is_empty() {
             Value::Null
         } else {
@@ -1685,7 +1720,6 @@ impl Engine {
                     .collect::<Vec<_>>()
             )
         };
-        let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
@@ -1925,7 +1959,20 @@ impl Engine {
                 ));
             }
         }
-        if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
+        let review = (step == "plan-approval" && !st.eval)
+            .then(|| crate::team_review::stored(&state_dir))
+            .flatten()
+            .filter(|review| review.open_for(st));
+        if let Some(review) = &review {
+            packet["planReview"] = review.packet();
+        }
+        if let Some(review) = review.filter(|review| review.blocks_approval()) {
+            let refusal = review.refusal();
+            packet["instruction"] = json!(format!(
+                "Tell the owner: {} Then follow this instruction: {}",
+                refusal.message, refusal.next
+            ));
+        } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
             packet["approvalPrompt"] = prompt;
         }
         Ok(packet)

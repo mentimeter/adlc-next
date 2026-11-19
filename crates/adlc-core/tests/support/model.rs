@@ -49,6 +49,7 @@ pub struct Model {
     sent: u32,
     table: &'static str,
     personal_settings: bool,
+    env: Vec<(&'static str, String)>,
 }
 
 impl Model {
@@ -98,6 +99,7 @@ impl Model {
             sent: 0,
             table,
             personal_settings: false,
+            env: vec![],
         };
         model.start_process();
         model
@@ -109,6 +111,7 @@ impl Model {
         if self.personal_settings {
             env.push(("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()));
         }
+        env.extend(self.env.iter().map(|(key, value)| (*key, value.as_str())));
         let serve = Serve::start_with_env(Path::new(BIN), &self.repo, &env)
             .unwrap_or_else(|e| panic!("{e}"));
         self.serve = Some(serve);
@@ -117,6 +120,13 @@ impl Model {
     pub fn with_personal_settings(mut self) -> Self {
         self.serve = None;
         self.personal_settings = true;
+        self.start_process();
+        self
+    }
+
+    pub fn with_env(mut self, env: Vec<(&'static str, String)>) -> Self {
+        self.serve = None;
+        self.env = env;
         self.start_process();
         self
     }

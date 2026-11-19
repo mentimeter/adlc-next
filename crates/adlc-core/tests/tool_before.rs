@@ -345,3 +345,41 @@ fn signing_commands_are_denied_even_with_broad_writes() {
         );
     }
 }
+
+#[test]
+fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
+    use adlc_paths::decide::{Decision, StepContext, decide};
+    let mut ctx = StepContext {
+        harness: "opencode".into(),
+        root: "/repo".into(),
+        step: "plan-approval".into(),
+        may_write: vec![".adlc/changes/**".into()],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    for command in ["adlc-next approve --without-team-review", "gh pr ready 7"] {
+        assert!(matches!(
+            decide(&ctx, "bash", &serde_json::json!({"command":command})),
+            Decision::Deny { .. }
+        ));
+    }
+    ctx.step = "pull-request".into();
+    ctx.may_write.clear();
+    for command in ["gh pr ready 7", "gh pr edit 7 --body 'Description'"] {
+        assert!(
+            matches!(
+                decide(&ctx, "bash", &serde_json::json!({"command":command})),
+                Decision::Allow
+            ),
+            "{command}"
+        );
+    }
+    assert!(matches!(
+        decide(
+            &ctx,
+            "bash",
+            &serde_json::json!({"command":"gh pr ready 7 --undo"})
+        ),
+        Decision::Deny { .. }
+    ));
+}

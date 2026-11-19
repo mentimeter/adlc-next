@@ -199,65 +199,27 @@ pub(crate) fn publish_with(
     let mut differing = std::collections::BTreeSet::new();
     let mut branch_differs = false;
     for destination in destinations.lines() {
-        let upload_pack = if crate::program::local_url(destination) {
-            Some(format!(
-                "--upload-pack={}",
-                publisher.pack("upload-pack", destination)?
-            ))
-        } else {
-            None
-        };
-        let mut args = vec!["ls-remote"];
-        if let Some(upload_pack) = &upload_pack {
-            args.push(upload_pack);
-        }
-        args.extend(["--refs", "--", destination]);
-        args.extend(local.iter().map(|(reference, _)| reference.as_str()));
+        let mut refs: Vec<_> = local
+            .iter()
+            .map(|(reference, _)| reference.as_str())
+            .collect();
         if let Some((_, _, reference)) = &branch {
-            args.push(reference);
+            refs.push(reference);
         }
-        let remote = publisher.text(&args)?;
+        let remote = ls_remote(publisher, destination, "--refs", &refs)?;
         let remote: BTreeMap<_, _> = remote
             .lines()
             .filter_map(|line| line.split_once('\t'))
             .map(|(oid, reference)| (reference, oid))
             .collect();
         if let Some((name, certified, reference)) = &branch {
-            match remote.get(reference.as_str()).copied() {
-                Some(oid) if oid == *certified => {}
-                Some(oid) => {
-                    let out = git::output(
-                        repo,
-                        &[
-                            "merge-base",
-                            "--is-ancestor",
-                            "--end-of-options",
-                            oid,
-                            certified,
-                        ],
-                        &[],
-                    )
-                    .map_err(|error| ancestry_error(name, &error.message))?;
-                    if !out.status.success() && out.status.code() != Some(1) {
-                        return Err(ancestry_error(
-                            name,
-                            String::from_utf8_lossy(&out.stderr).trim(),
-                        ));
-                    }
-                    if out.status.code() == Some(1) {
-                        return Err(PublishError::BranchConflict(Error::new(
-                            format!(
-                                "origin's `{name}` is at `{oid}`, which the certified commit `{certified}` does not contain."
-                            ),
-                            format!(
-                                "Ask the owner to replace origin's `{name}` by hand if its commits are obsolete, or start a new run on a new branch. Then retry done."
-                            ),
-                        )));
-                    }
-                    branch_differs = true;
-                }
-                _ => branch_differs = true,
-            }
+            branch_differs |= branch_needs_push(
+                repo,
+                name,
+                certified,
+                remote.get(reference.as_str()).copied(),
+                "certified",
+            )?;
         }
         for (reference, oid) in &local {
             if remote.get(reference.as_str()).copied() != Some(oid.as_str()) {
@@ -282,10 +244,45 @@ pub(crate) fn publish_with(
     Ok(branch.is_some())
 }
 
-fn ancestry_error(branch: &str, detail: &str) -> PublishError {
+fn branch_needs_push(
+    repo: &Path,
+    branch: &str,
+    head: &str,
+    remote: Option<&str>,
+    kind: &str,
+) -> Result<bool, PublishError> {
+    let Some(oid) = remote else { return Ok(true) };
+    if oid == head {
+        return Ok(false);
+    }
+    let out = git::output(
+        repo,
+        &["merge-base", "--is-ancestor", "--end-of-options", oid, head],
+        &[],
+    )
+    .map_err(|error| ancestry_error(branch, &error.message, kind))?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Err(PublishError::BranchConflict(Error::new(
+            format!(
+                "origin's `{branch}` is at `{oid}`, which the {kind} commit `{head}` does not contain."
+            ),
+            format!(
+                "Ask the owner to replace origin's `{branch}` by hand if its commits are obsolete, or start a new run on a new branch. Then retry done."
+            ),
+        ))),
+        _ => Err(ancestry_error(
+            branch,
+            String::from_utf8_lossy(&out.stderr).trim(),
+            kind,
+        )),
+    }
+}
+
+fn ancestry_error(branch: &str, detail: &str, kind: &str) -> PublishError {
     PublishError::AncestryCheck(Error::new(
         format!(
-            "Could not check whether the certified commit contains origin's `{branch}`: {detail}."
+            "Could not check whether the {kind} commit contains origin's `{branch}`: {detail}."
         ),
         format!("Fetch origin's `{branch}` (unshallow the clone if needed), then retry done."),
     ))
@@ -297,40 +294,115 @@ fn is_default_branch(
     destinations: &str,
     publisher: &crate::program::Publisher,
 ) -> Result<bool, Error> {
-    let mut is_default = false;
-    if git::resolve(repo, "refs/remotes/origin/HEAD")?.is_some() {
-        is_default = git::text(
-            repo,
-            &[
-                "rev-parse",
-                "--symbolic-full-name",
-                "refs/remotes/origin/HEAD",
-            ],
-            &[],
-        )? == format!("refs/remotes/origin/{branch}");
-    }
+    let mut is_default = tracking_default(repo)?.as_deref() == Some(branch);
     // One atomic push targets every push URL. If any destination calls this its
     // default branch, leave it out of the shared refspecs for all destinations.
     for destination in destinations.lines() {
-        let upload_pack = if crate::program::local_url(destination) {
-            Some(format!(
-                "--upload-pack={}",
-                publisher.pack("upload-pack", destination)?
-            ))
-        } else {
-            None
-        };
-        let mut args = vec!["ls-remote"];
-        if let Some(upload_pack) = &upload_pack {
-            args.push(upload_pack);
-        }
-        args.extend(["--symref", "--", destination, "HEAD"]);
-        let remote = publisher.text(&args)?;
-        is_default |= remote
-            .lines()
-            .any(|line| line == format!("ref: refs/heads/{branch}\tHEAD"));
+        is_default |= remote_default(publisher, destination)?.as_deref() == Some(branch);
     }
     Ok(is_default)
+}
+
+fn tracking_default(repo: &Path) -> Result<Option<String>, Error> {
+    if git::resolve(repo, "refs/remotes/origin/HEAD")?.is_none() {
+        return Ok(None);
+    }
+    Ok(git::text(
+        repo,
+        &[
+            "rev-parse",
+            "--symbolic-full-name",
+            "refs/remotes/origin/HEAD",
+        ],
+        &[],
+    )?
+    .strip_prefix("refs/remotes/origin/")
+    .map(str::to_owned))
+}
+
+fn remote_default(
+    publisher: &crate::program::Publisher,
+    destination: &str,
+) -> Result<Option<String>, Error> {
+    Ok(ls_remote(publisher, destination, "--symref", &["HEAD"])?
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("ref: refs/heads/")?
+                .strip_suffix("\tHEAD")
+        })
+        .map(str::to_owned))
+}
+
+fn ls_remote(
+    publisher: &crate::program::Publisher,
+    destination: &str,
+    mode: &str,
+    refs: &[&str],
+) -> Result<String, Error> {
+    let mut args = vec!["ls-remote"];
+    let pack;
+    if crate::program::local_url(destination) {
+        pack = format!(
+            "--upload-pack={}",
+            publisher.pack("upload-pack", destination)?
+        );
+        args.push(&pack);
+    }
+    args.extend([mode, "--", destination]);
+    args.extend_from_slice(refs);
+    publisher.text(&args)
+}
+
+/// Publishes only the checked-out plan branch. Returns origin's default branch
+/// for the draft pull request, and never forces a ref or pushes evidence refs.
+pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<String, Error> {
+    let publisher = crate::program::Publisher::new(repo)?;
+    let reference = format!("refs/heads/{branch}");
+    let refused = |message| {
+        Error::new(
+            message,
+            "Check origin and the run branch before opening team review.",
+        )
+    };
+    if publisher
+        .text(&["symbolic-ref", "--quiet", "HEAD"])
+        .ok()
+        .as_deref()
+        != Some(&reference)
+        || git::resolve(repo, "HEAD")?.as_deref() != Some(head)
+    {
+        return Err(refused(
+            "HEAD is detached, moved, or is not on the run branch.",
+        ));
+    }
+    let (destinations, _) = push_destinations(&publisher, "origin")?;
+    let fetch = publisher.text(&["remote", "get-url", "origin"])?;
+    let default_error = || refused("Cannot determine origin's default branch.");
+    let on_default =
+        || refused("The run is on origin's default branch; team review cannot push it.");
+    let default = remote_default(&publisher, &fetch)?.ok_or_else(default_error)?;
+    if default == branch || tracking_default(repo)?.as_deref() == Some(branch) {
+        return Err(on_default());
+    }
+    let mut differs = false;
+    for destination in destinations.lines() {
+        if destination != fetch
+            && remote_default(&publisher, destination)?.as_deref() == Some(branch)
+        {
+            return Err(on_default());
+        }
+        let remote = ls_remote(&publisher, destination, "--refs", &[&reference])?;
+        let tip = remote
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find_map(|(oid, name)| (name == reference).then_some(oid));
+        differs |=
+            branch_needs_push(repo, branch, head, tip, "plan").map_err(PublishError::into_error)?;
+    }
+    if differs {
+        push_specs(&publisher, "origin", &[format!("{head}:{reference}")])?;
+    }
+    Ok(default)
 }
 
 /// Pushes only the named run's existing refs, with no force or wildcard.

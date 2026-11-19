@@ -353,9 +353,13 @@ pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> 
 /// Writes `state.json` through a temporary file and a rename, so a reader
 /// sees the old state or the new one, never half of one.
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
-    let tmp = dir.join("state.json.tmp");
-    let target = dir.join(STATE_FILE);
-    let mut text = serde_json::to_string_pretty(state).map_err(io::Error::other)?;
+    save_json_atomic(dir, STATE_FILE, state)
+}
+
+pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
+    let tmp = dir.join(format!("{name}.tmp"));
+    let target = dir.join(name);
+    let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     text.push('\n');
     let mut file = File::create(&tmp)?;
     file.write_all(text.as_bytes())?;

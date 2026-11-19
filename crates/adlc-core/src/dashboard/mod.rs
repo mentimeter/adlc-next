@@ -7,6 +7,7 @@ pub mod width;
 #[cfg(test)]
 mod tests;
 
+pub use crate::team_review::Review as PlanReview;
 use crate::{
     refusal::Refusal,
     state::{self, RunState, RunStatus, WaitingFor},
@@ -123,6 +124,8 @@ pub struct Row {
     pub times: Times,
     pub questions: Vec<Question>,
     pub away_answers: Vec<crate::state::Answer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_review: Option<PlanReview>,
     pub handover: Option<String>,
     pub session: Session,
     #[serde(serialize_with = "lossy_optional_path")]
@@ -495,6 +498,9 @@ fn row(
             .find(|q| q.id.starts_with("handover-"))
             .map(|q| q.text.clone()),
         away_answers: crate::away::answers(st),
+        plan_review: (!st.eval)
+            .then(|| crate::team_review::stored(dir))
+            .flatten(),
         session: Session {
             holder: st.session.clone(),
             open: open_session,
@@ -532,6 +538,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         },
         questions: vec![],
         away_answers: vec![],
+        plan_review: None,
         handover: None,
         session: Session {
             holder: String::new(),

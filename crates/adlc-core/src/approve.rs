@@ -14,6 +14,7 @@ use adlc_ticket::{
     spec,
 };
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The header of the chat approval prompt. A `question` call with another
@@ -136,6 +137,14 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
     approve_from(repo, run, Source::Terminal, confirm)
 }
 
+pub(crate) fn approve_without_team_review(
+    repo: &Repo,
+    run: &str,
+    confirm: &mut dyn Confirm,
+) -> Result<String, Refusal> {
+    approve_person(repo, run, Source::Terminal, true, confirm)
+}
+
 fn again(source: Source) -> &'static str {
     match source {
         Source::Terminal => "run adlc-next approve again",
@@ -150,6 +159,16 @@ pub fn approve_from(
     repo: &Repo,
     run: &str,
     source: Source,
+    confirm: &mut dyn Confirm,
+) -> Result<String, Refusal> {
+    approve_person(repo, run, source, false, confirm)
+}
+
+fn approve_person(
+    repo: &Repo,
+    run: &str,
+    source: Source,
+    skip: bool,
     confirm: &mut dyn Confirm,
 ) -> Result<String, Refusal> {
     if !crate::ids::is_ticket_id(run) {
@@ -177,9 +196,16 @@ pub fn approve_from(
         ));
     }
     check_plan_and_answers(repo, &st)?;
+    let digest = covered.hash();
+    if crate::team_review::applies(repo, &st, &covered)? {
+        let _lock = lock_for_approval(&dir)?;
+        let current = state::load(&repo.common_dir, run)?;
+        recheck_open(repo, &current, &id, &digest, source)?;
+        check_plan_and_answers(repo, &current)?;
+        check_team_review(repo, &current, &covered, skip)?;
+    }
     let text = covered_text(&covered);
     let text = text + &crate::away::notice(&st);
-    let digest = covered.hash();
     if !confirm.confirm(&text, &digest) {
         return Err(match source {
             Source::Terminal => Refusal::new(
@@ -198,37 +224,11 @@ pub fn approve_from(
     // engine operations, so approval cannot overwrite their newer state.
     // A concurrent fork may retain a dropped lock until exec. Retry briefly,
     // but still refuse when another operation keeps the run busy.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let _lock = loop {
-        match state::try_lock(&dir) {
-            Ok(lock) => break lock,
-            Err(error) if error.code == "run-busy" && Instant::now() < deadline => {
-                std::thread::sleep(
-                    Duration::from_millis(25)
-                        .min(deadline.saturating_duration_since(Instant::now())),
-                );
-            }
-            Err(error) => return Err(error),
-        }
-    };
+    let _lock = lock_for_approval(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
-    if st.eval {
-        return Err(eval_refusal());
-    }
-    if st.status != RunStatus::Open
-        || !st.questions.iter().any(|q| q.id == id)
-        || planning::covered_plan(&repo.top, run)?.hash() != digest
-    {
-        return Err(Refusal::new(
-            "no-open-approval",
-            "The run, approval question or covered plan changed during confirmation.",
-            format!(
-                "Call next to get the current approval request, then {}.",
-                again(source)
-            ),
-        ));
-    }
+    recheck_open(repo, &st, &id, &digest, source)?;
     check_plan_and_answers(repo, &st)?;
+    check_team_review(repo, &st, &covered, skip)?;
     let signer = signing::load_for_approval(&repo.top)?.signer;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let commit = adlc_evidence::append_person_from(&repo.top, run, statement, &signer, source)
@@ -279,6 +279,61 @@ pub fn approve_from(
         )
     })?;
     Ok(commit)
+}
+
+fn check_team_review(
+    repo: &Repo,
+    st: &state::RunState,
+    covered: &Covered,
+    skip: bool,
+) -> Result<(), Refusal> {
+    if let Some(review) = crate::team_review::refresh(repo, st, covered, skip, || {})?
+        && review.blocks_approval()
+    {
+        return Err(review.refusal());
+    }
+    Ok(())
+}
+
+fn lock_for_approval(dir: &Path) -> Result<state::RunLock, Refusal> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match state::try_lock(dir) {
+            Err(error) if error.code == "run-busy" && Instant::now() < deadline => {
+                std::thread::sleep(
+                    Duration::from_millis(25)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
+            }
+            result => return result,
+        }
+    }
+}
+
+fn recheck_open(
+    repo: &Repo,
+    st: &state::RunState,
+    id: &str,
+    digest: &str,
+    source: Source,
+) -> Result<(), Refusal> {
+    if st.eval {
+        return Err(eval_refusal());
+    }
+    if st.status != RunStatus::Open
+        || !st.questions.iter().any(|q| q.id == id)
+        || planning::covered_plan(&repo.top, &st.run)?.hash() != digest
+    {
+        return Err(Refusal::new(
+            "no-open-approval",
+            "The run, approval question or covered plan changed during confirmation.",
+            format!(
+                "Call next to get the current approval request, then {}.",
+                again(source)
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Accepts a chat approval only when the prompt showed the core's rendering of
@@ -397,6 +452,14 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
         Ok(commit) => text(format!(
             "The owner approved the plan in the chat. The core wrote the signed plan-approval statement {commit}. Call adlc_next with action done."
         )),
+        Err(refusal) if refusal.code == "team-review-pending" => {
+            let mut reply = refusal.to_json();
+            reply["text"] = json!(format!(
+                "The core did not sign the plan: {} {} Tell the owner this message word for word, without rewording it.",
+                refusal.message, refusal.next
+            ));
+            reply
+        }
         Err(refusal) => refuse(format!(
             "The core did not sign the plan: {} {}{}",
             refusal.message,
@@ -531,6 +594,9 @@ pub(crate) fn approve_express(
     }
     let run = &st.run;
     let dir = state::run_dir(&repo.common_dir, run);
+    if crate::team_review::stored(&dir).is_some_and(|review| review.open_for(st)) {
+        return Ok(false);
+    }
     let signals = crate::signals::signal_ids(&dir, table)?;
     let Some(covered) = express_eligible(repo, st, &settings, &signals)? else {
         return Ok(false);

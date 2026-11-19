@@ -25,7 +25,7 @@ pub use chain::{
     check_chain, check_chain_with_express, check_statements, eval_tip, read_chain,
 };
 pub use close::{close_run, close_run_with_evidence};
-pub use evidence::{local_refs, publish, push, put_evidence, set_reviewed};
+pub use evidence::{local_refs, publish, publish_plan_branch, push, put_evidence, set_reviewed};
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;
 pub use git::{subject, untracked};
@@ -52,4 +52,9 @@ pub use statement::*;
 /// Current statement timestamp in UTC.
 pub fn timestamp() -> String {
     time::now()
+}
+
+/// Renders Unix seconds as a UTC timestamp.
+pub fn timestamp_at(seconds: u64) -> String {
+    time::format_utc(seconds)
 }

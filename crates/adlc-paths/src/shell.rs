@@ -5806,6 +5806,14 @@ fn gh_targets(args: &[Word], pull_request: bool) -> Result<Vec<String>, String> 
     match command.text.as_str() {
         "view" | "list" | "status" | "diff" | "checks" => Ok(Vec::new()),
         "create" | "reopen" if pull_request => Ok(Vec::new()),
+        "ready"
+            if pull_request
+                && matches!(rest, [number]
+                    if number.text.bytes().all(|b| b.is_ascii_digit())
+                        && number.text.parse::<u64>().is_ok_and(|n| n > 0)) =>
+        {
+            Ok(Vec::new())
+        }
         "edit" if pull_request => {
             let mut args = rest.iter();
             while let Some(arg) = args.next() {

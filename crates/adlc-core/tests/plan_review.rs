@@ -1,11 +1,588 @@
+#[path = "support/pull_server.rs"]
+mod pull_server;
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod signing_fixture;
 mod support;
 
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use support::model::{Call, Model};
 
+const PR: &str = "https://github.com/example/project/pull/7";
+const PULLS: &str = "/repos/example/project/pulls";
+const REVIEWS: &str = "/repos/example/project/pulls/7/reviews?per_page=100&page=1";
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    signing_fixture::git(repo, args).trim().to_owned()
+}
+
+fn host_env(host: &pull_server::Server) -> Vec<(&'static str, String)> {
+    vec![
+        ("GH_TOKEN", ["synthetic", "write"].join("-")),
+        ("GITHUB_API_URL", host.url.clone()),
+        ("GITHUB_REPOSITORY", "example/project".into()),
+    ]
+}
+
+fn setup(team: bool, host: &pull_server::Server) -> (Model, PathBuf) {
+    let model = Model::builtin("team-review").with_env(host_env(host));
+    std::fs::write(
+        model.repo.join(".adlc/config.json"),
+        json!({"signing":{"mode":"unsigned"},"planReview":{"team":team,"reviewers":["reader","owner"]}}).to_string(),
+    ).unwrap();
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    let origin = model.repo.join(".git/origin");
+    git(
+        &model.repo,
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=master",
+            origin.to_str().unwrap(),
+        ],
+    );
+    git(
+        &model.repo,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&model.repo, &["push", "origin", "master"]);
+    git(&model.repo, &["switch", "-c", "change"]);
+    host.respond_path(&format!("POST {PULLS}"), 201, pull());
+    host.respond_path(
+        "POST /repos/example/project/pulls/7/requested_reviewers",
+        201,
+        json!({}),
+    );
+    host.respond_path(
+        "POST /repos/example/project/issues/7/comments",
+        201,
+        json!({}),
+    );
+    host.respond_path(REVIEWS, 200, json!([]));
+    (model, origin)
+}
+
+fn pull() -> Value {
+    json!({"number":7,"html_url":PR,"user":{"login":"owner"},"state":"open","draft":true,
+        "head":{"ref":"change","repo":{"full_name":"example/project"}}})
+}
+
+fn review(id: u64, login: &str, state: &str, commit: &str) -> Value {
+    json!({"id":id,"user":{"login":login,"type":"User"},"state":state,"commit_id":commit,
+        "submitted_at":format!("2026-01-01T00:00:{id:02}Z")})
+}
+
+fn waiting(packet: &Value, state: &str) {
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    assert_eq!(packet["waitingFor"], "owner", "{packet}");
+    assert_eq!(packet["planReview"]["state"], state, "{packet}");
+    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
+    assert!(packet["questions"][0]["id"].is_string(), "{packet}");
+}
+
+fn cli(model: &Model, host: &pull_server::Server) -> std::process::Command {
+    let mut command = support::command();
+    command.current_dir(&model.repo).envs(host_env(host));
+    command
+}
+
+fn chat(model: &Model, host: &pull_server::Server, packet: &Value) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = cli(model, host)
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let run = packet["run"].as_str().unwrap();
+    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
+    let spec = model
+        .repo
+        .canonicalize()
+        .unwrap()
+        .join(format!(".adlc/changes/{run}/spec.md"));
+    let input = adlc_core::approve::prompt(&spec, Some("Export rows"), &covered);
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            json!({"session":"s-1","input":input,"answers":[["Approve"]]})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+    serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+fn pull_request_packet(model: &Model, run: &str) -> Value {
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let mut st = adlc_core::state::load(&repo.common_dir, run).unwrap();
+    st.open = 0;
+    st.waiting_for = adlc_core::state::WaitingFor::Agent;
+    st.questions.clear();
+    let table =
+        adlc_core::steps::StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap();
+    adlc_core::engine::Engine::new(model.repo.clone(), table)
+        .packet(&st, &repo)
+        .unwrap()
+}
+
+#[test]
+fn team_review_off_never_contacts_host_or_pushes_run_branch() {
+    let host = pull_server::Server::new();
+    let (mut model, origin) = setup(false, &host);
+    let packet = approval_packet(&mut model);
+    assert!(packet.get("planReview").is_none(), "{packet}");
+    assert!(packet.get("approvalPrompt").is_some(), "{packet}");
+    assert!(host.requests.lock().unwrap().is_empty());
+    assert!(git(&origin, &["branch", "--list", "change"]).is_empty());
+}
+
+#[test]
+fn team_review_opens_draft_and_requires_latest_eligible_review() {
+    let host = pull_server::Server::new();
+    let (mut model, origin) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    waiting(&packet, "waiting");
+    let run = packet["run"].as_str().unwrap();
+    let commit = git(&model.repo, &["rev-parse", "HEAD"]);
+    assert_eq!(git(&origin, &["rev-parse", "refs/heads/change"]), commit);
+    assert_eq!(packet["planReview"]["url"], PR);
+    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
+    let bodies = host.bodies.lock().unwrap().clone();
+    assert_eq!(bodies[0]["base"], "master");
+    assert_eq!(bodies[0]["head"], "change");
+    assert_eq!(bodies[0]["draft"], true);
+    let body = bodies[0]["body"].as_str().unwrap();
+    for text in [
+        adlc_core::approve::prompt_body(&covered),
+        covered.hash(),
+        commit.clone(),
+        "@reader".into(),
+    ] {
+        assert!(body.contains(&text), "{body}");
+    }
+    assert_eq!(bodies[1]["reviewers"], json!(["reader", "owner"]));
+    let refused = chat(&model, &host, &packet);
+    assert_eq!(
+        refused["refusal"]["code"], "team-review-pending",
+        "{refused}"
+    );
+    assert!(refused.to_string().contains(PR));
+    assert!(
+        refused
+            .to_string()
+            .contains("adlc-next approve --without-team-review")
+    );
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!([
+            review(1, "owner", "APPROVED", &commit),
+            review(2, "reader", "APPROVED", &"a".repeat(40)),
+            review(3, "outsider", "APPROVED", &commit),
+            review(4, "Reader", "APPROVED", &commit),
+            review(5, "reader", "CHANGES_REQUESTED", &commit),
+        ]),
+    );
+    waiting(&model.one(Call::send("done")), "waiting");
+    assert_eq!(
+        chat(&model, &host, &packet)["refusal"]["code"],
+        "team-review-pending"
+    );
+    host.respond_path(REVIEWS, 503, json!({}));
+    let failed_read = model.one(Call::send("next"));
+    waiting(&failed_read, "waiting");
+    assert!(failed_read["planReview"]["error"].is_string());
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!(vec![review(6, "reader", "APPROVED", &commit); 100]),
+    );
+    let page_two = format!("{}2", REVIEWS.strip_suffix('1').unwrap());
+    host.respond_path(
+        &page_two,
+        200,
+        json!([review(7, "reader", "CHANGES_REQUESTED", &commit)]),
+    );
+    waiting(&model.one(Call::send("next")), "waiting");
+    host.respond_path(
+        &page_two,
+        200,
+        json!([
+            review(8, "reader", "APPROVED", &commit),
+            review(9, "reader", "COMMENTED", &commit),
+        ]),
+    );
+    let ready = model.one(Call::send("next"));
+    assert_eq!(ready["planReview"]["approvedBy"], "reader", "{ready}");
+    assert!(ready.get("approvalPrompt").is_some(), "{ready}");
+    host.respond_path(REVIEWS, 503, json!({}));
+    assert_eq!(
+        chat(&model, &host, &ready)["refusal"]["code"],
+        "team-review-pending"
+    );
+    assert_eq!(
+        model.one(Call::send("status"))["planReview"]["state"],
+        "waiting"
+    );
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!([review(8, "reader", "DISMISSED", &commit)]),
+    );
+    assert_eq!(
+        chat(&model, &host, &ready)["refusal"]["code"],
+        "team-review-pending"
+    );
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!([review(9, "reader", "APPROVED", &commit)]),
+    );
+    let signed = chat(&model, &host, &ready);
+    assert_eq!(signed["ok"], true, "{signed}");
+    assert_eq!(model.one(Call::send("done"))["step"], "test-first");
+    let tail = pull_request_packet(&model, run);
+    let instruction = tail["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("gh pr edit 7") && instruction.contains("gh pr ready 7"),
+        "{tail}"
+    );
+    assert!(!instruction.contains("gh pr create"), "{tail}");
+    let events = model.log(run);
+    assert!(events.iter().any(|e| e["event"] == "plan-review-opened"));
+    assert!(events.iter().any(|e| e["event"] == "plan-review-approved"
+        && e["approvedBy"] == "reader"
+        && e["commit"] == commit));
+}
+
+#[test]
+fn team_review_comments_on_existing_pull_request() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    host.respond(json!([pull()]));
+    let packet = open_approval(&mut model, true);
+    waiting(&packet, "waiting");
+    let tail = pull_request_packet(&model, packet["run"].as_str().unwrap());
+    assert!(
+        tail["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("gh pr create"),
+        "{tail}"
+    );
+    let requests = host.requests.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.starts_with("POST /repos/example/project/issues/7/comments "))
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|r| r.starts_with(&format!("POST {PULLS} ")))
+    );
+}
+
+#[test]
+fn team_review_asks_again_after_a_committed_plan_change() {
+    let host = pull_server::Server::new();
+    let (mut model, origin) = setup(true, &host);
+    let first = open_approval(&mut model, true);
+    waiting(&first, "waiting");
+    host.respond(json!([pull()]));
+    let old = first["planReview"]["commit"].as_str().unwrap();
+    host.respond_path(REVIEWS, 200, json!([review(1, "reader", "APPROVED", old)]));
+    let approved = model.one(Call::send("next"));
+    assert!(approved.get("approvalPrompt").is_some(), "{approved}");
+    let followup = model.one(Call::send_with(
+        "answer",
+        json!({
+            "question":approved["questions"][0]["id"], "text":"change",
+        }),
+    ));
+    let asked = model.one(Call::send_with(
+        "answer",
+        json!({
+            "question":followup["questions"][0]["id"], "text":"Leave local caching out of scope.",
+        }),
+    ));
+    assert!(asked["dispatch"].is_object(), "{asked}");
+    let run = first["run"].as_str().unwrap();
+    model.replay(vec![Call::write(
+        format!(".adlc/changes/{run}/spec.md"),
+        support::planning::SPEC.replace("Remote storage.", "Local caching."),
+    )]);
+    let calls = host.requests.lock().unwrap().len();
+    let uncommitted = model.one(Call::send("next"));
+    waiting(&uncommitted, "waiting");
+    assert_eq!(host.requests.lock().unwrap().len(), calls);
+    assert_eq!(git(&origin, &["rev-parse", "refs/heads/change"]), old);
+    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
+    let revised = model.one(Call::send("done"));
+    waiting(&revised, "waiting");
+    assert_eq!(first["planReview"]["url"], revised["planReview"]["url"]);
+    let commit = revised["planReview"]["commit"].as_str().unwrap();
+    assert_ne!(commit, old);
+    assert_eq!(git(&origin, &["rev-parse", "refs/heads/change"]), commit);
+    assert!(
+        host.bodies.lock().unwrap()[2]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Local caching.")
+    );
+    waiting(&model.one(Call::send("next")), "waiting");
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!([review(2, "reader", "APPROVED", commit)]),
+    );
+    assert_eq!(
+        model.one(Call::send("next"))["planReview"]["state"],
+        "approved"
+    );
+    let requests = host.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| line.starts_with(&format!("POST {PULLS} ")))
+            .count(),
+        1
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| line.starts_with("POST /repos/example/project/issues/7/comments "))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn team_review_refuses_default_and_divergent_branches_before_contacting_github() {
+    let host = pull_server::Server::new();
+    let (mut default, origin) = setup(true, &host);
+    git(&default.repo, &["switch", "master"]);
+    let base = git(&origin, &["rev-parse", "master"]);
+    let packet = open_approval(&mut default, true);
+    waiting(&packet, "failed");
+    assert!(
+        packet["planReview"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("default branch")
+    );
+    assert_eq!(git(&origin, &["rev-parse", "master"]), base);
+
+    let (mut divergent, origin) = setup(true, &host);
+    git(&divergent.repo, &["switch", "-c", "parallel"]);
+    git(
+        &divergent.repo,
+        &["commit", "--allow-empty", "-m", "Other work"],
+    );
+    git(
+        &divergent.repo,
+        &["push", "origin", "HEAD:refs/heads/change"],
+    );
+    let other = git(&origin, &["rev-parse", "refs/heads/change"]);
+    git(&divergent.repo, &["switch", "change"]);
+    let packet = open_approval(&mut divergent, true);
+    waiting(&packet, "failed");
+    assert!(
+        packet["planReview"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not contain")
+    );
+    assert_eq!(git(&origin, &["rev-parse", "refs/heads/change"]), other);
+    assert!(host.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn team_review_status_and_dashboard_only_read_stored_state() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let calls = host.requests.lock().unwrap().len();
+    let stored = model.one(Call::send("status"));
+    assert_eq!(stored["planReview"]["state"], "waiting", "{stored}");
+    assert_eq!(stored["planReview"]["schema"], "adlc.plan-review/1");
+    assert!(stored["planReview"]["openedAt"].is_number());
+    let output = cli(&model, &host)
+        .args(["dashboard", "--once", "--json"])
+        .output()
+        .unwrap();
+    let view: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row = view["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["run"] == packet["run"])
+        .unwrap();
+    assert_eq!(row["planReview"], stored["planReview"]);
+    let output = cli(&model, &host)
+        .env("COLUMNS", "100")
+        .args(["dashboard", "--once"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Team review: waiting on #7 since "));
+    assert_eq!(host.requests.lock().unwrap().len(), calls);
+}
+
+#[cfg(unix)]
+fn terminal(model: &Model, host: &pull_server::Server, args: &[&str], input: &str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let cli = cli(model, host);
+    let mut tty = std::process::Command::new("script");
+    tty.current_dir(&model.repo)
+        .envs(cli.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))));
+    for (k, v) in cli.get_envs() {
+        if v.is_none() {
+            tty.env_remove(k);
+        }
+    }
+    if cfg!(target_os = "macos") {
+        tty.args(["-q", "/dev/null", support::BIN]).args(args);
+    } else {
+        tty.args([
+            "-q",
+            "-c",
+            &format!("'{}' {}", support::BIN, args.join(" ")),
+            "/dev/null",
+        ]);
+    }
+    let mut child = tty
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut output = Vec::new();
+    let mut line = Vec::new();
+    while stdout.read_until(b'\n', &mut line).unwrap() != 0 {
+        if String::from_utf8_lossy(&line).contains("Type approve to sign this plan:") {
+            let answer = if input.is_empty() { "\n" } else { input };
+            stdin.write_all(answer.as_bytes()).unwrap();
+            stdin.flush().unwrap();
+        }
+        output.append(&mut line);
+    }
+    child.wait().unwrap();
+    String::from_utf8_lossy(&output).into()
+}
+
+#[cfg(unix)]
+#[test]
+fn team_review_terminal_skip_is_kept_even_when_confirmation_is_cancelled() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let piped = cli(&model, &host)
+        .args(["approve", "--without-team-review"])
+        .output()
+        .unwrap();
+    assert!(!piped.status.success());
+    assert!(String::from_utf8_lossy(&piped.stderr).contains("run it in a terminal"));
+    let refused = terminal(&model, &host, &["approve"], "");
+    assert!(
+        refused.contains(PR) && refused.contains("--without-team-review"),
+        "{refused}"
+    );
+    let cancelled = terminal(
+        &model,
+        &host,
+        &["approve", "--without-team-review"],
+        "cancel\n",
+    );
+    assert!(
+        cancelled.contains("The plan was not approved."),
+        "{cancelled}"
+    );
+    assert_eq!(
+        model.one(Call::send("status"))["planReview"]["state"],
+        "skipped"
+    );
+    assert!(
+        model
+            .log(run)
+            .iter()
+            .any(|e| e["event"] == "plan-review-skipped")
+    );
+    let signed = terminal(&model, &host, &["approve"], "approve\n");
+    assert!(!signed.contains("The plan was not approved."), "{signed}");
+    assert!(model.log(run).iter().any(|e| e["event"] == "plan-approved"));
+}
+
+#[cfg(unix)]
+#[test]
+fn team_review_opening_failure_leaves_only_terminal_skip() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    host.respond_path(&format!("POST {PULLS}"), 403, json!({}));
+    let packet = open_approval(&mut model, true);
+    waiting(&packet, "failed");
+    assert!(packet["planReview"]["error"].is_string());
+    let run = packet["run"].as_str().unwrap();
+    let calls = host.requests.lock().unwrap().len();
+    waiting(&model.one(Call::send("next")), "failed");
+    assert_eq!(host.requests.lock().unwrap().len(), calls);
+    assert!(
+        model
+            .log(run)
+            .iter()
+            .any(|e| e["event"] == "plan-review-failed")
+    );
+    let signed = terminal(
+        &model,
+        &host,
+        &["approve", "--without-team-review"],
+        "approve\n",
+    );
+    assert!(
+        model.log(run).iter().any(|e| e["event"] == "plan-approved"),
+        "{signed}"
+    );
+}
+
+#[test]
+fn team_review_eval_never_contacts_host_or_pushes_run_branch() {
+    let host = pull_server::Server::new();
+    let (mut model, origin) = setup(true, &host);
+    let eval_dir = model.repo.with_extension("eval");
+    std::fs::create_dir(&eval_dir).unwrap();
+    let eval = eval_dir.canonicalize().unwrap().join("config.json");
+    std::fs::write(
+        &eval,
+        r#"{"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}"#,
+    )
+    .unwrap();
+    let settings = model.repo.join(".git/settings.json");
+    std::fs::write(&settings, r#"{"planReview":{"team":true}}"#).unwrap();
+    let mut env = host_env(&host);
+    env.extend([
+        ("ADLC_NEXT_EVAL", eval.to_str().unwrap().into()),
+        ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap().into()),
+    ]);
+    model = model.with_env(env);
+    let packet = open_approval(&mut model, true);
+    assert_eq!(packet["eval"], true, "{packet}");
+    assert!(packet.get("planReview").is_none(), "{packet}");
+    assert_eq!(packet["waitingFor"], "agent", "{packet}");
+    assert!(host.requests.lock().unwrap().is_empty());
+    assert!(git(&origin, &["branch", "--list", "change"]).is_empty());
+}
+
 fn approval_packet(model: &mut Model) -> Value {
+    open_approval(model, false)
+}
+
+fn open_approval(model: &mut Model, committed: bool) -> Value {
     let started = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":{"approvalPrompt":true}}),
@@ -27,6 +604,9 @@ fn approval_packet(model: &mut Model) -> Value {
             include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
         ),
     ]);
+    if committed {
+        support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
+    }
     assert_eq!(model.one(Call::send("done"))["step"], "questions");
     model.one(Call::send("done"))
 }

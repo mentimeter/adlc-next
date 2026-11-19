@@ -14,6 +14,17 @@ pub(crate) fn publish(repo: &Repo, st: &mut RunState) -> Result<(), Refusal> {
     remember(repo, st)
 }
 
+pub(crate) fn publish_plan(repo: &Repo, st: &RunState, head: &str) -> Result<String, Refusal> {
+    let branch = st.branch.as_deref().ok_or_else(|| {
+        Refusal::new(
+            "publication",
+            "The run has no branch.",
+            "Check out a named branch.",
+        )
+    })?;
+    adlc_evidence::publish_plan_branch(&repo.top, branch, head).map_err(failure)
+}
+
 pub(crate) fn has_origin(repo: &Repo) -> Result<bool, Refusal> {
     Ok(git::git(&repo.top, &["remote"])?
         .lines()

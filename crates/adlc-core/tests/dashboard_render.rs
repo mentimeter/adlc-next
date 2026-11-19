@@ -84,6 +84,7 @@ fn snapshot() -> Dashboard {
                 },
                 questions: vec![],
                 away_answers: vec![],
+                plan_review: None,
                 handover: None,
                 session: Session {
                     holder: "s".into(),

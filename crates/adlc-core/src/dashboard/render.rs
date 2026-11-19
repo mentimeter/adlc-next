@@ -450,6 +450,21 @@ pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
         ));
         output.push('\n');
     }
+    for row in &view.runs {
+        if row.status == crate::state::RunStatus::Open
+            && let Some(review) = &row.plan_review
+            && row.questions.iter().any(|q| review.matches_question(&q.id))
+            && let Some(line) = review.footer()
+        {
+            let line = format!("#{} {line}", row.n);
+            output.push_str(&width::cut_end_with(
+                &width::clean(&line),
+                cols,
+                style.ellipsis(),
+            ));
+            output.push('\n');
+        }
+    }
     let footer = format!(
         "Hidden: {} done, {} abandoned | {} runs",
         view.hidden.done,

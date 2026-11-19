@@ -9,6 +9,18 @@ use adlc_evidence::{GitHub, Secret};
 use serde_json::{Value, json};
 use std::path::Path;
 mod planning_host;
+mod team_host;
+pub(crate) use team_host::PlanPull;
+
+pub(crate) fn instruction(dir: &Path, fallback: String) -> String {
+    let Some(pull) = crate::team_review::stored(dir).and_then(|review| review.draft) else {
+        return fallback;
+    };
+    format!(
+        "Team review opened pull request #{} ({}). Explain the change and its checks: run `gh pr edit {} --body \"<description>\"` with the description inline, then run `gh pr ready {}`. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
+        pull.number, pull.url, pull.number, pull.number,
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct PullRequest {
