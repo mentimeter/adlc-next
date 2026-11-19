@@ -2352,7 +2352,7 @@ The manifest:
   "id": "typescript",
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
-  "testFocusSkipMarkers": [".only", ".skip", ".fixme", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
+  "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": "junit" },
   "staticChecks": [{ "id": "security-lint", "lint": "lint.json", "testFirst": {} }],
   "syntaxCheck": "…",
@@ -2369,7 +2369,8 @@ The manifest:
   so a JavaScript-only project runs no TypeScript checks at `static-checks`.
 - `testFocusSkipMarkers` is an optional list of nonempty literal strings, empty by default. The core checks appended
   text for these markers in existing test files. A marker edge that is a letter, number, `_` or `$` cannot touch another
-  such character, so `.skip` does not match `.skipped` and `xit` does not match `exit`.
+  such character, so `.skip` does not match `.skipped` and `xit` does not match `exit`. The match is textual: other spellings, such as
+  `#[cfg_attr(test, ignore)]` or `it['only']`, are not caught.
 - **Proposed (#202).** Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step
   selects from its checked tree using the packs' changed-file reader, including deleted and renamed-away paths.
   Drop run data exempted by §5. If exactly one entry's relative path globs cover every remaining file, run its command.

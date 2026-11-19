@@ -256,6 +256,18 @@ fn playwright_fixme_matches_at_identifier_boundaries() {
 }
 
 #[test]
+fn conditional_skip_markers_match_at_identifier_boundaries() {
+    let pack = builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "typescript")
+        .unwrap();
+    assert!(pack.has_test_focus_skip_marker("it.skipIf(isCi)('slow', check);"));
+    assert!(pack.has_test_focus_skip_marker("describe.runIf(false)('all', check);"));
+    assert!(!pack.has_test_focus_skip_marker("it.runIfReady();"));
+}
+
+#[test]
 fn manifest_accepts_optional_test_focus_skip_markers() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value
