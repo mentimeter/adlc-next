@@ -188,7 +188,7 @@ fn read_only_step_denials_say_how_to_finish_without_writing() {
         assert_eq!(
             next,
             format!(
-                "{prefix}{guidance} step writes no files; do its work without writing, then call done."
+                "{prefix}{guidance} step writes no files; do its work without writing, then call done; call next to reread the step."
             )
         );
     }

@@ -916,7 +916,7 @@ fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Opt
         }
         let next = if ctx.may_write.is_empty() {
             format!(
-                "Leave `{path}` unchanged; this step writes no files; do its work without writing, then call done."
+                "Leave `{path}` unchanged; this step writes no files; do its work without writing, then call done; call next to reread the step."
             )
         } else {
             format!(
@@ -1114,7 +1114,7 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
                 "Step `{}` may write no files; `{path}` is outside it.",
                 ctx.step
             ),
-            "This step writes no files; do its work without writing, then call done.".to_string(),
+            "This step writes no files; do its work without writing, then call done; call next to reread the step.".to_string(),
         )
     } else {
         let allowed = ctx.may_write.join(", ");
