@@ -688,7 +688,7 @@ The chat prompt check requires this block inside the shown plan text.
   then shows the same prompt again or offers `adlc-next approve`.
   `approve --chat` takes no `--run`; the session names the run. Bad JSON on stdin refuses `bad-json`.
 
-  **Proposed (#459).** While the current plan's approval question is open, the tool guard refuses rendered pages
+  **Proposed (#459).** While the approval question of the current covered plan is open, the tool guard refuses rendered pages
   that ask for an answer and points the agent to the packet's `approvalPrompt` or to `adlc-next approve` in a terminal.
 
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
