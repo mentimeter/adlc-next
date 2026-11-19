@@ -139,7 +139,7 @@ fn verify_allow_eval_names_a_missing_approval() {
             &repo,
             ticket,
             &config,
-            "This eval chain has no plan approval. Run the eval again with `planApproval` set to `approve` in the eval config; every eval run that starts now gets a plan approval.",
+            "This eval chain has no passing eval plan approval. Run the eval again; a run with a plan step records one.",
         );
     }
 }
