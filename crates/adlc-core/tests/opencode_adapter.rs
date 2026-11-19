@@ -229,26 +229,28 @@ fn opencode_shim_registers_tool_and_command() {
     };
     assert_eq!(
         r[0],
-        json!({"tools":["adlc_next"],"commands":["adlc-next","adlc-next-settings"]})
+        json!({"tools":["adlc_next"],"commands":["adlc-next"]})
     );
 }
 #[test]
-fn settings_command_prompts_core_questions() {
+fn settings_command_points_to_the_skill_without_starting_a_run() {
     let repo = scratch_repo("shim-settings");
     let Some(replies) = drive(
         "settings",
         Path::new(BIN),
         &repo,
-        &[json!({"kind":"command","name":"adlc-next-settings"})],
+        &[
+            json!({"kind":"command","text":"settings"}),
+            json!({"args":{"action":"next"}}),
+        ],
     ) else {
         return;
     };
     let text = replies[0][0]["text"].as_str().unwrap();
-    assert!(
-        text.contains("\"questions\"") && text.contains("worktree.mode"),
-        "{text}"
-    );
-    assert!(!text.contains("not built yet"));
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("adlc-next-user-config"), "{text}");
+    assert!(!text.contains("\"questions\""), "{text}");
+    assert_eq!(replies[1]["result"]["refusal"]["code"], "no-run");
 }
 #[test]
 fn opencode_invalid_provider_option_names_the_config_repair() {

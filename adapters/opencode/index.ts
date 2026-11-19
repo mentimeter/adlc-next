@@ -83,9 +83,9 @@ export default { id: "adlc-next", async setup(ctx) {
           modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" }; }
       const r = await ask(sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) });
       if (action === "start" && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID); return { content: JSON.stringify(r) }; } }));
-  for (const [name, description] of [["adlc-next", "Start or resume a change."], ["adlc-next-settings", "Change personal settings."]])
-    await ctx.command.transform(editor => editor.add({ name, description, execute: async ({ sessionID, prompt, delivery }) => {
-      const r = await ask(sessionID, "command", { arguments: name === "adlc-next-settings" ? "settings" : prompt.text });
+  await ctx.command.transform(editor => editor.add({ name: "adlc-next", description: "Start or resume a change.",
+    execute: async ({ sessionID, prompt, delivery }) => {
+      const r = await ask(sessionID, "command", { arguments: prompt.text });
       if (r.request != null) requests.set(sessionID, r.request); else requests.delete(sessionID);
       if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
       await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery }); } }));

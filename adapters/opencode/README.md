@@ -11,6 +11,7 @@ adlc-next doctor
 Doctor installs [index.ts](index.ts), [package.json](package.json), and `binary.json` in
 `$XDG_CONFIG_HOME/opencode/plugins/adlc-next/`, or `$HOME/.config/opencode/plugins/adlc-next/`.
 It also installs the [report skill](skills/adlc-next-report-issue/SKILL.md) in the config folder's `skills/` directory.
+It installs the personal settings skill at `skills/adlc-next-user-config/SKILL.md` under the same config folder.
 Relative `XDG_CONFIG_HOME` values are ignored. On Windows, `USERPROFILE` replaces an unset `HOME`.
 The selected config folder must be absolute and contain no `..` components.
 OpenCode 2.2.7 reads a non-empty `OPENCODE_CONFIG_DIR` first, then a non-empty
@@ -29,12 +30,7 @@ even if the agent paraphrases or omits it. A command without a request (resume, 
 the intent, with no intent question, and may ask for extra work beyond those commits.
 The tool accepts a no-request start; its first plan packet asks for `done` before the core dispatches the planner.
 See [the existing-work rules](../../docs/contract.md#72-for-the-agent). `bug-report` is not built yet.
-Use `/adlc-next-settings` or `/adlc-next settings` for personal choices. The core supplies the settings JSON and
-question arguments; the agent asks which settings to change, asks their values, then runs each printed `apply.command`
-for changed answers. The adapter only forwards the core text. The guard lets an agent's settings command turn `owner.away`
-off, never on; a person turns it on in a terminal. Its wait counts from the first asked time, even if enabled later.
-Available keys are `pullRequest.hold`, `worktree.mode` and `owner.away`;
-the core reads the worktree choice but does not yet act on it (#325).
+Use the `adlc-next-user-config` skill to view or change personal settings.
 The `adlc_next` tool forwards `start`, `next`, `done`, `answer`, `status` and `why` to the core.
 The core supplies command text, write decisions and session-scoped nudges.
 

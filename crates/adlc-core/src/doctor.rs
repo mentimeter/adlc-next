@@ -310,6 +310,48 @@ fn temp_name(target: &Path) -> PathBuf {
     ))
 }
 
+fn install_settings_skill(config_dir: &Path, pin: &Path) -> io::Result<(PathBuf, &'static str)> {
+    // The plugin install has already validated the config folder and encoded this path.
+    let core = crate::settings::single_quote(pin.to_str().expect("encoded pin"));
+    let path = config_dir.join("skills/adlc-next-user-config/SKILL.md");
+    let content = format!(
+        r#"---
+name: adlc-next-user-config
+description: Change your adlc-next personal settings and see which choices are active.
+---
+
+1. Run this pinned core command:
+
+       {core} settings
+
+2. Use the harness question tool with `questions.select` from the JSON exactly as printed.
+   For the picked settings, ask with their `questions.ask` entries in picked order.
+3. For each answer, run the chosen option's printed `apply.command` word for word.
+   For a text setting, use its own `apply.command`: replace the entire `'<text>'` argument
+   with the person's answer as one shell-quoted word. Use single quotes, escape each
+   apostrophe as `'\''`, and use `''` to clear it.
+4. Relay any refusal's message and next action word for word. If it asks the person
+   to run a terminal command, do not try to run it yourself.
+5. Give one summary line per setting asked, saying what changed or why it did not.
+"#
+    );
+    let previous = std::fs::read(&path);
+    if previous
+        .as_ref()
+        .is_ok_and(|bytes| *bytes == content.as_bytes())
+    {
+        return Ok((path, "up to date"));
+    }
+    let label = if path.exists() {
+        "updated"
+    } else {
+        "installed"
+    };
+    std::fs::create_dir_all(path.parent().expect("skill folder"))?;
+    write_plugin_file(&path, &content, &temp_name(&path))?;
+    Ok((path, label))
+}
+
 fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()> {
     // Never follow or truncate a file planted at the temporary path.
     let mut file = std::fs::OpenOptions::new()
@@ -371,6 +413,13 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         ))
     })?;
     writeln!(out, "skill: {} ({})", skill_state.label(), skill.display())?;
+    let (skill, label) = install_settings_skill(&config, pin).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot install the settings skill in {}: {e}. Check that the folder is writable",
+            config.display()
+        ))
+    })?;
+    writeln!(out, "settings-skill: {label} ({})", skill.display())?;
     if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
         && reads != config
     {

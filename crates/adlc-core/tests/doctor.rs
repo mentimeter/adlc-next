@@ -628,6 +628,40 @@ fn doctor_explains_how_to_fix_an_unsafe_config_folder() {
 }
 
 #[test]
+fn doctor_installs_and_refreshes_the_settings_skill() {
+    let root = scratch_repo("doctor-settings-skill");
+    let skill = root.join("config/opencode/skills/adlc-next-user-config/SKILL.md");
+    let output = doctor(&root, true, binary_dir());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("settings-skill: installed"), "{text}");
+    let installed = std::fs::read_to_string(&skill).unwrap();
+    assert!(installed.starts_with(
+        "---\nname: adlc-next-user-config\ndescription: Change your adlc-next personal settings"
+    ));
+    let quoted = BIN.replace('\'', "'\\''");
+    assert!(
+        installed.contains(&format!("'{quoted}' settings")),
+        "{installed}"
+    );
+    for item in [
+        "questions.select",
+        "questions.ask",
+        "apply.command",
+        "<text>",
+        "word for word",
+    ] {
+        assert!(installed.contains(item), "{installed}");
+    }
+    assert!(!installed.contains("pullRequest."));
+    std::fs::write(&skill, "out of date").unwrap();
+    let output = doctor(&root, true, binary_dir());
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("settings-skill: updated"));
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), installed);
+}
+
+#[test]
 fn doctor_updates_and_reports_the_binary_pin() {
     let root = scratch_repo("doctor-binary-pin");
     let pin = root.join("config/opencode/plugins/adlc-next/binary.json");

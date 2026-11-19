@@ -51,15 +51,17 @@ Go back to your repository (`cd` into it) and run doctor there:
 adlc-next doctor
 ```
 
-Doctor installs or updates the OpenCode plugin and report skill. **Restart OpenCode or OpenChamber** after that.
+Doctor installs or updates the OpenCode plugin, the report skill and the settings skill. **Restart OpenCode or OpenChamber** after that.
 If OpenChamber connects to an OpenCode server on another machine, install and run doctor there. Run doctor again.
-A final `OK` means the plugin and skill are current. Missing prerequisites still exit zero, so read every line.
+A final `OK` means the plugin and both skills are current. Missing prerequisites still exit zero, so read every
+line. Use the `adlc-next-user-config` skill to view or change personal settings.
 
 | Line | What it means | How to fix it |
 |---|---|---|
 | `doctor:` | Doctor stopped (exit 1). | Follow the fix it prints. |
 | `plugin:` | The plugin folder. | Nothing to do. |
 | `skill:` | The report skill's status and path. | Nothing to do. |
+| `settings-skill:` | The installed personal settings skill. | Nothing to do. |
 | `opencode: warning:` | OpenCode reads another config folder. | Unset the variable it names, then rerun doctor. |
 | `binary:` | The `adlc-next` that this shell finds. | Nothing to do. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |
