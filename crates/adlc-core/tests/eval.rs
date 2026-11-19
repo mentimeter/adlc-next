@@ -999,6 +999,85 @@ fn inject(repo: &Path, run: &str, id: &str, options: &[&str], recommended: Optio
 }
 
 #[test]
+fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
+    let question = json!({
+        "id": "D1",
+        "text": "In src/rows.rs, empty input returns None, and tests/rows.rs checks that. What should empty input return?",
+        "options": [
+            "Keep returning None",
+            "Return zero for empty input",
+            "Keep returning None and show zero only in the display"
+        ],
+        "recommended": "Keep returning None",
+        "reason": "Keeping None preserves the behavior the test pins."
+    });
+
+    for recommended in [false, true] {
+        let repo = support::scratch_repo("planning-request-concern");
+        std::fs::create_dir(repo.join("src")).unwrap();
+        std::fs::create_dir(repo.join("tests")).unwrap();
+        std::fs::write(
+            repo.join("src/rows.rs"),
+            "pub fn count(rows: &[&str]) -> Option<usize> {\n    (!rows.is_empty()).then_some(rows.len())\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("tests/rows.rs"),
+            "#[path = \"../src/rows.rs\"] mod rows;\n#[test] fn empty_rows_have_no_count() { assert_eq!(rows::count(&[]), None); }\n",
+        )
+        .unwrap();
+        git_text(&repo, &["add", "--", "src/rows.rs", "tests/rows.rs"]);
+        git_text(&repo, &["commit", "-m", "Pin the empty row count"]);
+
+        let mode = recommended.then(|| {
+            config(
+                &repo,
+                json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
+            )
+            .0
+        });
+        let engine = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(mode);
+        let started = ask(
+            &engine,
+            "start",
+            json!({"request":"Return zero for an empty list of rows."}),
+        );
+        assert_eq!(started["ok"], true, "{started}");
+        assert_eq!(started["dispatch"]["role"], "planner", "{started}");
+        let brief = started["dispatch"]["brief"].as_str().unwrap();
+        for text in ["ask a question", "2-3 alternatives"] {
+            assert!(brief.contains(text), "Missing {text}: {brief}");
+        }
+
+        let run = started["run"].as_str().unwrap();
+        support::planning::write_plan(&repo, run);
+        std::fs::write(
+            repo.join(format!(".adlc/changes/{run}/questions.json")),
+            json!([question]).to_string(),
+        )
+        .unwrap();
+        let first = ask(&engine, "done", json!({}));
+        assert!(
+            support::planning::commit_after_refusal(&repo, &first),
+            "{first}"
+        );
+        let reply = ask(&engine, "done", json!({}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        if recommended {
+            assert_eq!(reply["waitingFor"], "agent", "{reply}");
+            let answers = saved(&repo, run).answers;
+            assert_eq!(answers.len(), 1);
+            assert_eq!(answers[0].question, "D1");
+            assert_eq!(answers[0].text, question["recommended"].as_str().unwrap());
+            assert_eq!(answers[0].by, state::AnswerBy::Eval);
+        } else {
+            assert_eq!(reply["waitingFor"], "owner", "{reply}");
+            assert_eq!(reply["questions"], json!([question]), "{reply}");
+        }
+    }
+}
+
+#[test]
 fn recommended_policy_answers_planning_questions() {
     let repo = support::scratch_repo("eval-recommended");
     let (mode, _) = config(
