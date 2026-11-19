@@ -553,3 +553,44 @@ fn doctor_explains_how_to_fix_an_unsafe_config_folder() {
     );
     assert!(!root.join("nested").exists());
 }
+
+#[test]
+fn doctor_updates_and_reports_the_binary_pin() {
+    let root = scratch_repo("doctor-binary-pin");
+    let pin = root.join("config/opencode/plugins/adlc-next/binary.json");
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::write(&pin, r#""stale""#).unwrap();
+
+    let output = doctor(&root, true, binary_dir());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    let running = Path::new(BIN).canonicalize().unwrap();
+    let installed: String = serde_json::from_slice(&std::fs::read(&pin).unwrap()).unwrap();
+    assert_eq!(Path::new(&installed), running);
+    assert!(
+        text.lines()
+            .any(|line| line == format!("plugin-binary: {} (pinned)", running.display())),
+        "{text}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn doctor_notes_that_macos_desktop_path_misses_the_running_binary() {
+    let root = scratch_repo("doctor-desktop-path");
+    let output = doctor(&root, true, binary_dir());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    let note = text
+        .lines()
+        .find(|line| line.starts_with("opencode-path: note:"))
+        .expect("desktop PATH advisory");
+    for expected in [
+        "Cannot inspect the running server's PATH",
+        "/usr/bin:/bin:/usr/sbin:/sbin",
+        "would not find this adlc-next",
+        "the plugin uses the pin unless ADLC_NEXT_BIN is set",
+    ] {
+        assert!(note.contains(expected), "{note}");
+    }
+}

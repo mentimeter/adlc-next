@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 export default { id: "adlc-next", async setup(ctx) {
   const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. The plugin retries on a later call.";
   const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor; the plugin retries on a later call. If it persists, restart OpenCode.";
-  const bin = process.env.ADLC_NEXT_BIN || "adlc-next", cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
+  const bin = () => { const override = process.env.ADLC_NEXT_BIN; if (override) return override;
+    try { const pin = JSON.parse(text(new URL("./binary.json", import.meta.url))); if (isAbsolute(pin)) return pin; } catch { /* No usable pin. */ }
+    return "adlc-next"; }, cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
   const exists = path => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
   const text = path => { if (!statSync(path).isFile()) throw new Error("Not a file"); return readFileSync(path, "utf8").trim(); };
   const directory = (base, path) => { if (!path) throw new Error("Missing Git directory"); const dir = realpathSync(resolve(base, path));
@@ -27,7 +29,7 @@ export default { id: "adlc-next", async setup(ctx) {
       c.failure = new Error(spawned ? recover : install); c.failedAt = Date.now();
       clearTimeout(timer); for (const t of wakes.values()) clearTimeout(t); wakes.clear();
       for (const p of pending.values()) p.reject(c.failure); pending.clear(); lines?.close(); child?.kill(); };
-    try { child = c.child = spawn(bin, ["serve"], opts); } catch { stop(); return; }
+    try { child = c.child = spawn(bin(), ["serve"], opts); } catch { stop(); return; }
     c.ready = new Promise(done => { child.once("spawn", () => { spawned = true; done(); }); child.once("error", done); });
     lines = createInterface({ input: child.stdout }); lines.on("close", stop); child.on("error", stop).on("exit", stop); child.stdin.on("error", stop);
     c.arm = () => { clearTimeout(timer); const p = pending.values().next().value; if (p) timer = setTimeout(stop, p.timeout); };
@@ -49,15 +51,14 @@ export default { id: "adlc-next", async setup(ctx) {
       if (!parents.has(e.sessionID)) parents.set(e.sessionID, (await ctx.session.get({ sessionID: e.sessionID })).parentID ?? null);
       const r = await ask(e.sessionID, "tool-before", { tool: e.tool, args: e.input, parentSession: parents.get(e.sessionID) }, c);
       if (r.ok !== true || r.decision !== "allow") throw new Error([r.reason ?? r.refusal?.message ?? "The core did not allow this call.",
-        r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" "));
-    } catch (error) { const read = isRead(e.tool);
+        r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" ")); } catch (error) { const read = isRead(e.tool);
       if (!c?.failure || error !== c.failure || (!read && (e.tool === "adlc_next" || openRun()))) { finish(e); throw error; }
       const sessionID = e.sessionID, text = `${error.message} Tools still work because no adlc-next run is open here.`;
       if (!read && !notices.has(sessionID)) { notices.add(sessionID); void Promise.resolve().then(() =>
         ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {}); }
     } if (tracked(e)) { entry.admitted = true; calls.set(id, entry); } });
   // A person's answer to the core's approval prompt goes to `adlc-next approve --chat`; its text replaces the tool result.
-  const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin, ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
+  const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin(), ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
     p.stdout.on("data", d => { out += d; }); p.on("error", () => resolve(null)); p.stdin.on("error", () => {}); p.stdin.end(JSON.stringify(input));
     p.on("close", () => { clearTimeout(t); try { resolve(JSON.parse(out)); } catch { resolve(null); } }); });
   await ctx.tool.hook("execute.after", async e => { finish(e); if (e.tool !== "question" || e.status !== "completed" || !e.result) return;
@@ -81,8 +82,7 @@ export default { id: "adlc-next", async setup(ctx) {
         args.harness = { modelProvider: session.model?.providerID ?? ctx.options?.modelProvider,
           modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" }; }
       const r = await ask(sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) });
-      if (action === "start" && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID);
-      return { content: JSON.stringify(r) }; } }));
+      if (action === "start" && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID); return { content: JSON.stringify(r) }; } }));
   for (const [name, description] of [["adlc-next", "Start or resume a change."], ["adlc-next-settings", "Change personal settings."]])
     await ctx.command.transform(editor => editor.add({ name, description, execute: async ({ sessionID, prompt, delivery }) => {
       const r = await ask(sessionID, "command", { arguments: name === "adlc-next-settings" ? "settings" : prompt.text });

@@ -33,6 +33,28 @@ fn opencode_shim_is_under_100_lines() {
     }
     assert!(text.contains("execute.before"), "a stub is not a shim");
 }
+
+#[test]
+fn opencode_plugin_binary_selection() {
+    let test =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/binary.test.mjs");
+    let output = match std::process::Command::new("node")
+        .arg("--test")
+        .arg(test)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
+        {
+            eprintln!("skipped: node not found (opencode_plugin_binary_selection)");
+            return;
+        }
+        Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
+    };
+    assert!(output.status.success(), "{output:?}");
+}
+
 #[test]
 fn opencode_command_preserves_request_over_a_paraphrase() {
     command_request_is_saved(

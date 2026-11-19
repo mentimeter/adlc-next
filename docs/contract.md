@@ -618,6 +618,12 @@ Doctor also lists each supported role and configured reviewer: its model, streng
 advice. The judge line names Jev or the fallback and its reason. Without a key, Jev is unknown and the fallback
 answers. Discovery failures never fail doctor. Outside a repository, doctor uses the built-in models.
 
+- **Proposed (#424).** Doctor pins its canonical executable path in `binary.json` beside the installed OpenCode
+  plugin and prints `plugin-binary: <path> (pinned)`. The plugin uses `ADLC_NEXT_BIN` first, then the pin, then
+  `adlc-next` on the server's PATH if the pin is missing or invalid. Doctor cannot inspect the running server's PATH.
+  On macOS it prints an advisory `opencode-path: note:` if the default desktop PATH would not find the pinned binary.
+  This does not fail doctor or change its separate check of the PATH it inherited.
+
 One command, `/adlc-next` for now and `/adlc` after the final switch (**decided**):
 
 | What a person types | Effect |

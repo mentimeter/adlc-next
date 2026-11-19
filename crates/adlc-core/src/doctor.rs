@@ -206,21 +206,33 @@ pub fn plugin_path(config_dir: &Path) -> PathBuf {
 }
 
 pub fn install_plugin(config_dir: &Path) -> io::Result<PluginState> {
-    install_plugin_with_temp_names(config_dir, temp_name)
+    install_plugin_with_temp_names(config_dir, temp_name).map(|(state, _)| state)
 }
 
 fn install_plugin_with_temp_names(
     config_dir: &Path,
     temp_name: impl Fn(&Path) -> PathBuf,
-) -> io::Result<PluginState> {
+) -> io::Result<(PluginState, PathBuf)> {
     if !safe_config(config_dir) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
     }
+    let running = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|e| io::Error::other(format!("Cannot locate the running binary: {e}. Run doctor from an installed adlc-next binary")))?;
+    let pin = serde_json::to_string(&running).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot encode the running binary path: {e}. Install adlc-next at a UTF-8 path"
+        ))
+    })?;
     let dir = plugin_path(config_dir);
     let existed = dir.join("index.ts").exists() || dir.join("package.json").exists();
     std::fs::create_dir_all(&dir)?;
     let mut changed = false;
-    for (name, content) in [("index.ts", OPENCODE_PLUGIN), ("package.json", PACKAGE)] {
+    for (name, content) in [
+        ("index.ts", OPENCODE_PLUGIN),
+        ("package.json", PACKAGE),
+        ("binary.json", pin.as_str()),
+    ] {
         let target = dir.join(name);
         if std::fs::read(&target).is_ok_and(|bytes| bytes == content.as_bytes()) {
             continue;
@@ -228,13 +240,14 @@ fn install_plugin_with_temp_names(
         write_plugin_file(&target, content, &temp_name(&target))?;
         changed = true;
     }
-    Ok(if !changed {
+    let state = if !changed {
         PluginState::UpToDate
     } else if existed {
         PluginState::Updated
     } else {
         PluginState::Installed
-    })
+    };
+    Ok((state, running))
 }
 
 fn temp_name(target: &Path) -> PathBuf {
@@ -284,7 +297,7 @@ pub fn run(out: &mut impl Write) -> i32 {
 fn checks(out: &mut impl Write) -> io::Result<()> {
     let config = opencode_config_dir(|name| std::env::var_os(name))
         .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
-    let state = install_plugin(&config).map_err(|e| {
+    let (state, running) = install_plugin_with_temp_names(&config, temp_name).map_err(|e| {
         io::Error::other(format!(
             "Cannot install the plugin in {}: {e}. Check that the folder is writable",
             config.display()
@@ -296,6 +309,7 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         PluginState::UpToDate => "up to date",
     };
     writeln!(out, "plugin: {label} ({})", plugin_path(&config).display())?;
+    writeln!(out, "plugin-binary: {} (pinned)", running.display())?;
     if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
         && reads != config
     {
@@ -308,13 +322,21 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
             config.display()
         )?;
     }
-    let running = std::env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    {
+        const DESKTOP_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+        if !matches!(
+            check_binary(Some(DESKTOP_PATH.into()), &running),
+            BinaryCheck::Found(_)
+        ) {
+            writeln!(
+                out,
+                "opencode-path: note: Cannot inspect the running server's PATH. The default macOS desktop PATH ({DESKTOP_PATH}) would not find this adlc-next. No PATH change is needed for OpenCode: the plugin uses the pin unless ADLC_NEXT_BIN is set."
+            )?;
+        }
+    }
     match check_binary(std::env::var_os("PATH"), &running) {
-        BinaryCheck::Found(path) => writeln!(
-            out,
-            "binary: {} (doctor PATH; OpenCode uses its own PATH or ADLC_NEXT_BIN)",
-            path.display()
-        )?,
+        BinaryCheck::Found(path) => writeln!(out, "binary: {} (doctor PATH)", path.display())?,
         BinaryCheck::Missing => {
             return Err(io::Error::other(
                 "adlc-next is not on PATH. Install it or add its folder to PATH",
