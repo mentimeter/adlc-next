@@ -178,6 +178,29 @@ fn continues(packet: &Value, step: &str) {
     assert!(adlc_core::steps::word_count(packet["instruction"].as_str().unwrap()) <= 300);
 }
 
+#[test]
+fn builder_handback_does_not_spend_a_try() {
+    if super::fixture::isolated("builder_session::builder_handback_does_not_spend_a_try") {
+        return;
+    }
+    let (mut f, _) = BuilderRun::new(false);
+    f.guard("tests/ready.rs");
+    continues(&f.ask("b", "next", json!({})), "test-first");
+    let refusal = f.ask("b", "done", json!({}));
+    assert_eq!(refusal["refusal"]["code"], "not-ready", "{refusal}");
+    assert_eq!(f.state()["flail"]["test-first"], 1);
+    f.ask("s", "turn-ended", json!({}));
+    f.ask("b", "turn-ended", json!({}));
+    assert_eq!(
+        f.state()["flail"]["test-first"],
+        1,
+        "builder handback spent a try"
+    );
+    f.ask("s", "next", json!({}));
+    f.ask("s", "turn-ended", json!({}));
+    assert_eq!(f.state()["flail"]["test-first"], 2);
+}
+
 fn hand_back(packet: &Value) {
     assert_eq!(packet["ok"], true, "{packet}");
     assert!(packet["dispatch"].is_null(), "{packet}");

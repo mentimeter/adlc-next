@@ -428,6 +428,20 @@ temporary tree on every return. Raw command logs stay under `<run dir>/output/ba
 The outcomes and boundaries are pinned by [base-proof vectors](../conformance/vectors/existing-work/base-proof.jsonl)
 and [pack scenarios](../crates/adlc-packs/tests/base_proof.rs).
 
+**Proposed (#417).** If `minimal` checks a new commit with changes outside tests and this run's planning folder,
+the core records that commit, regardless of which signals the change raises.
+If a later step adds `test-first`, the core also records that step's commit if it has new changes outside those
+paths. The run's starting HEAD must precede the last recorded commit, and that commit must still be in HEAD's
+history. Only tests and files in this run's planning folder may differ after that commit and before `test-first`.
+Run A tests the starting tree alone and must pass. Run B tests a fresh export of that same tree with the committed
+test-first files overlaid and must fail. A timeout or signal is not proof. The two runs use the same isolated exports
+as `base-proof`, never write the checkout, and share the `test-first` budget with the format checks. Logs go to
+`output/test-first/run-a.log` and `output/test-first/run-b.log`. This does not change the freeze or `build`: the
+tests and Appendix checks must still pass on the final tree. Other `test-first` runs still require failure at HEAD.
+If a later step moved the boundary and Run A exits nonzero, the normal failure-at-HEAD check may pass `test-first`
+instead. It does not record base-proof evidence.
+An allowed test skip freezes without running either proof or recording proof evidence.
+
 Before freezing, `test-first` runs each `"kind": "format"` static check of a pack whose `testFiles` match a changed test
 file. It uses the repository replacement when set. `{files}` expands to that pack's changed test files that still exist.
 If a check fails and its output names a changed test file, the step is refused and nothing is frozen. The next action
@@ -985,6 +999,14 @@ Rules for `done` (**decided**, spike 6):
   `handover-<step>` and options `retry` and `stop`. The question text and the refusal's next action keep the last
   refusal's own next action. `retry` clears the count, giving the agent 3 more tries; the question says so.
   `stop` stops the run.
+- **Proposed (#417).** The core saves the last counted refusal for the open step. If the session that holds the run
+  ends its turn with that refusal still current and HEAD and the Git-visible working tree unchanged from the last
+  observation, the turn adds one try with the same message and next action. If the checkout changed or the core
+  cannot compare it, the turn only follows the usual nudge rules and saves the new observation for the next turn.
+  Below the limit the core sends a nudge. At the limit it opens the same handover question as `done` and nudges
+  the agent to call `next`, or lets eval settle it. Another `done` replaces or clears the saved refusal. An owner
+  answer or a new step clears it. Scheduled wakes, builder turns (even while the builder holds the run), and turns
+  from sessions that do not hold it add no try. Refreshing plan approval with `next` or `done` does not clear a handover.
 - A mutation `not-ready` that resumes the same cache key and finishes more mutants (§6) adds no try and keeps any
   earlier count. Other `not-ready` results count as before. The pinning tests are
   `progressing_not_ready_does_not_count_a_try` and `progress_keeps_an_earlier_count` in
@@ -1920,6 +1942,10 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   object plus `schema: "adlc.existing-work/1"`, scrubbed through the evidence writer. Every checked statement in
   these runs carries the `existing-work` signal. The [statement vectors](../conformance/vectors/evidence/statements.jsonl)
   pin `statements.base-proof` and `statements.existing-work-certificate`.
+- **Proposed (#417).** When `test-first` proves the tests against the run's starting HEAD after `minimal`, its
+  passing statement carries the same `base-proof` evidence. `base` is the starting HEAD. `head` is the `test-first`
+  subject commit, not the commit saved at `minimal`. It supplies the overlaid tests. `runC` is null. The statement
+  is still `test-first`, with its usual subject and freeze checks.
 
 Signal-driven `start` requires a clean working tree before recording the run's starting HEAD. A dirty tree refuses
 `uncommitted-changes` before any run folder is created; commit the changes, then call `start` again (§7.2).

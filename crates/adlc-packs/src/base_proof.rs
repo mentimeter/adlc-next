@@ -44,7 +44,8 @@ impl Decision {
             Self::Refuse("base-proof-base-red") => Err(PackError::new(
                 "The base commit's own tests fail, so failures cannot be told from the change's.",
                 "Rebase onto a green base and start a new run, or stop this run.",
-            )),
+            )
+            .with_cause("base-proof-base-red")),
             Self::Refuse("base-proof-passes-at-head") => {
                 let mut error = PackError::new(
                     "These new tests already pass, so they prove nothing about the extra work.",
@@ -154,6 +155,80 @@ impl Proof {
     }
 }
 
+pub(crate) fn test_first(
+    ctx: &Ctx,
+    base: &str,
+    tests: &[String],
+    selected: &config::SelectedTest,
+) -> Result<Proof, PackError> {
+    let base = tree::resolve(ctx.top, base)?;
+    let head = tree::resolve(ctx.top, "HEAD")?;
+    let mut tree = tree::Tree::new(ctx.top, &base, &head, tests)?;
+    tree.validate_tests(tests)?;
+    let (a, b, kind) = run_ab(ctx, "test-first", &mut tree, tests, &selected.command)?;
+    tree.validate_tests(tests)?;
+    Ok(Proof {
+        base,
+        head,
+        command: Some(selected.command.clone()),
+        scope: selected.paths.clone(),
+        tests: tests.to_vec(),
+        run_a: exit_code(a.exit),
+        run_b: exit_code(b.exit),
+        run_c: None,
+        kind,
+    })
+}
+
+fn exit_code(exit: Exit) -> Option<i32> {
+    match exit {
+        Exit::Code(code) => Some(code),
+        _ => None,
+    }
+}
+
+fn run_in_tree(
+    ctx: &Ctx,
+    step: &str,
+    tree: &tree::Tree,
+    id: &str,
+    command: &str,
+) -> Result<RunResult, PackError> {
+    let limits = steps::limits(ctx, step, id)?;
+    let target = tree.cargo_target()?;
+    let ran = command::run_with_env(
+        &tree.path(),
+        command,
+        None,
+        &limits,
+        &[("CARGO_TARGET_DIR", target.as_os_str())],
+    )?;
+    Ok(RunResult {
+        exit: ran.exit,
+        reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail),
+    })
+}
+
+fn run_ab(
+    ctx: &Ctx,
+    step: &str,
+    tree: &mut tree::Tree,
+    tests: &[String],
+    command: &str,
+) -> Result<(RunResult, RunResult, &'static str), PackError> {
+    let a = run_in_tree(ctx, step, tree, "run-a", command)?;
+    if a.exit != Exit::Code(0) {
+        decide(true, tests.len(), a, a).accepted()?;
+    }
+    tree.verify_tree(tests, false)?;
+    tree.fresh()?;
+    tree.overlay(tests)?;
+    let b = run_in_tree(ctx, step, tree, "run-b", command)?;
+    tree.verify_tree(tests, true)?;
+    let kind = decide(true, tests.len(), a, b).accepted()?;
+    Ok((a, b, kind))
+}
+
 /// The core supplies its checked merge-base and the same frozen context as test-first.
 pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
@@ -246,55 +321,26 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     frozen_paths.extend(steps::config_freeze(ctx));
     frozen_paths.push(ticket_path);
     let frozen = freeze::freeze_with_deletions(ctx.top, &frozen_paths)?;
-    let run = |tree: &tree::Tree, id: &str| {
-        let limits = steps::limits(ctx, "base-proof", id)?;
-        let target = tree.cargo_target()?;
-        command::run_with_env(
-            &tree.path(),
-            &selected.command,
-            None,
-            &limits,
-            &[("CARGO_TARGET_DIR", target.as_os_str())],
-        )
-    };
-    let a = run(&tree, "run-a")?;
-    let a = RunResult {
-        exit: a.exit,
-        reported_test_failure: false,
-    };
-    if a.exit != Exit::Code(0) {
-        decide(true, proof.tests.len(), a, dummy).accepted()?;
-    }
-    tree.verify_tree(&proof.tests, false)?;
-    tree.fresh()?;
-    tree.overlay(&proof.tests)?;
-    let b = run(&tree, "run-b")?;
-    tree.verify_tree(&proof.tests, true)?;
-    let b = RunResult {
-        exit: b.exit,
-        reported_test_failure: crate::mutation::test_report::reports_failed_test(&b.tail),
-    };
-    proof.kind = decide(true, proof.tests.len(), a, b).accepted()?;
+    let (a, b, kind) = run_ab(
+        ctx,
+        "base-proof",
+        &mut tree,
+        &proof.tests,
+        &selected.command,
+    )?;
+    proof.kind = kind;
     if let Some((head, tests)) = head_run {
         let mut tree = tree::Tree::new(ctx.top, head, &proof.head, &tests)?;
         tree.validate_tests(&tests)?;
-        let c1 = run(&tree, "run-c1")?;
-        let c1 = RunResult {
-            exit: c1.exit,
-            reported_test_failure: false,
-        };
+        let c1 = run_in_tree(ctx, "base-proof", &tree, "run-c1", &selected.command)?;
         if c1.exit != Exit::Code(0) {
             decide_with_head(true, proof.tests.len(), a, b, Some((c1, dummy))).accepted()?;
         }
         tree.verify_tree(&tests, false)?;
         tree.fresh()?;
         tree.overlay(&tests)?;
-        let c2 = run(&tree, "run-c2")?;
+        let c2 = run_in_tree(ctx, "base-proof", &tree, "run-c2", &selected.command)?;
         tree.verify_tree(&tests, true)?;
-        let c2 = RunResult {
-            exit: c2.exit,
-            reported_test_failure: crate::mutation::test_report::reports_failed_test(&c2.tail),
-        };
         decide_with_head(true, proof.tests.len(), a, b, Some((c1, c2))).accepted()?;
         tree.validate_tests(&tests)?;
         if let (Exit::Code(base), Exit::Code(with_tests)) = (c1.exit, c2.exit) {
@@ -309,14 +355,8 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         );
     }
     frozen.save(ctx.top, ctx.run_dir)?;
-    proof.run_a = match a.exit {
-        Exit::Code(n) => Some(n),
-        _ => None,
-    };
-    proof.run_b = match b.exit {
-        Exit::Code(n) => Some(n),
-        _ => None,
-    };
+    proof.run_a = exit_code(a.exit);
+    proof.run_b = exit_code(b.exit);
     Ok(proof)
 }
 fn error(message: impl Into<String>) -> PackError {

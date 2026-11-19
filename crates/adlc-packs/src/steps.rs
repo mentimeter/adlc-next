@@ -182,7 +182,7 @@ pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackErro
         id: id.into(),
         kind: if step == "static-checks" {
             Kind::Static
-        } else if id == "test" || step == "base-proof" {
+        } else if matches!(id, "test" | "run-a" | "run-b") || step == "base-proof" {
             Kind::Test
         } else if step == "test-first" {
             Kind::Format
@@ -220,9 +220,19 @@ pub(crate) fn selected_test(
 }
 
 pub fn test_first(ctx: &Ctx) -> Verdict {
-    verdict(test_first_check(ctx))
+    verdict(test_first_check(ctx, None).map(|_| ()))
 }
-fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
+pub fn test_first_on_base(
+    ctx: &Ctx,
+    base: &str,
+    boundary_advanced: bool,
+) -> Result<Option<crate::base_proof::Proof>, PackError> {
+    test_first_check(ctx, Some((base, boundary_advanced)))
+}
+fn test_first_check(
+    ctx: &Ctx,
+    base: Option<(&str, bool)>,
+) -> Result<Option<crate::base_proof::Proof>, PackError> {
     freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
     if freeze::Frozen::load(ctx.run_dir)?.is_some() {
         Record::load(ctx.run_dir)?.verify_at(ctx)?;
@@ -230,11 +240,12 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
     config::static_checks(ctx.top, manifest::builtin()?)?;
     if !ctx.tests_required && ticket["tests"]["required"] == false {
-        return freeze_without_tests(ctx, &ticket);
+        freeze_without_tests(ctx, &ticket)?;
+        return Ok(None);
     }
     let packs = manifest::builtin()?;
     let files = changed(ctx)?;
-    let mut tests: Vec<_> = files
+    let tests: Vec<_> = files
         .iter()
         .filter(|path| ctx.top.join(path).is_file() && packs.iter().any(|p| p.is_test(path)))
         .cloned()
@@ -246,18 +257,44 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
         )
         .with_cause("no-test-file"));
     }
-    let command = selected_test(ctx.top, &files)?.command;
-    tests.extend(config_freeze(ctx));
-    tests.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
-    let frozen = freeze::freeze(ctx.top, &tests)?;
-    let ran = command::run(ctx.top, &command, &limits(ctx, "test-first", "test")?);
+    let selected = selected_test(ctx.top, &files)?;
+    let mut frozen_paths = tests.clone();
+    frozen_paths.extend(config_freeze(ctx));
+    frozen_paths.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
+    let frozen = freeze::freeze(ctx.top, &frozen_paths)?;
+    let proof = match base {
+        Some((base, advanced)) => match crate::base_proof::test_first(ctx, base, &tests, &selected)
+        {
+            // A later escalation can still have work left for build. If the
+            // base is red, the ordinary failure at HEAD can prove that work.
+            Err(mut error) if advanced && error.cause == Some("base-proof-base-red") => {
+                match test_first_at_head(ctx, &selected.command) {
+                    Ok(()) => Ok(None),
+                    Err(at_head) if at_head.cause == Some("test-passed") => {
+                        error.next = "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or stop this run.".into();
+                        Err(error)
+                    }
+                    Err(at_head) => Err(at_head),
+                }
+            }
+            result => result.map(Some),
+        },
+        None => test_first_at_head(ctx, &selected.command).map(|()| None),
+    };
     if !freeze::drift(ctx.top, &frozen).is_empty() {
         return Err(PackError::new(
             "Test files changed while the test command ran (or its config changed).",
             "Restore the tests and config, remove the self-editing behaviour, then call done again.",
         ).with_cause("frozen-changed"));
     }
-    let ran = ran?;
+    let proof = proof?;
+    test_file_format_checks(ctx, packs, &frozen_paths, &frozen)?;
+    frozen.save(ctx.top, ctx.run_dir)?;
+    Ok(proof)
+}
+
+fn test_first_at_head(ctx: &Ctx, command: &str) -> Result<(), PackError> {
+    let ran = command::run(ctx.top, command, &limits(ctx, "test-first", "test")?)?;
     match ran.exit {
         Exit::Code(0) => {
             return Err(PackError::new(
@@ -277,8 +314,7 @@ fn test_first_check(ctx: &Ctx) -> Result<(), PackError> {
             ).with_cause("test-failed"));
         }
     }
-    test_file_format_checks(ctx, packs, &tests, &frozen)?;
-    frozen.save(ctx.top, ctx.run_dir)
+    Ok(())
 }
 
 fn test_file_format_checks(

@@ -519,16 +519,181 @@ fn turn_ended_nudges_again_after_a_counted_try() {
     support::model::assert_refusal(&refused, "not-ready");
     let status = ask(&e, "s-1", "status", json!({}));
     assert_eq!(status["flail"], json!({"count":1,"limit":3}), "{status}");
-    for _ in 0..3 {
+    let reply = turn(&e, "s-1");
+    assert!(
+        reply["nudge"]
+            .as_str()
+            .is_some_and(|s| s.contains("`plan`")),
+        "{reply}"
+    );
+    let reply = turn(&e, "s-1");
+    assert!(
+        reply["nudge"]
+            .as_str()
+            .is_some_and(|s| s.contains("handover-plan")),
+        "{reply}"
+    );
+    assert!(turn(&e, "s-1")["nudge"].is_null());
+}
+#[test]
+fn two_ended_turns_after_one_counted_refusal_open_a_handover() {
+    let (repo, e) = engine();
+    started(&e);
+    let refused = ask(&e, "s-1", "done", json!({}));
+    support::model::assert_refusal(&refused, "not-ready");
+    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
+    let e = Engine::new(repo, steps::builtin());
+    assert!(turn(&e, "s-1")["nudge"].is_string());
+    let handover = turn(&e, "s-1");
+    let packet = ask(&e, "s-1", "next", json!({}));
+    assert_eq!(packet["waitingFor"], "owner", "{packet}");
+    let question = &packet["questions"][0];
+    assert_eq!(question["id"], "handover-plan");
+    assert_eq!(question["options"], json!(["retry", "stop"]));
+    for field in ["message", "next"] {
+        assert!(
+            question["text"]
+                .as_str()
+                .unwrap()
+                .contains(refused["refusal"][field].as_str().unwrap())
+        );
+    }
+    assert!(handover["nudge"].as_str().unwrap().contains("next"));
+    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 3);
+}
+
+fn turn_after_progress(commit: bool) {
+    let (top, e) = engine();
+    let path = top.join("draft.md");
+    started(&e);
+    if !commit {
+        std::fs::write(&path, "First draft.\n").unwrap();
+    }
+    let refused = ask(&e, "s-1", "done", json!({"step":"not-a-step"}));
+    support::model::assert_refusal(&refused, "unknown-step");
+    let progress = |draft: &str| {
+        if commit {
+            let output = std::process::Command::new("git")
+                .current_dir(&top)
+                .args([
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Record progress",
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{:?}", output);
+        } else {
+            std::fs::write(&path, draft).unwrap();
+        }
+    };
+    for draft in ["Revised draft.\n", "Final draft.\n"] {
+        progress(draft);
         let reply = turn(&e, "s-1");
         assert!(
             reply["nudge"]
                 .as_str()
-                .is_some_and(|s| s.contains("`plan`")),
+                .is_some_and(|n| n.contains("`plan`")),
             "{reply}"
         );
+        let status = ask(&e, "s-1", "status", json!({}));
+        assert_eq!(
+            status["flail"]["count"], 1,
+            "progress spent a try: {status}"
+        );
     }
-    assert!(turn(&e, "s-1")["nudge"].is_null());
+}
+
+#[test]
+fn idle_turns_after_progress_use_the_new_checkout_as_baseline() {
+    let (top, e) = engine();
+    started(&e);
+    let refused = ask(&e, "s-1", "done", json!({}));
+    support::model::assert_refusal(&refused, "not-ready");
+    std::fs::write(top.join("draft.md"), "Draft after refusal.\n").unwrap();
+    assert!(turn(&e, "s-1")["nudge"].is_string());
+    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
+    let e = Engine::new(top, steps::builtin());
+    assert!(turn(&e, "s-1")["nudge"].is_string());
+    let status = ask(&e, "s-1", "status", json!({}));
+    assert_eq!(status["flail"]["count"], 2, "{status}");
+    let handover = turn(&e, "s-1");
+    assert!(
+        handover["nudge"]
+            .as_str()
+            .is_some_and(|text| text.contains("handover-plan")),
+        "{handover}"
+    );
+    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 3);
+}
+
+#[test]
+fn an_edited_working_file_does_not_spend_a_try() {
+    turn_after_progress(false);
+}
+
+#[test]
+fn a_new_head_does_not_spend_a_try() {
+    turn_after_progress(true);
+}
+
+#[test]
+fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
+    let top = scratch_repo("approval-handover");
+    let table = steps::StepTable::new(vec![steps::Step {
+        id: "plan-approval",
+        instruction: "Get approval.",
+        may_write: &[],
+        why: "Synthetic approval check.",
+        dispatch: None,
+        check: |_| steps::Outcome::NotReady {
+            message: "The plan cannot be read.".into(),
+            next: "Restore the plan.".into(),
+        },
+    }])
+    .unwrap();
+    let e = Engine::new(top.clone(), table);
+    let started = started(&e);
+    ask(&e, "s-1", "done", json!({}));
+    turn(&e, "s-1");
+    turn(&e, "s-1");
+    let packet = ask(&e, "s-1", "next", json!({}));
+    assert_eq!(
+        packet["questions"][0]["id"], "handover-plan-approval",
+        "{packet}"
+    );
+    let refused = ask(&e, "s-1", "done", json!({}));
+    support::model::assert_refusal(&refused, "waiting-for-owner");
+
+    let repo = adlc_core::git::discover(&top).unwrap();
+    let run = started["run"].as_str().unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, run);
+    let mut state = adlc_core::state::load(&repo.common_dir, run).unwrap();
+    // A stored refusal must not survive an answer, even if it was left on disk.
+    let fingerprint = adlc_packs::changes::checkout_fingerprint(&top);
+    assert!(fingerprint.is_some());
+    state.counted_refusal = Some(adlc_core::state::CountedRefusal {
+        step: "plan-approval".into(),
+        message: "The plan cannot be read.".into(),
+        next: "Restore the plan.".into(),
+        fingerprint,
+    });
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    let answered = ask(
+        &e,
+        "s-1",
+        "answer",
+        json!({"question":"handover-plan-approval","text":"retry"}),
+    );
+    assert_eq!(answered["ok"], true, "{answered}");
+    turn(&e, "s-1");
+    assert_eq!(
+        ask(&e, "s-1", "status", json!({}))["flail"]["count"],
+        0,
+        "an answered refusal still counted"
+    );
 }
 #[test]
 fn turn_ended_nudges_again_after_progress() {

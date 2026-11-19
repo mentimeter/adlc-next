@@ -212,6 +212,10 @@ impl Engine {
             st.session = session;
         }
         let refresh_approval = matches!(op, "next" | "done")
+            && !st
+                .questions
+                .iter()
+                .any(|q| q.id.starts_with(HANDOVER_PREFIX))
             && self
                 .open_step(&st, &repo)
                 .is_some_and(|s| s.id == "plan-approval");
@@ -242,6 +246,9 @@ impl Engine {
             Some(mode) => self.settle_eval(&repo, &mut st, mode, eval_deadline),
             None => false,
         };
+        if st.open != original.open {
+            st.counted_refusal = None;
+        }
         if !settled
             && result
                 .as_ref()
@@ -250,6 +257,9 @@ impl Engine {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
             st = original;
+            if op == "done" {
+                st.counted_refusal = None;
+            }
             // signals::after may already have committed a digest transition.
             // Roll back workflow progress, not that write-ahead recovery record.
             let saved = state::load(&repo.common_dir, &st.run)?;
@@ -533,6 +543,7 @@ impl Engine {
                 status: RunStatus::Open,
                 flail: BTreeMap::new(),
                 waits: BTreeMap::new(),
+                counted_refusal: None,
                 waiting_for: WaitingFor::Agent,
                 questions: Vec::new(),
                 answers: Vec::new(),
@@ -542,6 +553,8 @@ impl Engine {
                 harness,
                 nudges: BTreeMap::new(),
                 signal_base: None,
+                minimal_head: None,
+                minimal_head_advanced: false,
                 signals_sha256: None,
                 previous_signals_sha256: None,
                 published_refs: vec![],
@@ -611,6 +624,7 @@ impl Engine {
                 ));
             }
         }
+        st.counted_refusal = None;
         let dir = state::run_dir(&repo.common_dir, &st.run);
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         let steps = crate::signals::ids(&dir, &self.table)?;
@@ -641,6 +655,7 @@ impl Engine {
                 None => {
                     return Err(self.flail(
                         st,
+                        repo,
                         open.id,
                         "unknown-step",
                         format!("`{id}` is not a step."),
@@ -654,6 +669,7 @@ impl Engine {
                 Some(index) if index > st.open => {
                     return Err(self.flail(
                         st,
+                        repo,
                         open.id,
                         "wrong-step",
                         format!("`{id}` is not the open step; `{}` is.", open.id),
@@ -761,6 +777,7 @@ impl Engine {
                 };
                 return Err(self.flail(
                     st,
+                    repo,
                     open.id,
                     "not-ready",
                     "The verifier has not written its verdict file after many checks.".into(),
@@ -769,9 +786,14 @@ impl Engine {
             }
         }
         match outcome {
-            Outcome::Refused(refusal) => {
-                Err(self.flail(st, open.id, refusal.code, refusal.message, refusal.next))
-            }
+            Outcome::Refused(refusal) => Err(self.flail(
+                st,
+                repo,
+                open.id,
+                refusal.code,
+                refusal.message,
+                refusal.next,
+            )),
             Outcome::Continue => {
                 if crate::second_opinion_step::review_like(open.id) {
                     timing::phase("publish", || crate::publication::publish(repo, st))?;
@@ -813,7 +835,7 @@ impl Engine {
                 }
                 let message = review_notice
                     .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
-                Err(self.flail(st, open.id, "not-ready", message, next))
+                Err(self.flail(st, repo, open.id, "not-ready", message, next))
             }
             Outcome::Pass => {
                 if open.id == "pull-request" {
@@ -973,17 +995,50 @@ impl Engine {
     fn flail(
         &self,
         st: &mut RunState,
+        repo: &Repo,
         step: &str,
         code: &'static str,
         message: String,
         next: String,
     ) -> Refusal {
+        let failure = state::CountedRefusal {
+            step: step.into(),
+            message: message.clone(),
+            next: next.clone(),
+            fingerprint: None,
+        };
+        let handover = Self::count_refusal(st, failure, || {
+            adlc_packs::changes::checkout_fingerprint(&repo.top)
+        });
+        let next = handover.map_or(next, |(id, text)| {
+            format!(
+                "Tell the owner: {text} Submit their reply (retry or stop) with: answer {id} <text>."
+            )
+        });
+        Refusal::new(code, message, next)
+    }
+
+    fn count_refusal(
+        st: &mut RunState,
+        mut failure: state::CountedRefusal,
+        fingerprint: impl FnOnce() -> Option<String>,
+    ) -> Option<(String, String)> {
+        let state::CountedRefusal {
+            step,
+            message,
+            next,
+            ..
+        } = &failure;
         // A counted try gives the agent a fresh set of nudges at this step.
         st.nudges.remove(step);
-        let count = st.flail.entry(step.to_string()).or_insert(0);
+        let count = st.flail.entry(step.clone()).or_insert(0);
         *count += 1;
         if *count < FLAIL_LIMIT {
-            return Refusal::new(code, message, next);
+            if failure.fingerprint.is_none() {
+                failure.fingerprint = fingerprint();
+            }
+            st.counted_refusal = Some(failure);
+            return None;
         }
         let id = format!("{HANDOVER_PREFIX}{step}");
         let text = format!(
@@ -998,13 +1053,7 @@ impl Engine {
             recommended: None,
             reason: None,
         });
-        Refusal::new(
-            code,
-            message,
-            format!(
-                "Tell the owner: {text} Submit their reply (retry or stop) with: answer {id} <text>."
-            ),
-        )
+        Some((id, text))
     }
 
     fn answer(
@@ -1034,7 +1083,9 @@ impl Engine {
             .iter()
             .any(|a| a.question == id && a.by == AnswerBy::Away)
         {
-            return self.replace_away_answer(st, repo, id, text);
+            let packet = self.replace_away_answer(st, repo, id, text)?;
+            st.counted_refusal = None;
+            return Ok(packet);
         }
         let Some(index) = st.questions.iter().position(|q| q.id == id) else {
             return Err(Refusal::new(
@@ -1076,6 +1127,7 @@ impl Engine {
         let id = question.id.as_str();
         let choice = text.trim().to_lowercase();
         crate::existing_work::planning_read::answer(repo, st, id, text)?;
+        st.counted_refusal = None;
         st.answers.push(Answer {
             question: id.to_string(),
             text: text.to_string(),
@@ -1361,6 +1413,12 @@ impl Engine {
         if step == "test-first" && joined {
             instruction = crate::build_steps::JOINED_TEST_INSTRUCTION.into();
         }
+        let late_test_first = step == "test-first" && st.minimal_head.is_some();
+        const PROOF_TREE: &str =
+            "The new test must fail on the run's starting tree. It may already pass at HEAD.";
+        if late_test_first {
+            instruction = format!("{PROOF_TREE} {instruction}");
+        }
         if step == "questions" && !st.questions.is_empty() {
             instruction = "Show the questions, recommended answer and reason in chat. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. Submit the owner's reply word for word with answer, then follow the next packet.".into();
         }
@@ -1385,9 +1443,9 @@ impl Engine {
             .filter(|_| !pending_existing_read)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
-        let dispatch = if step == "test-first" && joined {
+        let dispatch = if step == "test-first" && (joined || late_test_first) {
             dispatch.map(|mut dispatch| {
-                dispatch.brief = crate::build_steps::JOINED_TEST_BRIEF;
+                dispatch.brief = crate::build_steps::test_first_brief(joined, late_test_first);
                 dispatch
             })
         } else if step == "build" && st.existing_work.is_some() {
@@ -1410,6 +1468,7 @@ impl Engine {
                     joined,
                     st.builder_step.as_deref(),
                     st.existing_work.is_some(),
+                    late_test_first,
                     &st.request,
                 )
             } else {

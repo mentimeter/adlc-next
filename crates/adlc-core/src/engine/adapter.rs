@@ -100,20 +100,12 @@ impl Engine {
             return Ok(silent);
         }
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
-        if let Some(mode) = &self.eval {
-            if self.settle_eval(&repo, &mut st, mode, None) {
-                let mut reply = json!({"ok":true,"nudge":format!("{} Call next to see the result.", crate::eval::notice(&st)),"notice":crate::eval::notice(&st)});
-                crate::eval::update_reply(&mut reply, &st);
-                if !st.questions.is_empty() {
-                    reply["nudge"] =
-                        json!("Eval owner-model answers are pending. Call done to settle them.");
-                }
-                persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
-                return Ok(reply);
-            }
-            if st.status != RunStatus::Open {
-                return Ok(silent);
-            }
+        if let Some(reply) = self.eval_turn_reply(&repo, &mut st) {
+            persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+            return Ok(reply);
+        }
+        if st.status != RunStatus::Open {
+            return Ok(silent);
         }
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
         let before = st.clone();
@@ -147,13 +139,52 @@ impl Engine {
         let Some(step) = self.open_step(&st, &repo) else {
             return Ok(silent);
         };
+        let mut fingerprint_changed = false;
+        if st.builder.as_deref() != Some(session)
+            && let Some(failure) = st
+                .counted_refusal
+                .as_mut()
+                .filter(|failure| failure.step == step.id)
+        {
+            let current = adlc_packs::changes::checkout_fingerprint(&repo.top);
+            if current != failure.fingerprint {
+                failure.fingerprint = current;
+                fingerprint_changed = true;
+            } else if current.is_some() {
+                let failure = st.counted_refusal.take().expect("matched refusal");
+                if let Some((id, _)) = Self::count_refusal(&mut st, failure, || None) {
+                    let reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
+                        json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
+                    });
+                    persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+                    return Ok(reply);
+                }
+            }
+        }
         let count = st.nudges.entry(step.id.to_string()).or_default();
         if *count >= NUDGE_LIMIT {
+            if fingerprint_changed {
+                persist(&dir, &st, &Value::Object(obj.clone()), &silent, None)?;
+            }
             return Ok(silent);
         }
         *count += 1;
         let reply = json!({"ok":true,"nudge":format!("The open step is `{}`. {} Call adlc_next with action done when its work is ready, or next to see the packet again.",step.id,step.instruction_for(&st.run))});
         persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
         Ok(reply)
+    }
+
+    fn eval_turn_reply(&self, repo: &Repo, st: &mut RunState) -> Option<Value> {
+        let mode = self.eval.as_ref()?;
+        if !self.settle_eval(repo, st, mode, None) {
+            return None;
+        }
+        let mut reply = json!({"ok":true,"nudge":format!("{} Call next to see the result.", crate::eval::notice(st)),"notice":crate::eval::notice(st)});
+        crate::eval::update_reply(&mut reply, st);
+        if !st.questions.is_empty() {
+            reply["nudge"] =
+                json!("Eval owner-model answers are pending. Call done to settle them.");
+        }
+        Some(reply)
     }
 }
