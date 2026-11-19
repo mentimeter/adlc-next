@@ -31,6 +31,7 @@ pub struct Pack {
     pub id: String,
     pub files: Vec<String>,
     pub test_files: Vec<String>,
+    pub test_focus_skip_markers: Vec<String>,
     pub test: TestSpec,
     pub static_checks: Vec<StaticCheck>,
     pub syntax_check: Option<String>,
@@ -44,6 +45,30 @@ impl Pack {
     pub fn is_test(&self, path: &str) -> bool {
         adlc_paths::glob::any_match(&self.test_files, path)
     }
+    pub fn has_test_focus_skip_marker(&self, text: &str) -> bool {
+        self.test_focus_skip_markers.iter().any(|marker| {
+            let Some(first) = marker.chars().next() else {
+                return false;
+            };
+            let starts_identifier = is_identifier_char(first);
+            let ends_identifier = marker.chars().next_back().is_some_and(is_identifier_char);
+            text.match_indices(first).any(|(start, _)| {
+                let Some(after) = text[start..].strip_prefix(marker.as_str()) else {
+                    return false;
+                };
+                (!starts_identifier
+                    || !text[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(is_identifier_char))
+                    && (!ends_identifier || !after.chars().next().is_some_and(is_identifier_char))
+            })
+        })
+    }
+}
+
+fn is_identifier_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$')
 }
 
 pub const PACK_SCHEMA: &str = include_str!("../schema/adlc.pack-1.schema.json");
@@ -172,6 +197,10 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         id: source.into(),
         files: globs("files", &value["files"])?,
         test_files: globs("testFiles", &value["testFiles"])?,
+        test_focus_skip_markers: value
+            .get("testFocusSkipMarkers")
+            .map(strings)
+            .unwrap_or_default(),
         test: TestSpec {
             command: None,
             results: value["test"]["results"].as_str().map(String::from),

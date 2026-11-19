@@ -42,19 +42,23 @@ fn diff_failure(error: impl std::fmt::Display) -> Refusal {
     )
 }
 
+fn test_packs() -> Result<&'static [adlc_packs::manifest::Pack], Refusal> {
+    adlc_packs::manifest::builtin().map_err(|e| Refusal::new("not-ready", e.message, e.next))
+}
+
 fn test_path_matcher() -> Result<impl Fn(&str) -> bool, Refusal> {
-    let packs = adlc_packs::manifest::builtin()
-        .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+    let packs = test_packs()?;
     Ok(move |path: &str| packs.iter().any(|pack| pack.is_test(path)))
 }
 
 fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
     use adlc_signals::Status;
-    let is_test = test_path_matcher()?;
+    let packs = test_packs()?;
     let mut paths = Vec::new();
     for file in &diff.files {
         let path = file.status.renamed_from().unwrap_or(&file.path);
-        if !is_test(path) {
+        let mut matching_packs = packs.iter().filter(|pack| pack.is_test(path)).peekable();
+        if matching_packs.peek().is_none() {
             continue;
         }
         let changed = match file.status {
@@ -75,8 +79,13 @@ fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
                 while old.last().is_some_and(|line| line.trim().is_empty()) {
                     old.pop();
                 }
-                let mut new = file.new.as_deref().unwrap_or_default().split('\n');
-                !old.into_iter().all(|line| new.next() == Some(line))
+                let mut appended = file.new.as_deref().unwrap_or_default();
+                let keeps_old = old.into_iter().all(|line| {
+                    let (next, rest) = appended.split_once('\n').unwrap_or((appended, ""));
+                    appended = rest;
+                    next == line
+                });
+                !keeps_old || matching_packs.any(|pack| pack.has_test_focus_skip_marker(appended))
             }
         };
         if changed {
@@ -91,7 +100,7 @@ fn existing_test_signal() -> Signal {
     Signal {
         id: SignalId::ExistingTestChange,
         from: Source::Diff,
-        reason: "The committed diff rewrites or removes an existing test.".into(),
+        reason: "The committed diff changes an existing test file or how its tests run.".into(),
     }
 }
 
@@ -206,7 +215,7 @@ pub(crate) fn check_existing_tests(
         .any(|step| step == "plan-approval");
     let next = if st.existing_work.is_some() {
         format!(
-            "Use the approved spec if it covers {paths}. Otherwise, start a new run and revise the plan to list each file and its reason under ## Changed tests. Add new tests after the existing ones."
+            "Use the approved spec if it covers {paths}. Otherwise, start a new run and revise the plan to list each file and its reason under ## Changed tests. Add new tests after the existing ones without focus or skip markers."
         )
     } else {
         let recovery = if approval_pending {
@@ -215,7 +224,7 @@ pub(crate) fn check_existing_tests(
             "Restore the previously approved spec if it covers these changes. "
         };
         format!(
-            "Restore the existing assertions in {paths}. Add new tests after the existing ones, commit and call done. {recovery}If you still need to rewrite these tests, start a new run with each file and its reason under ## Changed tests."
+            "Restore the existing tests in {paths}. Add new tests after the existing ones without focus or skip markers, commit and call done. {recovery}If you still need to change these tests, start a new run with each file and its reason under ## Changed tests."
         )
     };
     Err(Refusal::new(
@@ -1551,6 +1560,52 @@ pub fn minimal(ctx: &CheckCtx) -> Outcome {
 #[cfg(all(test, unix))]
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod planted_fixture;
+
+#[cfg(test)]
+mod existing_test_change_tests {
+    use super::existing_test_changes;
+    use adlc_signals::{Diff, FileChange, Status};
+
+    fn appended_test(path: &str, appended: &str) -> Diff {
+        let old = "it('original', checkOriginal);\n\n";
+        Diff {
+            files: vec![FileChange {
+                path: path.into(),
+                status: Status::Modified,
+                old: Some(old.into()),
+                new: Some(format!("{old}{appended}\n")),
+                binary: false,
+                mode_changed: false,
+                symlink_changed: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn appended_focus_marker_counts_as_an_existing_test_change() {
+        let diff = appended_test("ready.test.js", "it.only('focused', checkFocused);");
+        assert_eq!(existing_test_changes(&diff).unwrap(), ["ready.test.js"]);
+    }
+
+    #[test]
+    fn appended_skip_marker_counts_as_an_existing_test_change() {
+        let diff = appended_test("ready.test.ts", "test.skip('skipped', checkSkipped);");
+        assert_eq!(existing_test_changes(&diff).unwrap(), ["ready.test.ts"]);
+    }
+
+    #[test]
+    fn appended_text_without_a_matching_pack_marker_does_not_count() {
+        for (path, appended) in [
+            ("ready.test.js", "it('new', checkNew);"),
+            ("ready.test.js", "exit(1);"),
+            ("ready.test.js", "// #[ignore] is a Rust attribute"),
+            ("ready.js", "it.only('focused', checkFocused);"),
+        ] {
+            let diff = appended_test(path, appended);
+            assert!(existing_test_changes(&diff).unwrap().is_empty(), "{diff:?}");
+        }
+    }
+}
 
 #[cfg(all(test, unix))]
 mod planted_tests {

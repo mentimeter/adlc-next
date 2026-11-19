@@ -338,6 +338,20 @@ fn inserting_ignore_before_an_existing_test_requires_approval() {
 }
 
 #[test]
+fn appending_ignore_to_an_existing_test_file_requires_approval() {
+    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
+    let ignored = NEW_TEST.replacen("#[test]", "#[test]\n#[ignore]", 1);
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        format!("{BASE_TEST}{ignored}"),
+    )
+    .unwrap();
+    commit(&f.top);
+    assert_test_change_refused(&f.ask("s", "done", json!({})));
+    assert!(existing_test_signal(&f));
+}
+
+#[test]
 fn minimal_test_rewrite_escalates_to_a_plan_and_build() {
     let (mut f, started) = BuilderRun::start(false, false, true);
     assert_eq!(started["step"], "minimal", "{started}");

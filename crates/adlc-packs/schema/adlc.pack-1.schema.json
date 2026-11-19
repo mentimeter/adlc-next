@@ -9,6 +9,7 @@
     "id": { "type": "string", "minLength": 1 },
     "files": { "$ref": "#/$defs/globs" },
     "testFiles": { "$ref": "#/$defs/globs" },
+    "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "test": {
       "type": "object",
       "additionalProperties": false,
