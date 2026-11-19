@@ -2,6 +2,7 @@
 
 use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{fs, time::Duration};
 
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
@@ -36,17 +37,6 @@ fn review_listed_commands() {
     let mut signals: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     signals["steps"] = json!(["review"]);
     fs::write(path, signals.to_string()).unwrap();
-    // The frozen record stores the SHA-256 of the exact fixture config above.
-    fs::write(
-        dir.join("frozen.json"),
-        json!({"files":[{
-            "path":".adlc/config.json",
-            "sha256":"f5d8af8084141ba1a66d3beacca34fe6f15755026e7faaa32e75a7f6518b9cda"
-        }]})
-        .to_string(),
-    )
-    .unwrap();
-
     let mut check = |id, command: &str, expected| {
         let reply = ask(json!({
             "id":id, "op":"tool-before", "session":"verifier", "parentSession":"owner",
@@ -65,14 +55,21 @@ fn review_listed_commands() {
             assert!(core::non_empty_str(&reply["next"]), "{reply}");
         }
     };
-    check(2, command, "allow");
-    check(3, &format!("{command} --eval x"), "deny");
+    check(2, command, "deny");
+    let sha256 = format!("{:x}", Sha256::digest(config.as_bytes()));
+    fs::write(
+        dir.join("frozen.json"),
+        json!({"files":[{"path":".adlc/config.json","sha256":sha256}]}).to_string(),
+    )
+    .unwrap();
+    check(3, command, "allow");
+    check(4, &format!("{command} --eval x"), "deny");
     let new = "node --test test/b.test.js";
     fs::write(
         repo.0.join(".adlc/config.json"),
         config.replace(command, new),
     )
     .unwrap();
-    check(4, new, "deny");
-    check(5, command, "deny");
+    check(5, new, "deny");
+    check(6, command, "deny");
 }

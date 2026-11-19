@@ -2530,7 +2530,7 @@ pub(crate) fn simple_runner(command: &str) -> Option<Runner> {
     if command.contains(['\0', '\r']) || crate::broad::has_glob_markers(command) {
         return None;
     }
-    let words = tokenise(command)
+    let words = tokenise(command.strip_suffix('\n').unwrap_or(command))
         .ok()?
         .into_iter()
         .map(|token| match token {

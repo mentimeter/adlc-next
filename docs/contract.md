@@ -1719,14 +1719,16 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   0x1F remain known gaps (**decided**, issues #58 and #89).
 - **Proposed (#423).** In `review` and `second-opinion`, a shell call may also run a listed command. The list includes
   `test.command`, every `test.scopes` command, and the static check commands of every built-in pack, after the
-  repository's `staticChecks` overrides. The call must be one simple command whose words, after quote removal, equal
-  the listed command's words, including any leading `NAME=value` words. It must have no chaining, pipes, redirects,
-  substitutions or `cd`, and its working directory must resolve to the repository root. In a static check, `{files}`
-  matches one or more words, each a relative path to an existing file inside the worktree. It must not start with
-  `-`, `@` or `+`, have a `..` segment, or be under `.git`.
-  The file must not be frozen, writable by the step, or harness-owned. A listed command then gets the known-runner
-  path checks. The list uses only config that matches the run's frozen record. A config that cannot be read lists
-  nothing; a command that does not split is not listed. A listed command is only as safe as the config that lists it.
+  repository's `staticChecks` overrides. A lint check is listed only if `staticChecks` overrides it. The call must be
+  one simple command whose words, after quote removal, equal the listed command's words, including any leading
+  `NAME=value` words. It must have no chaining, pipes, redirects, substitutions or `cd`, and its working directory
+  must resolve to the repository root. In a static check, `{files}` matches one or more words, each a relative path
+  to an existing file inside the worktree. It must not start with `-`, `@` or `+`, have a `..` segment, or be under
+  `.git`.
+  The file must not be frozen, writable by the step, or harness-owned. A hard link to a frozen file is a known gap:
+  `{files}` can still match the link. A listed command then gets the known-runner path checks. The list uses only
+  readable config that matches the run's frozen record. With no frozen config, nothing is listed. A command that
+  does not split is not listed. A listed command is only as safe as the config that lists it.
   The verifier runs it through the harness shell, not through the core's isolated run.
 - A redirect on `cd` is checked from the folder the shell was in before the change, because the shell opens the
   redirect first (**decided**, issue #52).

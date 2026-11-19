@@ -139,6 +139,15 @@ fn review_allows_configured_test_command() {
 }
 
 #[test]
+fn review_accepts_one_trailing_newline() {
+    let fixture = with_test("review", TEST);
+    fixture.assert_shell(&format!("{TEST}\n"), "allow");
+    for suffix in ["\n\n", ";\n", "\ntouch x\n"] {
+        fixture.assert_unknown(&format!("{TEST}{suffix}"));
+    }
+}
+
+#[test]
 fn second_opinion_allows_configured_test_command() {
     with_test("second-opinion", TEST).assert_shell(TEST, "allow");
 }
@@ -280,6 +289,20 @@ fn review_static_check_files_excludes_writable_and_frozen_paths() {
     }
 }
 
+#[test]
+fn review_static_check_files_denies_a_case_alias_of_a_frozen_path() {
+    let fixture = Fixture::new(
+        "review",
+        json!({"staticChecks":{"typescript/typecheck":"node lint.js {files}"}}),
+    );
+    fixture.repo.write("src/frozen.ts", "");
+    if !fixture.repo.top.join("src/FROZEN.ts").is_file() {
+        return; // This disk treats the two spellings as different paths.
+    }
+    fixture.freeze(&[".adlc/config.json", "src/frozen.ts"]);
+    fixture.assert_unknown("node lint.js src/FROZEN.ts");
+}
+
 #[cfg(unix)]
 #[test]
 fn review_static_check_files_denies_symlink_escapes() {
@@ -381,6 +404,11 @@ fn plan_approval_still_denies_test_command() {
     for step in ["plan-approval", "questions"] {
         with_test(step, TEST).assert_shell(TEST, "deny");
     }
+}
+
+#[test]
+fn narrow_build_still_denies_configured_test_command() {
+    with_test("build", TEST).assert_unknown(TEST);
 }
 
 #[test]
