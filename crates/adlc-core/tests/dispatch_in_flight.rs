@@ -165,6 +165,41 @@ fn offered_then_started_waits_until_child_ends_for_both_roles() {
 }
 
 #[test]
+fn named_builder_dispatch_is_offered_after_child_ends_or_record_expires() {
+    for recovery in ["turn-ended", "stale"] {
+        let (f, _) = Fixture::new("builder");
+        f.tool("child", Some("holder"), "read");
+        let child = f.ask("child", "next", json!({}));
+        assert!(child["dispatch"].is_null(), "{child}");
+        f.waiting(&f.ask("holder", "next", json!({})), "builder");
+        if recovery == "turn-ended" {
+            f.ask("child", "turn-ended", json!({}));
+        } else {
+            let path = f.dir.join("dispatch.json");
+            let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            record["lastSeen"] = json!(1);
+            fs::write(path, record.to_string()).unwrap();
+        }
+        let reply = f.ask("holder", "next", json!({}));
+        assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
+        let instruction = reply["instruction"].as_str().unwrap();
+        if recovery == "stale" {
+            assert!(instruction.starts_with("The earlier builder made no tool call for 10 minutes. Make sure it has stopped, then dispatch it again."), "{reply}");
+        } else {
+            assert!(instruction.starts_with(support::BUILDER_RUNNING), "{reply}");
+        }
+        let repo = git::discover(&f.path).unwrap();
+        assert_eq!(
+            state::load(&repo.common_dir, &f.run)
+                .unwrap()
+                .builder
+                .as_deref(),
+            Some("child")
+        );
+    }
+}
+
+#[test]
 fn stale_started_dispatch_is_explained_and_offered_again() {
     for (role, op) in [
         ("planner", "next"),

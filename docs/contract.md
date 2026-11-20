@@ -1420,8 +1420,9 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   was named at `build` or later), `static-checks` and `mutation` has `dispatch: null` and an instruction that starts
   `Continue as the builder in this session`. At any other step, with open questions, or while the run waits for a
   person, it has `dispatch: null` and tells the builder to return to the main agent.
-- (#407) When another session receives a builder dispatch for a step the named builder still serves or continues into,
-  the instruction first says to wait if that builder is still running; the dispatch stays available if it ended without finishing.
+- (#407) When no started, live dispatch record exists and another session receives a builder dispatch for a step the
+  named builder still serves or continues into, the instruction says to wait if that builder is still running;
+  the dispatch stays available if it ended without finishing. A stale record's recovery warning comes first.
 - `questionPrompt` (**proposed**, #502) is present only in `questions`, while planner questions are open, when the
   adapter reported `questions` at `start`, outside eval mode, and when personal settings load with away answers off.
   An open handover or approval question leaves it out. It is

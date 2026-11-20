@@ -50,8 +50,32 @@ fn main_packet_waits_for_the_builder_already_serving_build() {
     assert!(child["dispatch"].is_null(), "{child}");
     let main = builder_request(&engine, "builder-scenario", "next");
     assert_eq!(main["step"], "build", "{main}");
-    assert_builder_dispatch_wait(&main, true);
-    assert_builder_dispatch_wait(&builder_request(&engine, "builder-scenario", "next"), true);
+    for packet in [main, builder_request(&engine, "builder-scenario", "next")] {
+        assert_eq!(packet["ok"], true, "{packet}");
+        assert!(packet["dispatch"].is_null(), "{packet}");
+        assert_eq!(packet["waitingFor"], "subagent", "{packet}");
+        let instruction = packet["instruction"].as_str().unwrap();
+        assert_eq!(
+            instruction,
+            "A builder is already running for build. Do not dispatch it again. Wait for it to return, then call next."
+        );
+        assert!(
+            !instruction.starts_with("Continue as the builder"),
+            "{packet}"
+        );
+        assert!(
+            adlc_core::steps::word_count(instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            "{instruction}"
+        );
+        let repo = adlc_core::git::discover(&s.top).unwrap();
+        assert_eq!(
+            adlc_core::state::load(&repo.common_dir, &s.run)
+                .unwrap()
+                .builder
+                .as_deref(),
+            Some("child-builder")
+        );
+    }
 }
 
 #[test]

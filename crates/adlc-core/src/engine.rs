@@ -2192,12 +2192,13 @@ impl Engine {
         };
         let in_flight = crate::dispatch_state::in_flight(&state_dir, st.open, now_millis())
             .filter(&matches_dispatch);
-        if in_flight.is_none()
-            && let Some(stale) = crate::dispatch_state::stale(&state_dir, st.open, now_millis())
-                .filter(&matches_dispatch)
-        {
-            instruction = format!("{} {instruction}", stale.stale_prefix());
-        }
+        let stale = in_flight
+            .is_none()
+            .then(|| {
+                crate::dispatch_state::stale(&state_dir, st.open, now_millis())
+                    .filter(&matches_dispatch)
+            })
+            .flatten();
         let dispatch = if in_flight.is_some() { None } else { dispatch };
         let builder_step = st.builder_step.as_deref();
         if dispatch.as_ref().is_some_and(|d| d.role == "builder")
@@ -2213,6 +2214,9 @@ impl Engine {
             }
         {
             instruction = format!("{} {instruction}", crate::build_steps::BUILDER_RUNNING);
+        }
+        if let Some(stale) = stale {
+            instruction = format!("{} {instruction}", stale.stale_prefix());
         }
         let dispatch = dispatch
             .as_ref()
