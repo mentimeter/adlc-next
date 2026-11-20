@@ -1622,7 +1622,16 @@ pub(crate) fn after_with_eval(
             .iter()
             .take(st.open)
             .any(|id| id == "minimal");
-    let rebuild = review_rebuild_needed(repo, st, &dir, step, &run.derived.steps)?;
+    let rebuild = if step == "static-checks" && build_after_review(&run.derived.steps, st.open) {
+        // Mutation requires the implementation from build. Refresh it before
+        // mutation starts, rather than relying on the earlier review to close.
+        match (checked_build_tree(repo, st)?, head(&repo.top)?) {
+            (Some(built), Some(current)) => review_trees_differ(repo, st, &built, &current)?,
+            _ => false,
+        }
+    } else {
+        review_rebuild_needed(repo, st, &dir, step, &run.derived.steps)?
+    };
     run.derived.steps = adlc_signals::steps::reschedule_with_build(
         &run.derived.steps,
         st.open,

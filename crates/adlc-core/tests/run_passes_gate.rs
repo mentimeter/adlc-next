@@ -2647,10 +2647,11 @@ fn review_reopens_build_if_rechecks_restore_the_reviewed_tree() {
     let (run, _) = scoped_review_fixed();
     let path = "src/lib.rs";
     let reviewed = std::fs::read_to_string(run.repo.0.join(path)).unwrap();
-    let intermediate = run.repo.commit(path, &format!("// An extra change.\n{reviewed}"));
+    let intermediate = run
+        .repo
+        .commit(path, &format!("// An extra change.\n{reviewed}"));
     assert_eq!(run.call(&["done"])["step"], "static-checks");
     let final_head = run.repo.commit(path, &reviewed);
-    assert_eq!(run.call(&["done"])["step"], "mutation");
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "build", "{packet}");
     for next in ["static-checks", "mutation"] {
