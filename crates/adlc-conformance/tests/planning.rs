@@ -167,6 +167,96 @@ fn duplicate_ticket_keys_are_refused_before_sealing() {
     }
 }
 
+/// Contract 7.2 (#501): a number picks a planner option, and an unclear reply asks again.
+#[test]
+fn numbered_and_unclear_answers_contract() {
+    let Some(bin) = core::bin_or_skip("numbered_and_unclear_answers_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let change = repo.0.join(&folder);
+    std::fs::create_dir_all(&change).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+    )
+    .unwrap();
+    let questions = json!([
+        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."},
+        {"id":"D2","text":"Add a header row?","options":["Add a header row","No header row"],"recommended":"Add a header row","reason":"Names each column."}
+    ]);
+    std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
+    fixture::git(&repo.0, &["add", "--", &folder]);
+    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    let mut reply = ask(&mut serve, &mut id, "done", json!({}));
+    if reply["refusal"]["code"] == "uncommitted-changes" {
+        fixture::git(&repo.0, &["add", "--", &folder]);
+        fixture::git(
+            &repo.0,
+            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+        );
+        reply = ask(&mut serve, &mut id, "done", json!({}));
+    }
+    assert_eq!(reply["step"], "questions", "{reply}");
+    let answer = |serve: &mut Serve, id: &mut u32, question: &str, text: &str| {
+        ask(
+            serve,
+            id,
+            "answer",
+            json!({"question":question,"text":text}),
+        )
+    };
+    let unclear = answer(&mut serve, &mut id, "D2", "yes");
+    assert_eq!(unclear["refusal"]["code"], "unclear-answer", "{unclear}");
+    let reply = "D1 2, D2 1";
+    assert_eq!(answer(&mut serve, &mut id, "D1", reply)["ok"], true);
+    assert_eq!(answer(&mut serve, &mut id, "D2", reply)["ok"], true);
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(repo.0.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
+    )
+    .unwrap();
+    let answers: Vec<_> = state["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["question"].clone(), a["text"].clone(), a["reply"].clone()))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (json!("D1"), json!("TSV"), json!(reply)),
+            (json!("D2"), json!("Add a header row"), json!(reply)),
+        ]
+    );
+    let ticket: Value =
+        serde_json::from_slice(&std::fs::read(change.join("ticket.json")).unwrap()).unwrap();
+    assert_eq!(ticket["decisions"][0]["answer"], "TSV");
+    assert_eq!(ticket["decisions"][1]["answer"], "Add a header row");
+}
+
 #[test]
 fn recommendation_and_away_status_contract() {
     let Some(bin) = core::bin_or_skip("recommendation_and_away_status_contract") else {

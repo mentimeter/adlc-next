@@ -1560,27 +1560,23 @@ impl Engine {
                 "Call next to see the open questions.",
             ));
         };
-        Self::check_answer_options(&st.questions[index], text)?;
-        self.record_owner_answer(st, repo, index, text, AnswerBy::Owner)
+        let chosen = Self::check_answer_options(&st.questions[index], text)?;
+        self.record_answer(st, repo, index, &chosen.text, chosen.reply, AnswerBy::Owner)
     }
 
-    pub(crate) fn check_answer_options(question: &Question, text: &str) -> Result<(), Refusal> {
+    /// The answer to record: the owner's text, or the option their number picked.
+    pub(crate) fn check_answer_options(
+        question: &Question,
+        text: &str,
+    ) -> Result<crate::answer_choice::Chosen, Refusal> {
         if question.id == crate::test_command::QUESTION {
-            return crate::test_command::validate_answer(text);
+            crate::test_command::validate_answer(text)?;
+            return Ok(crate::answer_choice::Chosen {
+                text: text.to_string(),
+                reply: None,
+            });
         }
-        let options = &question.options;
-        let choice = text.trim().to_lowercase();
-        if !options.is_empty() && !options.iter().any(|o| o.to_lowercase() == choice) {
-            return Err(Refusal::new(
-                "not-an-answer",
-                format!("`{}` is not one of the options.", text.trim()),
-                format!(
-                    "Reply to what the owner wrote first, then ask again; the reply must be one of: {}. The question stays open.",
-                    options.join(", ")
-                ),
-            ));
-        }
-        Ok(())
+        crate::answer_choice::resolve(question, text)
     }
 
     /// All answers for the owner, including the away policy, use this path.
@@ -1590,6 +1586,19 @@ impl Engine {
         repo: &Repo,
         index: usize,
         text: &str,
+        by: AnswerBy,
+    ) -> Result<Value, Refusal> {
+        self.record_answer(st, repo, index, text, None, by)
+    }
+
+    /// `reply` keeps the owner's own words when they differ from the recorded answer.
+    fn record_answer(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        index: usize,
+        text: &str,
+        reply: Option<String>,
         by: AnswerBy,
     ) -> Result<Value, Refusal> {
         let question = st.questions[index].clone();
@@ -1612,6 +1621,7 @@ impl Engine {
                 text
             }
             .to_string(),
+            reply,
             by,
             at: now_millis(),
         });
@@ -1958,7 +1968,7 @@ impl Engine {
             instruction = format!("{PROOF_TREE} {instruction}");
         }
         if step == "questions" && !st.questions.is_empty() {
-            instruction = "Show the questions, recommended answer and reason in chat. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. Submit the owner's reply word for word with answer, then follow the next packet.".into();
+            instruction = "Show the questions, recommended answer and reason in chat, with each question's options numbered from 1 in the packet's order. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. The owner may pick an option by its text or its number, and may answer several questions in one reply, such as `D1 2, D2 1`. Submit the owner's reply word for word with answer, once for each question it answers. Never pick an option for the owner: submit an unclear reply such as `yes` as written, and the core says what to ask. Then follow the next packet.".into();
         }
         let test_command_question = crate::test_command::pending(st);
         if test_command_question {

@@ -289,6 +289,7 @@ fn approval_preserves_state_written_during_confirmation() {
         st.flail.insert("build".into(), 2);
         st.nudges.insert("plan-approval".into(), 1);
         st.answers.push(state::Answer {
+            reply: None,
             question: "other".into(),
             text: "verbatim".into(),
             by: state::AnswerBy::Owner,
@@ -389,6 +390,7 @@ fn approval_rechecks_decisions_against_reloaded_answers() {
     let mut confirm = During(|| {
         let mut st = state::load(&discovered.common_dir, &run).unwrap();
         st.answers.push(state::Answer {
+            reply: None,
             question: "D1".into(),
             text: "new answer".into(),
             by: state::AnswerBy::Owner,
