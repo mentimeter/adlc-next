@@ -151,7 +151,7 @@ mod tests {
             let brief = for_work(&ctx, &work, &"Request details. ".repeat(200))
                 .unwrap()
                 .brief_for(ctx.run, "", &top.join("request.txt"));
-            assert!(brief.contains("If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests"), "{brief}");
+            assert!(brief.contains("List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests"), "{brief}");
             for text in required {
                 assert!(brief.contains(text), "Missing {text}: {brief}");
             }

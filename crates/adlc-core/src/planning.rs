@@ -21,7 +21,7 @@ pub(crate) use standard_questions;
 
 macro_rules! predict_test_edits {
     () => {
-        " Read tests beside changed files."
+        " Read tests beside changed files. List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests before ---: - `<test file>`: <reason>."
     };
 }
 pub(crate) use predict_test_edits;
@@ -31,8 +31,7 @@ macro_rules! request_check_plan {
         concat!(
             "Check each requirement against existing code and tests/docs; ",
             $crate::planning::standard_questions!(),
-            $crate::planning::predict_test_edits!(),
-            " If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests before ---: - `<test file>`: <why its expected behavior changes>."
+            $crate::planning::predict_test_edits!()
         )
     };
 }
@@ -65,7 +64,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
     let brief = brief
         .replacen(
             request_check_plan!(),
-            &format!(concat!("Check requirements against code/tests/docs for conflicts, relied-on behavior, safety and hidden scope. {} Name file and behavior; offer 2–3 choices. Recommend existing behavior unless explicitly changed, never unsafe work. Give one exact recommendation and one-line reason; options:[] means free text.", predict_test_edits!(), " List changed/removed test expectations under ## Changed tests: - `<test file>`: <why>."), threshold),
+            &format!(concat!("Check requirements against code/tests/docs for conflicts, relied-on behavior, safety and hidden scope. {} Name file and behavior; offer 2–3 choices. Recommend existing behavior unless explicitly changed, never unsafe work. Give one exact recommendation and one-line reason; options:[] means free text.", predict_test_edits!()), threshold),
             1,
         )
         .replacen(
@@ -173,7 +172,7 @@ pub(crate) fn issue_brief(
     // Shorten the checks only if the context and the request cut do not fit.
     let template = template.replacen(
         request_check_plan!(),
-        concat!("Check requirements against code and tests/docs. Ask one question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk), naming file and behavior with 2-3 alternatives (keep behavior, follow request, smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written. Give one recommended option matching byte for byte and a one-line reason; with options:[] suggest a free-text answer.", predict_test_edits!(), " List changed/removed test expectations under ## Changed tests before ---: - `<test file>`: <why>."),
+        concat!("Check requirements against code and tests/docs. Ask one question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk), naming file and behavior with 2-3 alternatives (keep behavior, follow request, smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written. Give one recommended option matching byte for byte and a one-line reason; with options:[] suggest a free-text answer.", predict_test_edits!()),
         1,
     );
     render(&template)
@@ -727,13 +726,64 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn planner_variants_list_behavior_preserving_test_edits() {
+        let expected = "List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests before ---: - `<test file>`: <reason>.";
+        for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
+            assert!(brief.contains(expected), "{brief}");
+            for level in [
+                QuestionsLevel::Default,
+                QuestionsLevel::CloseCalls,
+                QuestionsLevel::EveryChoice,
+            ] {
+                assert!(personal_brief(brief, level).contains(expected));
+                assert!(outside_states_brief(brief, level).contains(expected));
+            }
+        }
+        let dispatch = Dispatch {
+            role: "planner".into(),
+            model: None,
+            effort: None,
+            brief: BRIEF,
+            input: None,
+        };
+        let issue = issue_brief(
+            &dispatch,
+            RUN,
+            &"word ".repeat(500),
+            std::path::Path::new("state"),
+            "",
+            BRIEF,
+            "",
+        );
+        assert!(issue.contains(expected), "{issue}");
+        let fallback = (1..150)
+            .find_map(|words| {
+                let shape = "shape ".repeat(words);
+                let rendered = issue_brief(
+                    &dispatch,
+                    RUN,
+                    &"word ".repeat(500),
+                    std::path::Path::new("state"),
+                    &shape,
+                    BRIEF,
+                    "",
+                );
+                (rendered.contains("Check requirements against code and tests/docs.")
+                    && word_count(&rendered) <= MAX_BRIEF_WORDS)
+                    .then_some(rendered)
+            })
+            .expect("a bounded issue brief must use the short fallback");
+        assert!(fallback.contains(expected), "{fallback}");
+    }
+
     pub(crate) fn assert_keeps_test_guidance(brief: &str) {
         assert!(
             brief.contains("Absence-only? Test retained behavior."),
             "{brief}"
         );
         assert!(
-            brief.contains("Read tests beside changed files. If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests"),
+            brief.contains("Read tests beside changed files. List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests"),
             "{brief}"
         );
     }
@@ -851,8 +901,8 @@ pub(crate) mod tests {
             "recommend existing behavior",
             "unless the request explicitly changes it",
             "## Changed tests",
-            "If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests",
-            "- `<test file>`: <why its expected behavior changes>",
+            "List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests",
+            "- `<test file>`: <reason>",
             "CI-installed tools",
             "filters reject `--`",
             "write for a product manager: plain words",
@@ -886,7 +936,7 @@ pub(crate) mod tests {
                 input: None,
             }
             .brief_for(RUN, &"Change the outcome. ".repeat(200), file);
-            assert!(brief.contains("If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests"), "{brief}");
+            assert!(brief.contains("List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests"), "{brief}");
             assert!(brief.contains(required), "{brief}");
             assert!(brief.contains("installs each outside tool"), "{brief}");
             assert!(brief.contains("bare `--`"), "{brief}");

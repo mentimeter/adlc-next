@@ -273,7 +273,8 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
     }
     if let Some(body) = spec.section(Section::ChangedTests) {
         let start = spec.starts[&Section::ChangedTests];
-        let next = "List each changed test file on its own line as - `<test file>`: <why its expected behavior changes>.";
+        let next =
+            "List each changed test file on its own line as - `<test file>`: <why it changes>.";
         if body.trim().is_empty() {
             errors.push(problem(
                 Some(start - 1),

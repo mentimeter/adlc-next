@@ -311,6 +311,66 @@ impl Run {
 }
 
 #[test]
+fn builtin_review_refuses_unreadable_plan_or_approval_before_packet_lookup() {
+    for case in ["plan", "approval"] {
+        let mut run = Run::new(clean, false);
+        run.prepare_builtin_ticket();
+        run.repo
+            .write("tests/ready.rs", "#[test]\nfn before() {}\n");
+        run.commit();
+        run.base = git(&run.repo.top, &["rev-parse", "HEAD"]);
+        let spec = support::planning::SPEC.replace(
+            "\n---",
+            "\n## Changed tests\n- `tests/ready.rs`: Rename the test.\n\n---",
+        );
+        run.repo
+            .write(&format!(".adlc/changes/{}/spec.md", run.id), &spec);
+        run.commit();
+        let covered = adlc_core::planning::covered_plan(&run.repo.top, &run.id).unwrap();
+        let statement =
+            adlc_core::planning::approval_statement(&run.repo.top, &run.id, &covered).unwrap();
+        adlc_evidence::append_person(
+            &run.repo.top,
+            &run.id,
+            statement,
+            &adlc_evidence::Signer::Unsigned,
+        )
+        .unwrap();
+        run.repo.write("tests/ready.rs", "#[test]\nfn after() {}\n");
+        if case == "plan" {
+            run.repo.write(
+                &format!(".adlc/changes/{}/spec.md", run.id),
+                "Invalid spec\n",
+            );
+        }
+        run.commit();
+        run.use_builtin();
+        if case == "approval" {
+            git(
+                &run.repo.top,
+                &["update-ref", &format!("refs/adlc/cert/{}", run.id), "HEAD"],
+            );
+        }
+        let refused = run.call("done");
+        assert_eq!(refused["ok"], false, "{case}: {refused}");
+        let (code, text) = if case == "plan" {
+            ("not-ready", "The spec has no title")
+        } else {
+            ("evidence", "Certificate commit")
+        };
+        assert_eq!(refused["refusal"]["code"], code, "{case}: {refused}");
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(text),
+            "{case}: {refused}"
+        );
+        assert!(!run.dir().join("review.json").exists(), "{case}: {refused}");
+    }
+}
+
+#[test]
 fn review_statement_keeps_patch_id_after_run_data_commit() {
     let run = Run::new(clean, false);
     let before = adlc_evidence::subject(

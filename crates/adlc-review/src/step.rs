@@ -387,6 +387,20 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
+    // A fix can change an approved test even when another reviewer found the
+    // issue. Re-run tests on that fix without widening other reviewer choices.
+    if ctx.kind == Kind::Review
+        && state.round > 1
+        && let Some(plan) = ctx.approved_plan
+        && packet
+            .files
+            .iter()
+            .any(|file| plan.changed_test_paths().any(|path| path == file.path))
+        && !state.reviewers.iter().any(|id| id == "tests")
+    {
+        state.reviewers.push("tests".into());
+        state.reviewers.sort();
+    }
     let resolution = if ctx.kind == Kind::SecondOpinion {
         let review = state::load(ctx.run_dir)?;
         if state.round == 1 {

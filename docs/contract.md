@@ -150,7 +150,7 @@ Markdown prose with no ids in it (**decided**). A spec has two parts, split by a
 | `## Behavior choices` | Optional. One line per choice someone who uses the change can see | **Yes** |
 | `## Out of scope` | What someone might assume this change does, and it does not (may be empty) | **Yes** |
 | `## Known gaps` (**Proposed #324**) | Required only for existing work. What intent asks for but the commits lack and nobody will build in this run; `None.` is valid | **Yes** |
-| `## Changed tests` (**Proposed #420**) | Optional. One ``- `<test file>`: <why its expected behavior changes>`` line per changed or removed existing test file | **Yes** |
+| `## Changed tests` (**Proposed #420**) | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file | **Yes** |
 | `## Outside states` (**Proposed #479**) | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
 | `## Appendix` | The parts below, in this order | No |
@@ -399,9 +399,11 @@ the working tree only. The step's instruction says the same. Passing
 writes no statement and finishes the run, waiting for the owner. There is no merge path or merge setting. An unavailable tail is silently omitted.
 
 **Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
-reviewers and each choice's reasons in `review.json`. Later rounds run only reviewers that raised confirmed findings, on
-the fix's diff. A later-round packet also lists, as read-only context, the paths the run changed since its base before
-the fix. It carries the earlier diff of each file the fix changes again and of the run's frozen tests, in that order of
+reviewers and each choice's reasons in `review.json`. Later rounds run reviewers that raised confirmed findings, on
+the fix's diff. **Proposed (#478).** When a fix changes a test listed in the current approved `## Changed tests`, the
+`tests` reviewer also runs on that fix, even if it raised no confirmed findings. A later-round packet also lists, as
+read-only context, the paths the run changed since its base before the fix. It carries the earlier diff of each file
+the fix changes again and of the run's frozen tests, in that order of
 priority; findings still cite only the fix's diff. These diffs are capped at 128 KiB of serialized entries. Entries drop
 their diff, then are dropped, before context would exceed the packet's size cap, including its system prompt. Omit
 `earlier` when empty. The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
@@ -418,8 +420,9 @@ neighbors' contents; a neighbor name that the secret scrubber would change is le
 **Proposed (#478).** When the current covered plan has `## Changed tests` and a person's approval covers its
 digest, the `tests` reviewer's packet also carries `changedTests`: one `{path, reason}` entry per listed file, in
 spec order, with the reason scrubbed like other packet text. An entry whose path the scrubber would change is left
-out. A plan or approval that cannot be read leaves the field out and does not stop review. The field adds the tests
-reviewer's second `review-packet` evidence entry, as `testNeighbors` does. The reviewer
+out. If the optional packet lookup cannot read the plan or approval, it leaves the field out and does not itself stop
+review. The separate existing-test gate and evidence-chain checks may still refuse before review. The field adds the
+tests reviewer's second `review-packet` evidence entry, as `testNeighbors` does. The reviewer
 compares each listed file's diff in the packet with its reason and flags a change that goes beyond it, such as a
 removed or weakened assertion when the reason is a rename. It cites the test file and a new-side line of the
 change. The field is absent without that section, and other reviewers' packets and their recorded hash never carry
