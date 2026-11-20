@@ -101,6 +101,66 @@ fn notification_eval_finish_is_silent_even_with_personal_opt_in() {
 }
 
 #[test]
+fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
+    let repo = support::scratch_repo("eval-long-plan");
+    git_text(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic base",
+        ],
+    );
+    let (mode, _) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
+    );
+    let engine =
+        Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode.clone()));
+    let started = start(&engine);
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_plan(&repo, run);
+    let path = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let long = format!("{}.", vec!["word"; 26].join(" "));
+    let spec = support::planning::SPEC.replace("Keep exported rows readable.", &long);
+    std::fs::write(&path, &spec).unwrap();
+    let covered = adlc_core::planning::covered_plan(&repo, run).unwrap();
+    let mut statement = adlc_core::planning::approval_statement(&repo, run, &covered).unwrap();
+    statement.predicate.eval = true;
+    adlc_evidence::append(
+        &repo,
+        run,
+        statement,
+        &adlc_evidence::Signer::Eval { key: None },
+    )
+    .unwrap();
+    let discovered = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&discovered.common_dir, run);
+    adlc_ticket::approval::decide(&dir, &covered, &[]).unwrap();
+    adlc_packs::freeze::accept_planner_ticket(&repo, run, &dir).unwrap();
+    let check = || {
+        adlc_core::planning::check_approval(&CheckCtx {
+            eval: Some(&mode),
+            top: &repo,
+            run,
+            state_dir: &dir,
+            answers: &[],
+            on_done: true,
+        })
+    };
+    let outcome = check();
+    assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+    std::fs::write(&path, spec.replace("word word", "changed word")).unwrap();
+    let outcome = check();
+    assert!(
+        matches!(&outcome, Outcome::NotReady { next, .. } if next.contains("sentence")),
+        "{outcome:?}"
+    );
+}
+
+#[test]
 fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     let repo = support::scratch_repo("eval-auth");
     git_text(

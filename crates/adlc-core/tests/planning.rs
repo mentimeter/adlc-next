@@ -2149,6 +2149,58 @@ fn approve(model: &mut Model, reply: &Value) {
 }
 
 #[test]
+fn approved_long_plan_passes_planning_but_changed_text_is_refused() {
+    let (mut model, run) = start("approved-long-plan");
+    valid_files(&mut model, &run);
+    write(&mut model, &run, "questions.json", "[]");
+    let long = format!("{}.", vec!["word"; 26].join(" "));
+    let spec = SPEC.replace("Keep exported rows readable.", &long);
+    write(&mut model, &run, "spec.md", &spec);
+    let refused = model.one(Call::send("done"));
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("sentence"),
+        "{refused}"
+    );
+
+    let covered = adlc_core::planning::covered_plan(&model.repo, &run).unwrap();
+    let statement = adlc_core::planning::approval_statement(&model.repo, &run, &covered).unwrap();
+    adlc_evidence::append_person(
+        &model.repo,
+        &run,
+        statement,
+        &adlc_evidence::Signer::Unsigned,
+    )
+    .unwrap();
+    assert!(adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "questions", "{reply}");
+    write(
+        &mut model,
+        &run,
+        "spec.md",
+        &spec.replace("word word", "changed word"),
+    );
+    let stale = model.one(Call::send("done"));
+    assert_eq!(stale["refusal"]["code"], "not-ready", "{stale}");
+    assert!(
+        stale["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("sentence"),
+        "{stale}"
+    );
+    write(&mut model, &run, "spec.md", &spec);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let reply = model.one(Call::send("done"));
+    assert_ne!(reply["refusal"]["code"], "not-ready", "{reply}");
+}
+
+#[test]
 fn planner_brief_alone_yields_a_valid_first_plan() {
     let (mut model, run) = start("planning-brief-alone");
     let reply = model.one(Call::send("next"));

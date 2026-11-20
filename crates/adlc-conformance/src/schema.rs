@@ -196,6 +196,7 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "spec-readability.",
         fields: &[
             req("intent", Ty::Str),
+            opt("target", Ty::OneOf(&["Out of scope"])),
             req("existingWork", Ty::Bool),
             req(
                 "expect",

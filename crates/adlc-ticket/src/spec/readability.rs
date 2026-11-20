@@ -22,7 +22,8 @@ fn report(
         .take(6)
         .map(|word| word.text)
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+        .replace('`', "");
     if words.len() > 6 {
         quote.push('…');
     }
@@ -117,6 +118,25 @@ fn list_marker(line: &str) -> bool {
             .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
+struct Item<'a> {
+    indent: usize,
+    line: usize,
+    words: Vec<Word<'a>>,
+}
+
+fn finish_item(problems: &mut Vec<Problem>, section: Section, item: Item<'_>) {
+    if item.words.len() > 40 {
+        report(
+            problems,
+            section,
+            &item.words,
+            "list item is over 40 words",
+            "Split the list item.",
+        );
+        problems.last_mut().unwrap().line = Some(item.line);
+    }
+}
+
 impl Spec {
     pub(crate) fn check_readability(&self, existing_work: bool) -> Vec<Problem> {
         let mut problems = Vec::new();
@@ -132,9 +152,7 @@ impl Spec {
                 continue;
             };
             let mut words = Vec::new();
-            let mut item = Vec::new();
-            let mut list = false;
-            let mut list_indent = 0;
+            let mut items: Vec<Item<'_>> = Vec::new();
             let mut fence = None;
             for (offset, line) in body.lines().enumerate() {
                 let trimmed = line.trim_start();
@@ -151,53 +169,47 @@ impl Spec {
                 let skip = in_fence || blank || heading || table || quote;
                 let marker = !skip && list_marker(trimmed);
                 let indent = line.len() - trimmed.len();
-                let end_item = list
-                    && (marker || heading || table || quote || (!skip && indent <= list_indent));
-                if skip || marker || end_item {
-                    check_block(&mut problems, section, &words, list);
+                let ends_item = !skip && items.last().is_some_and(|item| indent <= item.indent);
+                if skip || marker || ends_item {
+                    check_block(&mut problems, section, &words, !items.is_empty());
                     words.clear();
                 }
-                if end_item {
-                    if item.len() > 40 {
-                        report(
-                            &mut problems,
-                            section,
-                            &item,
-                            "list item is over 40 words",
-                            "Split the list item.",
-                        );
+                if heading || table || quote {
+                    while let Some(item) = items.pop() {
+                        finish_item(&mut problems, section, item);
                     }
-                    item.clear();
-                    list = false;
+                } else if !skip {
+                    while items.last().is_some_and(|item| indent <= item.indent) {
+                        finish_item(&mut problems, section, items.pop().unwrap());
+                    }
                 }
                 if skip {
                     continue;
                 }
+                let line_number = self.starts[&section] + offset;
                 if marker {
-                    list = true;
-                    list_indent = indent;
+                    items.push(Item {
+                        indent,
+                        line: line_number,
+                        words: Vec::new(),
+                    });
                 }
                 let line_words: Vec<_> = line
                     .split_whitespace()
+                    .skip(usize::from(marker))
                     .map(|text| Word {
                         text,
-                        line: self.starts[&section] + offset,
+                        line: line_number,
                     })
                     .collect();
-                if list {
-                    item.extend(line_words.iter().cloned());
+                if let Some(item) = items.last_mut() {
+                    item.words.extend(line_words.iter().cloned());
                 }
                 words.extend(line_words);
             }
-            check_block(&mut problems, section, &words, list);
-            if item.len() > 40 {
-                report(
-                    &mut problems,
-                    section,
-                    &item,
-                    "list item is over 40 words",
-                    "Split the list item.",
-                );
+            check_block(&mut problems, section, &words, !items.is_empty());
+            while let Some(item) = items.pop() {
+                finish_item(&mut problems, section, item);
             }
         }
         problems

@@ -283,8 +283,17 @@ fn spec_readability_vectors_run_at_planning_stages() {
         support::planning::write_plan(&repo.0, run);
         let dir = repo.0.join(".adlc/changes").join(run);
         fs::write(dir.join("questions.json"), "[]").unwrap();
-        let mut spec =
-            support::planning::SPEC.replace("Keep exported rows readable.", case.str("intent"));
+        let section = case
+            .value
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or("Intent");
+        let original = if section == "Out of scope" {
+            "Remote storage."
+        } else {
+            "Keep exported rows readable."
+        };
+        let mut spec = support::planning::SPEC.replace(original, case.str("intent"));
         if case.get("existingWork") == true {
             let path = dir.join("ticket.json");
             let mut ticket: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -319,7 +328,7 @@ fn spec_readability_vectors_run_at_planning_stages() {
                     if expected != "accept"
                         && problems.iter().any(|problem| {
                             problem.line.is_some()
-                                && problem.message.contains("## Intent")
+                                && problem.message.contains(&format!("## {section}"))
                                 && problem.next.to_lowercase().contains(expected)
                         }) => {}
                 (expected, _) => {

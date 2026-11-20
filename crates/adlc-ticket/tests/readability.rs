@@ -150,10 +150,51 @@ fn paragraph_limit() {
 }
 
 #[test]
+fn markers_do_not_count_as_words_in_items_or_sentences() {
+    for marker in ["-", "*", "+", "1.", "1)"] {
+        let sentence = format!("{marker} {}.", words(25));
+        assert!(check(&sentence, false).is_empty(), "{marker}");
+        let item = format!("{marker} {}.\n  {}.", words(20), words(20));
+        assert!(check(&item, false).is_empty(), "{marker}");
+        let over = format!("{marker} {}.\n  {}.", words(20), words(21));
+        assert!(
+            check(&over, false)
+                .iter()
+                .any(|p| p.next == "Split the list item."),
+            "{marker}"
+        );
+    }
+}
+
+#[test]
+fn parent_continuation_after_nested_item_counts_toward_parent() {
+    let text = format!("- {}.\n  - Small item.\n  {}.", words(20), words(21));
+    let problems = check(&text, false);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.line == Some(4) && p.next == "Split the list item."),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn quoted_refusal_does_not_break_code_formatting() {
+    let text = format!("- `sample` {}.\n  {}.", words(20), words(20));
+    let problems = check(&text, false);
+    let item = problems
+        .iter()
+        .find(|p| p.next == "Split the list item.")
+        .expect("long item");
+    assert_eq!(item.message.matches('`').count(), 2, "{}", item.message);
+    assert!(item.message.contains("sample"));
+}
+
+#[test]
 fn list_item_limit_includes_indented_continuations() {
     let item = |count| format!("- {}.\n  {}.", words(20), words(count));
-    assert!(check(&item(19), false).is_empty());
-    let problems = check(&item(20), false);
+    assert!(check(&item(20), false).is_empty());
+    let problems = check(&item(21), false);
     assert!(
         problems.iter().any(|p| p.next.contains("item")),
         "{problems:?}"
@@ -171,7 +212,7 @@ fn hash_prefixed_prose_is_not_a_heading() {
 
 #[test]
 fn empty_marker_starts_a_list_item() {
-    let item = format!("-\n  {}.\n  {}.", words(20), words(20));
+    let item = format!("-\n  {}.\n  {}.", words(20), words(21));
     let problems = check(&item, false);
     assert!(
         problems.iter().any(|p| p.next.contains("item")),
@@ -181,7 +222,7 @@ fn empty_marker_starts_a_list_item() {
 
 #[test]
 fn list_item_includes_continuation_after_blank_line() {
-    let item = format!("- {}.\n\n  {}.", words(20), words(20));
+    let item = format!("- {}.\n\n  {}.", words(20), words(21));
     let problems = check(&item, false);
     assert!(
         problems.iter().any(|p| p.next.contains("item")),
@@ -212,6 +253,73 @@ fn code_spans_and_links_count_as_words_while_fences_and_tables_are_skipped() {
     let ignored = format!("```\n{}\n```\n| {} |\n\nShort.", words(60), words(60));
     assert!(check(&ignored, false).is_empty());
     assert!(!check(&format!("{}.", words(26)), false).is_empty());
+}
+
+#[test]
+fn stale_approved_digest_does_not_exempt_changed_spec() {
+    let top = std::env::temp_dir().join(format!("readability-stale-{}", std::process::id()));
+    let mut ticket: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+    ticket["decisions"] = serde_json::json!([]);
+    let run = ticket["id"].as_str().unwrap();
+    let dir = top.join(".adlc/changes").join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+    let original = include_str!("fixtures/specs/good.md");
+    let digest = approval::covered_ticket(&spec::parse(original).unwrap(), &ticket).hash();
+    let changed = original.replace("Keep exported rows readable.", &format!("{}.", words(26)));
+    std::fs::write(dir.join("spec.md"), changed).unwrap();
+    let result = plan::check_step_with_coverage(
+        &top,
+        run,
+        &dir,
+        &[],
+        &Lookup::from_env(&top),
+        (Stage::Plan, Some(&digest)),
+        &mut |_| Ok(None),
+    );
+    match result {
+        Err(CheckError::Problems(problems)) => assert!(
+            problems.iter().any(|p| p.next.contains("sentence")),
+            "{problems:?}"
+        ),
+        _ => panic!("stale approval must not exempt the changed plan"),
+    }
+    std::fs::remove_dir_all(top).unwrap();
+}
+
+#[test]
+fn answer_recording_revokes_readability_exemption_when_digest_changes() {
+    let top = std::env::temp_dir().join(format!("readability-answer-{}", std::process::id()));
+    let mut ticket: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+    ticket["decisions"] = serde_json::json!([]);
+    let run = ticket["id"].as_str().unwrap();
+    let dir = top.join(".adlc/changes").join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+    let text = include_str!("fixtures/specs/good.md")
+        .replace("Keep exported rows readable.", &format!("{}.", words(26)));
+    std::fs::write(dir.join("spec.md"), &text).unwrap();
+    std::fs::write(dir.join("questions.json"), r#"[{"id":"D1","text":"Which format?","options":["CSV"],"recommended":"CSV","reason":"Portable."}]"#).unwrap();
+    let digest = approval::covered_ticket(&spec::parse(&text).unwrap(), &ticket).hash();
+    let result = plan::check_step_with_coverage(
+        &top,
+        run,
+        &dir,
+        &[("D1", "CSV")],
+        &Lookup::from_env(&top),
+        (Stage::Questions, Some(&digest)),
+        &mut |_| Ok(None),
+    );
+    match result {
+        Err(CheckError::Problems(problems)) => assert!(
+            problems.iter().any(|p| p.next.contains("sentence")),
+            "{problems:?}"
+        ),
+        _ => panic!("new covered answer must lose the exemption"),
+    }
+    std::fs::remove_dir_all(top).unwrap();
 }
 
 #[test]
