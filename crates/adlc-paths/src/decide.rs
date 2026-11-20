@@ -80,6 +80,8 @@ impl Decision {
     }
 }
 
+const PLANNING_TOOLS_NEXT: &str = "Use read, glob or grep to inspect files, or call adlc_next. To ask the owner, use the question tool. To look for sessions, send execute code that is one literal call with a read-only action, such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`.";
+
 fn deny(reason: String, next: String) -> Decision {
     Decision::Deny { reason, next }
 }
@@ -196,17 +198,26 @@ fn decide_guarded(
         );
     }
     if crate::tools::check_command_arguments(tool) {
-        if !crate::tools::known_tool(tool)
+        // Planning steps allow one literal session call; it still passes the
+        // signing scan below (#503).
+        let planning_session = if !crate::tools::known_tool(tool)
             && matches!(ctx.step.as_str(), "questions" | "plan-approval")
         {
-            return deny(
-                format!(
-                    "Step `{}` allows only the read, write, shell and adlc_next tools.",
-                    ctx.step
-                ),
-                "Use read, glob or grep to inspect files, or call adlc_next.".into(),
-            );
-        }
+            match crate::session_tools::session_call(tool, args) {
+                Some(call) => Some(call),
+                None => {
+                    return deny(
+                        format!(
+                            "Step `{}` allows only the read, write, shell and adlc_next tools.",
+                            ctx.step
+                        ),
+                        PLANNING_TOOLS_NEXT.into(),
+                    );
+                }
+            }
+        } else {
+            None
+        };
         let commands = match crate::tools::command_texts(args) {
             Ok(commands) => commands,
             Err(why) => {
@@ -221,6 +232,15 @@ fn decide_guarded(
             if let Some(denial) = shell::signing_denial(&command) {
                 return signing_denial(denial);
             }
+        }
+        if planning_session == Some(crate::session_tools::SessionCall::Other) {
+            return deny(
+                format!(
+                    "Step `{}` cannot start or message other sessions: a new session is outside this run's guard, and the plan is not approved yet.",
+                    ctx.step
+                ),
+                "Tell the owner what session.list found. If they want a new session now, they can start it from OpenChamber themselves; the agent can start one once the plan is approved.".into(),
+            );
         }
     }
     // Build steps without a narrow scope or frozen files keep the broad rule.
