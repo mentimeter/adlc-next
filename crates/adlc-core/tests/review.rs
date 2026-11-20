@@ -737,6 +737,44 @@ fn review_rerun_uses_full_command_when_one_file_is_uncovered() {
 }
 
 #[test]
+fn review_rerun_counts_a_deleted_path_in_its_scope() {
+    let (repo, engine, _) = scoped_fix(
+        json!([{"paths":["src/**"],"command":SRC_TESTS}]),
+        &["src/a.rs"],
+    );
+    std::fs::remove_file(repo.top.join("src/a.rs")).unwrap();
+    commit(&repo);
+    ask(&engine, "done");
+    assert_eq!(rerun_commands(&repo), ["src"]);
+}
+
+#[test]
+fn review_rerun_refuses_a_fix_that_edits_frozen_config() {
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**",".adlc/config.json"],"command":SRC_TESTS}]),
+        &["src/a.rs"],
+    );
+    repo.write(
+        ".adlc/config.json",
+        &json!({"signing":{"mode":"unsigned"}, "test":{"command":FULL_TESTS}}).to_string(),
+    );
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("frozen") && message.contains(".adlc/config.json"),
+        "{reply}"
+    );
+    assert!(rerun_commands(&repo).is_empty());
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    assert_eq!(
+        adlc_review::state::load(&dir).unwrap().unwrap().phase,
+        adlc_review::state::Phase::Fixing
+    );
+}
+
+#[test]
 fn review_rerun_failure_counts_and_keeps_the_fixer() {
     let (repo, engine, run) = scoped_fix(
         json!([{"paths":["src/**"],"command":FAILING_TESTS}]),

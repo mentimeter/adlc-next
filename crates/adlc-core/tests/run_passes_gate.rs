@@ -2526,6 +2526,70 @@ fn review_reply(findings: Value) -> Response {
     )
 }
 
+#[test]
+fn second_opinion_fix_runs_scoped_tests_and_reopens_full_build() {
+    if fixture::isolated("second_opinion_fix_runs_scoped_tests_and_reopens_full_build") {
+        return;
+    }
+    let command = "git config --local --add fixture.opinion-tests scoped";
+    let mut run = Run::open_with(
+        false,
+        json!({"command":"git --version","scopes":[
+            {"paths":["guide.md",".github/workflows/**"],"command":command}
+        ]}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    let path = ".github/workflows/README.md";
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo
+        .commit(path, "# Synthetic workflow documentation\n");
+    for next in ["static-checks", "second-opinion"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    run.models = Stub::start(vec![
+        review_reply(json!([{
+            "severity":"medium","path":path,"line":1,"text":"Clarify which checks run."
+        }])),
+        review_reply(json!([])),
+    ]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    let state = adlc_review::state::load_kind(&run.dir(), adlc_review::step::Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    let finding = &state.results[0].findings[0];
+    run.repo.commit(
+        &format!(".adlc/changes/{}/second-opinion-verdicts.json", run.id),
+        &json!({"verdicts":[{"id":finding.id,"verdict":"confirmed","reason":"Checked the documentation"}]}).to_string(),
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+    let recorded = || {
+        git(
+            &run.repo.0,
+            &["config", "--local", "--get-all", "fixture.opinion-tests"],
+        )
+    };
+    let before = recorded().lines().count();
+    run.repo
+        .commit(path, "# Workflow checks\n\nBuild and test each change.\n");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(recorded().lines().count(), before + 1);
+    let status = run.call(&["status"]);
+    assert_eq!(
+        status["reviewTestScope"],
+        json!({
+            "step":"second-opinion","round":1,"commands":[command],"full":false
+        }),
+        "{status}"
+    );
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    assert_eq!(recorded().lines().count(), before + 1);
+}
+
 fn review_finding() -> Response {
     review_reply(json!([{
         "severity":"medium","path":"src/lib.rs","line":1,
@@ -2619,6 +2683,11 @@ fn review_reopens_on_only_the_diff_since_its_pass() {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], next, "{packet}");
     }
+    let handover = run.call(&["done"]);
+    assert_eq!(handover["waitingFor"], "owner", "{handover}");
+    assert_eq!(handover["questions"][0]["id"], "handover-review");
+    let grant = run.call(&["answer", "handover-review", "another round"]);
+    assert_eq!(grant["ok"], true, "{grant}");
     let packet = run.call(&["done"]);
     assert_eq!(packet["ok"], true, "{packet}");
     assert!(packet["step"].is_null(), "{packet}");

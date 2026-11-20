@@ -820,7 +820,7 @@ A fix after the review passed stays on the same pull request and is reviewed on 
 **Proposed (#480).** A failing review test rerun counts as a not-ready try and keeps the fixer open. After a
 code-changing review fix passes review, build reopens with the full `test.command`, followed by the scheduled
 static checks and mutation before certification. Review reopens only for code that changes again, and checks only
-that new diff.
+that new diff. A reopened round at the limit also needs an owner decision.
 
 ## 7. The core's interface
 
@@ -2869,10 +2869,11 @@ The manifest:
   The whole config still freezes at test-first, or base-proof (**Proposed #324**). Done-when checks, budgets and limits do not change. Commands run
   without a shell. They split their words as checks do (§4).
   See [the decision and limits](decisions/0202-scoped-test-commands.md).
-- **Proposed (#480).** Before re-review, test the fix's diff, including changed tests and deleted paths but not §5
-  run data: run each covering command once in config order, or run `test.command` once if any path is uncovered or
-  `.adlc/config.json` changed. A changed frozen config still refuses the check. These quick checks are not statement
-  evidence.
+- **Proposed (#480).** Before re-review, test the fix's diff, including changed tests and deleted paths but not run
+  data under `.adlc/changes/` (§5): run each covering command once in config order, or run `test.command` once if any
+  path is uncovered or `.adlc/config.json` changed. A changed frozen config still refuses the check. A fix that
+  reaches the rounds limit skips the quick rerun; if review later passes, the final full build covers it.
+  These quick checks are not statement evidence.
 - A static check names exactly one of `command` and `lint`. A command check may set `"kind": "format"`; a lint check cannot.
   A `lint` check runs inside the core with the pack's embedded rule data and grammars. It can be replaced like any check;
   its command label is `adlc-lint <file>`.

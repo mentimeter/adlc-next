@@ -79,6 +79,71 @@ fn try_advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> adlc_review
         provider: Some(provider),
     })
 }
+
+fn reopen(repo: &Repo, provider: &StandIn) -> Action {
+    step::advance_with_tests(
+        &Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into(), "tests".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            signals: vec!["behavior-change".into()],
+            config: &ModelsConfig::builtin(),
+            provider: Some(provider),
+        },
+        step::Kind::Review,
+        true,
+        &|_, _| panic!("Reopening does not run fix tests"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn reopened_review_respects_the_round_limit_and_an_owner_grant() {
+    let repo = Repo::default();
+    repo.write(".adlc/config.json", r#"{"review":{"rounds":1}}"#);
+    repo.write("src/a.rs", "first change\n");
+    let provider = StandIn::default();
+    assert_eq!(advance(&repo, &provider), Action::Pass);
+    let calls = provider.requests.lock().unwrap().len();
+    let reviewed = adlc_review::state::load(&repo.dir).unwrap().unwrap().to;
+    repo.write("src/a.rs", "later change\n");
+    assert!(
+        matches!(reopen(&repo, &provider), Action::Owner(reason) if reason.contains("rounds limit"))
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), calls);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.round, 1);
+    assert!(state.at_rounds_limit());
+    assert_eq!(state.rounds_limit_from.as_deref(), Some(reviewed.as_str()));
+
+    assert!(step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
+    assert_eq!(reopen(&repo, &provider), Action::Pass);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.round, 2);
+    assert_eq!(state.from, reviewed);
+    assert_eq!(provider.requests.lock().unwrap().len(), calls * 2);
+}
+
+#[test]
+fn reopened_review_ignores_exempt_run_data_at_the_round_limit() {
+    let repo = Repo::default();
+    repo.write(".adlc/config.json", r#"{"review":{"rounds":1}}"#);
+    repo.write("src/a.rs", "first change\n");
+    let provider = StandIn::default();
+    assert_eq!(advance(&repo, &provider), Action::Pass);
+    let calls = provider.requests.lock().unwrap().len();
+    repo.write(&format!(".adlc/changes/{RUN}/mutation.json"), "{}\n");
+    assert_eq!(reopen(&repo, &provider), Action::Pass);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.round, 1);
+    assert_eq!(state.to, adlc_review::snapshot::tree(&repo.top).unwrap());
+    assert_eq!(provider.requests.lock().unwrap().len(), calls);
+}
+
 #[test]
 fn fixer_brief_puts_tests_in_scope() {
     let brief = adlc_review::fix::BRIEF;

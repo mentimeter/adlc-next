@@ -47,7 +47,7 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_note: Option<String>,
     /// Set only while the step waits for the owner at the rounds limit: the
-    /// tree the last fix started from, so a granted round reviews that fix.
+    /// tree the last fix or recheck started from, so a granted round reviews its diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds_limit_from: Option<String>,
     /// Owner grants of another round already applied to this state. Each

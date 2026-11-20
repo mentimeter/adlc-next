@@ -363,21 +363,6 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
             }
         }
     };
-    if ctx.reopen && state.phase == Phase::Passed {
-        let tree = crate::snapshot::tree(ctx.top)?;
-        if tree != state.to {
-            state.from = std::mem::replace(&mut state.to, tree);
-            state.round = state.round.checked_add(1).ok_or_else(|| {
-                "Review cannot open another round. Ask the owner to stop this run and start a new one."
-                    .to_string()
-            })?;
-            if ctx.kind == Kind::Review {
-                state.reviewers = state.chosen.iter().map(|c| c.reviewer.clone()).collect();
-            }
-            state.history.append(&mut state.results);
-            state.phase = Phase::Reviewing;
-        }
-    }
     // New mandatory freezes can strengthen a saved run, never widen its writes.
     for path in &ctx.frozen {
         if !state.frozen.contains(path) {
@@ -385,15 +370,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
         }
     }
     let action = match state.phase {
-        Phase::Passed => {
-            if crate::snapshot::tree(ctx.top)? != state.to {
-                return Err(format!(
-                    "The change moved after {} passed. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.",
-                    ctx.kind.id()
-                ));
-            }
-            Action::Pass
-        }
+        Phase::Passed => passed(ctx, &mut state)?,
         Phase::NotRun => Action::NotRun,
         Phase::Owner => Action::Owner(
             state
@@ -413,6 +390,40 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
     // Reviewer threads never write state: one update after all joins and checks.
     state::save_kind(ctx.run_dir, &state, ctx.kind)?;
     Ok(action)
+}
+fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
+    let tree = crate::snapshot::tree(ctx.top)?;
+    if tree == state.to {
+        return Ok(Action::Pass);
+    }
+    if !ctx.reopen {
+        return Err(format!(
+            "The change moved after {} passed. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.",
+            ctx.kind.id()
+        ));
+    }
+    if !adlc_evidence::run_data::trees_differ(ctx.top, ctx.run, &state.to, &tree)
+        .map_err(|e| format!("{} {}", e.message, e.next))?
+    {
+        pin_snapshot(ctx, state, &tree)?;
+        state.to = tree;
+        return Ok(Action::Pass);
+    }
+    // A reopened round checks a new change, not the previously confirmed findings.
+    state.confirmed.clear();
+    if state.round >= state.limit {
+        state.rounds_limit_from = Some(std::mem::replace(&mut state.to, tree));
+        return owner(
+            ctx,
+            state,
+            &format!(
+                "{} reached the configured rounds limit. Ask the owner to inspect the changes made after review before continuing.",
+                ctx.kind.title()
+            ),
+        );
+    }
+    reopen_round(state, ctx.kind, tree);
+    review(ctx, state)
 }
 fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     if ctx.provider.is_none() && ctx.kind == Kind::SecondOpinion {
@@ -991,22 +1002,36 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
 /// Start a re-review of the fix from the reviewed tree to `fixed`, with only
 /// the reviewers that raised confirmed findings.
 fn next_round(state: &mut State, fixed: String) {
-    state.from = std::mem::replace(&mut state.to, fixed);
-    state.round += 1;
-    state.reviewers = state
+    let reviewers = state
         .confirmed
         .iter()
         .map(|f| f.reviewer.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    start_round(state, fixed, reviewers);
+}
+
+fn reopen_round(state: &mut State, kind: Kind, tree: String) {
+    let reviewers = if kind == Kind::Review && !state.chosen.is_empty() {
+        state.chosen.iter().map(|c| c.reviewer.clone()).collect()
+    } else {
+        state.reviewers.clone()
+    };
+    start_round(state, tree, reviewers);
+}
+
+fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
+    state.from = std::mem::replace(&mut state.to, tree);
+    state.round += 1;
+    state.reviewers = reviewers;
     state.history.append(&mut state.results);
     state.phase = Phase::Reviewing;
 }
 /// Apply one owner grant of another round after the rounds limit. `granted`
 /// counts the owner's `another round` answers for this step; a grant already
-/// applied is not applied again. A grant raises the limit by one and starts a
-/// normal re-review of the last fix, which the next `advance` runs. Returns
+/// applied is not applied again. A grant raises the limit by one. The next
+/// `advance` reviews the last fix or the change made after a pass. Returns
 /// whether a grant was applied.
 pub fn grant_round_kind(dir: &Path, kind: Kind, granted: usize) -> Result<bool> {
     let Some(mut state) = state::load_kind(dir, kind)? else {
@@ -1031,7 +1056,11 @@ pub fn grant_round_kind(dir: &Path, kind: Kind, granted: usize) -> Result<bool> 
     state.granted_rounds = grants;
     state.owner_reason = None;
     let fixed = std::mem::replace(&mut state.to, from);
-    next_round(&mut state, fixed);
+    if state.confirmed.is_empty() {
+        reopen_round(&mut state, kind, fixed);
+    } else {
+        next_round(&mut state, fixed);
+    }
     state::save_kind(dir, &state, kind)?;
     Ok(true)
 }
