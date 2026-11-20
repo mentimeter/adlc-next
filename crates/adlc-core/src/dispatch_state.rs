@@ -25,6 +25,10 @@ pub(crate) struct InFlight {
 }
 
 impl InFlight {
+    pub(crate) fn held_by(&self, session: &str) -> bool {
+        self.holder == session
+    }
+
     fn expired(&self, now: u64) -> bool {
         self.last_seen
             .is_some_and(|seen| now.saturating_sub(seen) >= TIMEOUT_MS)

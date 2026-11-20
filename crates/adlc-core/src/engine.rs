@@ -48,6 +48,15 @@ pub struct Engine {
     eval: Option<crate::eval::EvalMode>,
 }
 
+fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
+    crate::dispatch_state::clear_for_open(dir, st.open).map_err(|e| state_io(dir, &e))?;
+    if let (Some(step), Some(role)) = (reply["step"].as_str(), reply["dispatch"]["role"].as_str()) {
+        crate::dispatch_state::record_offer(dir, step, st.open, role, &st.session)
+            .map_err(|e| state_io(dir, &e))?;
+    }
+    Ok(())
+}
+
 fn closes_before_tail(steps: &[String], open: usize) -> bool {
     let left = steps.get(open + 1..).unwrap_or_default();
     left.is_empty() || left == ["pull-request"]
@@ -251,7 +260,10 @@ impl Engine {
         let mut adopted = (matches!(op, "next" | "done" | "answer") && st.session != session)
             .then(|| (st.session.clone(), session.clone()));
         if let Some((old, new)) = &adopted {
-            if st.builder.as_deref() != Some(old.as_str())
+            if !(op == "next"
+                && crate::dispatch_state::in_flight(&dir, st.open, now_millis())
+                    .is_some_and(|flight| flight.held_by(new)))
+                && st.builder.as_deref() != Some(old.as_str())
                 && st.builder.as_deref() != Some(new.as_str())
                 && st.builder.as_deref().is_none_or(|builder| {
                     !state::is_self_or_ancestor(&repo.common_dir, new, builder)
@@ -421,6 +433,7 @@ impl Engine {
             crate::eval::update_reply(&mut reply, &st);
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
+        record_dispatch(&dir, &st, &reply)?;
         Ok(reply)
     }
 
@@ -477,6 +490,17 @@ impl Engine {
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
+        }
+        let recorded_parent = state::parent_of(&repo.common_dir, session);
+        for run in runs.governing_runs() {
+            let dir = state::run_dir(&repo.common_dir, &run.run);
+            // Tracking is advisory and must not change the tool guard's decision.
+            let _ = crate::dispatch_state::record_start(
+                &dir,
+                session,
+                parent.or(recorded_parent.as_deref()),
+                tool,
+            );
         }
         if let Some(Decision::Deny { mut reason, next }) = eval_question_denial(tool) {
             let governing = runs.governing_runs();
@@ -885,6 +909,7 @@ impl Engine {
             let request = Value::Object(obj.clone());
             notifier::Transition::start(settings.notify_waiting)
                 .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
+            record_dispatch(&dir, &st, &reply)?;
             Ok(reply)
         })();
         if let Err(refusal) = &mut result {
@@ -1256,7 +1281,15 @@ impl Engine {
             Outcome::Waiting { message } => {
                 let mut packet = self.packet(st, repo)?;
                 if !packet["dispatch"].is_null() {
-                    packet["instruction"] = json!(format!("{message} {WAIT_FOR_DISPATCH}"));
+                    let stale = crate::dispatch_state::stale(&dir, st.open, now_millis()).filter(
+                        |flight| {
+                            packet["dispatch"]["role"] == flight.role
+                                && packet["step"] == flight.step
+                        },
+                    );
+                    let prefix = stale
+                        .map_or_else(String::new, |flight| format!("{} ", flight.stale_prefix()));
+                    packet["instruction"] = json!(format!("{prefix}{message} {WAIT_FOR_DISPATCH}"));
                 }
                 Ok(packet)
             }
@@ -2134,6 +2167,22 @@ impl Engine {
         } else {
             dispatch
         };
+        let matches_dispatch = |flight: &crate::dispatch_state::InFlight| {
+            dispatch.as_ref().is_some_and(|d| {
+                matches!(d.role.as_str(), "planner" | "builder")
+                    && d.role == flight.role
+                    && step.as_str() == Some(flight.step.as_str())
+            })
+        };
+        let in_flight = crate::dispatch_state::in_flight(&state_dir, st.open, now_millis())
+            .filter(&matches_dispatch);
+        if in_flight.is_none()
+            && let Some(stale) = crate::dispatch_state::stale(&state_dir, st.open, now_millis())
+                .filter(&matches_dispatch)
+        {
+            instruction = format!("{} {instruction}", stale.stale_prefix());
+        }
+        let dispatch = if in_flight.is_some() { None } else { dispatch };
         let builder_step = st.builder_step.as_deref();
         if dispatch.as_ref().is_some_and(|d| d.role == "builder")
             && st.builder.as_deref().is_some_and(|b| b != st.session)
@@ -2283,6 +2332,9 @@ impl Engine {
             "questions": questions,
             "waitingFor": st.waiting_for,
         });
+        if let Some(flight) = &in_flight {
+            flight.waiting_packet(&mut packet);
+        }
         if st.eval {
             packet["eval"] = json!(true);
             packet["notice"] = json!(crate::eval::notice(st));
