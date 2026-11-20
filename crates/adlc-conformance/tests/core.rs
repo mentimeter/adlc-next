@@ -134,8 +134,11 @@ fn run_area(
     let cases: Vec<_> = cases(file)
         .into_iter()
         .filter(|case| {
-            if !cfg!(unix) && case.value.get("fixture").is_some() {
-                core::say(&format!("skipped: {} needs Unix symlinks", case.id()));
+            if !cfg!(unix) && fixture::needs_symlinks(&case.value) {
+                core::say(&format!(
+                    "skipped: {} needs Unix symlinks (fixture.symlinks)",
+                    case.id()
+                ));
                 false
             } else {
                 true

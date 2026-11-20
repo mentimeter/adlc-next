@@ -32,6 +32,13 @@ impl Drop for Scratch {
     }
 }
 
+/// Whether a tool-before vector needs Unix symlink support.
+pub fn needs_symlinks(input: &serde_json::Value) -> bool {
+    input["fixture"]["symlinks"]
+        .as_array()
+        .is_some_and(|links| !links.is_empty())
+}
+
 /// Builds a tool-before fixture and expands `{fixture}` in its input.
 /// Keep the returned scratch folder alive until the decision has been checked.
 pub fn materialise_paths(
@@ -44,6 +51,19 @@ pub fn materialise_paths(
     crate::schema::check_path_fixture(fixture)?;
     let scratch = Scratch::new(base, "paths").map_err(|e| e.to_string())?;
     let root = fs::canonicalize(&scratch.path).map_err(|e| e.to_string())?;
+    let text_root = root.to_string_lossy();
+    #[cfg(windows)]
+    let text_root = {
+        if text_root.starts_with(r"\\?\UNC\") {
+            return Err(
+                "UNC fixture roots are unsupported; run the vectors on a local drive".into(),
+            );
+        }
+        text_root
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&text_root)
+            .replace('\\', "/")
+    };
     // Create all real entries before links, so no write can follow a fixture link.
     for key in ["dirs", "files"] {
         for entry in fixture[key].as_array().into_iter().flatten() {
@@ -105,7 +125,7 @@ pub fn materialise_paths(
     }
     for key in ["context", "request"] {
         if let Some(value) = input.get_mut(key) {
-            expand(value, &root.to_string_lossy());
+            expand(value, &text_root);
         }
     }
     input
@@ -294,6 +314,52 @@ mod tests {
         assert_eq!(first, now + Duration::from_secs(2));
         assert_eq!(second, first + Duration::from_secs(2));
         assert_eq!(third, second + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn only_nonempty_symlink_fixtures_need_symlinks() {
+        for input in [
+            serde_json::json!({}),
+            serde_json::json!({"fixture": {"dirs": ["repo"]}}),
+            serde_json::json!({"fixture": {"files": ["repo/a"], "symlinks": []}}),
+        ] {
+            assert!(!needs_symlinks(&input), "{input}");
+        }
+        let cases = crate::vectors::load("path-rules/tool-before.jsonl").unwrap();
+        let mut symlinks = 0;
+        let mut plain = 0;
+        for case in cases {
+            let count = case.value["fixture"]["symlinks"]
+                .as_array()
+                .map_or(0, Vec::len);
+            assert_eq!(needs_symlinks(&case.value), count > 0, "{}", case.id());
+            if count > 0 {
+                symlinks += 1;
+            } else if case.value.get("fixture").is_some() {
+                plain += 1;
+            }
+        }
+        assert!(symlinks > 0 && plain > 0);
+    }
+
+    #[test]
+    fn dirs_only_fixture_expands_to_a_shell_safe_existing_path() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let mut input = serde_json::json!({
+            "fixture": {"dirs": ["repo/src"], "files": ["repo/src/a.rs"]},
+            "context": {"root": "{fixture}/repo"},
+            "request": {"command": "cp -s {fixture}/repo/src/a.rs src/s.rs"}
+        });
+        let _scratch = materialise_paths(&base, &mut input).unwrap().unwrap();
+        let root = input["context"]["root"].as_str().unwrap();
+        assert!(!root.contains('\\'), "shell path must use /: {root}");
+        assert!(Path::new(root).is_absolute(), "{root}");
+        assert!(Path::new(root).join("src/a.rs").is_file(), "{root}");
+        assert_eq!(
+            input["request"]["command"],
+            format!("cp -s {root}/src/a.rs src/s.rs")
+        );
+        assert!(input.get("fixture").is_none());
     }
 
     #[test]

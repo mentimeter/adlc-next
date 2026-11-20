@@ -2,14 +2,19 @@
 
 use adlc_conformance::{fixture::Scratch, vectors};
 use std::fs;
+use std::path::Path;
 use std::process::{Command, Output};
 
 fn check_log(log: &str, os: &str) -> Output {
+    check_log_at(log, os, &vectors::repo_root())
+}
+
+fn check_log_at(log: &str, os: &str, root: &Path) -> Output {
     let scratch = Scratch::new(&std::env::temp_dir(), "ci-conformance-log").unwrap();
     let path = scratch.path.join("conformance.log");
     fs::write(&path, log).unwrap();
     Command::new("bash")
-        .current_dir(vectors::repo_root())
+        .current_dir(root)
         .arg("scripts/ci-conformance.sh")
         .arg("--check-log")
         .arg(&path)
@@ -37,7 +42,7 @@ fn clean_log_passes() {
 
 #[test]
 fn symlink_skip_is_allowed_only_on_windows() {
-    let line = "skipped: tool-before.symlink needs Unix symlinks";
+    let line = "skipped: tool-before.symlinked-root-path-by-alias-allowed needs Unix symlinks (fixture.symlinks)";
     for os in ["Windows", "Linux", "macOS"] {
         let output = check_log(&format!("{line}\n"), os);
         assert_eq!(output.status.success(), os == "Windows", "{os}: {output:?}");
@@ -49,6 +54,47 @@ fn symlink_skip_is_allowed_only_on_windows() {
     let output = check_log(&format!("{line}\nskipped: node not found\n"), "Windows");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("skipped: node not found"));
+}
+
+#[test]
+fn dirs_only_and_unknown_symlink_skips_fail_on_windows() {
+    for id in [
+        "tool-before.bash-cd-existing-folder-allowed",
+        "tool-before.not-a-vector",
+    ] {
+        for suffix in ["", " (fixture.symlinks)"] {
+            let line = format!("skipped: {id} needs Unix symlinks{suffix}");
+            let output = check_log(&format!("{line}\n"), "Windows");
+            assert!(!output.status.success(), "{line}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(&line));
+        }
+    }
+}
+
+#[test]
+fn empty_symlink_list_skip_fails_on_windows() {
+    let scratch = Scratch::new(&std::env::temp_dir(), "ci-empty-symlinks").unwrap();
+    let root = &scratch.path;
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::copy(
+        vectors::repo_root().join("scripts/ci-conformance.sh"),
+        root.join("scripts/ci-conformance.sh"),
+    )
+    .unwrap();
+    let vector_dir = root.join("conformance/vectors/path-rules");
+    fs::create_dir_all(&vector_dir).unwrap();
+    fs::write(
+        vector_dir.join("tool-before.jsonl"),
+        "{\"id\":\"tool-before.empty-symlinks\",\"fixture\":{\"dirs\":[\"repo\"],\"symlinks\":[]}}\n",
+    )
+    .unwrap();
+    let line = "skipped: tool-before.empty-symlinks needs Unix symlinks (fixture.symlinks)";
+    let output = check_log_at(&format!("{line}\n"), "Windows", root);
+    assert!(
+        !output.status.success(),
+        "an empty symlink list must not permit a skip: {output:?}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains(line));
 }
 
 #[test]
