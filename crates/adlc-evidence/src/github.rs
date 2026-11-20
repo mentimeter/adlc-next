@@ -39,6 +39,22 @@ impl fmt::Debug for GitHub {
             .finish()
     }
 }
+fn contains_secret(value: &serde_json::Value, secret: &str) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
+    match value {
+        serde_json::Value::String(text) => text.contains(secret),
+        serde_json::Value::Array(values) => {
+            values.iter().any(|value| contains_secret(value, secret))
+        }
+        serde_json::Value::Object(values) => values
+            .iter()
+            .any(|(key, value)| key.contains(secret) || contains_secret(value, secret)),
+        _ => false,
+    }
+}
+
 fn invalid(message: &str) -> Error {
     Error::new(
         message,
@@ -152,7 +168,14 @@ impl GitHub {
                 "GitHub returned authorization data; no result was accepted.",
             ));
         }
-        serde_json::from_str(body).map_err(|_| invalid("GitHub returned invalid JSON."))
+        let value: serde_json::Value =
+            serde_json::from_str(body).map_err(|_| invalid("GitHub returned invalid JSON."))?;
+        if contains_secret(&value, &self.token.0) {
+            return Err(invalid(
+                "GitHub returned authorization data; no result was accepted.",
+            ));
+        }
+        Ok(value)
     }
     pub fn new(api: String, repo: String, token: Secret) -> Result<Self, Error> {
         // Restrict the URL before handing it to curl: no credentials, URL options,
@@ -232,5 +255,20 @@ impl HostVerifier for GitHub {
             ));
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains_secret;
+
+    #[test]
+    fn decoded_json_cannot_hide_the_credential() {
+        let secret = ["synthetic", "value"].join("-");
+        let body = r#"{"nested":[{"synthetic\u002dvalue":"unrelated"},"synthetic\u002dvalue"]}"#;
+        assert!(!body.contains(&secret));
+        let value = serde_json::from_str(body).unwrap();
+        assert!(contains_secret(&value, &secret));
+        assert!(!contains_secret(&value, ""));
     }
 }

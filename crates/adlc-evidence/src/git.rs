@@ -208,23 +208,35 @@ impl crate::GitReader {
                     "Repair the index and ignore files, then retry done.",
                 ));
             }
-            Ok(out
-                .stdout
-                .split(|b| *b == 0)
-                .filter(|p| !p.is_empty())
-                .map(|p| String::from_utf8_lossy(p).into_owned())
-                .collect())
+            untracked_paths(&out.stdout, ignored)
         };
         let mut paths = list(false)?;
-        paths.extend(list(true)?.into_iter().filter(|p| {
-            p.rsplit('/')
-                .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
-        }));
+        paths.extend(list(true)?);
         paths.sort();
         paths.dedup();
         Ok(paths)
     }
+}
+
+fn untracked_paths(bytes: &[u8], ignored: bool) -> Result<Vec<String>, Error> {
+    bytes
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .filter(|p| {
+            !ignored
+                || p.rsplit(|b| *b == b'/')
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(b".gitignore"))
+        })
+        .map(|p| {
+            std::str::from_utf8(p).map(str::to_owned).map_err(|_| {
+                Error::new(
+                    "Cannot safely list a non-UTF-8 untracked path.",
+                    "Rename or remove the path, then retry.",
+                )
+            })
+        })
+        .collect()
 }
 
 /// Binds the statement to a commit, its tree and the stable merge-base diff.
@@ -298,6 +310,21 @@ mod tests {
                 run: "T-synthetic",
             }),
         )
+    }
+
+    #[test]
+    fn untracked_ignore_paths_never_use_a_lossy_alias() {
+        let bad = b"folder-\xff/.gitignore\0";
+        assert!(untracked_paths(bad, false).is_err());
+        assert!(untracked_paths(bad, true).is_err());
+        assert_eq!(
+            untracked_paths(b"ignored-\xff/\0", true).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            untracked_paths("folder-�/.gitignore\0".as_bytes(), true).unwrap(),
+            ["folder-�/.gitignore"]
+        );
     }
 
     #[test]

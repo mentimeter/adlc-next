@@ -696,6 +696,7 @@ impl Engine {
             ));
         }
         crate::run_documents::require_committable(repo)?;
+        let mut ignore_baseline = None;
         if self.table.signal_driven() || request.is_none() {
             let clean_next = if request.is_none() {
                 (
@@ -708,8 +709,13 @@ impl Engine {
                     "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again.",
                 )
             };
-            crate::statements::require_clean(repo, "start", clean_next)?;
+            ignore_baseline =
+                crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
         }
+        // A start that skips the clean check still saves what it can; without a
+        // baseline, later checks use the strict rule (#509).
+        let ignore_baseline =
+            ignore_baseline.or_else(|| crate::ignore_baseline::current(repo).ok());
         let mut existing_work = match crate::existing_work::local::gather(repo) {
             Ok(work) => Some(work),
             Err(error)
@@ -751,6 +757,9 @@ impl Engine {
                 adlc_packs::changes::record_base(&repo.top, &dir)
             };
             recorded.map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+            if let Some(baseline) = &ignore_baseline {
+                crate::ignore_baseline::save(&dir, baseline)?;
+            }
             self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
             let mut st = RunState {
                 eval: self.eval.is_some(),
@@ -1570,27 +1579,23 @@ impl Engine {
                 "Call next to see the open questions.",
             ));
         };
-        Self::check_answer_options(&st.questions[index], text)?;
-        self.record_owner_answer(st, repo, index, text, AnswerBy::Owner)
+        let chosen = Self::check_answer_options(&st.questions[index], text)?;
+        self.record_answer(st, repo, index, &chosen.text, chosen.reply, AnswerBy::Owner)
     }
 
-    pub(crate) fn check_answer_options(question: &Question, text: &str) -> Result<(), Refusal> {
+    /// The answer to record: the owner's text, or the option their number picked.
+    pub(crate) fn check_answer_options(
+        question: &Question,
+        text: &str,
+    ) -> Result<crate::answer_choice::Chosen, Refusal> {
         if question.id == crate::test_command::QUESTION {
-            return crate::test_command::validate_answer(text);
+            crate::test_command::validate_answer(text)?;
+            return Ok(crate::answer_choice::Chosen {
+                text: text.to_string(),
+                reply: None,
+            });
         }
-        let options = &question.options;
-        let choice = text.trim().to_lowercase();
-        if !options.is_empty() && !options.iter().any(|o| o.to_lowercase() == choice) {
-            return Err(Refusal::new(
-                "not-an-answer",
-                format!("`{}` is not one of the options.", text.trim()),
-                format!(
-                    "Reply to what the owner wrote first, then ask again; the reply must be one of: {}. The question stays open.",
-                    options.join(", ")
-                ),
-            ));
-        }
-        Ok(())
+        crate::answer_choice::resolve(question, text)
     }
 
     /// All answers for the owner, including the away policy, use this path.
@@ -1600,6 +1605,19 @@ impl Engine {
         repo: &Repo,
         index: usize,
         text: &str,
+        by: AnswerBy,
+    ) -> Result<Value, Refusal> {
+        self.record_answer(st, repo, index, text, None, by)
+    }
+
+    /// `reply` keeps the owner's own words when they differ from the recorded answer.
+    fn record_answer(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        index: usize,
+        text: &str,
+        reply: Option<String>,
         by: AnswerBy,
     ) -> Result<Value, Refusal> {
         let question = st.questions[index].clone();
@@ -1622,6 +1640,7 @@ impl Engine {
                 text
             }
             .to_string(),
+            reply,
             by,
             at: now_millis(),
         });
@@ -1730,7 +1749,7 @@ impl Engine {
             .and_then(Value::as_str)
             .and_then(|s| s.strip_prefix("reviewer."))
         {
-            return crate::review_step::why(&repo.top, &dir, id);
+            return crate::review_step::why(&repo.top, &dir, id, &st.run, self.eval.as_ref());
         }
         if let Some(id) = obj.get("step").and_then(Value::as_str)
             && let Some(reply) = crate::signals::why(&dir, &self.table, id)?
@@ -1967,8 +1986,18 @@ impl Engine {
         if late_test_first {
             instruction = format!("{PROOF_TREE} {instruction}");
         }
+        let question_prompt = (step == "questions").then(|| question_prompt(st)).flatten();
         if step == "questions" && !st.questions.is_empty() {
-            instruction = "Show the questions, recommended answer and reason in chat. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. Submit the owner's reply word for word with answer, then follow the next packet.".into();
+            const REPLY: &str = "The owner may pick an option by its text or its number, and may answer several questions in one reply, such as `D1 2, D2 1`. Submit the owner's reply word for word with answer, once for each question it answers. Never pick an option for the owner: submit an unclear reply such as `yes` as written, and the core says what to ask. Then follow the next packet.";
+            instruction = if question_prompt.is_some() {
+                format!(
+                    "Call the tool in the packet's questionPrompt with its args exactly, so the owner gets a form and a notice. Each form answer belongs to the question id in its header. If the owner dismisses the form or replies in chat instead, show the questions in chat with each question's options numbered from 1 in the packet's order, and end your turn. {REPLY}"
+                )
+            } else {
+                format!(
+                    "Show the questions, recommended answer and reason in chat, with each question's options numbered from 1 in the packet's order. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. {REPLY}"
+                )
+            };
         }
         let test_command_question = crate::test_command::pending(st);
         if test_command_question {
@@ -2220,8 +2249,66 @@ impl Engine {
         } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
             packet["approvalPrompt"] = prompt;
         }
+        if let Some(prompt) = question_prompt {
+            packet["questionPrompt"] = prompt;
+        }
         Ok(packet)
     }
+}
+
+/// The harness form for open planner questions, for an adapter that reports
+/// `questions` (contract 7.2). It never holds an approval or a handover, and
+/// it never uses the approval header, so `approve --chat` ignores its answers.
+fn question_prompt(st: &RunState) -> Option<Value> {
+    if st.eval || st.questions.is_empty() || st.capabilities.get("questions") != Some(&true) {
+        return None;
+    }
+    if st
+        .questions
+        .iter()
+        .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX))
+    {
+        return None;
+    }
+    // A form keeps the turn open, so the away wake could not fire; chat ends the turn.
+    // Unreadable settings also fall back to chat.
+    if crate::settings::Settings::load().ok()?.owner_away != "off" {
+        return None;
+    }
+    let questions: Vec<Value> = st
+        .questions
+        .iter()
+        .map(|q| {
+            let mut options: Vec<&str> = q.options.iter().map(String::as_str).collect();
+            if options.is_empty()
+                && let Some(recommended) = q.recommended.as_deref()
+            {
+                options.push(recommended);
+            }
+            let options: Vec<Value> = options
+                .iter()
+                .enumerate()
+                .map(|(i, label)| {
+                    let description = if Some(*label) == q.recommended.as_deref() {
+                        match q.reason.as_deref() {
+                            Some(reason) => format!("Option {}, recommended: {reason}", i + 1),
+                            None => format!("Option {}, recommended", i + 1),
+                        }
+                    } else {
+                        format!("Option {}", i + 1)
+                    };
+                    json!({"label": label, "description": description})
+                })
+                .collect();
+            json!({"question": q.text, "header": q.id, "options": options, "multiple": false})
+        })
+        .collect();
+    debug_assert!(
+        questions
+            .iter()
+            .all(|q| q["header"] != crate::approve::PROMPT_HEADER)
+    );
+    Some(json!({"tool": "question", "args": {"questions": questions}}))
 }
 
 /// The chat approval prompt, for an adapter that reports `approvalPrompt`,

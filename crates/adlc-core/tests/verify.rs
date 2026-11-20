@@ -398,6 +398,15 @@ fn verify_chain_never_prints_token() {
         },
     };
     append(&repo.0, ticket, st, &Signer::Git).unwrap();
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    );
     // verify --chain writes no run log. Its observable output is stdout/stderr.
     // A sibling scratch repository is outside the checkout under verification.
     let transport = Repo::empty();
@@ -459,6 +468,315 @@ fn verify_chain_never_prints_token() {
         );
     }
 }
+#[cfg(unix)]
+#[test]
+fn signed_chain_uses_the_selected_api_and_host_bound_credential() {
+    if isolated("signed_chain_uses_the_selected_api_and_host_bound_credential") {
+        return;
+    }
+    let repo = Repo::new();
+    if !support::signing::ssh(&repo.0) {
+        return;
+    }
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.0.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+    )
+    .unwrap();
+    let ticket = "T-00000000000000000000000001";
+    let st = Statement {
+        _type: STATEMENT_TYPE.into(),
+        predicate_type: PREDICATE_TYPE.into(),
+        subject: vec![Subject {
+            name: "change".into(),
+            digest: subject(&repo.0, "HEAD", None).unwrap(),
+        }],
+        predicate: Predicate {
+            eval: false,
+            ticket: ticket.into(),
+            step: "build".into(),
+            result: StepResult::Pass,
+            signals: vec![],
+            reviewers: vec![],
+            missing_capabilities: vec![],
+            evidence: vec![],
+            tool: Tool {
+                version: "0.0.0".into(),
+                policy: None,
+            },
+            previous: None,
+            time: "2026-01-01T00:00:00Z".into(),
+        },
+    };
+    append(&repo.0, ticket, st, &Signer::Git).unwrap();
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "enterprise.example:example/project.git",
+        ],
+    );
+    let transport = Repo::empty();
+    let curl = transport.0.join("curl");
+    let curl_marker = transport.0.join("curl-called");
+    let gh = transport.0.join("gh");
+    let gh_marker = transport.0.join("gh-called");
+    write_executable(
+        &curl,
+        r##"#!/bin/sh
+matched=no
+for arg in "$@"; do
+  case "$arg" in "$EXPECTED_API"/repos/*) matched=yes ;; esac
+done
+IFS= read -r header
+while IFS= read -r ignored; do :; done
+if [ "$matched" != yes ] || [ "$header" != "Authorization: Bearer $EXPECTED_TOKEN" ]; then exit 8; fi
+printf called > "$CURL_MARKER"
+printf '{}\n500'
+"##,
+        0o700,
+    );
+    write_executable(
+        &gh,
+        r##"#!/bin/sh
+if [ "$1" != auth ] || [ "$2" != token ] || [ "$3" != --hostname ] || [ "$4" != "$EXPECTED_HOST" ]; then exit 9; fi
+printf called > "$GH_MARKER"
+printf '%s\n' "$FALLBACK_TOKEN"
+"##,
+        0o700,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(transport.0.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let first = ["synthetic", "first", "credential"].join("-");
+    let second = ["synthetic", "second", "credential"].join("-");
+    let fallback = ["synthetic", "fallback", "credential"].join("-");
+    for (origin, api, gh_token, github_token, expected, host, gh_called) in [
+        (
+            "enterprise.example:example/project.git",
+            Some("https://enterprise.example/api/v3"),
+            Some(first.as_str()),
+            Some(second.as_str()),
+            first.as_str(),
+            "enterprise.example",
+            false,
+        ),
+        (
+            "enterprise.example:example/project.git",
+            Some("https://enterprise.example/api/v3"),
+            Some(""),
+            Some(second.as_str()),
+            second.as_str(),
+            "enterprise.example",
+            false,
+        ),
+        (
+            "enterprise.example:example/project.git",
+            Some("https://enterprise.example/api/v3"),
+            None,
+            None,
+            fallback.as_str(),
+            "enterprise.example",
+            true,
+        ),
+        (
+            "github.com:example/project.git",
+            None,
+            None,
+            None,
+            fallback.as_str(),
+            "github.com",
+            true,
+        ),
+        (
+            "github.com:example/project.git",
+            Some("https://api.github.com:8443"),
+            None,
+            None,
+            fallback.as_str(),
+            "api.github.com:8443",
+            true,
+        ),
+        (
+            "github.com:example/project.git",
+            Some("https://api.github.com:8443"),
+            Some(first.as_str()),
+            Some(second.as_str()),
+            first.as_str(),
+            "api.github.com:8443",
+            false,
+        ),
+        (
+            "file:///local/name@example/project.git",
+            Some("https://enterprise.example/api/v3"),
+            Some(first.as_str()),
+            None,
+            first.as_str(),
+            "enterprise.example",
+            false,
+        ),
+    ] {
+        git(&repo.0, &["remote", "set-url", "origin", origin]);
+        let _ = std::fs::remove_file(&curl_marker);
+        let _ = std::fs::remove_file(&gh_marker);
+        let mut command = support::command();
+        command
+            .current_dir(&repo.0)
+            .env_remove("ADLC_NEXT_BIN")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_API_URL")
+            .env("PATH", &path)
+            .env("ADLC_NEXT_GH", &gh)
+            .env("CURL_MARKER", &curl_marker)
+            .env("GH_MARKER", &gh_marker)
+            .env("EXPECTED_API", api.unwrap_or("https://api.github.com"))
+            .env("EXPECTED_HOST", host)
+            .env("EXPECTED_TOKEN", expected)
+            .env("FALLBACK_TOKEN", &fallback)
+            .args([
+                "verify",
+                "--chain",
+                ticket,
+                "--mode",
+                "enforce",
+                "--repo",
+                "example/project",
+            ]);
+        if let Some(api) = api {
+            command.env("GITHUB_API_URL", api);
+        }
+        if let Some(token) = gh_token {
+            command.env("GH_TOKEN", token);
+        }
+        if let Some(token) = github_token {
+            command.env("GITHUB_TOKEN", token);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            curl_marker.is_file(),
+            "fake curl did not receive the expected URL and credential: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(gh_marker.exists(), gh_called);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("GitHub returned HTTP 500"));
+        for bytes in [&output.stdout, &output.stderr] {
+            for secret in [&first, &second, &fallback] {
+                assert!(!String::from_utf8_lossy(bytes).contains(secret.as_str()));
+            }
+        }
+    }
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "enterprise.example:example/project.git",
+        ],
+    );
+    let _ = std::fs::remove_file(&curl_marker);
+    let _ = std::fs::remove_file(&gh_marker);
+    let output = support::command()
+        .current_dir(&repo.0)
+        .env_remove("ADLC_NEXT_BIN")
+        .env_remove("GITHUB_API_URL")
+        .env("GH_TOKEN", &first)
+        .env("PATH", &path)
+        .env("ADLC_NEXT_GH", &gh)
+        .env("CURL_MARKER", &curl_marker)
+        .env("GH_MARKER", &gh_marker)
+        .args([
+            "verify",
+            "--chain",
+            ticket,
+            "--mode",
+            "enforce",
+            "--repo",
+            "example/project",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("GITHUB_API_URL"));
+    assert!(!curl_marker.exists() && !gh_marker.exists());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(&first));
+
+    let invalid_api = support::command()
+        .current_dir(&repo.0)
+        .env_remove("ADLC_NEXT_BIN")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env("GITHUB_API_URL", "https://api.github.com:65536")
+        .env("PATH", &path)
+        .env("ADLC_NEXT_GH", &gh)
+        .env("CURL_MARKER", &curl_marker)
+        .env("GH_MARKER", &gh_marker)
+        .args([
+            "verify",
+            "--chain",
+            ticket,
+            "--mode",
+            "enforce",
+            "--repo",
+            "example/project",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(invalid_api.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid_api.stderr).contains("Invalid GitHub API URL"));
+    assert!(!curl_marker.exists() && !gh_marker.exists());
+
+    let fake_git = transport.0.join("git");
+    write_executable(
+        &fake_git,
+        "#!/bin/sh\ncase \" $* \" in *\" remote \"*) if [ \"$FAIL_ORIGIN\" = yes ]; then exit 17; fi ;; esac\nexec /usr/bin/git \"$@\"\n",
+        0o700,
+    );
+    for (missing, expected) in [(false, "Cannot read origin"), (true, "No origin")] {
+        if missing {
+            git(&repo.0, &["remote", "remove", "origin"]);
+        }
+        let mut command = support::command();
+        command
+            .current_dir(&repo.0)
+            .env_remove("ADLC_NEXT_BIN")
+            .env("GITHUB_API_URL", "https://api.github.com")
+            .env("GH_TOKEN", &first)
+            .env("PATH", &path)
+            .env("ADLC_NEXT_GH", &gh)
+            .env("CURL_MARKER", &curl_marker)
+            .env("GH_MARKER", &gh_marker)
+            .args([
+                "verify",
+                "--chain",
+                ticket,
+                "--mode",
+                "enforce",
+                "--repo",
+                "example/project",
+            ]);
+        if !missing {
+            command.env("FAIL_ORIGIN", "yes");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "expected {expected}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!curl_marker.exists() && !gh_marker.exists());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&first));
+    }
+}
+
 #[test]
 fn unparsable_config_verify_refuses_in_both_modes() {
     let repo = Repo::new();

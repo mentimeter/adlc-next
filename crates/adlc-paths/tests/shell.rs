@@ -474,7 +474,6 @@ fn programs_that_run_other_commands_are_unknown() {
         "go build",
         "cargo install foo",
         "git commit -m x",
-        "git -C other rm a",
         "git diff --output=out.txt",
         "perl -pe 's/a/b/' x",
         "sort -o out a",
@@ -483,6 +482,13 @@ fn programs_that_run_other_commands_are_unknown() {
     ] {
         unknown(command);
     }
+    assert_eq!(
+        known_in("git -C other rm a", None),
+        [Target {
+            raw: "a".into(),
+            cwd: Some("other".into()),
+        }]
+    );
 }
 
 #[test]

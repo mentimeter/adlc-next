@@ -663,6 +663,304 @@ fn packet_shows_the_recommended_option_and_reason() {
     );
 }
 
+fn option_questions(model: &mut Model, run: &str, questions: Value) {
+    valid_files(model, run);
+    write(model, run, "questions.json", &questions.to_string());
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "questions", "{reply}");
+    assert_eq!(reply["waitingFor"], "owner");
+}
+
+fn two_formats() -> Value {
+    json!([
+        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."},
+        {"id":"D2","text":"Add a header row?","options":["Add a header row","No header row"],"recommended":"Add a header row","reason":"Names each column."}
+    ])
+}
+
+#[test]
+fn packet_tells_the_agent_to_number_options_and_never_choose() {
+    let (mut model, run) = start("planning-numbered-instruction");
+    option_questions(&mut model, &run, two_formats());
+    let reply = model.one(Call::send("next"));
+    let instruction = reply["instruction"].as_str().unwrap();
+    for part in [
+        "options numbered from 1 in the packet's order",
+        "`D1 2, D2 1`",
+        "once for each question it answers",
+        "Never pick an option for the owner",
+    ] {
+        assert!(instruction.contains(part), "{part}: {instruction}");
+    }
+    assert_eq!(reply["questions"][0]["options"], json!(["CSV", "TSV"]));
+}
+
+fn form_model(label: &str, capabilities: Value, away: Option<&str>) -> (Model, String) {
+    let mut model = Model::builtin(label).with_personal_settings();
+    if let Some(away) = away {
+        model.replay(vec![Call::write(
+            ".git/personal/settings.json",
+            json!({"owner":{"away":away}}).to_string(),
+        )]);
+    }
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":capabilities}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    option_questions(&mut model, &run, two_formats());
+    (model, run)
+}
+
+#[test]
+fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
+    let (mut model, run) = form_model(
+        "questions-form",
+        json!({"questions":true,"approvalPrompt":true}),
+        None,
+    );
+    let reply = model.one(Call::send("next"));
+    let prompt = &reply["questionPrompt"];
+    assert_eq!(prompt["tool"], "question", "{reply}");
+    let asked = prompt["args"]["questions"].as_array().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["header"], "D1");
+    assert_eq!(asked[0]["question"], "Which format?");
+    assert_eq!(asked[0]["multiple"], false);
+    assert_eq!(
+        asked[0]["options"],
+        json!([
+            {"label":"CSV","description":"Option 1, recommended: Keeps rows portable."},
+            {"label":"TSV","description":"Option 2"}
+        ])
+    );
+    assert_eq!(asked[1]["header"], "D2");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("questionPrompt with its args exactly"),
+        "{instruction}"
+    );
+    assert!(
+        instruction.contains("dismisses the form or replies in chat"),
+        "{instruction}"
+    );
+    assert!(
+        !instruction.contains("Do not use a blocking question tool"),
+        "{instruction}"
+    );
+    assert!(reply.get("approvalPrompt").is_none(), "{reply}");
+
+    // The adapter gives every completed form to approve --chat. This one is not
+    // the approval prompt, so the core leaves its result alone and signs nothing.
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let answers = json!([["TSV"], ["Add a header row"]]);
+    for input in [
+        prompt["args"].clone(),
+        json!({"questions":[asked[0].clone()]}),
+    ] {
+        let chat = adlc_core::approve::chat(
+            &repo,
+            &json!({"session":"s-1","input":input,"answers":answers}),
+        );
+        assert_eq!(chat, json!({"ok":true,"text":null}));
+    }
+    for (id, label) in [("D1", "TSV"), ("D2", "Add a header row")] {
+        assert_eq!(answer(&mut model, id, label)["ok"], true);
+    }
+    let state = run_state(&model, &run);
+    assert!(
+        !state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"].as_str().unwrap().starts_with("approval-")),
+        "{state}"
+    );
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert!(reply.get("questionPrompt").is_none(), "{reply}");
+    assert_eq!(
+        reply["approvalPrompt"]["args"]["questions"][0]["header"],
+        "Plan approval"
+    );
+}
+
+#[test]
+fn questions_stay_in_chat_without_a_form_or_with_away_on() {
+    for (label, capabilities, away) in [
+        ("questions-form-none", json!({}), None),
+        ("questions-form-off", json!({"questions":false}), None),
+        ("questions-form-away", json!({"questions":true}), Some("5m")),
+    ] {
+        let (mut model, _) = form_model(label, capabilities, away);
+        let reply = model.one(Call::send("next"));
+        assert!(reply.get("questionPrompt").is_none(), "{label}: {reply}");
+        let instruction = reply["instruction"].as_str().unwrap();
+        assert!(
+            instruction.contains("Do not use a blocking question tool"),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains("numbered from 1"),
+            "{label}: {instruction}"
+        );
+    }
+}
+
+#[test]
+fn a_broken_settings_file_keeps_questions_in_chat() {
+    let (mut model, _) = form_model(
+        "questions-form-bad-settings",
+        json!({"questions":true}),
+        None,
+    );
+    model.replay(vec![Call::write(".git/personal/settings.json", "{")]);
+    let reply = model.one(Call::send("next"));
+    assert!(reply.get("questionPrompt").is_none(), "{reply}");
+    assert_eq!(answer(&mut model, "D1", "2")["ok"], true);
+}
+
+#[test]
+fn a_numbered_answer_records_the_option_and_keeps_the_owner_words() {
+    let (mut model, run) = start("planning-numbered-answer");
+    option_questions(&mut model, &run, two_formats());
+    assert_eq!(answer(&mut model, "D1", "2")["ok"], true);
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][0]["text"], "TSV");
+    assert_eq!(state["answers"][0]["reply"], "2");
+    assert_eq!(answer(&mut model, "D2", "No header row")["ok"], true);
+    assert!(run_state(&model, &run)["answers"][1].get("reply").is_none());
+    // The ticket shows the chosen option, so the decision reads on its own.
+    assert_eq!(ticket(&model, &run)["decisions"][0]["answer"], "TSV");
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+}
+
+#[test]
+fn one_reply_answers_each_question_it_numbers() {
+    let (mut model, run) = start("planning-numbered-list");
+    option_questions(&mut model, &run, two_formats());
+    let reply = "anyway: d1 2 , d2 1";
+    assert_eq!(answer(&mut model, "D1", reply)["ok"], true);
+    let next = answer(&mut model, "D2", reply);
+    assert_eq!(next["ok"], true, "{next}");
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][0]["text"], "TSV");
+    assert_eq!(state["answers"][1]["text"], "Add a header row");
+    assert_eq!(state["answers"][1]["reply"], reply);
+    assert_eq!(next["waitingFor"], "agent");
+}
+
+#[test]
+fn an_unclear_reply_keeps_the_question_open() {
+    let (mut model, run) = start("planning-unclear-answer");
+    option_questions(&mut model, &run, two_formats());
+    let reply = answer(&mut model, "D1", "yes");
+    assert_refusal(&reply, "unclear-answer");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("1. CSV, 2. TSV"), "{next}");
+    assert!(next.contains("Do not choose for the owner"), "{next}");
+    let reply = answer(&mut model, "D1", "D1 1, D1 2");
+    assert_refusal(&reply, "unclear-answer");
+    assert_refusal(&answer(&mut model, "D1", "3"), "not-an-answer");
+    assert_refusal(&answer(&mut model, "D1", "D2 1"), "not-an-answer");
+    assert_eq!(run_state(&model, &run)["answers"], json!([]));
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["waitingFor"], "owner");
+    assert_eq!(next["questions"][0]["id"], "D1");
+}
+
+#[test]
+fn a_number_that_could_be_an_option_label_is_unclear() {
+    let (mut model, run) = start("planning-numbered-label");
+    option_questions(
+        &mut model,
+        &run,
+        json!([{"id":"D1","text":"How many retries?","options":["2 retries","3 retries"],"recommended":"3 retries","reason":"Covers a short outage."}]),
+    );
+    let reply = answer(&mut model, "D1", "2");
+    assert_refusal(&reply, "unclear-answer");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("reply with the option's text: 2 retries, 3 retries")
+    );
+    assert_eq!(answer(&mut model, "D1", "3 retries")["ok"], true);
+}
+
+#[test]
+fn a_number_never_answers_a_handover_or_an_approval() {
+    let (mut model, _) = start("planning-numbered-handover");
+    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        assert_refusal(&model.one(Call::send("done")), "not-ready");
+    }
+    assert_eq!(
+        model.one(Call::send("next"))["questions"][0]["id"],
+        "handover-plan"
+    );
+    for number in ["1", "2"] {
+        assert_refusal(
+            &answer(&mut model, "handover-plan", number),
+            "not-an-answer",
+        );
+    }
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["step"], "plan", "{status}");
+    assert_eq!(status["finished"], false, "{status}");
+
+    let (mut model, run2) = start("planning-numbered-approval");
+    let reply = approval(&mut model, &run2);
+    let id = reply["questions"][0]["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("approval-"), "{reply}");
+    for number in ["1", "D1 1"] {
+        let refused = answer(&mut model, &id, number);
+        assert_eq!(refused["ok"], false, "{refused}");
+    }
+    assert_eq!(model.one(Call::send("status"))["step"], "plan-approval");
+    assert!(
+        !run_state(&model, &run2)["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"] == id.as_str())
+    );
+}
+
+#[test]
+fn a_late_numbered_answer_replaces_an_away_answer_with_the_option() {
+    let mut model = Model::builtin("away-numbered-replace").with_personal_settings();
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        r#"{"owner":{"away":"5m"}}"#,
+    )]);
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    option_questions(&mut model, &run, two_formats());
+    age_question(&model, &run);
+    model.one(Call::send("next"));
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][0]["by"], "away", "{state}");
+    assert_eq!(state["answers"][0]["text"], "CSV");
+    let reply = answer(&mut model, "D1", "2");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][0]["text"], "TSV");
+    assert_eq!(state["answers"][0]["reply"], "2");
+    assert_eq!(state["answers"][0]["by"], "owner");
+    assert_eq!(ticket(&model, &run)["decisions"][0]["answer"], "TSV");
+}
+
 #[test]
 fn done_refuses_a_question_without_a_recommendation_with_the_reason() {
     let (mut model, run) = start("missing-recommendation-core");

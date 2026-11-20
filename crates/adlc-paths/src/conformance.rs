@@ -1,7 +1,9 @@
 //! The replies of `adlc-next conformance glob` and `adlc-next conformance
 //! tool-before`. The binary calls these once per input line.
 
-use crate::decide::{StepContext, decide, eval_boundary_at, eval_question_denial};
+use crate::decide::{
+    StepContext, TestConfigRepair, decide_guarded, eval_boundary_at, eval_question_denial,
+};
 use crate::glob;
 use serde_json::{Map, Value, json};
 
@@ -87,8 +89,13 @@ pub fn tool_before_reply(input: &Value) -> Value {
         Err(reply) => return reply,
     };
     let object = input.as_object().expect("id_of checked that");
-    let read = || -> Result<(StepContext, String, Value), String> {
+    let read = || -> Result<(StepContext, TestConfigRepair, String, Value), String> {
         let context = object_field(object, "context")?;
+        let repair = match context.get("testConfigRepair") {
+            None | Some(Value::Bool(false)) => TestConfigRepair::Inactive,
+            Some(Value::Bool(true)) => TestConfigRepair::Writable,
+            Some(_) => return Err("field `context.testConfigRepair` must be a boolean".into()),
+        };
         let request = object_field(object, "request")?;
         let place = "context.";
         let step = StepContext {
@@ -104,10 +111,10 @@ pub fn tool_before_reply(input: &Value) -> Value {
             .get("args")
             .cloned()
             .ok_or_else(|| "missing field `request.args`".to_string())?;
-        Ok((step, tool, args))
+        Ok((step, repair, tool, args))
     };
     match read() {
-        Ok((step, tool, args)) => {
+        Ok((step, repair, tool, args)) => {
             let folders: Vec<std::path::PathBuf> = input["evalFolders"]
                 .as_array()
                 .into_iter()
@@ -124,7 +131,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
                             None
                         }
                     })
-                    .unwrap_or_else(|| decide(&step, &tool, &args))
+                    .unwrap_or_else(|| decide_guarded(&step, &[], &tool, &args, None, repair))
                     .to_json();
             reply["id"] = id;
             reply

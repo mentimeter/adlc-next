@@ -105,6 +105,34 @@ pub(crate) fn added_paths(top: &Path, base: &str, tree: &str) -> Result<Vec<Stri
     diff_paths(top, base, tree, &["--diff-filter=A"])
 }
 
+pub(crate) fn present_paths(top: &Path, tree: &str, paths: &[String]) -> Result<Vec<String>> {
+    object(tree)?;
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
+    let bytes = output(
+        command(top)
+            .args([
+                "--literal-pathspecs",
+                "ls-tree",
+                "-r",
+                "--name-only",
+                "-z",
+                tree,
+                "--",
+            ])
+            .args(paths),
+    )?;
+    bytes
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            String::from_utf8(p.to_vec())
+                .map_err(|_| "A changed path is not UTF-8. Rename it and retry done.".to_string())
+        })
+        .collect()
+}
+
 fn diff_paths(top: &Path, from: &str, to: &str, options: &[&str]) -> Result<Vec<String>> {
     object(from)?;
     object(to)?;

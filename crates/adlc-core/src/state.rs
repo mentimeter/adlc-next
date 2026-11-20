@@ -44,7 +44,12 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub question: String,
+    /// The answer as recorded in the ticket: the owner's text, or the option
+    /// their numbered reply picked (contract 7.2).
     pub text: String,
+    /// The owner's own words, when a number picked the option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
     #[serde(default)]
     pub by: AnswerBy,
     #[serde(default)]
@@ -561,6 +566,7 @@ mod tests {
                 reason: None,
             }],
             answers: vec![Answer {
+                reply: None,
                 question: "q-0".into(),
                 text: "  word for word  ".into(),
                 by: AnswerBy::Owner,

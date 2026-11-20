@@ -175,11 +175,16 @@ impl Covered {
         ]
     }
     pub fn changed_test_paths(&self) -> impl Iterator<Item = &str> {
+        self.changed_test_entries().map(|(path, _)| path)
+    }
+
+    /// Paths and reasons from the covered spec, in the owner's reading order.
+    pub fn changed_test_entries(&self) -> impl Iterator<Item = (&str, &str)> {
         self.changed_tests
             .as_deref()
             .unwrap_or_default()
             .lines()
-            .filter_map(crate::spec::changed_test_path)
+            .filter_map(crate::spec::changed_test_entry)
     }
     /// All covered text, as the owner reads it. An empty section is left out.
     pub fn text(&self) -> String {

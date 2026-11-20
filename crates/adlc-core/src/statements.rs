@@ -177,15 +177,30 @@ pub(crate) fn require_clean_or_head(
     Ok(())
 }
 
-pub fn require_clean(
+pub fn require_clean(repo: &Repo, step: &str, next: (&str, &str)) -> Result<(), Refusal> {
+    require_clean_with_baseline(repo, step, next).map(|_| ())
+}
+
+/// Also returns the untracked-ignore baseline the check used; `start` saves it (#509).
+pub(crate) fn require_clean_with_baseline(
     repo: &Repo,
     step: &str,
     (next, hidden_next): (&str, &str),
-) -> Result<(), Refusal> {
+) -> Result<Option<crate::ignore_baseline::Baseline>, Refusal> {
+    let baseline = crate::ignore_baseline::for_step(repo, step)?;
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
-    collect(&repo.top, "", 0, step, &mut hidden, &mut changed)?;
-    clean_paths(step, hidden, changed, (next, hidden_next))
+    collect(
+        &repo.top,
+        "",
+        0,
+        step,
+        baseline.as_ref(),
+        &mut hidden,
+        &mut changed,
+    )?;
+    clean_paths(step, hidden, changed, (next, hidden_next))?;
+    Ok(baseline)
 }
 
 /// Planning may leave unrelated work alone, but its own run folder must be
@@ -196,9 +211,18 @@ pub fn require_clean_under(
     prefix: &str,
     next: &str,
 ) -> Result<(), Refusal> {
+    let baseline = crate::ignore_baseline::for_step(repo, step)?;
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
-    collect(&repo.top, "", 0, step, &mut hidden, &mut changed)?;
+    collect(
+        &repo.top,
+        "",
+        0,
+        step,
+        baseline.as_ref(),
+        &mut hidden,
+        &mut changed,
+    )?;
     let under = |path: &String| {
         path == prefix
             || path
@@ -252,6 +276,7 @@ fn collect(
     prefix: &str,
     depth: usize,
     step: &str,
+    baseline: Option<&crate::ignore_baseline::Baseline>,
     hidden: &mut Vec<String>,
     changed: &mut Vec<String>,
 ) -> Result<(), Refusal> {
@@ -409,7 +434,11 @@ fn collect(
         "--untracked-files=no",
         "--ignore-submodules=dirty",
     ])?;
-    let untracked = reader.untracked().map_err(failure)?;
+    let mut untracked = reader.untracked().map_err(failure)?;
+    // Only the top level has a baseline; submodules keep the strict rule.
+    if let Some(baseline) = baseline {
+        baseline.apply(&reader, top, &mut untracked, changed)?;
+    }
     let mut entries = status
         .split(|byte| *byte == 0)
         .filter(|entry| entry.len() >= 3);
@@ -459,6 +488,7 @@ fn collect(
                 &format!("{prefix}{path}/"),
                 depth + 1,
                 step,
+                None,
                 hidden,
                 changed,
             )?;
@@ -1572,8 +1602,16 @@ mod tests {
     #[test]
     fn submodule_depth_refuses_with_next_action() {
         let repo = flagged_repo("submodule-depth");
-        let error =
-            super::collect(&repo.top, "sub/", 9, "build", &mut vec![], &mut vec![]).unwrap_err();
+        let error = super::collect(
+            &repo.top,
+            "sub/",
+            9,
+            "build",
+            None,
+            &mut vec![],
+            &mut vec![],
+        )
+        .unwrap_err();
         assert_eq!(error.code, "evidence");
         assert_eq!(
             error.message,

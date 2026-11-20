@@ -283,6 +283,101 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
 }
 
 #[test]
+fn git_c_writes_are_denied_during_test_command_repair() {
+    let run = Run::new(steps::build_steps(), None);
+    let repo = git::discover(&run.top).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
+    fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
+    run.guarded_commit("new.test.js");
+
+    let config_edit = run.guard("write", json!({"filePath":CONFIG}));
+    assert_eq!(config_edit["decision"], "allow", "{config_edit}");
+    let add = run.guard("bash", json!({"command":format!("git add -- {CONFIG}")}));
+    assert_eq!(add["decision"], "allow", "{add}");
+    for command in [
+        "git -C . rm -- new.test.js",
+        "git -C . restore -- .adlc/config.json",
+        "git -C . checkout -- .adlc/config.json",
+    ] {
+        let reply = run.guard("bash", json!({"command":command}));
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+    }
+    let status = run.guard("bash", json!({"command":"git -C . status --short"}));
+    assert_eq!(status["decision"], "allow", "{status}");
+}
+
+#[test]
+fn repair_status_exception_is_literal_and_root_only() {
+    let run = Run::new(steps::build_steps(), None);
+    let repo = git::discover(&run.top).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
+    fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
+    run.guarded_commit("new.test.js");
+    fs::create_dir(run.top.join("nested")).unwrap();
+
+    for tool in ["bash", "shell"] {
+        for command in [
+            "git status",
+            "git status --short",
+            "git -C . status",
+            "git -C . status --short",
+        ] {
+            for workdir in [None, Some("."), run.top.to_str()] {
+                let reply = run.guard(tool, json!({"command":command,"workdir":workdir}));
+                assert_eq!(reply["decision"], "allow", "{tool} {command}: {reply}");
+            }
+        }
+        for command in [
+            "git -C .. status",
+            "git -C nested status",
+            "git -C . -C . status",
+            "git --no-pager status",
+            "git -c core.pager=cat status",
+            "git status --branch",
+            "git status --short --ignored",
+            "git status > new.test.js",
+            "git status >/dev/null",
+            "git status 2>&1",
+            "git status < package.json",
+            "git status && echo x > new.test.js",
+            "git status;",
+            "git status # comment",
+            "git status\n",
+            "git 'status'",
+            "git status | cat",
+            "git status &",
+            "git status $(printf -- --short)",
+            "GIT_DIR=.git git status",
+            "HOME=. git status",
+            "env git status",
+            "command git status",
+            "sh -c 'git status'",
+            "cargo test",
+            "cat package.json",
+        ] {
+            let reply = run.guard(tool, json!({"command":command}));
+            assert_eq!(reply["decision"], "deny", "{tool} {command}: {reply}");
+        }
+        for workdir in ["nested", ".."] {
+            let reply = run.guard(
+                tool,
+                json!({"command":"git status --short","workdir":workdir}),
+            );
+            assert_eq!(reply["decision"], "deny", "{tool} {workdir}: {reply}");
+        }
+        let invalid = run.guard(tool, json!({"command":"git status","workdir":42}));
+        assert_eq!(invalid["decision"], "deny", "{invalid}");
+    }
+    let child = support::handle(
+        &run.engine,
+        &json!({"op":"tool-before","session":"child","parentSession":SESSION,"tool":"bash","args":{"command":"git -C . status --short"}}),
+    );
+    assert_eq!(child["decision"], "allow", "{child}");
+}
+
+#[test]
 fn legacy_build_raises_trust_root_and_reaches_static_checks() {
     let run = Run::new(steps::builtin(), None);
     let spec = format!(".adlc/changes/{}/spec.md", run.id);

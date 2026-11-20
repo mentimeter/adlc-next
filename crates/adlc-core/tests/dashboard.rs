@@ -23,6 +23,7 @@ const RUN: &str = "T-00000000000000000000000001";
 fn dashboard_lists_away_answers() {
     let (path, common, mut st) = fixture("dashboard-away");
     st.answers.push(state::Answer {
+        reply: None,
         question: "D1".into(),
         text: "CSV".into(),
         by: state::AnswerBy::Away,

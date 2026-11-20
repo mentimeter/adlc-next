@@ -63,6 +63,7 @@ impl Fixture {
                     chosen: vec![],
                     may_write: vec![],
                     frozen: vec![],
+                    approved_missing_tests: vec![],
                     results: vec![],
                     history: vec![],
                     verdicts: vec![],

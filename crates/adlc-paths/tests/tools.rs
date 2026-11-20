@@ -777,7 +777,12 @@ fn planning_allows_known_tools_but_not_unknown_tools() {
         for tool in ["pty_spawn", "custom_reader"] {
             let (reason, next) = deny(decide(&step, tool, &json!({})));
             assert!(reason.contains("allows only"), "{reason}");
-            assert!(next.contains("adlc_next"), "{next}");
+            assert!(
+                next.starts_with("Follow the current step packet."),
+                "{next}"
+            );
+            assert!(next.contains("ask the run's holder"), "{next}");
+            assert!(!next.contains("adlc_next"), "{next}");
         }
         for tool in ["adlc_next", "read", "question", "lsp_hover"] {
             assert_eq!(decide(&step, tool, &json!({})), Decision::Allow);

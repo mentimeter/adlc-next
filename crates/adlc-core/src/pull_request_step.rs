@@ -5,7 +5,9 @@ use crate::{
     state::{self, Question},
     steps::{CheckCtx, Outcome, Step},
 };
-use adlc_evidence::{GitHub, Secret};
+use adlc_evidence::GitHub;
+#[cfg(test)]
+use adlc_evidence::Secret;
 use adlc_paths::config::normalize_skip_text;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -61,7 +63,7 @@ fn host_error(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "pull-request-host",
         message,
-        "Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), check GITHUB_API_URL and origin, then call done. Pass the pull request description inline with --body \"<description>\".",
+        "Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), or run `gh auth login`; check GITHUB_API_URL and origin, then call done. Pass the pull request description inline with --body \"<description>\".",
     )
 }
 impl GitHubPullRequests {
@@ -74,25 +76,14 @@ impl GitHubPullRequests {
         error: impl Fn(String) -> Refusal,
         missing_token: &str,
     ) -> Result<Self, Refusal> {
-        let token = std::env::var("GH_TOKEN")
-            .ok()
-            .filter(|t| !t.is_empty())
-            .or_else(|| std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty()))
-            .ok_or_else(|| error(missing_token.into()))?;
-        let repository = read_git(top, &["remote", "get-url", "origin"])
-            .ok()
-            .and_then(|url| repository_from_origin(&url))
-            .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
-            .ok_or_else(|| {
-                error("Cannot find the GitHub repository; set origin or GITHUB_REPOSITORY.".into())
-            })?;
-        GitHub::new(
-            std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into()),
-            repository,
-            Secret::new(token),
-        )
-        .map(Self)
-        .map_err(|_| error("Cannot configure the GitHub pull-request check.".into()))
+        let destination = resolve_destination(top, std::env::var("GITHUB_REPOSITORY").ok(), false)
+            .map_err(|reason| error(reason.message().into()))?;
+        let token = crate::github_token::lookup(&destination.host, top).map_err(|reason| {
+            error(format!("{missing_token} No GH_TOKEN or GITHUB_TOKEN, and `gh auth token --hostname {}` failed: {reason}.", destination.host))
+        })?;
+        GitHub::new(destination.api, destination.repository, token)
+            .map(Self)
+            .map_err(|_| error("Cannot configure the GitHub pull-request check.".into()))
     }
 }
 impl PullRequests for GitHubPullRequests {
@@ -166,24 +157,242 @@ impl PullRequests for GitHubPullRequests {
     }
 }
 pub fn repository_from_origin(url: &str) -> Option<String> {
-    let path = [
-        "git@github.com:",
-        "https://github.com/",
-        "ssh://git@github.com/",
-    ]
-    .iter()
-    .find_map(|prefix| url.strip_prefix(prefix))?;
+    let (host, repository) = origin_parts(url)?;
+    (host == "github.com").then_some(repository)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DestinationError {
+    MissingOrigin,
+    ReadFailed,
+    NeedsBinding,
+    InvalidApiUrl,
+    InvalidRepository,
+}
+
+impl DestinationError {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::MissingOrigin => "No origin is configured; configure origin before retrying.",
+            Self::ReadFailed => {
+                "Cannot read origin destinations safely; repair the git configuration and retry."
+            }
+            Self::NeedsBinding => {
+                "Set GITHUB_API_URL and an explicit repository for local, ambiguous, or mismatched origin destinations before retrying."
+            }
+            Self::InvalidApiUrl => "Invalid GitHub API URL; check GITHUB_API_URL.",
+            Self::InvalidRepository => "Invalid GitHub repository; specify owner/name and retry.",
+        }
+    }
+}
+
+struct Destination {
+    api: String,
+    host: String,
+    repository: String,
+}
+
+// These Git queries only read configuration. Use the same preflight, environment,
+// rewrites, and trusted executable as publication; never run a transport helper.
+fn origin_destinations(top: &Path) -> Result<Vec<String>, DestinationError> {
+    let read = |args: &[&str]| -> Result<String, DestinationError> {
+        let mut command =
+            adlc_evidence::git_publish_command(top).map_err(|_| DestinationError::ReadFailed)?;
+        let output = command
+            .args(args)
+            .output()
+            .map_err(|_| DestinationError::ReadFailed)?;
+        if !output.status.success() {
+            return Err(DestinationError::ReadFailed);
+        }
+        String::from_utf8(output.stdout).map_err(|_| DestinationError::ReadFailed)
+    };
+    let remotes = read(&["remote"])?;
+    if !remotes.lines().any(|line| line == "origin") {
+        return Err(DestinationError::MissingOrigin);
+    }
+    let fetch = read(&["remote", "get-url", "--all", "origin"])?;
+    let push = read(&["remote", "get-url", "--push", "--all", "origin"])?;
+    let urls: Vec<_> = fetch
+        .lines()
+        .chain(push.lines())
+        .map(str::to_owned)
+        .collect();
+    if urls.len() < 2 || urls.iter().any(|url| url.is_empty() || url.contains('\0')) {
+        return Err(DestinationError::ReadFailed);
+    }
+    Ok(urls)
+}
+
+fn resolve_destination(
+    top: &Path,
+    explicit_repo: Option<String>,
+    prefer_explicit: bool,
+) -> Result<Destination, DestinationError> {
+    let urls = origin_destinations(top)?;
+    let mut bindings = urls.iter().map(|url| origin_parts(url));
+    let first = bindings.next().flatten();
+    let binding = first.filter(|(host, repo)| {
+        bindings.all(|candidate| {
+            candidate.is_some_and(|(other_host, other_repo)| {
+                host.eq_ignore_ascii_case(&other_host) && repo.eq_ignore_ascii_case(&other_repo)
+            })
+        })
+    });
+    let api = std::env::var("GITHUB_API_URL")
+        .ok()
+        .filter(|value| !value.is_empty());
+    if api.is_none()
+        && binding
+            .as_ref()
+            .is_none_or(|(host, _)| host != "github.com")
+    {
+        return Err(DestinationError::NeedsBinding);
+    }
+    if binding.is_none() && (api.is_none() || explicit_repo.as_deref().is_none_or(str::is_empty)) {
+        return Err(DestinationError::NeedsBinding);
+    }
+    let repository = if prefer_explicit {
+        explicit_repo.or_else(|| binding.map(|(_, repo)| repo))
+    } else {
+        binding.map(|(_, repo)| repo).or(explicit_repo)
+    }
+    .filter(|repo| valid_repository(repo))
+    .ok_or(DestinationError::InvalidRepository)?;
+    let api = api.unwrap_or_else(|| "https://api.github.com".into());
+    let host = token_host(Some(&api)).ok_or(DestinationError::InvalidApiUrl)?;
+    // Validate the complete URL before obtaining any credential.
+    GitHub::new(
+        api.clone(),
+        repository.clone(),
+        adlc_evidence::Secret::new("synthetic".into()),
+    )
+    .map_err(|_| DestinationError::InvalidApiUrl)?;
+    Ok(Destination {
+        api,
+        host,
+        repository,
+    })
+}
+
+pub(crate) fn verification_destination(
+    top: &Path,
+    repository: &str,
+) -> Result<(String, String), &'static str> {
+    let destination = resolve_destination(top, Some(repository.to_owned()), true)
+        .map_err(|error| error.message())?;
+    Ok((destination.api, destination.host))
+}
+
+fn origin_parts(url: &str) -> Option<(String, String)> {
+    if adlc_evidence::local_url(url) {
+        return None;
+    }
+    let (authority, path) = if let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("ssh://"))
+    {
+        rest.split_once('/')?
+    } else {
+        let (authority, path) = url.split_once(':')?;
+        if authority.contains('/') {
+            return None;
+        }
+        (authority, path)
+    };
+    let authority = if let Some((user, host)) = authority.split_once('@') {
+        valid_origin_user(user).then_some(())?;
+        host
+    } else {
+        authority
+    };
+    let host = hostname(authority)?;
+    // A nonstandard remote port may name a different instance, even on the
+    // same hostname. Require an explicit API and repository for that case.
+    let port = if let Some(rest) = authority.strip_prefix("[::1]") {
+        rest.strip_prefix(':')
+    } else {
+        authority.rsplit_once(':').map(|(_, port)| port)
+    };
+    if url.starts_with("https://") && port.is_some_and(|port| port != "443")
+        || url.starts_with("ssh://") && port.is_some_and(|port| port != "22")
+    {
+        return None;
+    }
     let path = path.strip_suffix(".git").unwrap_or(path);
-    let parts: Vec<_> = path.split('/').collect();
-    (parts.len() == 2
+    valid_repository(path).then(|| (host, path.into()))
+}
+
+fn valid_repository(repository: &str) -> bool {
+    let parts: Vec<_> = repository.split('/').collect();
+    parts.len() == 2
         && parts.iter().all(|part| {
             !part.is_empty()
                 && ![".", ".."].contains(part)
                 && part
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        }))
-    .then(|| path.into())
+        })
+}
+
+fn valid_origin_user(user: &str) -> bool {
+    !user.is_empty()
+        && user
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+fn hostname(authority: &str) -> Option<String> {
+    if let Some(rest) = authority.strip_prefix("[::1]") {
+        return (rest.is_empty()
+            || rest.strip_prefix(':').is_some_and(|port| {
+                !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
+            }))
+        .then(|| "::1".into());
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) if !port.is_empty() => (host, port),
+        Some(_) => return None,
+        None => (authority, ""),
+    };
+    if host.is_empty()
+        || (!port.is_empty() && !port.bytes().all(|b| b.is_ascii_digit()))
+        || host.split('.').any(|part| {
+            part.is_empty()
+                || part.starts_with('-')
+                || part.ends_with('-')
+                || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+fn token_host(api: Option<&str>) -> Option<String> {
+    let (scheme, rest) = api?.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    let host = hostname(authority)?;
+    if scheme != "https"
+        && !(scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(&host.as_str()))
+    {
+        return None;
+    }
+    let port = if authority.starts_with("[::1]") {
+        authority.strip_prefix("[::1]").unwrap().strip_prefix(':')
+    } else {
+        authority.split_once(':').map(|(_, port)| port)
+    };
+    if port.is_some_and(|port| port.parse::<u16>().ok().is_none_or(|value| value == 0)) {
+        return None;
+    }
+    Some(
+        if scheme == "https" && authority.eq_ignore_ascii_case("api.github.com") {
+            "github.com".into()
+        } else {
+            authority.to_ascii_lowercase()
+        },
+    )
 }
 fn read_git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
     let mut command = adlc_evidence::git_read_command(top).map_err(|e| host_error(e.next))?;
@@ -461,6 +670,59 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
 mod tests {
     use super::*;
     use crate::git::git;
+    #[test]
+    fn token_host_follows_origin_and_explicit_api() {
+        for origin in [
+            "enterprise.example:sample/project.git",
+            "git@enterprise.example:sample/project.git",
+            "https://enterprise.example/sample/project.git",
+            "https://person@enterprise.example/sample/project.git",
+            "ssh://git@enterprise.example/sample/project.git",
+        ] {
+            let (host, repository) = origin_parts(origin).unwrap();
+            assert_eq!(host, "enterprise.example");
+            assert_eq!(repository, "sample/project");
+        }
+        assert_eq!(
+            token_host(Some("https://other.example/api/v3")).as_deref(),
+            Some("other.example")
+        );
+        assert_eq!(
+            token_host(Some("https://api.github.com")).as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            token_host(Some("https://api.github.com:8443")).as_deref(),
+            Some("api.github.com:8443")
+        );
+        assert_eq!(
+            token_host(Some("http://127.0.0.1:8123")).as_deref(),
+            Some("127.0.0.1:8123")
+        );
+        assert_eq!(
+            token_host(Some("http://[::1]:8123")).as_deref(),
+            Some("[::1]:8123")
+        );
+        assert!(token_host(Some("https://user@example.com/api/v3")).is_none());
+        assert!(token_host(Some("https://example.com:65536")).is_none());
+        assert!(token_host(Some("https://example.com:0")).is_none());
+        assert!(origin_parts("http://enterprise.example/sample/project").is_none());
+        assert!(adlc_evidence::local_url("/local/project"));
+        assert!(adlc_evidence::local_url("./local/name:project"));
+        assert!(adlc_evidence::local_url("file:///local/name@example"));
+        assert!(origin_parts("enterprise.example:invalid").is_none());
+        assert_eq!(
+            repository_from_origin("github.com:sample/project.git").as_deref(),
+            Some("sample/project")
+        );
+        assert!(origin_parts("https://github.com:8443/sample/project").is_none());
+        assert_eq!(
+            origin_parts("https://[::1]/sample/project"),
+            Some(("::1".into(), "sample/project".into()))
+        );
+        assert!(origin_parts("https://[::1]:8443/sample/project").is_none());
+    }
+
     fn host(server: &host_fixture::Server) -> GitHubPullRequests {
         GitHubPullRequests(
             GitHub::new(

@@ -14,7 +14,7 @@ pub(crate) fn team_host_error(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "plan-review-host",
         message,
-        "Check the repository and set GH_TOKEN to a token that can push, comment, and open pull requests.",
+        "Check the repository and set GH_TOKEN to a token that can push, comment, and open pull requests, or run `gh auth login`.",
     )
 }
 
