@@ -48,10 +48,10 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
 }
 
 const BRIEF: &str = concat!(
-    r#"Read the full request verbatim in `{requestFile}`. {request}
+    r#"Read the full request verbatim in `{requestFile}`. Request: {request}
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Preserve answers exactly. Link decisions to sections above ---, or noChange true with specSection null.
 `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, repeat both commands and done; the core updates run fields first.
-Keep steps/size/tests; append-only signals (unsure: {"id":"unclear-request","from":"request","reason":"<why>"}).
+Fill <placeholders>; keep steps/size/tests; append-only signals (unsure: {"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
@@ -62,9 +62,9 @@ spec.md:
 ## Intent
 <why>
 ## Done when
-1. <observable outcome>
+1. <observable-outcome>
 ## Behavior choices
-- <visible to users/APIs/teams/CI>
+- <visible-to-users/APIs/teams/CI>
 ## Out of scope
 <excluded work>
 
@@ -699,7 +699,9 @@ pub(crate) mod tests {
             "Write .adlc/changes/{run}/ticket.json and spec.md.",
             "Link decisions to sections above ---,",
             "no pipes/redirects/`;`/`&&`/`$`; use scripts",
-            "<visible to users/APIs/teams/CI>",
+            "<visible-to-users/APIs/teams/CI>",
+            "Request: {request}",
+            "Fill <placeholders>;",
         ] {
             assert!(BRIEF.contains(text), "{text}");
         }
