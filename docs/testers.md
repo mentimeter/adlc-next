@@ -51,7 +51,8 @@ Go back to your repository (`cd` into it) and run doctor there:
 adlc-next doctor
 ```
 
-Doctor installs or updates the OpenCode plugin, the report skill and the settings skill. **Restart OpenCode or OpenChamber** after that.
+Doctor installs or updates the OpenCode plugin, the report skill and the settings skill.
+**Restart OpenCode or OpenChamber** after that.
 If OpenChamber connects to an OpenCode server on another machine, install and run doctor there. Run doctor again.
 A final `OK` means the plugin and both skills are current. Missing prerequisites still exit zero, so read every
 line. Use the `adlc-next-user-config` skill to view or change personal settings.

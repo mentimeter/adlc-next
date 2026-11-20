@@ -310,7 +310,7 @@ fn temp_name(target: &Path) -> PathBuf {
     ))
 }
 
-fn install_settings_skill(config_dir: &Path, pin: &Path) -> io::Result<(PathBuf, &'static str)> {
+fn install_settings_skill(config_dir: &Path, pin: &Path) -> io::Result<(PathBuf, PluginState)> {
     // The plugin install has already validated the config folder and encoded this path.
     let core = crate::settings::single_quote(pin.to_str().expect("encoded pin"));
     let path = config_dir.join("skills/adlc-next-user-config/SKILL.md");
@@ -340,16 +340,16 @@ description: Change your adlc-next personal settings and see which choices are a
         .as_ref()
         .is_ok_and(|bytes| *bytes == content.as_bytes())
     {
-        return Ok((path, "up to date"));
+        return Ok((path, PluginState::UpToDate));
     }
-    let label = if path.exists() {
-        "updated"
+    let state = if path.exists() {
+        PluginState::Updated
     } else {
-        "installed"
+        PluginState::Installed
     };
     std::fs::create_dir_all(path.parent().expect("skill folder"))?;
     write_plugin_file(&path, &content, &temp_name(&path))?;
-    Ok((path, label))
+    Ok((path, state))
 }
 
 fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()> {
@@ -413,13 +413,18 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         ))
     })?;
     writeln!(out, "skill: {} ({})", skill_state.label(), skill.display())?;
-    let (skill, label) = install_settings_skill(&config, pin).map_err(|e| {
+    let (settings_skill, settings_state) = install_settings_skill(&config, pin).map_err(|e| {
         io::Error::other(format!(
             "Cannot install the settings skill in {}: {e}. Check that the folder is writable",
             config.display()
         ))
     })?;
-    writeln!(out, "settings-skill: {label} ({})", skill.display())?;
+    writeln!(
+        out,
+        "settings-skill: {} ({})",
+        settings_state.label(),
+        settings_skill.display()
+    )?;
     if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
         && reads != config
     {
@@ -488,7 +493,10 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     }
     model_checks(out)?;
     writeln!(out, "{SIGNING_KEY_NOTE}")?;
-    if state == PluginState::UpToDate && skill_state == PluginState::UpToDate {
+    if [state, skill_state, settings_state]
+        .iter()
+        .all(|state| *state == PluginState::UpToDate)
+    {
         writeln!(out, "OK")?;
     }
     Ok(())
