@@ -402,35 +402,34 @@ fn unknown_network_origin_never_falls_back_to_github_com() {
         return;
     }
     let repo = Repo::new();
-    git(
-        &repo.0,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "http://enterprise.example/example/project.git",
-        ],
-    );
+    git(&repo.0, &["remote", "add", "origin", "/local/project"]);
     let token = ["synthetic", "credential"].join("-");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "unknown_network_origin_never_falls_back_to_github_com",
-            "--nocapture",
-        ])
-        .env(CHILD, &repo.0)
-        .env("GH_TOKEN", &token)
-        .env("GITHUB_REPOSITORY", "example/project")
-        .env_remove("GITHUB_API_URL")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
-    assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
+    for origin in [
+        "http://enterprise.example/example/project.git",
+        "enterprise.example:example/project.git",
+        "enterprise.example:invalid",
+    ] {
+        git(&repo.0, &["remote", "set-url", "origin", origin]);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "unknown_network_origin_never_falls_back_to_github_com",
+                "--nocapture",
+            ])
+            .env(CHILD, &repo.0)
+            .env("GH_TOKEN", &token)
+            .env("GITHUB_REPOSITORY", "example/project")
+            .env_remove("GITHUB_API_URL")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{origin}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
+    }
 }
 
 #[test]

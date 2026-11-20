@@ -126,6 +126,7 @@ fn assert_not_in_files(dir: &Path, secrets: &[&str]) {
 }
 
 struct Case {
+    origin: &'static str,
     gh_token: Option<&'static str>,
     github_token: Option<&'static str>,
     gh_mode: &'static str,
@@ -143,6 +144,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
     };
     let cases = [
         Case {
+            origin: "enterprise.example:example/project.git",
             gh_token: None,
             github_token: None,
             gh_mode: "ok",
@@ -151,6 +153,16 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             gh_called: true,
         },
         Case {
+            origin: "https://github.com/example/project.git",
+            gh_token: None,
+            github_token: None,
+            gh_mode: "ok",
+            api_status: 200,
+            expected: "fallback",
+            gh_called: true,
+        },
+        Case {
+            origin: "https://github.com/example/project.git",
             gh_token: Some(""),
             github_token: Some(""),
             gh_mode: "ok",
@@ -159,6 +171,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             gh_called: true,
         },
         Case {
+            origin: "https://github.com/example/project.git",
             gh_token: Some("first"),
             github_token: Some("second"),
             gh_mode: "ok",
@@ -167,6 +180,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             gh_called: false,
         },
         Case {
+            origin: "https://github.com/example/project.git",
             gh_token: Some(""),
             github_token: Some("second"),
             gh_mode: "ok",
@@ -175,6 +189,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             gh_called: false,
         },
         Case {
+            origin: "https://github.com/example/project.git",
             gh_token: None,
             github_token: None,
             gh_mode: "fail",
@@ -183,6 +198,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             gh_called: true,
         },
         Case {
+            origin: "https://github.com/example/project.git",
             gh_token: None,
             github_token: None,
             gh_mode: "empty",
@@ -191,6 +207,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             gh_called: true,
         },
         Case {
+            origin: "https://github.com/example/project.git",
             gh_token: None,
             github_token: None,
             gh_mode: "slow",
@@ -199,6 +216,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             gh_called: true,
         },
         Case {
+            origin: "https://github.com/example/project.git",
             gh_token: Some("first"),
             github_token: None,
             gh_mode: "ok",
@@ -219,15 +237,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             ".adlc/config.json",
             r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
         );
-        fixture::git(
-            &repo.0,
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/example/project.git",
-            ],
-        );
+        fixture::git(&repo.0, &["remote", "add", "origin", case.origin]);
         fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
         fixture::git(
             &repo.0,
@@ -370,4 +380,104 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             &[&first, &second, &fallback, &gh_error],
         );
     }
+}
+
+#[test]
+fn existing_work_refuses_userless_enterprise_origin_without_api_url() {
+    let Some(bin) =
+        core::bin_or_skip("existing_work_refuses_userless_enterprise_origin_without_api_url")
+    else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    let base = repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    fixture::git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "enterprise.example:example/project.git",
+        ],
+    );
+    fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+    fixture::git(
+        &repo.0,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    fixture::git(&repo.0, &["checkout", "-q", "-b", "topic"]);
+    repo.commit("change.txt", "Synthetic existing change\n");
+    let transport = fixture::Repo::empty();
+    let curl = transport.0.join("curl");
+    let marker = transport.0.join("called");
+    fixture::write_executable(
+        &curl,
+        "#!/bin/sh\nprintf called > \"$CURL_MARKER\"\nexit 1\n",
+        0o700,
+    );
+    let path = std::env::join_paths([
+        transport.0.as_path(),
+        Path::new("/usr/bin"),
+        Path::new("/bin"),
+    ])
+    .unwrap();
+    let token = ["synthetic", "credential"].join("-");
+    let home = repo.0.join(".git/home");
+    fs::create_dir(&home).unwrap();
+    let mut command = core::isolated_command(&bin);
+    command
+        .env_clear()
+        .arg("serve")
+        .current_dir(&repo.0)
+        .env("PATH", path)
+        .env("HOME", &home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", home.join("no-global"))
+        .env("ADLC_NEXT_SETTINGS", "")
+        .env("ADLC_NEXT_REPOS", "")
+        .env("ADLC_NEXT_STEP_TABLE", "builtin")
+        .env("GITHUB_REPOSITORY", "example/project")
+        .env("GH_TOKEN", &token)
+        .env("CURL_MARKER", &marker);
+    let input = format!(
+        "{}\n{}\n",
+        json!({"op":"start","session":"synthetic","id":"1"}),
+        json!({"op":"done","session":"synthetic","id":"2"})
+    );
+    let output =
+        fixture::run_command(&mut command, input.as_bytes(), Duration::from_secs(45)).unwrap();
+    assert!(output.status.success());
+    assert!(!marker.exists(), "no request may go to the default API");
+    for bytes in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(bytes).contains(&token));
+    }
+    let replies: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["step"], "plan", "{}", replies[0]);
+    assert_eq!(replies[1]["ok"], true, "{}", replies[1]);
+    let run = replies[0]["run"].as_str().unwrap();
+    let state: Value = serde_json::from_slice(
+        &fs::read(
+            repo.0
+                .join(".git/adlc-next/runs")
+                .join(run)
+                .join("state.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["existingWork"]["owner"]["kind"], "runner");
+    assert_eq!(state["existingWork"]["owner"]["reason"], "no-github-origin");
 }

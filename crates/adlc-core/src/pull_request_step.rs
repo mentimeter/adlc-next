@@ -78,35 +78,22 @@ impl GitHubPullRequests {
     ) -> Result<Self, Refusal> {
         let origin_url = read_git(top, &["remote", "get-url", "origin"]).ok();
         let origin = origin_url.as_deref().and_then(origin_parts);
-        let api = std::env::var("GITHUB_API_URL").ok();
-        if needs_api_url(origin_url.as_deref(), origin.as_ref(), api.as_deref()) {
-            return Err(error(
-                "Check the origin and set GITHUB_API_URL for a non-GitHub.com host before retrying.".into(),
-            ));
-        }
-        let host = token_host(
-            origin.as_ref().map(|(host, _)| host.as_str()),
-            api.as_deref(),
-        )
-        .ok_or_else(|| error("Invalid GitHub API URL; check GITHUB_API_URL.".into()))?;
+        let (api, host) =
+            api_destination(origin_url.as_deref(), std::env::var("GITHUB_API_URL").ok())
+                .map_err(|reason| error(reason.message().into()))?;
         let token = crate::github_token::lookup(&host, top).map_err(|reason| {
             error(format!("{missing_token} No GH_TOKEN or GITHUB_TOKEN, and `gh auth token --hostname {host}` failed: {reason}."))
         })?;
         let repository = origin
             .as_ref()
-            .filter(|(host, _)| host == "github.com" || api.is_some())
             .map(|(_, repository)| repository.clone())
             .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
             .ok_or_else(|| {
                 error("Cannot find the GitHub repository; set origin or GITHUB_REPOSITORY. For GitHub Enterprise, set GITHUB_API_URL.".into())
             })?;
-        GitHub::new(
-            api.unwrap_or_else(|| "https://api.github.com".into()),
-            repository,
-            token,
-        )
-        .map(Self)
-        .map_err(|_| error("Cannot configure the GitHub pull-request check.".into()))
+        GitHub::new(api, repository, token)
+            .map(Self)
+            .map_err(|_| error("Cannot configure the GitHub pull-request check.".into()))
     }
 }
 impl PullRequests for GitHubPullRequests {
@@ -184,6 +171,45 @@ pub fn repository_from_origin(url: &str) -> Option<String> {
     (host == "github.com").then_some(repository)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum DestinationError {
+    NeedsApiUrl,
+    InvalidApiUrl,
+}
+
+impl DestinationError {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::NeedsApiUrl => {
+                "Check the origin and set GITHUB_API_URL for a non-GitHub.com host before retrying."
+            }
+            Self::InvalidApiUrl => "Invalid GitHub API URL; check GITHUB_API_URL.",
+        }
+    }
+}
+
+fn api_destination(
+    origin_url: Option<&str>,
+    api: Option<String>,
+) -> Result<(String, String), DestinationError> {
+    let origin = origin_url.and_then(origin_parts);
+    if needs_api_url(origin_url, origin.as_ref(), api.as_deref()) {
+        return Err(DestinationError::NeedsApiUrl);
+    }
+    let host = token_host(
+        origin.as_ref().map(|(host, _)| host.as_str()),
+        api.as_deref(),
+    )
+    .ok_or(DestinationError::InvalidApiUrl)?;
+    Ok((api.unwrap_or_else(|| "https://api.github.com".into()), host))
+}
+
+pub(crate) fn verification_destination(top: &Path) -> Result<(String, String), &'static str> {
+    let origin_url = read_git(top, &["remote", "get-url", "origin"]).ok();
+    api_destination(origin_url.as_deref(), std::env::var("GITHUB_API_URL").ok())
+        .map_err(|error| error.message())
+}
+
 // Never send a credential to GitHub.com when a network origin is unknown or points elsewhere.
 fn needs_api_url(
     origin_url: Option<&str>,
@@ -193,8 +219,24 @@ fn needs_api_url(
     api.is_none()
         && match origin {
             Some((host, _)) => host != "github.com",
-            None => origin_url.is_some_and(|url| url.contains("://") || url.contains('@')),
+            None => origin_url.is_some_and(network_origin),
         }
+}
+
+fn network_origin(url: &str) -> bool {
+    if url.contains("://") || url.contains('@') {
+        return true;
+    }
+    // Git treats a colon before any slash as an SCP-style remote. On Windows,
+    // preserve drive-qualified local paths instead.
+    if cfg!(windows)
+        && url.as_bytes().get(1) == Some(&b':')
+        && url.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+    {
+        return false;
+    }
+    url.find(':')
+        .is_some_and(|colon| url.find('/').is_none_or(|slash| colon < slash))
 }
 
 fn origin_parts(url: &str) -> Option<(String, String)> {
@@ -204,9 +246,12 @@ fn origin_parts(url: &str) -> Option<(String, String)> {
     {
         rest.split_once('/')?
     } else {
-        let (user, rest) = url.split_once('@')?;
-        valid_origin_user(user).then_some(())?;
-        rest.split_once(':')?
+        network_origin(url).then_some(())?;
+        let (authority, path) = url.split_once(':')?;
+        if authority.contains('/') {
+            return None;
+        }
+        (authority, path)
     };
     let authority = if let Some((user, host)) = authority.split_once('@') {
         valid_origin_user(user).then_some(())?;
@@ -558,6 +603,7 @@ mod tests {
     #[test]
     fn token_host_follows_origin_and_explicit_api() {
         for origin in [
+            "enterprise.example:sample/project.git",
             "git@enterprise.example:sample/project.git",
             "https://enterprise.example/sample/project.git",
             "https://person@enterprise.example/sample/project.git",
@@ -590,6 +636,30 @@ mod tests {
             None
         ));
         assert!(!needs_api_url(Some("/local/project"), None, None));
+        assert!(!needs_api_url(Some("./local/name:project"), None, None));
+        assert!(needs_api_url(
+            Some("enterprise.example:invalid"),
+            None,
+            None
+        ));
+        assert_eq!(
+            repository_from_origin("github.com:sample/project.git").as_deref(),
+            Some("sample/project")
+        );
+        assert_eq!(
+            api_destination(Some("enterprise.example:sample/project.git"), None),
+            Err(DestinationError::NeedsApiUrl)
+        );
+        assert_eq!(
+            api_destination(
+                Some("enterprise.example:sample/project.git"),
+                Some("https://enterprise.example/api/v3".into())
+            ),
+            Ok((
+                "https://enterprise.example/api/v3".into(),
+                "enterprise.example".into()
+            ))
+        );
         assert!(!needs_api_url(
             Some("http://enterprise.example/sample/project"),
             None,

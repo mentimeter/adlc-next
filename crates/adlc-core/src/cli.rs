@@ -494,17 +494,19 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
     impl HostVerifier for Host {
         fn verify(&self, sha: &str) -> Result<HostVerification, adlc_evidence::Error> {
             let error = |message: &str| {
-                adlc_evidence::Error { message: message.into(), next: "Set signing.emailDomain, pass --repo owner/name, and set GITHUB_TOKEN with contents: read or run `gh auth login`, then retry.".into() }
+                adlc_evidence::Error { message: message.into(), next: "Set signing.emailDomain, pass --repo owner/name, set GITHUB_API_URL for GitHub Enterprise, and set GITHUB_TOKEN with contents: read or run `gh auth login`, then retry.".into() }
             };
             let repo = self
                 .repository
                 .clone()
                 .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
                 .ok_or_else(|| error("No GitHub repository configured."))?;
-            let token = crate::github_token::lookup("github.com", &self.top).map_err(|reason| {
-                error(&format!("No GH_TOKEN or GITHUB_TOKEN, and `gh auth token --hostname github.com` failed: {reason}."))
+            let (api, host) =
+                crate::pull_request_step::verification_destination(&self.top).map_err(error)?;
+            let token = crate::github_token::lookup(&host, &self.top).map_err(|reason| {
+                error(&format!("No GH_TOKEN or GITHUB_TOKEN, and `gh auth token --hostname {host}` failed: {reason}."))
             })?;
-            GitHub::new("https://api.github.com".into(), repo, token)?.verify(sha)
+            GitHub::new(api, repo, token)?.verify(sha)
         }
     }
     let result = (|| {

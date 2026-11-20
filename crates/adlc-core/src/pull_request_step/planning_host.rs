@@ -6,26 +6,20 @@ impl GitHubPullRequests {
         let origin_url =
             crate::existing_work::local::read(top, &["remote", "get-url", "origin"]).ok();
         let origin = origin_url.as_deref().and_then(origin_parts);
-        let api = std::env::var("GITHUB_API_URL").ok();
-        if needs_api_url(origin_url.as_deref(), origin.as_ref(), api.as_deref()) {
-            return Err("no-github-origin");
-        }
-        let host = token_host(
-            origin.as_ref().map(|(host, _)| host.as_str()),
-            api.as_deref(),
-        )
-        .ok_or("host-error")?;
+        let (api, host) =
+            api_destination(origin_url.as_deref(), std::env::var("GITHUB_API_URL").ok()).map_err(
+                |error| match error {
+                    DestinationError::NeedsApiUrl => "no-github-origin",
+                    DestinationError::InvalidApiUrl => "host-error",
+                },
+            )?;
         let token = crate::github_token::lookup(&host, top).map_err(|_| "no-token")?;
         let repository = origin
             .map(|(_, repository)| repository)
             .ok_or("no-github-origin")?;
-        GitHub::new(
-            api.unwrap_or_else(|| "https://api.github.com".into()),
-            repository,
-            token,
-        )
-        .map(Self)
-        .map_err(|_| "host-error")
+        GitHub::new(api, repository, token)
+            .map(Self)
+            .map_err(|_| "host-error")
     }
     pub fn repository(&self) -> &str {
         self.0.repository()
