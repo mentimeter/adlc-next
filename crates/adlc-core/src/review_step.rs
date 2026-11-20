@@ -120,7 +120,7 @@ pub(crate) fn advance(
     } else {
         (false, None)
     };
-    step::advance_with_tests(review, kind, approved_plan, reopen, &|round, paths| {
+    step::advance_with_tests_and_plan(review, kind, approved_plan, reopen, &|round, paths| {
         let Some(selected) = adlc_packs::config::select_review_tests(ctx.top, frozen_run, paths)
             .map_err(|e| e.to_string())?
         else {

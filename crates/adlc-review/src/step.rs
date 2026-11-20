@@ -295,6 +295,15 @@ pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
 pub fn advance_with_tests(
     ctx: &Context,
     kind: Kind,
+    reopen: bool,
+    check_tests: &CheckTests,
+) -> Result<Action> {
+    advance_with_tests_and_plan(ctx, kind, None, reopen, check_tests)
+}
+/// The caller must verify that the owner approved `approved_plan`.
+pub fn advance_with_tests_and_plan(
+    ctx: &Context,
+    kind: Kind,
     approved_plan: Option<&adlc_ticket::approval::Covered>,
     reopen: bool,
     check_tests: &CheckTests,
