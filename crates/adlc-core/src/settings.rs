@@ -748,17 +748,27 @@ impl Context {
                 ask.insert(definition.key.into(), json!({"questions":[{"header":definition.title,"question":definition.meaning,"options":[]}]}));
                 continue;
             }
+            let run_current = if resolved.lock_conflict {
+                json!(
+                    !resolved
+                        .current
+                        .as_bool()
+                        .expect("approval lock is boolean")
+                )
+            } else {
+                resolved.current.clone()
+            };
             let label = definition
                 .options
                 .iter()
-                .find(|option| option.value == resolved.current)
+                .find(|option| option.value == run_current)
                 .expect("validated value")
                 .label;
             options.push(json!({"label":definition.title,"description":format!("Now: {label}")}));
             let choices: Vec<_> = definition.options.iter()
                 .filter(|option| !resolved.lock_conflict || option.value == resolved.current)
                 .map(|option| json!({"label":option.label,
-                    "description":format!("{}{}", option.description, if option.value == resolved.current { " (current)" } else { "" })})).collect();
+                    "description":format!("{}{}", option.description, if option.value == run_current { " (current)" } else { "" })})).collect();
             ask.insert(definition.key.into(), json!({"questions":[{"header":definition.title,"question":definition.meaning,"options":choices}]}));
         }
         json!({"ok":true,"file":self.file,"settings":settings,"questions":{

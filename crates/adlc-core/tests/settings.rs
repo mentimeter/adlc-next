@@ -278,6 +278,15 @@ fn check_approval_policy_lock(key: &str, value: bool, honoured: bool) {
         );
         if !value {
             assert!(entry.get("note").is_none());
+        } else {
+            assert_eq!(
+                entry["note"],
+                format!(
+                    "Runs read planReview.team from your personal settings at {} and from .adlc/config.json, which leave it off; set it to true to match the organisation policy at {}.",
+                    repo.0.join(".git/personal/settings.json").display(),
+                    path.display(),
+                )
+            );
         }
     } else {
         assert_eq!(entry["source"], "default");
@@ -331,6 +340,26 @@ fn check_approval_policy_lock(key: &str, value: bool, honoured: bool) {
     }
 }
 
+fn assert_conflicting_question(reply: &Value, key: &str, current_label: &str) {
+    let select = reply["questions"]["select"]["questions"][0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["label"] == setting(reply, key)["title"])
+        .unwrap();
+    assert_eq!(select["description"], format!("Now: {current_label}"));
+    let options = reply["questions"]["ask"][key]["questions"][0]["options"]
+        .as_array()
+        .unwrap();
+    assert_eq!(options.len(), 1);
+    assert!(
+        !options[0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("(current)")
+    );
+}
+
 #[test]
 fn express_policy_lock_false_is_honoured() {
     check_approval_policy_lock("approval.express", false, true);
@@ -380,7 +409,9 @@ fn express_policy_lock_offers_correction_only_while_personal_express_is_on() {
     let key = "approval.express";
     assert_eq!(command(&repo, &["settings", "set", key, "true"]).0, 0);
     policy_lock(&repo, key, json!(false));
-    assert_approval_questions(&command(&repo, &["settings"]).1, key, &["Off"]);
+    let (_, reply) = command(&repo, &["settings"]);
+    assert_approval_questions(&reply, key, &["Off"]);
+    assert_conflicting_question(&reply, key, "Express");
     let (code, reply) = command(&repo, &["settings", "set", key, "Off"]);
     assert_eq!(code, 0, "{reply}");
     let personal = repo.0.join(".git/personal/settings.json");
@@ -410,6 +441,7 @@ fn team_policy_lock_notes_conflict_and_allows_correction() {
     );
     assert!(!Settings::read(&personal).unwrap().plan_review_team);
     assert_approval_questions(&reply, key, &["Team review"]);
+    assert_conflicting_question(&reply, key, "Off");
 
     let (code, reply) = command(&repo, &["settings", "set", key, "Team review"]);
     assert_eq!(code, 0, "{reply}");
