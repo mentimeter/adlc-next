@@ -214,6 +214,11 @@ ask a question and recommend keeping existing behavior unless the request explic
 an existing test's expected behavior, list the test file and why under `## Changed tests`, above `---`. This section
 requires plan approval, even if no other rule asks for it. Approval covers each named test file, not other test files.
 
+**Proposed (#478).** The planner predicts these changes instead of leaving them for `build` to find. It reads the
+existing tests next to the files the plan will change, and lists each existing test file it expects to change, with
+a one-line reason: a renamed function, a removed client, a changed default. The planner brief says so. The gate
+rule below is unchanged and is the safety net: a listed change needs no new question, and an unlisted one stops.
+
 **Proposed (#479).** When `outside-dependency` is raised, the planner brief asks for the states the changed code can
 reach and what it must do in each. Put `## Outside states` after `## Changed tests` if present, before `---`. Use
 ``- <dependency> — <state>: <behavior>. Test: `<test file>` ``
@@ -410,6 +415,13 @@ other reviewers' packets and their recorded packet hash never carry it. When the
 a second `review-packet` evidence entry for the tests reviewer's packet, marked `"reviewer": "tests"`. A reviewer reads names only, not the
 neighbors' contents; a neighbor name that the secret scrubber would change is left out.
 
+**Proposed (#478).** When the approved spec has `## Changed tests`, the `tests` reviewer's packet also carries
+`changedTests`: one `{path, reason}` entry per listed file, in spec order, with the reason as written. The reviewer
+compares each listed file's diff in the packet with its reason and flags a change that goes beyond it, such as a
+removed or weakened assertion when the reason is a rename. It cites the test file and a new-side line of the
+change. The field is absent without that section, and other reviewers' packets and their recorded hash never carry
+it.
+
 **Proposed (#479).** The `tests` reviewer reads `## Outside states` against the diff. It flags each state with no
 test and no reason, and flags a missing section if the diff touches an outside dependency.
 
@@ -471,6 +483,9 @@ file and give a reason. Restore the existing tests and put new tests after them,
 the tests does not drop the signal. Retry the refused check, then finish the remaining steps, including any
 mid-run `plan-approval` the signal scheduled. At that approval, the owner can choose Change to revise the spec;
 the ticket and frozen tests stay locked.
+**Proposed (#478).** A build that changes only listed test files passes this check and schedules no further
+`plan-approval`: the approval that covered `## Changed tests` already covers them. The `tests` reviewer then checks
+each listed reason against that file's diff (§6 review).
 To rewrite a test that is not covered by approval, start a new run and get the change approved. For existing work,
 `plan` refuses before approval unless it names each affected test file in `B..H`; revise the plan, not the tests.
 A `minimal` run with this signal must name the affected files in its plan, get approval, and build before it can close.
