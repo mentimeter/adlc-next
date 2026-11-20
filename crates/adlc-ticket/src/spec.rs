@@ -500,6 +500,7 @@ fn command_words(words: &[program::Word]) -> Vec<&str> {
 fn direct_absence(words: &[&str]) -> bool {
     if let Some(args) = search_args(words) {
         let rg = words[0] == "rg";
+        let file_takes_value = !matches!(words[0], "ag" | "ack");
         let mut args = args.iter().copied();
         while let Some(arg) = args.next() {
             match arg {
@@ -515,7 +516,7 @@ fn direct_absence(words: &[&str]) -> bool {
                         match flag {
                             'v' => return true,
                             'L' if !rg => return true,
-                            'e' | 'f' => {
+                            flag if flag == 'e' || flag == 'f' && file_takes_value => {
                                 if flags.peek().is_none() {
                                     args.next();
                                 }
@@ -606,6 +607,9 @@ mod absence_tests {
             ("fgrep -lv pattern", true),
             ("git grep --files-without-matches pattern", true),
             ("ag --files-without-matches pattern", true),
+            ("ag -f -v x", true),
+            ("ack -fv x", true),
+            ("grep -f -v x", false),
             ("ack -rL pattern", true),
             ("rg --files-without-match pattern", true),
             ("rg --invert-match pattern", true),
