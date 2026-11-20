@@ -2033,6 +2033,8 @@ impl Engine {
                 settings.pull_request_draft,
             );
         }
+        // Plan approval belongs to the owner's exact prompt, not a relay child.
+        let can_relay = |q: &Question| !st.eval && !q.id.starts_with("approval-");
         let questions = if st.questions.is_empty() {
             Value::Null
         } else {
@@ -2053,7 +2055,7 @@ impl Engine {
                                 .push_str(&crate::test_command::repair_text(repo, st));
                         }
                         let mut value = json!(question);
-                        if !st.eval {
+                        if can_relay(&question) {
                             value["dispatch"] = json!({
                                 "title": crate::session_title::question_title(&question.text)
                             });
@@ -2415,7 +2417,8 @@ impl Engine {
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
         }
-        if !packet["dispatch"].is_null() || (!st.eval && !st.questions.is_empty()) {
+        let relay = st.questions.iter().any(can_relay);
+        if !packet["dispatch"].is_null() || relay {
             let mut instruction = packet["instruction"]
                 .as_str()
                 .unwrap_or_default()
@@ -2423,7 +2426,7 @@ impl Engine {
             if !packet["dispatch"].is_null() {
                 instruction.push_str(DISPATCH_DESCRIPTION);
             }
-            if !st.eval && !st.questions.is_empty() {
+            if relay {
                 instruction.push_str(" If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner.");
             }
             packet["instruction"] = json!(instruction);
