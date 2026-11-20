@@ -688,36 +688,47 @@ last-modified time is the real current time, not the future time used to invalid
 **Proposed (#483).** Three rules make the step cheaper without making a kill easier to get.
 
 - **Related tests.** A mutant runs only the tests that cover its file when the pack can name them, and stops at the
-  first failure. The TypeScript pack does this when the selected test command runs `vitest run` (it runs
-  `vitest related <file> --run --bail=1` with the same program words before `vitest`) or `jest` (it appends
-  `--findRelatedTests <file> --bail`). The Rust pack does this when the selected command is `cargo test` with only
-  `--offline`, `--locked`, `--frozen`, `--workspace`, `--all-targets` or `-q`: it runs the same command without
-  `--workspace`, with `-p <package>` for the workspace package whose `Cargo.toml` is nearest the file. Before any
+  first failure the runner reports. The TypeScript pack does this when the selected test command's words end in
+  exactly `vitest run` (it runs `vitest related <file> --run --bail=1` with the same words before `vitest`) or in
+  exactly `jest` (it appends `--findRelatedTests <file> --bail`). The Rust pack does this when the selected command
+  is `cargo test` with only `--offline`, `--locked`, `--frozen`, `--workspace`, `--all-targets` or `-q`: it runs
+  the same command without `--workspace`, with `-p <package>` for the package that `cargo metadata` names for the
+  file among the members the selected command tests. Cargo stops after the first failing test binary; libtest still
+  runs the rest of that binary's tests. Before any
   mutant uses a related command, that command runs once on the unmutated tree under the same deadline; it must pass
   and, for TypeScript, find a test. Otherwise, and for every other command, the mutant runs the selected test
   command. The related baselines are saved with `baselineMs` under the cache key. A related run is a subset of the
-  selected command's tests, so a mutant it does not kill is `survived`: this can add survivors, never a false kill.
+  selected command's tests, so a mutant it does not kill is `survived`: this can add survivors. A kill needs a
+  related command that passed on the unmutated tree.
   Each attempted mutant records `tests` (`related` or `selected`) and the command it ran.
 - **Carry-over.** When the cache key changes, a `killed` outcome from the saved result carries over only when all of
   these hold: the binary version, the selected test command and the pack assets are the same; the snapshot of every
-  file except pack test files and the run's `mutation.json` is the same, so the mutated file is unchanged too; and
-  every test file in the saved snapshot still exists and is unchanged or only appended to, with no focus or skip
-  marker in the appended text (the `existing-test-change` rule, §5). A carried mutant keeps its saved outcome,
+  Git-visible file except pack test files and the run's `mutation.json`, with the run base and file modes, is the
+  same, so the mutated file is unchanged too; every test file in the saved snapshot still exists with the same bytes
+  (new test files may be added); at least one test file was added; and no test file is a symbolic link or resolves
+  outside the repository. Text appended to an earlier test file can disable the test that made the kill, so any
+  edit to one runs every mutant. A carried mutant keeps its saved outcome,
   command and time and records `carried: true`. Survivors, `pending`, `invalid`, `unviable` and `timeout` mutants
   run again. When any condition fails, every mutant runs, as before. The baseline always runs again for a new key.
   The saved result is run state under the path rules, not a signed record.
-- **Test files are not mutated.** A changed file that a pack's `testFiles` match is not mutated. The TypeScript
+- **Test files are not mutated.** A changed file that its own pack's `testFiles` match is not mutated. The TypeScript
   pack's `testFiles` also match `*.test.tsx`, `*.spec.tsx`, `*.test.jsx` and `*.spec.jsx`; the Rust pack's also
   match `**/tests.rs`. `result.json` lists each such file under `skipped` with reason `test file`.
 
-The summary, `status` (`mutation`) and the passing statement's `mutation` evidence record report `selected` (the
+The step-input key now covers every other file in the run folder too; only `mutation.json` is left out, as the
+carry-over check needs. The summary, `status` (`mutation`) and the passing statement's `mutation` evidence record report `selected` (the
 mutants generated), `run` (attempted in this call), `carriedOver`, `skipped` (files, by reason) and `ms` (time
-spent in this step across calls). The hard deadline, the per-mutant limit and the `not-ready` progress rules above
+spent in this step across calls, including a call that only reads a complete saved result). Only a passing
+statement carries the evidence, from this call's totals. The hard deadline, the per-mutant limit and the `not-ready` progress rules above
 are unchanged; a carried mutant counts as finished before the call, not as progress.
 
 **Known limit (#483).** A new test file that changes how other tests run, such as a global setup file a runner's
 config picks up by name or a shared mock in a runner without test isolation, can keep a kill that would not happen
-now. Runner config and setup files that are not pack test files are code: changing them runs every mutant.
+now. Runner config and setup files that are not pack test files are code: changing them runs every mutant. Inputs
+Git does not see, such as ignored files, installed dependencies, build output, the toolchain and environment
+variables, are not in the comparison, as for the cache key. `cargo test -p` can build a package with fewer features
+than the selected command's workspace build, so its tests can differ; the passing related baseline only guards a
+failure the mutant did not cause.
 
 **Known limit (#328):** a hanging mutant whose full limit exceeds one step budget cannot be classified. It stays
 pending across calls until the run reaches the owner through the normal try limit.
