@@ -1,6 +1,51 @@
 //! Engine-level checks for planning session discovery.
 use serde_json::{Value, json};
 
+/// Send only guard checks; no session action is executed.
+pub fn check_packet_next(mut ask: impl FnMut(&str, Value) -> Value) {
+    for (tool, args, session_action) in [
+        ("execute", json!({"code":"1 + 1"}), false),
+        ("execute", json!({"code":"fetch('/x')"}), false),
+        ("openchamber", json!({"action":"session.create"}), true),
+        ("openchamber", json!({"action":"session.send"}), true),
+        (
+            "execute",
+            json!({"code":r#"return tools.openchamber({"action":"session.fork"})"#}),
+            true,
+        ),
+        (
+            "execute",
+            json!({"code":r#"return tools.openchamber({"action":"pr.watch"})"#}),
+            true,
+        ),
+    ] {
+        let reply = ask(tool, args.clone());
+        assert_eq!(reply["decision"], "deny", "{tool}: {args}: {reply}");
+        let reason = reply["reason"].as_str().unwrap();
+        if session_action {
+            assert!(
+                reason.contains("allows only read-only session actions"),
+                "{reply}"
+            );
+        }
+        let next = reply["next"].as_str().unwrap();
+        assert!(
+            next.starts_with("Follow the current step packet.")
+                && next.contains("call adlc_next with action next"),
+            "{reply}"
+        );
+        assert!(!next.contains("end your turn"), "{reply}");
+        assert!(!next.contains("question tool"), "{reply}");
+        assert!(
+            !next.contains("otherwise ask the owner to approve"),
+            "{reply}"
+        );
+        if session_action {
+            assert!(next.contains("do it in OpenChamber"), "{reply}");
+        }
+    }
+}
+
 pub fn check(mut ask: impl FnMut(&str, Option<&str>, &str, Value) -> Value) {
     for (session, parent) in [("s-1", None), ("child", Some("s-1"))] {
         for query in ["approval.express", "owner.away", "planReview.team"] {

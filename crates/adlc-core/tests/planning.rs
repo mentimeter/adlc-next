@@ -853,17 +853,42 @@ fn away_is_off_by_default() {
 fn questions_session_discovery_keeps_the_engine_guards() {
     let (mut model, _, packet) = support::planning::waiting_away("session-discovery-guards", "5m");
     assert_eq!(packet["step"], "questions");
-    let denied = model.one(Call::send_with(
-        "tool-before",
-        json!({"tool":"execute","args":{"code":"fetch('/x')"}}),
-    ));
-    let next = denied["next"].as_str().unwrap();
-    assert!(next.contains("chat"), "{denied}");
-    assert!(!next.contains("question tool"), "{denied}");
+    assert!(packet["questions"].is_array(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":tool,"args":args}),
+        ))
+    });
+    assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":tool,"args":args}),
+        ))
+    });
     support::session_discovery::check(|session, parent, tool, args| {
         model.one(Call::send_with(
             "tool-before",
             json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+        ))
+    });
+}
+
+#[test]
+fn questions_without_pending_questions_keep_packet_guidance() {
+    let (mut model, run) = start("session-guidance-no-questions");
+    valid_files(&mut model, &run);
+    let packet = model.one(Call::send("done"));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":tool,"args":args}),
         ))
     });
 }

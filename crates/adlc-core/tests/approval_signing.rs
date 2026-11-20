@@ -946,6 +946,37 @@ fn approval_session_discovery_keeps_the_engine_guards() {
 }
 
 #[test]
+fn approval_guard_guidance_follows_packet_before_and_after_approval() {
+    let (engine, repo, _, packet) = setup_chat();
+    assert!(packet["approvalPrompt"].is_object(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
+    });
+    let answer = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let packet = ask(&engine, "next", json!({}));
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
+    });
+}
+
+#[test]
+fn approval_without_chat_capability_keeps_packet_guidance() {
+    let (engine, _, _, packet) = setup();
+    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
+    assert!(packet["questions"].is_array(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
+    });
+}
+
+#[test]
 fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages() {
     let (engine, _, _, _) = setup_chat();
     for args in [
@@ -963,7 +994,7 @@ fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages(
                 "ok":true,
                 "decision":"deny",
                 "reason":"Step `plan-approval` allows only the read, write, shell and adlc_next tools.",
-                "next":"Use read, glob or grep to inspect files, or call adlc_next. For approval, use the question tool with the packet's approvalPrompt arguments when present; otherwise ask the owner to approve in a terminal. To discover the session tool, send `return search({\"namespace\":\"openchamber\"})` as the whole execute code. To look for sessions, send one literal read-only call such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`."
+                "next":"Follow the current step packet. If you need to reread it, call adlc_next with action next. When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({\"namespace\":\"openchamber\"})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`."
             })
         );
     }

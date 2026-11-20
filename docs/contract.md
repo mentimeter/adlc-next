@@ -1848,13 +1848,13 @@ key, at any depth. The JSON object must pass the same check as the direct form. 
 `session.list`, `session.status`, `session.messages` and `projects.list`. To discover the tool's signature, Code Mode
 also allows one literal `search({"namespace":"openchamber"})` call with optional `return`, `await` and `;`. Its JSON
 object must have exactly that one field, without repeated keys. Neither call may be combined with another statement.
-Both calls still pass the signing scan of their text. At `questions`, a refusal tells the agent to follow the packet and
-relay open questions in chat; at `plan-approval`, it names the packet's approval prompt. Generic `execute` code stays
-denied, because it can call `fetch` against the harness server and answer
-the approval prompt, or run work that no tool hook sees. Any other action in either form, such as `session.create`,
-`session.send` or `pr.watch`, is denied with its own reason: starting, messaging or changing sessions waits until the
-plan is approved. A new top-level session has no parent, so this run's guard does not cover it. The next action tells
-the agent to report what it found; the owner can take the session action in OpenChamber themselves.
+Both calls still pass the signing scan of their text. A refusal asks the agent to follow the current step packet and
+call `next` if it needs to reread it. Generic `execute` code stays denied, because it can call `fetch` against the
+harness server and answer the approval prompt, or run work that no tool hook sees. Any other action in either form,
+such as `session.create`, `session.send` or `pr.watch`, is denied with its own reason: starting, messaging or changing
+sessions is not allowed in these steps. A new top-level session has no parent, so this run's guard does not cover it.
+The next action also tells the agent to report what it found when the packet permits; the owner can take the session
+action in OpenChamber themselves.
 
 **Neither the terminal check nor the chat prompt is a security boundary.** A process the agent started earlier, in a
 build step, in the background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens.

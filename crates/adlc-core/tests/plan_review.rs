@@ -308,6 +308,29 @@ fn team_review_off_never_contacts_host_or_pushes_run_branch() {
 }
 
 #[test]
+fn team_review_guard_guidance_follows_the_current_packet() {
+    for failed in [false, true] {
+        let host = pull_server::Server::new();
+        let (mut model, _) = setup(true, &host);
+        if failed {
+            host.respond_path(
+                "POST /repos/example/project/pulls/7/requested_reviewers",
+                403,
+                json!({}),
+            );
+        }
+        let packet = open_approval(&mut model, true);
+        waiting(&packet, if failed { "failed" } else { "waiting" });
+        support::session_discovery::check_packet_next(|tool, args| {
+            model.one(Call::send_with(
+                "tool-before",
+                json!({"tool":tool,"args":args}),
+            ))
+        });
+    }
+}
+
+#[test]
 fn team_review_opens_draft_and_requires_latest_eligible_review() {
     let host = pull_server::Server::new();
     let (mut model, origin) = setup(true, &host);

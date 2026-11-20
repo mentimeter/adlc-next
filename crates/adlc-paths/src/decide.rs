@@ -80,14 +80,12 @@ impl Decision {
     }
 }
 
-fn planning_tools_next(step: &str) -> String {
-    let owner = if step == "questions" {
-        "Follow the packet when asking the owner; relay open planning questions in chat and end your turn."
-    } else {
-        "For approval, use the question tool with the packet's approvalPrompt arguments when present; otherwise ask the owner to approve in a terminal."
-    };
+const PLANNING_PACKET_NEXT: &str =
+    "Follow the current step packet. If you need to reread it, call adlc_next with action next.";
+
+fn planning_tools_next() -> String {
     format!(
-        "Use read, glob or grep to inspect files, or call adlc_next. {owner} To discover the session tool, send `return search({{\"namespace\":\"openchamber\"}})` as the whole execute code. To look for sessions, send one literal read-only call such as `return await tools.openchamber({{\"action\": \"session.list\", \"parameters\": {{}}}})`."
+        "{PLANNING_PACKET_NEXT} When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({{\"namespace\":\"openchamber\"}})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({{\"action\": \"session.list\", \"parameters\": {{}}}})`."
     )
 }
 
@@ -220,7 +218,7 @@ fn decide_guarded(
                             "Step `{}` allows only the read, write, shell and adlc_next tools.",
                             ctx.step
                         ),
-                        planning_tools_next(&ctx.step),
+                        planning_tools_next(),
                     );
                 }
             }
@@ -245,10 +243,12 @@ fn decide_guarded(
         if planning_session == Some(crate::session_tools::SessionCall::Other) {
             return deny(
                 format!(
-                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages and projects.list. Starting, messaging or changing sessions waits until the plan is approved, because a new session is outside this run's guard.",
+                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages and projects.list. Starting, messaging or changing sessions is not allowed in this step, because a new session is outside this run's guard.",
                     ctx.step
                 ),
-                "Tell the owner what you found. If they want a new session or another session action now, they can do it in OpenChamber themselves; the agent can do it once the plan is approved.".into(),
+                format!(
+                    "{PLANNING_PACKET_NEXT} When the packet permits, tell the owner what you found. If they want a session action now, they can do it in OpenChamber themselves. Retry only in a step that permits it."
+                ),
             );
         }
     }
