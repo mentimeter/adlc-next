@@ -29,6 +29,7 @@ fn scenario_many(edit: impl FnOnce(&Repo, &mut Vec<PullRequest>)) -> (Repo, Outc
     let dir = repo.0.join(".git/run");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
+    adlc_packs::changes::record_base(&repo.0, &dir).unwrap();
     adlc_evidence::close_run(&adlc_evidence::CloseRun {
         repo: &repo.0,
         ticket: run,
@@ -43,6 +44,7 @@ fn scenario_many(edit: impl FnOnce(&Repo, &mut Vec<PullRequest>)) -> (Repo, Outc
         head_sha: git(&repo.0, &["rev-parse", "HEAD"]),
         state: "open".into(),
         merged: false,
+        title: "Synthetic title".into(),
         body: "Synthetic change".into(),
     }];
     edit(&repo, &mut pulls);

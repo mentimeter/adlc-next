@@ -98,10 +98,22 @@ pub fn unified_diff(top: &Path, from: &str, to: &str) -> Result<String> {
     )
 }
 pub fn paths(top: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    diff_paths(top, from, to, &[])
+}
+
+pub(crate) fn added_paths(top: &Path, base: &str, tree: &str) -> Result<Vec<String>> {
+    diff_paths(top, base, tree, &["--diff-filter=A"])
+}
+
+fn diff_paths(top: &Path, from: &str, to: &str, options: &[&str]) -> Result<Vec<String>> {
     object(from)?;
     object(to)?;
-    let bytes =
-        output(command(top).args(["diff", "--name-only", "--no-renames", "-z", from, to, "--"]))?;
+    let bytes = output(
+        command(top)
+            .args(["diff", "--name-only", "--no-renames", "-z"])
+            .args(options)
+            .args([from, to, "--"]),
+    )?;
     let mut paths = bytes
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())

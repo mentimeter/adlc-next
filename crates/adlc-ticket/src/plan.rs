@@ -68,6 +68,7 @@ pub fn check_plan(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Pla
     let spec = spec::parse(&text)?;
     let mut problems = spec.check(lookup);
     problems.extend(spec.check_existing_work(ticket.get("existingWork").is_some()));
+    problems.extend(spec.check_absence_only());
     if problems.is_empty() {
         Ok(Plan {
             ticket,

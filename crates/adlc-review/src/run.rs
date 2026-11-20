@@ -59,7 +59,11 @@ fn prepare_request(
     Ok(request)
 }
 /// Reserve the largest actual system prompt in this round, including the context rule.
-pub(crate) fn system_bytes(config: &ModelsConfig, ids: &[String]) -> Result<usize> {
+pub(crate) fn system_bytes(
+    config: &ModelsConfig,
+    ids: &[String],
+    new_tests: bool,
+) -> Result<usize> {
     let mut largest = 0;
     for id in ids {
         let (role, prompt) = if id == "second-opinion" {
@@ -71,7 +75,10 @@ pub(crate) fn system_bytes(config: &ModelsConfig, ids: &[String]) -> Result<usiz
                 .ok_or_else(|| {
                     "Unknown reviewer. Restore the run reviewer list and retry done.".to_string()
                 })?;
-            (Role::Reviewer(id.clone()), reviewers::instructions(spec))
+            (
+                Role::Reviewer(id.clone()),
+                reviewers::instructions_for(spec, new_tests),
+            )
         };
         let resolution = adlc_models::resolve(config, &role);
         let request = adlc_models::call::role_request(&resolution, "", findings::schema());
@@ -91,11 +98,11 @@ pub fn harness_packet(config: &ModelsConfig, packet: &Packet, id: &str) -> Resul
         })?;
     let builder = adlc_models::resolve(config, &Role::Builder);
     let resolution = adlc_models::resolve_reviewer(config, &Role::Reviewer(id.into()), &builder);
-    let data = packet.render()?;
+    let data = packet.render_for(id)?;
     let request = adlc_models::call::role_request(&resolution, &data, findings::schema());
     let request = prepare_request(
         &request,
-        &reviewers::instructions(spec),
+        &reviewers::instructions_for(spec, packet.has_new_tests()),
         !packet.earlier.is_empty(),
     )
     .map_err(|e| scrub(&e.to_string()))?;
@@ -122,7 +129,7 @@ pub fn run_second_opinion(
     packet: &Packet,
     run_dir: &std::path::Path,
 ) -> Result<ReviewResult> {
-    let data = packet.render()?;
+    let data = packet.render_for("second-opinion")?;
     let request = adlc_models::call::role_request(resolution, &data, findings::schema());
     prepare_request(&request, SECOND_OPINION_PROMPT, !packet.earlier.is_empty())
         .map_err(|e| scrub(&e.to_string()))?;
@@ -171,6 +178,41 @@ pub fn run_reviewers(
     ids: &[String],
     run_dir: &std::path::Path,
 ) -> Result<Vec<ReviewResult>> {
+    run_packet_variants(
+        provider,
+        config,
+        Packets {
+            common: packet,
+            tests: None,
+        },
+        ids,
+        run_dir,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Packets<'a> {
+    pub common: &'a Packet,
+    pub tests: Option<&'a Packet>,
+}
+
+impl<'a> Packets<'a> {
+    pub(crate) fn for_reviewer(self, id: &str) -> &'a Packet {
+        if id == "tests" {
+            self.tests.unwrap_or(self.common)
+        } else {
+            self.common
+        }
+    }
+}
+
+pub(crate) fn run_packet_variants(
+    provider: &dyn Provider,
+    config: &ModelsConfig,
+    packets: Packets<'_>,
+    ids: &[String],
+    run_dir: &std::path::Path,
+) -> Result<Vec<ReviewResult>> {
     reviewers::validate()?;
     if ids
         .iter()
@@ -179,7 +221,6 @@ pub fn run_reviewers(
         return Err("Unknown reviewer. Restore the run reviewer list and retry done.".into());
     }
     let builder = adlc_models::resolve(config, &Role::Builder);
-    let data = packet.render()?;
     // Validate every complete request before spawning any reviewer. A long
     // prompt must not allow other reviewers to run on an oversized packet.
     for id in ids {
@@ -191,10 +232,12 @@ pub fn run_reviewers(
             })?;
         let resolution =
             adlc_models::resolve_reviewer(config, &Role::Reviewer(id.clone()), &builder);
+        let packet = packets.for_reviewer(id);
+        let data = packet.render_for(id)?;
         let request = adlc_models::call::role_request(&resolution, &data, findings::schema());
         prepare_request(
             &request,
-            &reviewers::instructions(spec),
+            &reviewers::instructions_for(spec, packet.has_new_tests()),
             !packet.earlier.is_empty(),
         )
         .map_err(|e| scrub(&e.to_string()))?;
@@ -212,9 +255,10 @@ pub fn run_reviewers(
             let resolution = adlc_models::resolve_reviewer(config, &role, &builder);
             let model = resolution.model.as_str().to_string();
             let same_family = resolution.same_family;
+            let packet = packets.for_reviewer(id);
             let handle = scope.spawn(move || -> Result<Vec<Finding>> {
-                let data = packet.render()?;
-                let instructions = reviewers::instructions(spec);
+                let data = packet.render_for(id)?;
+                let instructions = reviewers::instructions_for(spec, packet.has_new_tests());
                 let provider = PromptProvider {
                     provider,
                     prompt: &instructions,

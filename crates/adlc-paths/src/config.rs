@@ -25,6 +25,66 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// Fold case and whitespace without dropping whitespace at the ends of a token.
+pub fn normalize_skip_text(text: &str) -> String {
+    let mut whitespace = false;
+    text.chars()
+        .filter_map(|c| {
+            let was_whitespace = std::mem::replace(&mut whitespace, c.is_whitespace());
+            if whitespace {
+                (!was_whitespace).then_some(' ')
+            } else {
+                Some(c.to_ascii_lowercase())
+            }
+        })
+        .collect()
+}
+
+pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigError> {
+    let Some(section) = config.get("pullRequest") else {
+        return Ok(Vec::new());
+    };
+    let fields = section.as_object().ok_or_else(|| {
+        error(format!(
+            "{FILE}: set pullRequest to an object, or remove it."
+        ))
+    })?;
+    let mut tokens = Vec::new();
+    for (key, value) in fields {
+        if key != "skipTokens" {
+            return Err(error(format!(
+                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens."
+            )));
+        }
+        let invalid = || {
+            error(format!(
+                "{FILE}: set pullRequest.skipTokens to a list of at most 20 distinct tokens, each 3 to 64 characters after trimming spaces, on one line without control characters, or remove it."
+            ))
+        };
+        for token in value
+            .as_array()
+            .filter(|list| list.len() <= 20)
+            .ok_or_else(invalid)?
+        {
+            let token = token
+                .as_str()
+                .filter(|s| {
+                    !s.chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                })
+                .map(str::trim)
+                .filter(|s| (3..=64).contains(&s.chars().count()))
+                .ok_or_else(invalid)?;
+            let token = normalize_skip_text(token);
+            if tokens.contains(&token) {
+                return Err(invalid());
+            }
+            tokens.push(token);
+        }
+    }
+    Ok(tokens)
+}
+
 fn error(message: String) -> ConfigError {
     ConfigError { message }
 }

@@ -6,6 +6,7 @@ use crate::{
     steps::{CheckCtx, Outcome, Step},
 };
 use adlc_evidence::{GitHub, Secret};
+use adlc_paths::config::normalize_skip_text;
 use serde_json::{Value, json};
 use std::path::Path;
 mod planning_host;
@@ -26,7 +27,7 @@ pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
         format!(", then run `gh pr ready {}`", pull.number)
     };
     format!(
-        "Team review opened pull request #{} ({}). Explain the change and its checks: run `gh pr edit {} --body \"<description>\"` with the description inline{ready}. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
+        "Team review opened pull request #{} ({}). Explain the change and its checks: run `gh pr edit {} --body \"<description>\"` with the description inline{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
         pull.number, pull.url, pull.number,
     )
 }
@@ -39,6 +40,7 @@ pub struct PullRequest {
     pub head_sha: String,
     pub state: String,
     pub merged: bool,
+    pub title: String,
     pub body: String,
 }
 
@@ -136,6 +138,7 @@ impl PullRequests for GitHubPullRequests {
                 head_sha: v["head"]["sha"].as_str()?.into(),
                 state: state.into(),
                 merged,
+                title: v["title"].as_str()?.into(),
                 body: match &v["body"] {
                     Value::Null => String::new(),
                     Value::String(body) => body.clone(),
@@ -196,7 +199,7 @@ fn read_git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
 pub fn step() -> Step {
     Step {
         id: "pull-request",
-        instruction: "Explain the change and its checks in an inline description. Run `gh pr create --head <branch> --title \"…\" --body \"<description>\"`, using the run's branch. For an empty description, run `gh pr edit N --body \"<description>\"`. Pass the description inline; this step may write no file and cannot use heredocs. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request. If the pull request already has a title or description, keep them; ask the owner before changing either.",
+        instruction: "Explain the change and its checks in an inline description. Run `gh pr create --head <branch> --title \"…\" --body \"<description>\"`, using the run's branch. For an empty description, run `gh pr edit N --body \"<description>\"`. Pass the description inline; this step may write no file and cannot use heredocs. Never write a CI-skip marker; describe it in words instead. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request. Keep any existing title or description unless it has a marker; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
@@ -212,6 +215,69 @@ fn not_ready(message: impl Into<String>, next: impl Into<String>) -> Outcome {
         message: message.into(),
         next,
     }
+}
+
+fn config_refusal(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(
+        "config",
+        error.to_string(),
+        "Fix .adlc/config.json, then retry.",
+    )
+}
+
+pub(crate) fn repository_skip_tokens(config: &Value) -> Result<Vec<String>, Refusal> {
+    adlc_paths::config::pull_request_skip_tokens(config).map_err(config_refusal)
+}
+
+fn configured_skip_tokens(ctx: &CheckCtx, state: &Value) -> Result<Vec<String>, Refusal> {
+    use crate::signals;
+    let saved = serde_json::from_value::<Option<state::SignalBase>>(state["signal_base"].clone())
+        .map_err(|_| host_error("Restore the run's base in state.json, then call done."))?;
+    let base = if saved.is_none()
+        && !ctx
+            .state_dir
+            .join("base")
+            .try_exists()
+            .map_err(config_refusal)?
+    {
+        None
+    } else {
+        signals::recorded_run_base(ctx.top, ctx.state_dir, saved.as_ref())?
+    };
+    let base = signals::base_config(ctx.top, base.as_deref())?;
+    let working = signals::config(ctx.top)
+        .map_err(|e| config_refusal(format!("Cannot read .adlc/config.json: {e}.")))?;
+    let mut tokens = Vec::new();
+    for text in [base.as_deref(), working.as_deref().map(str::as_bytes)]
+        .into_iter()
+        .flatten()
+    {
+        let config: Value = serde_json::from_slice(text)
+            .map_err(|e| config_refusal(format!("Invalid .adlc/config.json: {e}.")))?;
+        tokens.extend(repository_skip_tokens(&config)?);
+    }
+    Ok(tokens)
+}
+
+fn has_skip_marker(text: &str, configured: &[String]) -> bool {
+    const BUILTIN: &[&str] = &[
+        "[skip ci]",
+        "[ci skip]",
+        "[no ci]",
+        "[skip actions]",
+        "[actions skip]",
+        "***no_ci***",
+    ];
+    let normalized = normalize_skip_text(text);
+    BUILTIN
+        .iter()
+        .copied()
+        .chain(configured.iter().map(String::as_str))
+        .any(|token| normalized.contains(token))
+        || text.split(['\r', '\n']).any(|line| {
+            let line = line.trim().to_ascii_lowercase();
+            line.strip_prefix("skip-checks:").map(str::trim_start) == Some("true")
+        })
 }
 
 fn valid_commit(sha: &str) -> bool {
@@ -346,6 +412,25 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 ),
             ));
         }
+        let tokens = configured_skip_tokens(ctx, &state)?;
+        let fields = match (
+            has_skip_marker(&pr.title, &tokens),
+            has_skip_marker(&pr.body, &tokens),
+        ) {
+            (true, false) => Some(("title contains", "--title …")),
+            (false, true) => Some(("description contains", "--body …")),
+            (true, true) => Some(("title and description contain", "--title … --body …")),
+            (false, false) => None,
+        };
+        if let Some((fields, flags)) = fields {
+            return Ok(not_ready(
+                format!("The pull request {fields} a skip-CI marker."),
+                format!(
+                    "Ask the owner first if the owner wrote the affected text. Remove the marker and describe it in words instead. Run `gh pr edit {} {flags}` with the edited text inline, then call done.",
+                    pr.number
+                ),
+            ));
+        }
         let record = json!({"schema":"adlc.pull-request/1","number":pr.number,"url":pr.url,"headRef":pr.head_ref,"headSha":pr.head_sha});
         let recorded = std::fs::read(ctx.state_dir.join("pull-request.json"))
             .ok()
@@ -367,6 +452,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
     }();
     match result {
         Ok(outcome) => outcome,
+        Err(error) if error.code == "config" => Outcome::Refused(error),
         Err(error) => not_ready(error.message, error.next),
     }
 }
@@ -413,10 +499,11 @@ mod tests {
             .unwrap()
             .trim()
             .to_owned();
-        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"main","sha":sha,"repo":{"full_name":"EXAMPLE/Project"}},"state":"open","draft":true,"merged_at":null,"body":"Description"}]));
+        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"main","sha":sha,"repo":{"full_name":"EXAMPLE/Project"}},"state":"open","draft":true,"merged_at":null,"title":"Change","body":"Description"}]));
         let dir = repo.join(".git/run");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
+        adlc_packs::changes::record_base(&repo, &dir).unwrap();
         let run = "T-0000000000000000000000000A";
         adlc_evidence::close_run(&adlc_evidence::CloseRun {
             repo: &repo,
@@ -457,5 +544,219 @@ mod tests {
         for sha in ["a".repeat(40), "b".repeat(64)] {
             assert!(host(&server).for_commit(&sha).is_ok());
         }
+    }
+
+    fn with_pull(base_config: &str, working_config: &str, title: &str, body: &str) -> Outcome {
+        with_pull_base(Some(base_config), working_config, title, body)
+    }
+
+    fn with_pull_base(
+        base_config: Option<&str>,
+        working_config: &str,
+        title: &str,
+        body: &str,
+    ) -> Outcome {
+        let repo = crate::testutil::temp_repo("pr-text");
+        git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        let config_path = repo.join(".adlc/config.json");
+        std::fs::write(
+            &config_path,
+            base_config.unwrap_or(r#"{"pullRequest":{"skipTokens":["[base marker]"]}}"#),
+        )
+        .unwrap();
+        git(&repo, &["add", "--", ".adlc/config.json"]).unwrap();
+        git(&repo, &["commit", "--no-gpg-sign", "-m", "Synthetic base"]).unwrap();
+        let dir = repo.join(".git/run");
+        std::fs::create_dir_all(&dir).unwrap();
+        if base_config.is_some() {
+            adlc_packs::changes::record_base(&repo, &dir).unwrap();
+        }
+        std::fs::write(&config_path, working_config).unwrap();
+        std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
+        let sha = read_git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let run = "T-0000000000000000000000000A";
+        adlc_evidence::close_run(&adlc_evidence::CloseRun {
+            repo: &repo,
+            ticket: run,
+            branch: Some("main"),
+            signals: &[],
+            signer: &adlc_evidence::Signer::Unsigned,
+        });
+        let server = host_fixture::Server::new();
+        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"main","sha":sha,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":title,"body":body}]));
+        check_with(
+            &CheckCtx {
+                eval: None,
+                top: &repo,
+                run,
+                state_dir: &dir,
+                answers: &[],
+                on_done: true,
+            },
+            &host(&server),
+            &Settings::default(),
+        )
+    }
+
+    fn refuses_without_echoing(outcome: Outcome, marker: &str, title: bool, body: bool) {
+        let Outcome::NotReady { message, next } = outcome else {
+            panic!("expected a refusal for {marker}, got {outcome:?}");
+        };
+        assert!(message.contains("skip-CI marker"), "{message}");
+        assert!(next.contains("describe it in words"), "{next}");
+        assert!(
+            next.contains("Ask the owner first") && next.contains("if the owner wrote"),
+            "{next}"
+        );
+        let options = match (title, body) {
+            (true, false) => "--title …",
+            (false, true) => "--body …",
+            (true, true) => "--title … --body …",
+            _ => unreachable!(),
+        };
+        assert_eq!(message.contains("title"), title, "{message}");
+        assert_eq!(message.contains("description"), body, "{message}");
+        assert!(
+            next.contains(&format!("`gh pr edit 7 {options}`")),
+            "{next}"
+        );
+        for text in [message, next] {
+            assert!(!text.to_ascii_lowercase().contains(marker), "{text}");
+        }
+    }
+
+    #[test]
+    fn refuses_raw_ci_skip_markers_in_title_or_description() {
+        for (title, body, marker) in [
+            ("Update [SKIP\t  CI]", "Synthetic change", "[skip ci]"),
+            ("Update", "`[ci skip]`", "[ci skip]"),
+            ("Update", "```\n[no ci]\n```", "[no ci]"),
+            ("Update", "<!-- [skip actions] -->", "[skip actions]"),
+            (
+                "Update",
+                "<details>\n[actions skip]\n</details>",
+                "[actions skip]",
+            ),
+            ("Update", "***no_ci***", "***no_ci***"),
+            (
+                "Update",
+                "Notes\n  SKIP-CHECKS: \t true\n",
+                "skip-checks: true",
+            ),
+            ("Update", "Notes\nskip-checks:true", "skip-checks:true"),
+            ("Update", "[skip\n  ci]", "[skip ci]"),
+        ] {
+            refuses_without_echoing(
+                with_pull("{}", "{}", title, body),
+                marker,
+                title != "Update",
+                title == "Update",
+            );
+        }
+        refuses_without_echoing(
+            with_pull("{}", "{}", "[skip ci]", "[skip ci]"),
+            "[skip ci]",
+            true,
+            true,
+        );
+        assert_eq!(
+            with_pull(
+                "{}",
+                "{}",
+                "Update",
+                "Use the skip-CI marker in words; skip-checks:true is not a line."
+            ),
+            Outcome::Pass
+        );
+    }
+
+    #[test]
+    fn unions_skip_markers_from_base_and_working_config() {
+        let base = r#"{"pullRequest":{"skipTokens":["[omit  rollout]"]}}"#;
+        let working = r#"{"pullRequest":{"skipTokens":["[omit publish]"]}}"#;
+        for marker in ["[omit rollout]", "[omit publish]"] {
+            refuses_without_echoing(
+                with_pull(base, working, "Update", &marker.to_ascii_uppercase()),
+                marker,
+                false,
+                true,
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_pull_request_config_names_the_key_and_fix() {
+        for (value, key) in [
+            (json!({"skipToken":[]}), "pullRequest.skipToken"),
+            (json!({"skipTokens":true}), "pullRequest.skipTokens"),
+            (json!({"skipTokens":["ab"]}), "pullRequest.skipTokens"),
+            (json!({"skipTokens":["   "]}), "pullRequest.skipTokens"),
+            (json!({"skipTokens":[" x "]}), "pullRequest.skipTokens"),
+            (
+                json!({"skipTokens":["x".repeat(65)]}),
+                "pullRequest.skipTokens",
+            ),
+            (json!({"skipTokens":["one\ntwo"]}), "pullRequest.skipTokens"),
+            (json!({"skipTokens":["one\ttwo"]}), "pullRequest.skipTokens"),
+            (
+                json!({"skipTokens":["[omit work]", "[OMIT  WORK]"]}),
+                "pullRequest.skipTokens",
+            ),
+            (
+                json!({"skipTokens":(0..21).map(|n| format!("[omit {n}]")).collect::<Vec<_>>()}),
+                "pullRequest.skipTokens",
+            ),
+            (json!([]), "pullRequest"),
+        ] {
+            let invalid = json!({"pullRequest":value}).to_string();
+            for (base, working) in [("{}", invalid.as_str()), (&invalid, "{}")] {
+                let outcome = with_pull(base, working, "Update", "Synthetic change");
+                assert!(
+                    matches!(outcome, Outcome::Refused(ref refusal)
+                        if refusal.code == "config" && refusal.message.contains(key)
+                            && refusal.message.to_ascii_lowercase().contains("remove it")
+                            && refusal.next.contains("Fix .adlc/config.json")),
+                    "{outcome:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_recorded_base_checks_working_tree_only() {
+        let working = r#"{"pullRequest":{"skipTokens":["[work marker]"]}}"#;
+        assert_eq!(
+            with_pull_base(None, working, "Update", "[base marker]"),
+            Outcome::Pass
+        );
+        refuses_without_echoing(
+            with_pull_base(None, working, "Update", "[work marker]"),
+            "[work marker]",
+            false,
+            true,
+        );
+    }
+
+    #[test]
+    fn trims_skip_tokens_before_matching_and_measuring() {
+        let config = r#"{"pullRequest":{"skipTokens":["[x] "]}}"#;
+        refuses_without_echoing(
+            with_pull("{}", config, "[x]", "Normal text"),
+            "[x]",
+            true,
+            false,
+        );
+        let padded =
+            json!({"pullRequest":{"skipTokens":[format!("[x]{}", " ".repeat(64))]}}).to_string();
+        assert_eq!(
+            with_pull("{}", &padded, "Update", "Normal text"),
+            Outcome::Pass
+        );
+    }
+
+    #[test]
+    fn instruction_asks_before_editing_owner_text_with_a_marker() {
+        assert!(step().instruction.contains("If the owner wrote"));
     }
 }

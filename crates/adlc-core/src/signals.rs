@@ -668,7 +668,7 @@ pub fn step_at<'a>(dir: &Path, table: &'a StepTable, index: usize) -> Option<&'a
         .index_of(ids.get(index)?)
         .and_then(|i| table.steps().get(i))
 }
-fn config(top: &Path) -> Result<Option<String>, io::Error> {
+pub(crate) fn config(top: &Path) -> Result<Option<String>, io::Error> {
     match std::fs::read_to_string(top.join(".adlc/config.json")) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -765,9 +765,12 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
 
 fn repository_rules(text: Option<&str>, eval: bool) -> Result<RepoRules, Refusal> {
     let rules = RepoRules::from_config_json(text).map_err(config_error)?;
-    if !eval && let Some(text) = text {
+    if let Some(text) = text {
         let config = serde_json::from_str(text).map_err(config_error)?;
-        crate::settings::repository_plan_review(&config)?;
+        if !eval {
+            crate::settings::repository_plan_review(&config)?;
+        }
+        crate::pull_request_step::repository_skip_tokens(&config)?;
     }
     Ok(rules)
 }
@@ -780,20 +783,31 @@ pub(crate) fn run_base_config(repo: &Repo, st: &RunState) -> Result<Option<Value
 }
 
 pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
-    Ok(match &st.signal_base {
+    recorded_run_base(
+        &repo.top,
+        &state::run_dir(&repo.common_dir, &st.run),
+        st.signal_base.as_ref(),
+    )
+}
+
+pub(crate) fn recorded_run_base(
+    top: &Path,
+    dir: &Path,
+    saved: Option<&state::SignalBase>,
+) -> Result<Option<String>, Refusal> {
+    Ok(match saved {
         Some(recorded) => recorded.base.clone(),
         None => {
-            let dir = state::run_dir(&repo.common_dir, &st.run);
-            let id = adlc_packs::changes::base(&dir)
+            let id = adlc_packs::changes::base(dir)
                 .map_err(|e| Refusal::new("config", e.message, e.next))?;
-            let empty = adlc_packs::changes::empty_tree(&repo.top)
+            let empty = adlc_packs::changes::empty_tree(top)
                 .map_err(|e| Refusal::new("config", e.message, e.next))?;
             (id != empty).then_some(id)
         }
     })
 }
 
-fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u8>>, Refusal> {
+pub(crate) fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u8>>, Refusal> {
     let Some(base) = base else {
         return Ok(None);
     };
