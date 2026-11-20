@@ -1,7 +1,8 @@
 //! Repeatable text redaction before content addressing. No secret enters an error.
 const MARKER: &str = "[redacted]";
 
-pub(crate) fn known_from_env() -> Vec<String> {
+/// Values of the credential environment variables shared by evidence writers.
+pub fn known_from_env() -> Vec<String> {
     ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok())
@@ -11,13 +12,23 @@ pub(crate) fn known_from_env() -> Vec<String> {
 
 /// Redacts known values and common secret forms. Existing markers stay opaque.
 pub fn scrub(text: &str, known: &[&str]) -> String {
+    scrub_inner(text, known, false)
+}
+
+/// Also treats backticks and line breaks inside known values or tokens as
+/// formatting, not as the end of a secret. Use on text to be flattened.
+pub fn scrub_wrapped(text: &str, known: &[&str]) -> String {
+    scrub_inner(text, known, true)
+}
+
+fn scrub_inner(text: &str, known: &[&str], wrapped: bool) -> String {
     let mut known: Vec<_> = known.iter().copied().filter(|s| !s.is_empty()).collect();
     // Longest first makes overlapping values independent of their input order.
     known.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     known.dedup();
     let mut text = text.to_string();
     loop {
-        let next = patterns(&known_values(&text, &known));
+        let next = patterns(&known_and_split_tokens(&text, &known, wrapped));
         if next == text {
             return next;
         }
@@ -27,17 +38,57 @@ pub fn scrub(text: &str, known: &[&str]) -> String {
     }
 }
 
-fn known_values(text: &str, known: &[&str]) -> String {
+fn formatting_break(byte: u8) -> bool {
+    matches!(byte, b'`' | b'\r' | b'\n')
+}
+
+fn prefix_end(text: &str, prefix: &str, split: bool) -> Option<usize> {
+    if text.starts_with(prefix) {
+        return Some(prefix.len());
+    }
+    let bytes = text.as_bytes();
+    if !split || bytes.first() != prefix.as_bytes().first() {
+        return None;
+    }
+    let mut end = 0;
+    for expected in prefix.bytes() {
+        while bytes
+            .get(end)
+            .is_some_and(|&byte| byte != expected && formatting_break(byte))
+        {
+            end += 1;
+        }
+        if bytes.get(end) != Some(&expected) {
+            return None;
+        }
+        end += 1;
+    }
+    Some(end)
+}
+
+fn known_and_split_tokens(text: &str, known: &[&str], wrapped: bool) -> String {
     let mut output = String::with_capacity(text.len());
+    let split = wrapped && text.contains(['`', '\r', '\n']);
     let mut i = 0;
     while i < text.len() {
         let tail = &text[i..];
         if tail.starts_with(MARKER) {
             output.push_str(MARKER);
             i += MARKER.len();
-        } else if let Some(secret) = known.iter().find(|secret| tail.starts_with(**secret)) {
+        } else if let Some(end) = known
+            .iter()
+            .find_map(|secret| prefix_end(tail, secret, split))
+            .or_else(|| {
+                // Take a split token as a whole before the ordinary patterns
+                // can consume just its first piece, such as in a header value.
+                split
+                    .then(|| token(tail, true))
+                    .flatten()
+                    .filter(|&end| tail.as_bytes()[..end].iter().copied().any(formatting_break))
+            })
+        {
             output.push_str(MARKER);
-            i += secret.len();
+            i += end;
         } else {
             let ch = tail.chars().next().expect("non-empty tail");
             output.push(ch);
@@ -68,7 +119,7 @@ fn patterns(text: &str) -> String {
                     .iter()
                     .find_map(|key| field(text, i, key, false))
             })
-            .or_else(|| token(tail).map(|end| (i, i + end)));
+            .or_else(|| token(tail, false).map(|end| (i, i + end)));
         if let Some((start, end)) = range {
             output.push_str(&text[i..start]);
             output.push_str(MARKER);
@@ -316,32 +367,31 @@ fn jwt(text: &str, i: usize) -> Option<usize> {
     (len > 0).then_some(end + len)
 }
 
-fn token(text: &str) -> Option<usize> {
-    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"] {
-        if let Some(tail) = text.strip_prefix(prefix) {
-            let len = tail
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            if len > 0 {
-                return Some(prefix.len() + len);
+fn token(text: &str, split: bool) -> Option<usize> {
+    let (prefixes, minimum, extra): (&[&str], _, &[u8]) = match text.as_bytes().first()? {
+        b'g' => (
+            &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"],
+            1,
+            b"_",
+        ),
+        b'A' => (&["AKIA"], 16, b""),
+        b'x' => (&["xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"], 1, b"-_"),
+        _ => return None,
+    };
+    for prefix in prefixes {
+        if let Some(start) = prefix_end(text, prefix, split) {
+            let mut count = 0;
+            let mut end = start;
+            for (i, byte) in text[start..].bytes().enumerate() {
+                if byte.is_ascii_alphanumeric() || extra.contains(&byte) {
+                    end = start + i + 1;
+                    count += 1;
+                } else if !split || !formatting_break(byte) {
+                    break;
+                }
             }
-        }
-    }
-    if let Some(tail) = text.strip_prefix("AKIA") {
-        let len = tail.bytes().take_while(u8::is_ascii_alphanumeric).count();
-        if len >= 16 {
-            return Some(4 + len);
-        }
-    }
-    for prefix in ["xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"] {
-        if let Some(tail) = text.strip_prefix(prefix) {
-            let len = tail
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                .count();
-            if len > 0 {
-                return Some(prefix.len() + len);
+            if count >= minimum {
+                return Some(end);
             }
         }
     }

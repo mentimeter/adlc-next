@@ -808,8 +808,8 @@ The chat prompt check requires this block inside the shown plan text.
   note found in the cleaned answer, the agent quotes the note back. A missing judge, failed call, unreadable reply,
   unsaved spend record, or non-approval signs nothing. The agent says why and asks the person to click `Approve` or
   type `approve` inside the prompt. The agent replies to what the person wrote, uses the `change` flow if they
-  asked for changes, and shows the prompt again. Quotes remove backticks, collapse whitespace, and stop at
-  300 characters, including an ellipsis when shortened.
+  asked for changes, and shows the prompt again. Logged `words` and quotes to the agent are scrubbed, cleaned,
+  and capped at 300 characters, including an ellipsis when shortened.
 
   A typed answer to an older covered plan signs nothing. If two covered plans render the same way, use the
   terminal to approve. The signed statement is unchanged. The `plan-approved` run log entry has `source: chat-typed`

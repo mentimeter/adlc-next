@@ -40,7 +40,7 @@ pub use program::{
     GitReader, gh_read_command, git_publish_command, git_read_command, publication_programs,
 };
 pub use run_data::Change;
-pub use scrub::scrub;
+pub use scrub::{known_from_env, scrub, scrub_wrapped};
 pub use settings::{Settings, signing_settings};
 pub use sha::digest as sha256;
 pub use sha::shard;

@@ -576,12 +576,9 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
     let word = answer
         .trim_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
         .to_ascii_lowercase();
-    let known: Vec<_> = ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .collect();
+    let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
-    let scrub = |text: &str| adlc_evidence::scrub(text, &known);
+    let scrub = |text: &str| adlc_evidence::scrub_wrapped(text, &known);
     let scrubbed = scrub(answer);
     let cleaned = clean_chat_text(&scrubbed, &known);
     let quoted = chat_quote(&cleaned);
@@ -640,7 +637,7 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
         confirm.bound_digest = Some(digest);
         if !matches!(word.as_str(), "approve" | "approved") {
             // This call runs before approve_from takes the run lock.
-            match judge_approval(judge(), &dir, &scrubbed) {
+            match judge_approval(judge(), &dir, &cleaned) {
                 Ok((used, candidate)) => {
                     model = Some(used);
                     note = candidate

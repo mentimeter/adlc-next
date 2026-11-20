@@ -1315,7 +1315,10 @@ fn typed_chat_judged_approval_quotes_note_and_records_spend() {
         data["prompt"],
         "The person was shown a plan and asked to approve it or ask for a change."
     );
-    assert_eq!(data["answer"], words);
+    assert_eq!(
+        data["answer"],
+        format!("Go ahead! Thanks, team! {}", "x".repeat(310))
+    );
 }
 
 #[test]
@@ -1365,6 +1368,52 @@ fn typed_chat_scrubs_secrets_from_logged_words_and_quoted_notes() {
     assert_eq!(requests.len(), 1);
     assert!(!requests[0].body.contains(&shaped));
     assert!(!requests[0].body.contains(&known));
+}
+
+#[test]
+fn typed_chat_keeps_split_token_fragments_out_of_the_judge_packet() {
+    let (_, repo, _, packet) = setup_chat();
+    let judge = fake_approval_judge(&repo, json!({"approve": false, "note": null}));
+    let prefix = ["gh", "p", "_"].concat();
+    let left = "v".repeat(18);
+    let right = "z".repeat(18);
+    let words = format!(
+        "Go ahead. References: {prefix}{left}`{right}, {prefix}{left}\n{right}, and g`h\np_{left}{right}."
+    );
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], &words);
+    typed_chat(&repo, &request, Some(&judge));
+    let requests = judge.requests();
+    assert_eq!(requests.len(), 1);
+    let body = &requests[0].body;
+    for fragment in [&prefix, &left, &right] {
+        assert!(
+            !body.contains(fragment),
+            "a token fragment reached the judge"
+        );
+    }
+    assert!(body.contains("Go ahead. References: [redacted], [redacted], and [redacted]."));
+}
+
+#[test]
+fn typed_chat_redacts_a_secret_before_the_300_character_cut() {
+    let (_, repo, run, packet) = setup_chat();
+    let prefix = format!("Go ahead! {} ", "x".repeat(276));
+    assert_eq!(prefix.chars().count(), 287);
+    let shaped = ["gh", "p", "_", &"v".repeat(18), "`", &"z".repeat(18)].concat();
+    let words = format!("{prefix}{shaped} after the cut.");
+    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": words}));
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], &words);
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    let expected = format!("{prefix}[redacted] a…");
+    assert_eq!(expected.chars().count(), 300);
+    assert_eq!(typed_approval_event(&repo, &run)["words"], expected);
+    assert!(
+        reply["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("`{expected}`"))
+    );
 }
 
 #[test]

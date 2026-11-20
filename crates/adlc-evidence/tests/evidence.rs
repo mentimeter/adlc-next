@@ -407,3 +407,14 @@ fn scrub_assignment_gaps() {
         assert_eq!(adlc_evidence::scrub(expected, &[]), expected);
     }
 }
+#[test]
+fn scrub_redacts_tokens_split_by_formatting() {
+    let prefix = ["gh", "p", "_"].concat();
+    let tail = "z".repeat(36);
+    let known = ["fixture", "opaque", "value"].join("-");
+    let text = format!("Label: {prefix}\r\n{tail}, fixture-`opaque-\nvalue.");
+    assert_eq!(
+        adlc_evidence::scrub_wrapped(&text, &[&known]),
+        "Label: [redacted], [redacted]."
+    );
+}
