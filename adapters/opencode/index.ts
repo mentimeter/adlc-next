@@ -1,8 +1,7 @@
 import { spawn } from "node:child_process"; import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path"; import { createInterface } from "node:readline";
-export default { id: "adlc-next", async setup(ctx) {
+import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; export default { id: "adlc-next", async setup(ctx) {
   const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. The plugin retries on a later call.";
-  const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor; the plugin retries on a later call. If it persists, restart OpenCode.";
+  const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call next before retrying done.";
   const slow = op => `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`;
   const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] }, present = p => !!lstatSync(p, { throwIfNoEntry: false });
   const bin = () => { try { return process.env.ADLC_NEXT_BIN || pinned() || "adlc-next"; } catch { return "adlc-next"; } }, pinned = () => {
@@ -10,53 +9,59 @@ export default { id: "adlc-next", async setup(ctx) {
   const text = path => { if (!statSync(path).isFile()) throw new Error("Not a file"); return readFileSync(path, "utf8").trim(); };
   const directory = (base, path) => { if (!path) throw new Error("Missing Git directory"); const dir = realpathSync(resolve(base, path));
     if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory"); return dir; };
-  const openRun = () => { try { if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
+  const openRun = async session => { try { if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
     let dir = realpathSync(cwd), dot = join(dir, ".git"), branch = git => /^ref: refs\/heads\/(.+)$/.exec(text(join(git, "HEAD")))?.[1];
-    while (!present(dot)) { const parent = dirname(dir); if (parent === dir) return false; dir = parent; dot = join(dir, ".git"); }
+    while (!present(dot)) { const up = dirname(dir); if (up === dir) return false; dir = up; dot = join(dir, ".git"); }
     const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]), common = join(git, "commondir");
-    const runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs"), head = branch(git); // Another branch's run passes.
-    const blocks = s => !["finished", "stopped"].includes(s?.status) && (head === undefined || typeof s?.branch !== "string" || s.branch === head);
-    return present(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name) && // ids::is_ticket_id
-      blocks(JSON.parse(text(join(runs, name, "state.json"))))); } catch { return true; } };
-  const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map(), notices = new Set();
+    const root = join(present(common) ? directory(git, text(common)) : git, "adlc-next"), runs = join(root, "runs"), head = branch(git);
+    const chain = async id => { const seen = new Set(); while (id != null) { if (typeof id !== "string" || !id || seen.has(id) || seen.size > 32) throw 0;
+    seen.add(id); const file = join(root, "sessions", Buffer.from(id).toString("hex")), info = await ctx.session.get({ sessionID: id });
+    const saved = present(file) ? readFileSync(file, "utf8") : null, live = info?.parentID ?? null;
+    if (!info || (saved !== null && live !== null && saved !== live)) throw 0; id = live ?? saved; } return seen; }; if (!present(runs)) return false;
+    let caller; if (!session) return true; for (const name of readdirSync(runs)) { if (!/^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name)) continue;
+    const s = JSON.parse(text(join(runs, name, "state.json"))); if (["finished", "stopped"].includes(s?.status)) continue;
+    if (s?.status !== "open" || !head || typeof s.branch !== "string" || !s.branch || [head, `heads/${head}`].includes(s.branch)) return true;
+    if (typeof s.session !== "string" || (s.sessions !== undefined && !Array.isArray(s.sessions))) return true;
+    caller ??= await chain(session); for (const id of [s.session, ...(s.sessions ?? [])]) if (!id || [...await chain(id)].some(m => caller.has(m))) return true;
+    } return false; } catch { return true; } }; const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map(), notices = new Set();
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]);
   const callID = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]), tracked = e => !["adlc_next", "execute"].includes(e.tool);
   const prune = () => { for (const [id, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); };
   const finish = e => { if (!tracked(e)) return; const id = callID(e), c = calls.get(id); if (c && --c.count === 0) calls.delete(id); };
   const abort = new AbortController(); let serial = 0, core; const start = () => { const pending = new Map(), c = core = { pending };
     let child, lines, timer, stall, late, spawned = false; const stop = c.stop = () => { if (c !== core || c.failure) return;
-      c.failure = new Error(spawned ? recover : install); c.failedAt = Date.now(); for (const t of [timer, stall, ...wakes.values()]) clearTimeout(t);
-      wakes.clear(); for (const p of pending.values()) p.reject(c.failure); pending.clear(); lines?.close(); child?.kill(); };
+    c.failure = new Error(spawned ? recover : install); c.failedAt = Date.now(); for (const t of [timer, stall, ...wakes.values()]) clearTimeout(t);
+    wakes.clear(); for (const p of pending.values()) p.reject(c.failure); pending.clear(); lines?.close(); child?.kill(); };
     try { child = c.child = spawn(bin(), ["serve"], opts); } catch { stop(); return; }
     c.ready = new Promise(done => { child.once("spawn", () => { spawned = true; done(); }); child.once("error", done); });
     lines = createInterface({ input: child.stdout }); lines.on("close", stop); child.on("error", stop).on("exit", stop); child.stdin.on("error", stop);
     c.arm = () => { clearTimeout(timer); const [id, p] = pending.entries().next().value ?? []; if (p && late === undefined) timer = setTimeout(() => {
-      pending.delete(id); late = id; stall = setTimeout(stop, 60000); p.reject(Object.assign(new Error(slow(p.op)), { late: true })); }, p.timeout); };
-    lines.on("line", line => { if (c !== core || c.failure) return;
-      try { const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value; if (late !== undefined && r?.id === late) {
-          clearTimeout(stall); if ("replyTimeoutMs" in r || "phase" in r) stall = setTimeout(stop, 60000); else { late = undefined; c.arm(); } return; }
-        if (!p || late !== undefined) return stop(); if ("replyTimeoutMs" in r || "phase" in r) { const ms = r.replyTimeoutMs, phase = +("phase" in r);
-          if (!head || phase < p.budgetPhase || !Number.isInteger(ms) || ms <= 0 || ms > 2147483647) return stop();
-          if (phase && !(r.phase === "publication" && p.canPublish)) return stop(); p.budgetPhase = phase + 1; p.timeout = ms; return c.arm(); }
-        notices.clear(); pending.delete(r.id); if (head) c.arm(); p.resolve(r); } catch { stop(); } }); }; start();
-  const connection = async () => { if (core.failure && !abort.signal.aborted && Date.now() - core.failedAt >= 5000) start(); const c = core;
-    await c.ready; return c; };
-  const ask = async (session, op, args = {}, c) => { c ??= await connection(); if (c.failure) throw c.failure; const id = ++serial, { pending } = c;
+    late = id; stall = setTimeout(stop, 60000); if (!/^(done|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(slow(p.op)), { late: true }));
+    }, p.timeout); }; lines.on("line", line => { if (c !== core || c.failure) return;
+    try { const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value;
+    if (!p || (late !== undefined && r.id !== late)) return stop(); if ("replyTimeoutMs" in r || "phase" in r) {
+    const ms = r.replyTimeoutMs, phase = +("phase" in r);
+    if (!head || phase < p.budgetPhase || !Number.isInteger(ms) || ms <= 0 || ms > 2147483647) return stop();
+    if (phase && !(r.phase === "publication" && p.canPublish)) return stop(); p.budgetPhase = phase + 1; p.timeout = ms;
+    if (late !== undefined) { clearTimeout(stall); stall = setTimeout(stop, ms); } else c.arm(); return; } if (late !== undefined) { clearTimeout(stall);
+    late = undefined; } notices.clear(); pending.delete(r.id); if (head) c.arm(); p.resolve(r); } catch { stop(); } }); }; start();
+  const connection = async () => { if (core.failure && !abort.signal.aborted && Date.now() - core.failedAt >= 5000) start(); const c = core; await c.ready;
+    return c; }; const ask = async (session, op, args = {}, c) => { c ??= await connection(); if (c.failure) throw c.failure;
+  const id = ++serial, { pending } = c;
     return new Promise((resolve, reject) => { pending.set(id, { op, resolve, reject, budgetPhase: 0, timeout: 10000, canPublish: /^(start|done)$/.test(op) });
-      if (pending.size === 1) c.arm(); c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true }) + "\n"); }); };
-  await ctx.tool.hook("execute.before", async e => {
-    prune(); const id = callID(e), entry = calls.get(id) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
-    if (tracked(e)) { entry.count++; calls.set(id, entry); } let c; try { c = await connection(); if (c.failure) throw c.failure;
-      if (!parents.has(e.sessionID)) parents.set(e.sessionID, (await ctx.session.get({ sessionID: e.sessionID })).parentID ?? null);
-      const r = await ask(e.sessionID, "tool-before", { tool: e.tool, args: e.input, parentSession: parents.get(e.sessionID) }, c);
-      if (r.ok !== true || r.decision !== "allow") throw new Error([r.reason ?? r.refusal?.message ?? "The core did not allow this call.",
-        r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" "));
-    } catch (error) { const read = isRead(e.tool);
-      if (!((c?.failure && error === c.failure) || error?.late) || (!read && (e.tool === "adlc_next" || openRun()))) { finish(e); throw error; }
-      const sessionID = e.sessionID, text = `${error.message} Tools still work because no adlc-next run is open here.`;
-      if (!read && !notices.has(sessionID)) { notices.add(sessionID); void Promise.resolve().then(() =>
-        ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {}); }
-    } if (tracked(e)) { entry.admitted = true; calls.set(id, entry); } });
+    if (pending.size === 1) c.arm(); c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true }) + "\n"); }); };
+  await ctx.tool.hook("execute.before", async e => { prune();
+    const id = callID(e), entry = calls.get(id) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false }; if (tracked(e)) { entry.count++;
+    calls.set(id, entry); } let c; try { c = await connection(); if (c.failure) throw c.failure;
+    if (!parents.has(e.sessionID)) parents.set(e.sessionID, (await ctx.session.get({ sessionID: e.sessionID })).parentID ?? null);
+    const r = await ask(e.sessionID, "tool-before", { tool: e.tool, args: e.input, parentSession: parents.get(e.sessionID) }, c);
+    if (r.ok !== true || r.decision !== "allow") throw new Error([r.reason ?? r.refusal?.message ?? "The core did not allow this call.",
+    r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" ")); } catch (error) { const read = isRead(e.tool);
+    if (!((c?.failure && error === c.failure) || error?.late)) { finish(e); throw error; }
+    if (!read && (e.tool === "adlc_next" || await openRun(e.sessionID))) { finish(e); throw error; }
+    const sessionID = e.sessionID, text = `${error.message} Tools still work because no adlc-next run is open here.`;
+    if (!read && !notices.has(sessionID)) { notices.add(sessionID); void Promise.resolve().then(() =>
+    ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {}); } } if (tracked(e)) { entry.admitted = true; calls.set(id, entry); } });
   // A person's answer to the core's approval prompt goes to `adlc-next approve --chat`; its text replaces the tool result.
   const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin(), ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
     p.stdout.on("data", d => { out += d; }); p.on("error", () => resolve(null)); p.stdin.on("error", () => {}); p.stdin.end(JSON.stringify(input));
@@ -65,35 +70,30 @@ export default { id: "adlc-next", async setup(ctx) {
     const r = await chat({ session: e.sessionID, input: e.input, answers: e.result.output?.answers });
     if (r?.text) e.result.content = [{ type: "text", text: r.text }]; });
   const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true,
-    questions: true, notifications: false, commandExpansion: true, approvalPrompt: true };
-  await ctx.tool.transform(editor => editor.add({
+    questions: true, notifications: false, commandExpansion: true, approvalPrompt: true }; await ctx.tool.transform(editor => editor.add({
     name: "adlc_next", options: { codemode: false }, description: "Follow the core's step packet. Relay questions and refusals word for word.",
     input: { type: "object", properties: { action: { type: "string", enum: ["start", "next", "done", "answer", "status", "why"] },
-      request: { type: "string" }, run: { type: "string" }, step: { type: "string" }, question: { type: "string" }, text: { type: "string" },
+    request: { type: "string" }, run: { type: "string" }, step: { type: "string" }, question: { type: "string" }, text: { type: "string" },
     }, required: ["action"], additionalProperties: false }, execute: async ({ action, ...args }, context) => { const { sessionID } = context;
-      if (action === "start" && requests.has(sessionID)) args.request = requests.get(sessionID);
-      if (action === "done") { const key = scope(context), until = Date.now() + 120000;
-        try { await new Promise(resolve => setTimeout(resolve, 0)); for (;;) {
-            prune(); if (![...calls.values()].some(c => c.key === key) || Date.now() >= until) break;
-            if (context.signal.aborted) throw new Error("The call was cancelled. Call next to resume.");
-            await new Promise(resolve => setTimeout(resolve, 10)); }
-        } finally { for (const [id, c] of calls) if (c.key === key) calls.delete(id); } }
-      if (["start", "next"].includes(action)) { const session = await ctx.session.get({ sessionID });
-        args.harness = { modelProvider: session.model?.providerID ?? ctx.options?.modelProvider,
-          modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" }; }
-      const r = await ask(sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) });
-      if (action === "start") { if (r.ok === true || r.refusal?.code === "run-open") requests.delete(sessionID);
-        if (typeof r.sessionTitle === "string") await ctx.session.update({ sessionID, title: r.sessionTitle }); } return { content: JSON.stringify(r) }; } }));
+    if (action === "start" && requests.has(sessionID)) args.request = requests.get(sessionID);
+    if (action === "done") { const key = scope(context), until = Date.now() + 120000; try { await new Promise(resolve => setTimeout(resolve, 0)); for (; ; ) {
+    prune(); if (![...calls.values()].some(c => c.key === key) || Date.now() >= until) break;
+    if (context.signal.aborted) throw new Error("The call was cancelled. Call next to resume."); await new Promise(resolve => setTimeout(resolve, 10)); }
+    } finally { for (const [id, c] of calls) if (c.key === key) calls.delete(id); } }
+    if (["start", "next"].includes(action)) { const session = await ctx.session.get({ sessionID });
+    args.harness = { modelProvider: session.model?.providerID ?? ctx.options?.modelProvider,
+    modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" }; }
+    const r = await ask(sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) });
+    if (action === "start") { if (r.ok === true || r.refusal?.code === "run-open") requests.delete(sessionID);
+    if (typeof r.sessionTitle === "string") await ctx.session.update({ sessionID, title: r.sessionTitle }); } return { content: JSON.stringify(r) }; } }));
   await ctx.command.transform(editor => editor.add({ name: "adlc-next", description: "Start or resume a change.",
     execute: async ({ sessionID, prompt, delivery }) => { const r = await ask(sessionID, "command", { arguments: prompt.text });
-      if (r.request != null) requests.set(sessionID, r.request); else requests.delete(sessionID);
-      if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
-      await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery }); } }));
+    if (r.request != null) requests.set(sessionID, r.request); else requests.delete(sessionID);
+    if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`); await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery }); } }));
   const wake = async (sessionID, scheduled = false) => { try { clearTimeout(wakes.get(sessionID)); wakes.delete(sessionID);
-        const r = await ask(sessionID, "turn-ended", { wake: scheduled }), ms = r.wakeAfterMs;
-        if (Number.isFinite(ms) && ms >= 0) wakes.set(sessionID, setTimeout(() => void wake(sessionID, true), ms)); if (r.nudge) {
-          try { await ctx.session.synthetic({ sessionID, text: r.nudge, resume: true }); }
-          catch { await ctx.session.prompt({ sessionID, text: r.nudge, delivery: "queue" }); } }
-      } catch { /* The next write reports how to recover the core. */ } };
+    const r = await ask(sessionID, "turn-ended", { wake: scheduled }), ms = r.wakeAfterMs;
+    if (Number.isFinite(ms) && ms >= 0) wakes.set(sessionID, setTimeout(() => void wake(sessionID, true), ms)); if (r.nudge) {
+    try { await ctx.session.synthetic({ sessionID, text: r.nudge, resume: true }); }
+    catch { await ctx.session.prompt({ sessionID, text: r.nudge, delivery: "queue" }); } } } catch { /* The next write reports how to recover the core. */ } };
   void (async () => { for await (const e of ctx.event.subscribe({ types: ["session.execution.succeeded"], signal: abort.signal })) await wake(e.data.sessionID);
   })().catch(() => {}); return () => { abort.abort(); core.stop(); }; } };

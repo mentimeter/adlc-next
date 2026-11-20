@@ -945,7 +945,10 @@ fn opencode_outage_blocks_only_the_run_of_this_checkouts_branch() {
         assert!(output.status.success(), "{output:?}");
     }
     let state = run_state(&repo);
-    write_state(&repo, r#"{"status":"open","branch":"master"}"#);
+    write_state(
+        &repo,
+        r#"{"status":"open","branch":"master","session":"other-session","sessions":[]}"#,
+    );
     let Some(r) = drive(
         "run-branch",
         &repo.join("missing"),
@@ -964,6 +967,51 @@ fn opencode_outage_blocks_only_the_run_of_this_checkouts_branch() {
     for i in [2, 4] {
         assert_eq!(r[i]["decision"], "deny", "{r:?}");
         assert_install_message(&r[i]["message"]);
+    }
+}
+
+#[test]
+fn opencode_outage_keeps_other_branch_run_sessions_guarded() {
+    let repo = request_lifecycle_repo("shim-outage-session-chain");
+    let other = repo.join("other");
+    let output = std::process::Command::new("git")
+        .args(["worktree", "add", "--quiet", "-b", "other"])
+        .arg(&other)
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    write_state(
+        &repo,
+        r#"{"status":"open","branch":"master","session":"holder","sessions":["older"]}"#,
+    );
+    let sessions = repo.join(".git/adlc-next/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    // The middle session's recorded parent is the holder.
+    std::fs::write(sessions.join("6d6964646c65"), "holder").unwrap();
+    let Some(r) = drive(
+        "outage-session-chain",
+        &repo.join("missing"),
+        &other,
+        &[
+            json!({"harness":{"unreadableSessions":["unavailable"]},"session":"unrelated","tool":"write"}),
+            json!({"session":"holder","tool":"write"}),
+            json!({"session":"older","tool":"write"}),
+            json!({"session":"child","parentSession":"holder","tool":"write"}),
+            json!({"session":"grandchild","parentSession":"middle","tool":"write"}),
+            json!({"session":"unknown-parent","parentSession":"unavailable","tool":"write"}),
+            json!({"session":"cycle","parentSession":"cycle","tool":"write"}),
+            json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"open","branch":"master","session":"holder","sessions":[null]}"#}),
+            json!({"session":"unrelated","tool":"write"}),
+            json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"open","branch":"master"}"#}),
+            json!({"session":"unrelated","tool":"write"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "allow", "{r:?}");
+    for i in [1, 2, 3, 4, 5, 6, 8, 10] {
+        assert_eq!(r[i]["decision"], "deny", "{r:?}");
     }
 }
 
@@ -1142,6 +1190,96 @@ fn opencode_slow_check_without_a_run_passes_with_a_notice() {
 }
 
 #[test]
+fn opencode_waits_for_a_late_done_instead_of_asking_for_a_retry() {
+    let Some(r) = fake_scaled_with(
+        "late-done",
+        0.01,
+        json!({}),
+        &[
+            json!({"args":{"action":"done"},"deadline":2000}),
+            json!({"kind":"core"}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["result"]["step"], "fixture-step", "{r:?}");
+    assert_eq!(
+        r[1].as_array()
+            .unwrap()
+            .iter()
+            .filter(|call| call["op"] == "done")
+            .count(),
+        1,
+        "{r:?}"
+    );
+    assert!(r[2].as_array().unwrap().contains(&json!(60000)), "{r:?}");
+}
+
+#[test]
+fn opencode_honors_a_valid_budget_announced_after_timeout() {
+    let Some(r) = fake_scaled_with(
+        "late-budget",
+        0.01,
+        json!({}),
+        &[
+            json!({"args":{"action":"done"},"deadline":3000}),
+            json!({"kind":"timers"}),
+            json!({"kind":"serve-spawns"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["result"]["step"], "fixture-step", "{r:?}");
+    assert!(r[1].as_array().unwrap().contains(&json!(600000)), "{r:?}");
+    assert_eq!(r[2], 1, "{r:?}");
+}
+
+#[test]
+fn opencode_rejects_an_invalid_budget_announced_after_timeout() {
+    let Some(r) = fake_scaled_with(
+        "late-invalid-budget",
+        0.01,
+        json!({}),
+        &[json!({"args":{"action":"done"},"deadline":2000})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "{r:?}");
+    assert_recovery_message(&r[0]);
+}
+
+#[test]
+fn opencode_delivers_a_late_wake_and_its_late_nudge_once() {
+    let Some(r) = fake_scaled_with(
+        "late-away-wake",
+        0.01,
+        json!({}),
+        &[
+            json!({"kind":"turn-and-wake","deadline":3000}),
+            json!({"kind":"core"}),
+        ],
+    ) else {
+        return;
+    };
+    let prompts = r[0].as_array().unwrap();
+    assert_eq!(prompts.len(), 1, "{r:?}");
+    assert!(
+        prompts[0]["text"].as_str().unwrap().contains("D1: CSV"),
+        "{r:?}"
+    );
+    assert_eq!(
+        r[1].as_array()
+            .unwrap()
+            .iter()
+            .filter(|call| call["op"] == "turn-ended")
+            .count(),
+        2,
+        "{r:?}"
+    );
+}
+
+#[test]
 fn opencode_core_that_prints_junk_blocks_writes() {
     broken_core("junk");
 }
@@ -1305,11 +1443,21 @@ fn opencode_unannounced_done_uses_the_standard_preflight_limit() {
         "silent-done",
         0.1,
         json!({"realFirst":1}),
-        &[json!({"args":{"action":"done"}}), json!({"kind":"timers"})],
+        &[
+            json!({"args":{"action":"done"},"deadline":9000}),
+            json!({"kind":"timers"}),
+        ],
     ) else {
         return;
     };
     assert_recovery_message(&r[0]);
+    assert!(
+        r[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("next before retrying done"),
+        "{r:?}"
+    );
     assert_eq!(r[1], json!([10000, 0, 10000, 60000]), "{r:?}");
 }
 

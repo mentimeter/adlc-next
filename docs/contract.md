@@ -1481,13 +1481,14 @@ final reply. Before publication to `origin`, `start` or `done` may send one line
 The adapter starts a new timer when it receives a limit. A check limit cannot follow a publication limit. Only the oldest
 pending request runs a timer. Short operations and requests without opt-in send only the final reply.
 
-**Proposed (#510).** When the oldest request misses its limit, the adapter rejects only that request and keeps the
-core. The rejection says the core is still running and names the operation, a retry, `adlc-next doctor` and an
-OpenCode restart. A `tool-before` rejected this way follows the outage rule of §8. Because the core answers in order,
-no other request runs a timer until the late reply arrives. The adapter drops that reply, and a limit line for it
-restarts the wait. A line for another request before it means the core skipped the late request, so the adapter stops
-the core. If the core sends nothing for the late request for 60 s, the adapter also stops it. Then the outage rule
-applies, as for any failed core.
+**Proposed (#510).** When the oldest request misses its limit, the adapter keeps the core. It rejects a `tool-before`
+and applies the outage rule of §8. Its rejection says the core is still running and names the operation, a retry,
+`adlc-next doctor` and an OpenCode restart. A `done` or `turn-ended` waits for its actual reply or for the core to stop,
+so a late wake or nudge is not lost and a successful `done` does not invite a retry. If the core stops, the error says
+to call `next` before retrying `done`. Other timed-out requests are rejected. Because the core
+answers in order, no other request runs a timer until the late reply arrives. A valid limit line for the late request
+starts a wait of that length; an invalid limit or a line for another request stops the core. Without a new limit,
+60 s of silence after the missed limit stops the core. Then the outage rule applies, as for any failed core.
 For an unknown or missing `op`, the refusal's `next` lists every op, including `command` and `turn-ended`.
 
 ### 7.4 Handoffs
@@ -2203,12 +2204,13 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   It does not read `GIT_CEILING_DIRECTORIES`. A run's status is `open`, `finished`, or `stopped`; anything other
   than `finished` or `stopped` blocks other tools, as does an unreadable ticket-id entry or state. An unresolved
   project path or `.git` entry, or an unreadable runs directory, also blocks them. **Proposed (#510).** The adapter
-  also reads the checkout's branch from `HEAD` in its Git folder, and each run's `branch` in `state.json`. A run that
-  is not finished or stopped blocks other tools only when its `branch` is that branch. It still blocks when the
-  checkout's branch is unknown (detached or unreadable `HEAD`) or the run has no `branch` text. Git checks out a
-  branch in at most one worktree, so a run on another branch is not this checkout's run. Otherwise those tools pass, with
-  one repair notice per session per outage. The `adlc_next` tool and `/adlc-next` commands still need the core. The
-  adapter retries on a later call, at least five seconds after the failure (**decided**, #367).
+  also reads the checkout's branch from `HEAD`, each run's branch and session members, recorded parent links, and the
+  harness's session parents. A run on this branch blocks other tools. A run on another branch also blocks them when
+  the caller's session chain intersects a run member's chain. A detached or unreadable `HEAD`, missing branch or
+  session, invalid state, unreadable parent, disagreement between recorded and harness parents, or an invalid or
+  looping session chain blocks rather than guessing. A run proven unrelated does not block. Otherwise those tools pass,
+  with one repair notice per session per outage. The `adlc_next` tool and `/adlc-next` commands still need the core.
+  The adapter retries on a later call, at least five seconds after the failure (**decided**, #367).
 - **Proposed (#276).** `approvalPrompt` means the adapter gives every completed `question` call, with its arguments
   and answers, to `adlc-next approve --chat`, and replaces the tool result with the returned text. A harness without
   a question prompt that only the person's client answers does not report it; its runs keep the terminal path. In
@@ -2396,9 +2398,10 @@ ignore file at the top level and each untracked file those files hide, with a ha
 unchanged. Each file it hides still counts when it is new or its hash changed. A new or changed untracked ignore file
 counts as today. A file whose deciding rule is in a committed ignore file is not saved and does not count; git's last
 matching rule decides, so a deeper untracked file can still claim it. More than 20,000 hidden files
-refuse `uncommitted-changes` and name the ignore files. A run without the file, or with an unreadable one, exempts
-nothing. Submodules keep the strict rule. Known limit: any ignore file that exists before `start` passes, including one
-an agent wrote before the run began.
+refuse `uncommitted-changes` and name the ignore files. A path or ignore rule that cannot be represented as UTF-8
+refuses instead of being checked under a different name. File hashes are streamed without loading whole files. A run
+without the file, or with an unreadable one, exempts nothing. Submodules keep the strict rule. Known limit: any ignore
+file that exists before `start` passes, including one an agent wrote before the run began.
 Run state under `.git/adlc-next` does not count. Files under `.adlc/changes/<run>/` are not exempt.
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
 Every clean-check read pins `core.checkStat=default`, `core.trustctime=true` and `core.ignoreStat=false`; Unix also

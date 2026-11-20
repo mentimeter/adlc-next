@@ -12,7 +12,7 @@ use adlc_evidence::GitReader;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 
@@ -149,7 +149,7 @@ fn hidden(
             "--exclude-per-directory=.gitignore",
         ];
         args.extend(extra);
-        Ok(fields(&git(reader, &args, None)?)
+        Ok(fields(&git(reader, &args, None)?)?
             .into_iter()
             .filter(|path| !path.is_empty())
             .collect())
@@ -164,7 +164,7 @@ fn hidden(
         &["check-ignore", "-v", "-z", "--non-matching", "--stdin"],
         Some(input),
     )?;
-    let mut matches = fields(&matches);
+    let mut matches = fields(&matches)?;
     matches.pop();
     let (mut files, mut folders) = (Vec::new(), Vec::new());
     for record in matches.chunks_exact(4) {
@@ -207,11 +207,19 @@ fn hidden(
     Ok(out)
 }
 
-/// NUL-separated fields, keeping empty ones.
-fn fields(bytes: &[u8]) -> Vec<String> {
+/// NUL-separated fields, keeping empty ones and refusing lossy paths.
+fn fields(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
     bytes
         .split(|byte| *byte == 0)
-        .map(|field| String::from_utf8_lossy(field).into_owned())
+        .map(|field| {
+            std::str::from_utf8(field).map(str::to_owned).map_err(|_| {
+                Refusal::new(
+                    "uncommitted-changes",
+                    "Cannot safely check an ignored path or rule that is not UTF-8.",
+                    "Rename or remove the path, or repair the ignore rule, then retry.",
+                )
+            })
+        })
         .collect()
 }
 
@@ -298,7 +306,18 @@ fn digest(top: &Path, path: &str) -> Result<String, Refusal> {
         #[cfg(not(unix))]
         let executable = false;
         hash.update(if executable { b"exec\0" } else { b"file\0" });
-        hash.update(std::fs::read(&disk).map_err(unreadable)?);
+        let mut file = std::fs::File::open(&disk).map_err(unreadable)?;
+        let mut buffer = [0; 64 * 1024];
+        loop {
+            let count = match file.read(&mut buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                other => other.map_err(unreadable)?,
+            };
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+        }
     } else {
         hash.update(b"other\0");
     }
@@ -431,6 +450,65 @@ mod tests {
         let path = repo.top.join(".opencode/settings.json");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(changes(&repo, &baseline), [".opencode/settings.json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_ignored_directory_refuses_instead_of_checking_an_alias() {
+        use std::os::unix::ffi::OsStringExt;
+        let (_tmp, repo) = repo();
+        write(&repo.top, ".opencode/.gitignore", ".gitignore\n*/\n");
+        let baseline = current(&repo).unwrap();
+        let invalid = repo
+            .top
+            .join(".opencode")
+            .join(std::ffi::OsString::from_vec(vec![0xff]));
+        if let Err(error) = std::fs::create_dir_all(&invalid) {
+            // APFS rejects byte names that are not UTF-8. The byte parser test
+            // below still exercises the fail-closed path on those filesystems.
+            #[cfg(target_os = "macos")]
+            if error.raw_os_error() == Some(92) {
+                assert!(fields(b"directory/\xff/\0").is_err());
+                eprintln!(
+                    "This filesystem rejects non-UTF-8 names; checked the raw Git fields instead."
+                );
+                return;
+            }
+            panic!("cannot create synthetic path: {error}");
+        }
+        std::fs::write(invalid.join("new.txt"), "new\n").unwrap();
+        write(&repo.top, ".opencode/�/different.txt", "alias\n");
+        let reader = GitReader::open(&repo.top).unwrap();
+        let mut untracked = reader.untracked().unwrap();
+        let error = baseline
+            .apply(&reader, &repo.top, &mut untracked, &mut Vec::new())
+            .unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(error.message.contains("not UTF-8"), "{error:?}");
+    }
+
+    #[test]
+    fn non_utf8_git_fields_refuse_before_they_can_be_reused_as_paths() {
+        let error = fields(b"directory/\xff/\0").unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(error.message.contains("not UTF-8"), "{error:?}");
+    }
+
+    #[test]
+    fn streamed_file_digest_matches_the_original_hash_for_multiple_sizes() {
+        let (_tmp, repo) = repo();
+        let path = repo.top.join("digest-fixture");
+        for size in [0, 1, 65_535, 65_536, 65_537, 131_079] {
+            let bytes: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            std::fs::write(&path, &bytes).unwrap();
+            let mut expected = Sha256::new();
+            expected.update(b"file\0");
+            expected.update(&bytes);
+            assert_eq!(
+                digest(&repo.top, "digest-fixture").unwrap(),
+                format!("{:x}", expected.finalize())
+            );
+        }
     }
 
     #[test]
