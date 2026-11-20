@@ -1,6 +1,8 @@
 use crate::{Problem, program};
 use std::collections::BTreeMap;
 
+mod outside;
+
 /// The `##` sections of a spec, in their required order. Every section before
 /// [`Section::Appendix`] is the human part, above the `---` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -11,17 +13,19 @@ pub enum Section {
     OutOfScope,
     KnownGaps,
     ChangedTests,
+    OutsideStates,
     Appendix,
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Intent,
         Self::DoneWhen,
         Self::BehaviorChoices,
         Self::OutOfScope,
         Self::KnownGaps,
         Self::ChangedTests,
+        Self::OutsideStates,
         Self::Appendix,
     ];
     pub fn name(self) -> &'static str {
@@ -32,6 +36,7 @@ impl Section {
             Self::OutOfScope => "Out of scope",
             Self::KnownGaps => "Known gaps",
             Self::ChangedTests => "Changed tests",
+            Self::OutsideStates => "Outside states",
             Self::Appendix => "Appendix",
         }
     }
@@ -47,7 +52,7 @@ impl Section {
 /// The `###` parts of the Appendix, in their required order. Only Checks is required.
 const PARTS: [&str; 4] = ["Changes", "Implementation choices", "Test plan", "Checks"];
 const CHECKS: usize = 3;
-const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, Known gaps for existing work, optional Changed tests, a --- line, then Appendix, in that order.";
+const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, Known gaps for existing work, optional Changed tests, optional Outside states, a --- line, then Appendix, in that order.";
 
 #[derive(Debug)]
 pub struct DoneLine {
@@ -286,6 +291,35 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
             }
         }
     }
+    if let Some(body) = spec.section(Section::OutsideStates) {
+        let start = spec.starts[&Section::OutsideStates];
+        let next = "Use one line per state: - <dependency> — <state>: <behavior>. Test: `<test file>`, or end it with . Cannot happen: <reason> instead.";
+        if body.trim().is_empty() {
+            errors.push(problem(
+                Some(start - 1),
+                "## Outside states is empty.".into(),
+                format!("Remove the empty section, or fill it in. {next}"),
+            ));
+        }
+        for (offset, line) in body.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if outside::test_path(line).is_some_and(|path| path.contains('\\')) {
+                errors.push(problem(
+                    Some(start + offset),
+                    "## Outside states test path contains a backslash.".into(),
+                    "Use / separators in the test file path.".into(),
+                ));
+            } else if outside::state(line).is_none() {
+                errors.push(problem(
+                    Some(start + offset),
+                    "## Outside states needs a dependency, state, behavior, and a test file or reason.".into(),
+                    next.into(),
+                ));
+            }
+        }
+    }
     if errors.is_empty() {
         Ok(spec)
     } else {
@@ -326,6 +360,32 @@ pub fn items(text: &str) -> Vec<(usize, String)> {
 impl Spec {
     pub fn section(&self, s: Section) -> Option<&str> {
         self.sections.get(&s).map(String::as_str)
+    }
+
+    /// Lists states with neither a changed test file nor a reason they cannot happen.
+    pub fn uncovered_outside_states(&self, test_changed: impl Fn(&str) -> bool) -> Vec<&str> {
+        outside::uncovered(
+            self.section(Section::OutsideStates).unwrap_or_default(),
+            test_changed,
+        )
+    }
+
+    /// Checks the test paths against the run's language packs.
+    pub fn check_outside_test_paths(&self, is_test: impl Fn(&str) -> bool) -> Vec<Problem> {
+        let section = Section::OutsideStates;
+        self.section(section)
+            .into_iter()
+            .flat_map(str::lines)
+            .enumerate()
+            .filter_map(|(offset, line)| {
+                let path = outside::state(line)?.test?;
+                (!is_test(path)).then(|| problem(
+                    Some(self.starts[&section] + offset),
+                    format!("## Outside states test file `{path}` does not match any pack's testFiles globs."),
+                    "Name a test file that matches a pack's testFiles globs, then commit the plan and call done.".into(),
+                ))
+            })
+            .collect()
     }
     /// The caller supplies the core-owned run kind, never a claim in the spec.
     pub fn check_existing_work(&self, existing_work: bool) -> Vec<Problem> {

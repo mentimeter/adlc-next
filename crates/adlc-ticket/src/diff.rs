@@ -55,6 +55,12 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
         {
             continue;
         }
+        if name == "Outside states"
+            && before.outside_states.is_none()
+            && after.outside_states.is_none()
+        {
+            continue;
+        }
         field(format!("## {name}"), a, b);
     }
     let a: BTreeMap<_, _> = before.decisions.iter().cloned().collect();

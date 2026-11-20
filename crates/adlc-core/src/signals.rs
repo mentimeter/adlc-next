@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io, path::Path, process::Command};
 
+pub(crate) mod outside_states;
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSignals {
@@ -46,7 +48,7 @@ fn test_packs() -> Result<&'static [adlc_packs::manifest::Pack], Refusal> {
     adlc_packs::manifest::builtin().map_err(|e| Refusal::new("not-ready", e.message, e.next))
 }
 
-fn test_path_matcher() -> Result<impl Fn(&str) -> bool, Refusal> {
+pub(crate) fn test_path_matcher() -> Result<impl Fn(&str) -> bool, Refusal> {
     let packs = test_packs()?;
     Ok(move |path: &str| packs.iter().any(|pack| pack.is_test(path)))
 }
@@ -1466,8 +1468,7 @@ pub(crate) fn after_with_eval(
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
     let mut derived = derive_run_steps(&run.signals, table, mode)?;
-    // A planner can request approval of an expectation change, but the
-    // actual signal still comes only from committed test edits.
+    // These sections need approval even without a signal that schedules it.
     if matches!(step, "plan" | "questions")
         && !derived.steps.iter().any(|id| id == "plan-approval")
         && let Some(at) = derived
@@ -1476,7 +1477,7 @@ pub(crate) fn after_with_eval(
             .position(|id| id == "test-first" || id == "build")
         && table.index_of("plan-approval").is_some()
         && crate::planning::covered_plan(&repo.top, &st.run)
-            .is_ok_and(|plan| plan.changed_tests.is_some())
+            .is_ok_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some())
     {
         derived.steps.insert(at, "plan-approval".into());
     }
@@ -1647,21 +1648,25 @@ pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Ref
     let present = run
         .as_ref()
         .and_then(|r| r.signals.iter().find(|s| s.id == signal));
-    let steps = adlc_signals::steps::explain(
+    let explanation = adlc_signals::steps::explain(
         signal,
         present.is_some(),
         run.as_ref().map_or(&[], |r| r.derived.steps.as_slice()),
         run.as_ref().map_or(&[], |r| r.derived.not_run.as_slice()),
         &table.ids(),
     );
-    Ok(Some(json!({
+    let mut reply = json!({
         "ok": true,
         "signal": id,
         "present": present.is_some(),
         "from": present.map(|signal| signal.from),
         "reason": present.map(|signal| signal.reason.as_str()),
-        "steps": steps
-    })))
+        "steps": explanation.steps
+    });
+    if !explanation.reviewers.is_empty() {
+        reply["reviewers"] = json!(explanation.reviewers);
+    }
+    Ok(Some(reply))
 }
 pub fn step_signals(dir: &Path, id: &str) -> Result<Vec<String>, Refusal> {
     Ok(load(dir)?.map_or_else(Vec::new, |r| {

@@ -11,9 +11,7 @@ use adlc_evidence::ApprovalSource;
 use adlc_models::{ModelId, ProviderError};
 use adlc_ticket::{
     approval::{self, Covered},
-    plan,
-    program::Lookup,
-    spec,
+    plan, spec,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -790,6 +788,7 @@ fn express_eligible(
     }
     let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
     if covered.changed_tests.is_some()
+        || covered.outside_states.is_some()
         || covered.existing_work.is_some()
         || settings.team_review(repo, st)?.team
     {
@@ -881,8 +880,7 @@ pub(crate) fn express_status(repo: &Repo, st: &state::RunState) -> Option<Value>
 fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Plan, Refusal> {
     let run = &st.run;
     let dir = state::run_dir(&repo.common_dir, run);
-    let plan = plan::check_plan(&repo.top, run, &Lookup::from_env(&repo.top))
-        .map_err(planning::problems)?;
+    let plan = planning::checked_plan(&repo.top, run)?;
     let answers: Vec<_> = st
         .answers
         .iter()
@@ -900,6 +898,7 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
 mod express_tests {
     use super::*;
     use crate::{engine::Engine, settings::Settings, steps};
+    use adlc_ticket::program::Lookup;
     use std::{fs, path::PathBuf};
 
     const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");

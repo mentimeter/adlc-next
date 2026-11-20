@@ -52,6 +52,7 @@ fn tests_prompt_flags_missing_ci_tools_and_filter_edges() {
     ] {
         assert!(prompt.contains(required), "missing {required}: {prompt}");
     }
+    assert!(prompt.contains("Read `## Outside states` against the diff. Flag each state with no test and no reason, and flag a missing section if the diff touches an outside dependency."));
 }
 
 use adlc_models::ModelsConfig;
@@ -379,6 +380,66 @@ fn rereview_packet_names_frozen_tests_the_fix_did_not_touch() {
             .all(|f| !f["path"].as_str().unwrap().starts_with(".adlc/changes/"))
     );
     assert!(request.system.contains(adlc_review::findings::EARLIER_RULE));
+}
+
+#[test]
+fn tests_reviewer_reports_an_untested_outside_state() {
+    use adlc_models::{ModelReply, ModelRequest, Provider, ProviderError};
+    use serde_json::{Value, json};
+
+    struct OutsideStateReviewer;
+    impl Provider for OutsideStateReviewer {
+        fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+            let mut findings = vec![];
+            if request.system.contains("reviewer.tests") {
+                assert!(
+                    request
+                        .system
+                        .contains("Read `## Outside states` against the diff")
+                );
+                let packet: Value =
+                    serde_json::from_str(request.packet.split_once('\n').unwrap().1).unwrap();
+                let spec = packet["spec"].as_str().unwrap();
+                assert!(spec.contains("## Outside states"));
+                assert!(spec.contains("Live connection — offline: Show a retry."));
+                assert_eq!(packet["files"].as_array().unwrap().len(), 1);
+                assert_eq!(packet["files"][0]["path"], "src/a.rs");
+                findings.push(json!({"severity":"high","path":"src/a.rs","line":1,
+                    "text":"The offline state has no test or reason."}));
+            }
+            support::FixedReply(json!({"findings":findings})).send(request)
+        }
+    }
+
+    let mut repo = Repo::default();
+    repo.write(
+        &format!(".adlc/changes/{RUN}/spec.md"),
+        "# Retry\n\n## Intent\nShow a way to retry.\n\n## Done when\nA retry is visible offline.\n\n## Out of scope\n\n## Outside states\n- Live connection — offline: Show a retry.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n",
+    );
+    support::git(
+        &repo.top,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qam",
+            "Set the review fixture spec",
+        ],
+    );
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    repo.write("src/a.rs", "let channel = WebSocket::open();\n");
+    assert_eq!(
+        try_advance(&repo, &OutsideStateReviewer).unwrap(),
+        Action::Continue
+    );
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert!(state.results.iter().any(|result| {
+        result
+            .findings
+            .iter()
+            .any(|finding| finding.text == "The offline state has no test or reason.")
+    }));
 }
 
 #[test]

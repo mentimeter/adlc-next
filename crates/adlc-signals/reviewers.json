@@ -4,5 +4,5 @@
   { "id": "accessibility", "signals": [], "prompt": "accessibility.md", "rulePack": "accessibility", "when": { "paths": ["**/*.tsx"], "repoPaths": true } },
   { "id": "correctness", "signals": ["behavior-change"], "prompt": "correctness.md" },
   { "id": "security", "signals": ["sensitive-code"], "prompt": "security.md" },
-  { "id": "tests", "signals": ["behavior-change", "existing-test-change"], "prompt": "tests.md" }
+  { "id": "tests", "signals": ["behavior-change", "existing-test-change", "outside-dependency"], "prompt": "tests.md" }
 ]

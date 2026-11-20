@@ -172,7 +172,7 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                 problems.push(problem(
                     "ticket.json",
                     format!("Decision {id}: specSection `{name}` is not a section above the --- line."),
-                    format!("Write {id}'s answer into Intent, Done when, Behavior choices, Out of scope, Changed tests, or Known gaps for existing work. Name that section in specSection, then call done again."),
+                    format!("Write {id}'s answer into Intent, Done when, Behavior choices, Out of scope, Changed tests, Outside states, or Known gaps for existing work. Name that section in specSection, then call done again."),
                 ));
             }
         } else if !decision.no_change {

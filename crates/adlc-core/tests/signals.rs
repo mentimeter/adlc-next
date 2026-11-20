@@ -2249,6 +2249,107 @@ fn builtin_docs_run_executes_static_checks_after_minimal() {
 }
 
 #[test]
+fn websocket_outside_states_require_a_changed_test_file_before_build() {
+    if signing_fixture::isolated(
+        "websocket_outside_states_require_a_changed_test_file_before_build",
+    ) || !adlc_conformance::mutator::needs_node("outside states test-first")
+    {
+        return;
+    }
+    let mut r = Run::with_judge(
+        "outside-states",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"add","reason":"New behavior"},
+            {"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}
+        ]}),
+    );
+    r.table = "builtin";
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"node --test test/retry.test.mjs"},"staticChecks":{"typescript/typecheck":"node --check {files}"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        r.repo.join("retry.mjs"),
+        "export const showRetry = () => false;\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Show a retry while the websocket is down"]);
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap();
+    let brief = started["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains("## Outside states"), "{brief}");
+    assert!(brief.contains("otherwise omit the section"), "{brief}");
+    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    let why = r.call(&["why", "outside-dependency"]);
+    assert_eq!(why["reviewers"], json!(["tests"]), "{why}");
+    assert!(
+        r.saved(run)["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "outside-dependency")
+    );
+    support::planning::write_plan(&r.repo, run);
+    let path = r.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let spec = "# Retry\n\n## Intent\nShow a way to retry.\n\n## Done when\nThe retry is visible while the connection is down.\n\n## Out of scope\n\n## Outside states\n- Live connection — offline: Show a retry. Test: `test/retry.test.mjs`\n- Live connection — closed: Leave the page unchanged. Cannot happen: The listener is removed on close.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    for (invalid, next) in [
+        ("src/retry.mjs", "testFiles globs"),
+        ("test\\retry.test.mjs", "Use / separators"),
+    ] {
+        std::fs::write(&path, spec.replace("test/retry.test.mjs", invalid)).unwrap();
+        r.commit_all();
+        let refused = r.call(&["done"]);
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert!(
+            refused["refusal"]["next"].as_str().unwrap().contains(next),
+            "{refused}"
+        );
+    }
+    std::fs::write(path, spec).unwrap();
+    r.commit_all();
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    support::signing::approve_signal_plan(&r.repo, run);
+    let test_first = r.call(&["done"]);
+    assert_eq!(test_first["step"], "test-first", "{test_first}");
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "outside-states", "{refused}");
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("testFiles globs"),
+        "{refused}"
+    );
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Live connection — offline"),
+        "{refused}"
+    );
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("get it approved"),
+        "{refused}"
+    );
+    std::fs::create_dir(r.repo.join("test")).unwrap();
+    std::fs::write(
+        r.repo.join("test/retry.test.mjs"),
+        "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { showRetry } from '../retry.mjs';\ntest('shows a retry while offline', () => assert.equal(showRetry('offline'), true));\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let built = r.call(&["done"]);
+    assert_eq!(built["step"], "build", "{built}");
+}
+
+#[test]
 fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
     if signing_fixture::isolated("builtin_behavior_run_uses_real_build_steps_and_checks_test_first")
     {

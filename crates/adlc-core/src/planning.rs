@@ -47,6 +47,34 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     format!("{brief}\n{guidance}").into()
 }
 
+pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String {
+    // Make room in the signal-specific brief without changing the default one.
+    let threshold = match level {
+        QuestionsLevel::Default => "Ask about each concern.",
+        QuestionsLevel::CloseCalls => "Ask only about close calls; record other choices.",
+        QuestionsLevel::EveryChoice => "Ask about each choice.",
+    };
+    let brief = brief
+        .replacen(
+            request_check_plan!(),
+            &format!("Check requirements against code/tests/docs for conflicts, relied-on behavior, safety and hidden scope. {threshold} Name file and behavior; offer 2–3 choices. Recommend existing behavior unless explicitly changed, never unsafe work. Give one exact recommendation and one-line reason; options:[] means free text. List changed/removed test expectations under ## Changed tests: - `<test file>`: <why>."),
+            1,
+        )
+        .replacen(
+            "Above ---, write for a product manager: plain words. Paths/code/commands below.",
+            "Use plain words above ---; paths/code/commands below.",
+            1,
+        )
+        .replacen(
+            "The core runs the test command itself; checks must not repeat it or part of it.",
+            "Checks must not repeat any part of the test command.",
+            1,
+        );
+    format!(
+        "{brief}\nIf changed code reaches an outside dependency, list its reachable states under ## Outside states above ---, one per line with behavior and a Test: file or Cannot happen: reason; otherwise omit the section."
+    )
+}
+
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}`. Request: {request}
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Preserve answers exactly. Link decisions to sections above ---, or noChange true with specSection null.
@@ -269,7 +297,8 @@ fn check_with_ticket_write(
         .map(|a| (a.question.as_str(), a.text.as_str()))
         .collect();
     let current;
-    if matches!(stage, Stage::Approval) {
+    let is_approval = matches!(stage, Stage::Approval);
+    if is_approval {
         match covered_plan(ctx.top, ctx.run)
             .and_then(|covered| Ok((covered, has_approval_for(ctx.top, ctx.run, ctx.eval)?)))
         {
@@ -341,6 +370,12 @@ fn check_with_ticket_write(
     // before advancing or exposing a question, including an approval request.
     if checked.is_ok()
         && let Err(error) = crate::signals::check_planned_existing_tests(ctx)
+    {
+        return Outcome::Refused(error);
+    }
+    if checked.is_ok()
+        && !is_approval
+        && let Err(error) = checked_plan(ctx.top, ctx.run)
     {
         return Outcome::Refused(error);
     }
@@ -507,11 +542,30 @@ pub fn covered_plan(
     top: &std::path::Path,
     run: &str,
 ) -> Result<adlc_ticket::approval::Covered, crate::refusal::Refusal> {
-    let plan = plan::check_plan(top, run, &Lookup::from_env(top)).map_err(problems)?;
+    let plan = checked_plan(top, run)?;
     Ok(adlc_ticket::approval::covered_ticket(
         &plan.spec,
         &plan.ticket,
     ))
+}
+
+pub(crate) fn checked_plan(
+    top: &std::path::Path,
+    run: &str,
+) -> Result<plan::Plan, crate::refusal::Refusal> {
+    let plan = plan::check_plan(top, run, &Lookup::from_env(top)).map_err(problems)?;
+    if plan
+        .spec
+        .section(adlc_ticket::spec::Section::OutsideStates)
+        .is_some()
+    {
+        let is_test = crate::signals::test_path_matcher()?;
+        let errors = plan.spec.check_outside_test_paths(is_test);
+        if !errors.is_empty() {
+            return Err(problems(errors));
+        }
+    }
+    Ok(plan)
 }
 
 /// The ticket's title, for the chat approval prompt. A plan that does not parse has none.

@@ -1,6 +1,8 @@
 use crate::*;
 use adlc_paths::glob::matches;
 
+mod outside;
+
 const TRUST: &[&str] = &[
     ".github/workflows/**",
     ".github/actions/**",
@@ -180,7 +182,7 @@ pub fn spec_path_signals(text: &str, repo: &RepoRules) -> Vec<Signal> {
 }
 
 pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
-    RuleOutcome {
+    let mut outcome = RuleOutcome {
         raised: text_path_signals(text.split_whitespace(), repo, |_| false),
         undecided: vec![
             Undecided {
@@ -194,7 +196,21 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
                 files: vec![],
             },
         ],
+    };
+    match outside::request(text) {
+        outside::RequestMatch::Strong => outcome.raised.push(signal(
+            SignalId::OutsideDependency,
+            Source::Request,
+            "The request names an outside dependency or one of its states.",
+        )),
+        outside::RequestMatch::Weak => outcome.undecided.push(Undecided {
+            id: SignalId::OutsideDependency,
+            question: "Does the request touch an outside dependency whose states could change what the code must do?",
+            files: vec![],
+        }),
+        outside::RequestMatch::None => {}
     }
+    outcome
 }
 pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
     if !questions.is_empty() || signals.iter().any(|s| s.id == SignalId::UnclearRequest) {
@@ -532,6 +548,19 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
         if let Some(path) = old_path {
             set.merge(path_rules(path, repo, false, f.mode_changed));
+        }
+        if !set.contains(SignalId::OutsideDependency)
+            && !ignored(&f.path)
+            && !f.binary
+            && !f.symlink_changed
+            && let Some(new) = f.new.as_deref()
+            && outside::added_identifier(f.old.as_deref().unwrap_or_default(), new)
+        {
+            set.merge([signal(
+                SignalId::OutsideDependency,
+                Source::Diff,
+                format!("{} adds a line that names an outside dependency.", f.path),
+            )]);
         }
         // Renaming code into the run-data folder must still count as a removal.
         let mut candidate = f.clone();

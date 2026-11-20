@@ -394,7 +394,11 @@ pub const SPECS: &[Spec] = &[
                     "notRun[]",
                 )?;
             }
-            check_fields(&v["expect"], &[req("steps", Ty::List)], "expect")?;
+            check_fields(
+                &v["expect"],
+                &[req("steps", Ty::List), opt("reviewers", Ty::StrList)],
+                "expect",
+            )?;
             for item in v["expect"]["steps"].as_array().unwrap() {
                 check_fields(
                     item,
@@ -657,6 +661,7 @@ const SIGNAL_IDS: &[&str] = &[
     "unclear-request",
     "existing-work",
     "existing-test-change",
+    "outside-dependency",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {

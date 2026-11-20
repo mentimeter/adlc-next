@@ -1969,6 +1969,7 @@ fn chat_prompt_keeps_list_items_and_shows_decisions() {
         existing_work: None,
         known_gaps: None,
         changed_tests: None,
+        outside_states: None,
         intent: "".into(),
         done_when: "1. Rows are exported.\n   Even long ones.\n2. Empty input works.".into(),
         behavior_choices: "Rows keep their order.".into(),
@@ -2014,6 +2015,7 @@ fn chat_prompt_joins_an_unmarked_wrapped_outcome() {
         out_of_scope: "Remote storage.".into(),
         known_gaps: None,
         changed_tests: None,
+        outside_states: None,
         decisions: vec![],
     };
     assert_eq!(

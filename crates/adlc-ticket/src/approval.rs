@@ -19,6 +19,7 @@ pub struct Covered {
     pub out_of_scope: String,
     pub known_gaps: Option<String>,
     pub changed_tests: Option<String>,
+    pub outside_states: Option<String>,
     pub decisions: Vec<(String, String)>,
     /// Core-owned ticket record. Only its binding fields enter the digest.
     pub existing_work: Option<Value>,
@@ -115,6 +116,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
         out_of_scope: text(Section::OutOfScope),
         known_gaps: spec.section(Section::KnownGaps).map(canonical),
         changed_tests: spec.section(Section::ChangedTests).map(canonical),
+        outside_states: spec.section(Section::OutsideStates).map(canonical),
         decisions: decisions
             .iter()
             .map(|d| (d.id.clone(), d.answer.clone()))
@@ -146,12 +148,13 @@ impl Covered {
             out_of_scope: canonical(&self.out_of_scope),
             known_gaps: self.known_gaps.as_deref().map(canonical),
             changed_tests: self.changed_tests.as_deref().map(canonical),
+            outside_states: self.outside_states.as_deref().map(canonical),
             decisions,
             existing_work: self.existing_work.clone(),
         }
     }
     /// The human sections in spec order, with their headings.
-    pub fn sections(&self) -> [(&'static str, &str); 6] {
+    pub fn sections(&self) -> [(&'static str, &str); 7] {
         [
             (Section::Intent.name(), &self.intent),
             (Section::DoneWhen.name(), &self.done_when),
@@ -164,6 +167,10 @@ impl Covered {
             (
                 Section::ChangedTests.name(),
                 self.changed_tests.as_deref().unwrap_or_default(),
+            ),
+            (
+                Section::OutsideStates.name(),
+                self.outside_states.as_deref().unwrap_or_default(),
             ),
         ]
     }
@@ -228,6 +235,10 @@ impl Covered {
             field("changed-tests");
             field(tests);
         }
+        if let Some(states) = &normalized.outside_states {
+            field("outside-states");
+            field(states);
+        }
         if let Some(work) = &normalized.existing_work {
             field("existing-work");
             for key in ["base", "head", "patchId"] {
@@ -260,6 +271,9 @@ impl Covered {
         if let Some(tests) = &self.changed_tests {
             value["changedTests"] = json!(tests);
         }
+        if let Some(states) = &self.outside_states {
+            value["outsideStates"] = json!(states);
+        }
         if let Some(work) = &self.existing_work {
             value["existingWork"] = work.clone();
         }
@@ -284,6 +298,10 @@ impl Covered {
             changed_tests: value
                 .get("changedTests")
                 .map(|_| text("changedTests"))
+                .transpose()?,
+            outside_states: value
+                .get("outsideStates")
+                .map(|_| text("outsideStates"))
                 .transpose()?,
             decisions: value["decisions"]
                 .as_array()

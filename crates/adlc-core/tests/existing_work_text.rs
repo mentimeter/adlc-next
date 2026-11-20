@@ -265,6 +265,9 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
         &["update-ref", "refs/remotes/origin/main", &f.head],
     );
     let mut reply = f.normal();
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(!brief.contains("## Outside states"));
+    assert!(!brief.contains("outside-dependency"));
     let run = reply["run"].as_str().unwrap().to_owned();
     reply.as_object_mut().unwrap().remove("id");
     let normalized = reply

@@ -148,6 +148,7 @@ fn hash_is_pinned() {
         out_of_scope: "".into(),
         known_gaps: None,
         changed_tests: None,
+        outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
         existing_work: None,
     };

@@ -92,6 +92,59 @@ fn changed_tests_requires_a_covered_path_and_reason() {
     );
 }
 
+#[test]
+fn outside_states_requires_a_behavior_and_a_test_or_reason() {
+    let text = fixture("good");
+    let with = |lines: &str| text.replace("\n---", &format!("\n## Outside states\n{lines}\n\n---"));
+    let valid = with(
+        "- Live connection — offline: Show a retry. Test: `test/retry.test.mjs`\n- Live connection - closed: Leave the page unchanged. Cannot happen: The listener is removed on close.",
+    );
+    let parsed = spec::parse(&valid).unwrap();
+    assert!(check_run_spec(&valid, false).is_empty());
+    assert_eq!(
+        parsed.uncovered_outside_states(|_| false),
+        ["Live connection — offline"]
+    );
+    assert!(
+        parsed
+            .uncovered_outside_states(|path| path == "test/retry.test.mjs")
+            .is_empty()
+    );
+    for bad in [
+        "",
+        "- Live connection — offline: Show a retry.",
+        "- Live connection — offline: Test: `test/retry.test.mjs`",
+        "- Live connection — offline: Show a retry. Test: ` `",
+        "- Live connection — offline: Show a retry. Test: `../retry.test.mjs`",
+        "- Live connection — closed: Leave the page unchanged. Cannot happen:",
+        "- Live connection — offline: Call `retry()`. Test: `test/retry.test.mjs`",
+    ] {
+        assert!(
+            check_run_spec(&with(bad), false)
+                .iter()
+                .any(|p| p.message.contains("Outside states")),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn outside_states_changes_only_the_digest_of_specs_that_have_it() {
+    let text = fixture("good");
+    let digest =
+        |text: &str| adlc_ticket::approval::covered(&spec::parse(text).unwrap(), &[]).hash();
+    assert_eq!(
+        digest(&text),
+        "sha256:74500476a1efea33edc3d2d67378d2354b9fc382fe7723d0988220fc800b99da"
+    );
+    let with = text.replace(
+        "\n---",
+        "\n## Outside states\n- Live connection — offline: Show a retry. Test: `test/retry.test.mjs`\n\n---",
+    );
+    assert_ne!(digest(&text), digest(&with));
+    assert_ne!(digest(&with), digest(&with.replace("retry.", "notice.")));
+}
+
 fn check_run_spec(text: &str, existing_work: bool) -> Vec<adlc_ticket::Problem> {
     let top = scratch();
     let mut ticket: serde_json::Value =

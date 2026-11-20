@@ -79,12 +79,20 @@ pub fn all() -> &'static [ReviewerSpec] {
 }
 
 pub fn select(signals: &SignalSet) -> Vec<String> {
+    select_matching(|id| signals.contains(id))
+}
+
+pub(crate) fn for_signal(signal: SignalId) -> Vec<String> {
+    select_matching(|id| id == signal)
+}
+
+fn select_matching(matches: impl Fn(SignalId) -> bool) -> Vec<String> {
     all()
         .iter()
         .filter(|spec| {
             spec.signals
                 .iter()
-                .any(|id| SignalId::parse(id).is_some_and(|id| signals.contains(id)))
+                .any(|id| SignalId::parse(id).is_some_and(&matches))
         })
         .map(|spec| spec.id.clone())
         .collect()
