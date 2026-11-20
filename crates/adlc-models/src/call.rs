@@ -442,14 +442,6 @@ pub fn call_with_fallback(
                 reply: Err(error),
             };
         }
-        if deadline.is_some_and(|deadline| {
-            deadline.saturating_duration_since(std::time::Instant::now()) < next.timeout
-        }) {
-            return FallbackAnswer {
-                resolution: selected,
-                reply: first,
-            };
-        }
         let reply = call_role_with_deadline(
             provider,
             &next,

@@ -8,8 +8,8 @@ Packet-only roles resolved from a strength use the configured models in order. S
 missing or non-language only when another candidate is listed; otherwise call the resolved model. Keep the existing
 reviewer and second-opinion family rules. After a call, try at most one more candidate for HTTP 400, 404, 408, 429 or
 5xx, transport errors and bad replies. Reviewers and second-opinion share one strength wall limit with the fallback;
-the fallback-source judge uses its judge wall limit. Do not make a fallback call without its full call limit left.
-Record the switch and its scrubbed, capped reason in the run log; spend records name each called model.
+the fallback-source judge uses its judge wall limit. Check for a full call limit before logging the fallback. Then record
+the switch and its scrubbed, capped reason and call within the remaining deadline; spend records name each called model.
 
 Authentication failures, missing keys, spend failures, harness roles and non-judge timeouts hand over without a
 second call. A pinned resolution never falls back; eval-owner is pinned. If the spend record cannot be saved, do not make another paid call.

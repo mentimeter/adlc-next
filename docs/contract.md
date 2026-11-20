@@ -1678,8 +1678,9 @@ tools. The core calls it, not the main agent, at three points:
   After a call fails, make at most one fallback call. HTTP 400, 404, 408, 429 and 5xx, transport failures and bad replies
   can fall back. HTTP 401 or 403, no key, spend failures, harness roles and non-judge timeouts hand over without another
   call. The judge keeps its preferred-attempt rule below. A pinned resolution never falls back. This does not change
-  harness dispatch. A reviewer or second-opinion call shares one strength wall limit with its fallback; skip a fallback
-  if less than its call limit remains. The fallback-source judge follows the same check within its judge wall limit.
+  harness dispatch. A reviewer or second-opinion call shares one strength wall limit with its fallback. Before logging
+  the fallback, skip it if less than its call limit remains; otherwise log it and call within the remaining deadline.
+  The fallback-source judge follows the same check within its judge wall limit.
   Record each switch in `log.jsonl` as a scrubbed `model-fallback` event with `ts`, `role`, `from`, `to` and a reason
   capped at 500 bytes. Spend records name each called model. See [decision 0363](decisions/0363-model-fallback.md).
 
