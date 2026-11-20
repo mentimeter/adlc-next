@@ -717,7 +717,7 @@ impl Engine {
         let settings = if self.eval.is_some() {
             Settings::default()
         } else {
-            Settings::load()?
+            Settings::load().unwrap_or_default()
         };
         let (run, dir) = new_run_dir(&repo.common_dir)?;
         let mut result: Result<_, Refusal> = (|| {

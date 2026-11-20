@@ -700,6 +700,21 @@ fn waiting_notification_settings_describe_when_notifications_arrive() {
 }
 
 #[test]
+fn invalid_new_preferences_do_not_block_a_signal_driven_start() {
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/settings.json");
+    std::fs::write(&path, r#"{"approval":{"express":"yes"}}"#).unwrap();
+    let output = support::command()
+        .current_dir(&repo.0)
+        .env("ADLC_NEXT_SETTINGS", &path)
+        .args(["start", "Synthetic documentation"])
+        .output()
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
 fn personal_settings_are_validated_before_writing() {
     for text in [
         "[]",

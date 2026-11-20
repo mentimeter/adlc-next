@@ -190,13 +190,20 @@ pub(crate) fn stored(dir: &Path) -> Option<Review> {
 }
 
 fn config(repo: &Repo, st: &RunState) -> Result<PlanReview, Refusal> {
-    Settings::load_for_run(st.eval)?.team_review(repo, st)
+    Settings::load_for_run(st.eval)
+        .unwrap_or_default()
+        .team_review(repo, st)
 }
 
 pub(crate) fn applies(repo: &Repo, st: &RunState, covered: &Covered) -> Result<bool, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    Ok(!st.eval
-        && (read(&dir)?.is_some_and(|r| r.digest == covered.hash()) || config(repo, st)?.team))
+    if st.eval {
+        return Ok(false);
+    }
+    match read(&dir)? {
+        Some(review) => Ok(review.digest == covered.hash() || config(repo, st)?.team),
+        None => Ok(config(repo, st).is_ok_and(|cfg| cfg.team)),
+    }
 }
 
 /// The caller holds the run lock. Host errors are durable state, not engine refusals.
@@ -216,7 +223,10 @@ pub(crate) fn refresh(
     let mut review = match &previous {
         Some(old) if old.digest == digest => old.clone(),
         _ => {
-            let cfg = config(repo, st)?;
+            let cfg = match config(repo, st) {
+                Err(_) if previous.is_none() => return Ok(None),
+                result => result?,
+            };
             if !cfg.team {
                 return Ok(None);
             }

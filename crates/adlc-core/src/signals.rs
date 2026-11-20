@@ -986,7 +986,7 @@ fn available(
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
 ) -> Result<Vec<&'static str>, Refusal> {
-    let settings = crate::settings::Settings::load_for_run(mode.is_some())?;
+    let settings = crate::settings::Settings::load_legacy()?;
     Ok(table
         .ids()
         .into_iter()

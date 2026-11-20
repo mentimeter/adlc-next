@@ -435,6 +435,10 @@ impl Settings {
     pub fn load() -> Result<Self, Refusal> {
         Self::load_for_run(false)
     }
+    /// Choices that already controlled run steps before packet preferences.
+    pub(crate) fn load_legacy() -> Result<Self, Refusal> {
+        Self::load_for_run(true)
+    }
     pub(crate) fn load_for_run(eval: bool) -> Result<Self, Refusal> {
         configured_path().map_or(Ok(Self::default()), |path| Self::read_for_run(&path, eval))
     }
@@ -460,8 +464,8 @@ impl Settings {
         let title = fill_session_rule(&self.session_title_rule, &request, &repo, run)?;
         Some(short_title(&title))
     }
-    fn read_for_run(path: &Path, eval: bool) -> Result<Self, Refusal> {
-        let value = if eval {
+    fn read_for_run(path: &Path, legacy_only: bool) -> Result<Self, Refusal> {
+        let value = if legacy_only {
             read_sections(path, true, &["pullRequest", "worktree", "owner"])?
         } else {
             read_object(path, true)?
@@ -483,7 +487,7 @@ impl Settings {
             pull_request_hold: boolean("pullRequest.hold")?,
             worktree_mode: serde_json::from_value(get("worktree.mode")?).expect("validated mode"),
             owner_away: text("owner.away")?,
-            ..if eval {
+            ..if legacy_only {
                 Self::default()
             } else {
                 Self {

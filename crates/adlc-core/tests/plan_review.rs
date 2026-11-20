@@ -87,9 +87,19 @@ fn cli(model: &Model, host: &pull_server::Server) -> std::process::Command {
 }
 
 fn chat(model: &Model, host: &pull_server::Server, packet: &Value) -> Value {
+    chat_with_env(model, host, packet, [])
+}
+
+fn chat_with_env<'a>(
+    model: &Model,
+    host: &pull_server::Server,
+    packet: &Value,
+    env: impl IntoIterator<Item = (&'a str, String)>,
+) -> Value {
     use std::io::Write;
     use std::process::Stdio;
     let mut child = cli(model, host)
+        .envs(env)
         .args(["approve", "--chat"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -181,6 +191,49 @@ fn pull_request_nudge_names_the_team_review_draft() {
     assert!(nudge.contains("gh pr edit 7"), "{reply}");
     assert!(nudge.contains("gh pr ready 7"), "{reply}");
     assert!(!nudge.contains("gh pr create"), "{reply}");
+}
+
+#[test]
+fn invalid_personal_settings_do_not_block_start_or_plan_approval() {
+    let host = pull_server::Server::new();
+    let (model, _) = setup(false, &host);
+    let mut model = model.with_personal_settings();
+    let path = model.repo.join(".git/personal/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    let packet = open_approval(&mut model, false);
+    assert!(packet["approvalPrompt"].is_object(), "{packet}");
+    assert!(packet.get("planReview").is_none(), "{packet}");
+    for op in ["next", "done"] {
+        let called = model.one(Call::send(op));
+        assert_eq!(called["step"], "plan-approval", "{called}");
+        assert!(called["approvalPrompt"].is_object(), "{called}");
+    }
+    let mut env = host_env(&host);
+    env.push(("ADLC_NEXT_SETTINGS", path.to_str().unwrap().into()));
+    let approval = chat_with_env(&model, &host, &packet, env);
+    assert_eq!(approval["ok"], true, "{approval}");
+    assert!(host.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unavailable_base_config_does_not_block_approval_without_review_state() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(false, &host);
+    let packet = open_approval(&mut model, false);
+    let run = packet["run"].as_str().unwrap();
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, run);
+    let mut st = adlc_core::state::load(&repo.common_dir, run).unwrap();
+    st.signal_base = Some(adlc_core::state::SignalBase {
+        base: Some("a".repeat(40)),
+        start_head: None,
+    });
+    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    let next = model.one(Call::send("next"));
+    assert!(next["approvalPrompt"].is_object(), "{next}");
+    let approval = chat(&model, &host, &next);
+    assert_eq!(approval["ok"], true, "{approval}");
 }
 
 #[test]

@@ -588,7 +588,9 @@ pub(crate) fn approve_express(
     if st.eval || !question.id.starts_with("approval-") {
         return Ok(false);
     }
-    let settings = crate::settings::Settings::load()?;
+    let Ok(settings) = crate::settings::Settings::load() else {
+        return Ok(false);
+    };
     if !settings.approval_express {
         return Ok(false);
     }
@@ -598,7 +600,8 @@ pub(crate) fn approve_express(
         return Ok(false);
     }
     let signals = crate::signals::signal_ids(&dir, table)?;
-    let Some(covered) = express_eligible(repo, st, &settings, &signals)? else {
+    // Without a readable base config, we cannot rule out team review.
+    let Ok(Some(covered)) = express_eligible(repo, st, &settings, &signals) else {
         return Ok(false);
     };
     let digest = covered.hash();
