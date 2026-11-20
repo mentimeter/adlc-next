@@ -5907,7 +5907,7 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
                     .split_once('=')
                     .map_or((text, false), |(key, _)| (key, true));
                 if !matches!(option, "--title" | "--body" | "--body-file")
-                    || (!inline && !args.next().is_some_and(|value| value.literal().is_ok()))
+                    || (!inline && args.next().is_none_or(|value| value.literal().is_err()))
                 {
                     return Err(unknown());
                 }
