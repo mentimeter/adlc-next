@@ -70,6 +70,11 @@ fn engine_and_pack_loader_have_no_language_specific_code() {
             "tsx",
             "integer_literal",
             "binary_expression",
+            "vitest",
+            "jest",
+            "npx",
+            "node_modules",
+            "__mocks__",
         ] {
             assert!(
                 !text.contains(forbidden),

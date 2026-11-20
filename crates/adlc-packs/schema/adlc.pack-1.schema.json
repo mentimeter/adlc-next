@@ -15,6 +15,7 @@
       "additionalProperties": false,
       "properties": {
         "addedTestNames": { "$ref": "#/$defs/globs" },
+        "addedTestForbiddenDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "relatedPrefixes": { "type": "array", "items": { "$ref": "#/$defs/words" } },
         "related": {
           "type": "array",

@@ -6,6 +6,7 @@
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "mutation": {
     "addedTestNames": ["*.test.*", "*.spec.*"],
+    "addedTestForbiddenDirs": ["__mocks__"],
     "relatedPrefixes": [
       ["node"], ["npx"], ["npx", "--no-install"], ["bunx"],
       ["npm", "exec", "--"], ["pnpm", "exec"], ["pnpm", "exec", "--"],

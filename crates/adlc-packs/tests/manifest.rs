@@ -239,7 +239,8 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
             {"endsWith":["runner","check"],"args":["related","{file}"],"requireTest":true},
             {"endsWith":["suite"],"args":["--include","{file}"],"requireTest":false}
         ],
-        "addedTestNames":["*.case.*"]
+        "addedTestNames":["*.case.*"],
+        "addedTestForbiddenDirs":["__fakes__"]
     });
     assert!(parse("rust", &value.to_string()).is_ok());
     for (pointer, invalid) in [
@@ -252,6 +253,8 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
         ("/mutation/related/0/requireTest", json!("yes")),
         ("/mutation/relatedPrefixes/0", json!([])),
         ("/mutation/addedTestNames", json!(["../*.case.*"])),
+        ("/mutation/addedTestForbiddenDirs", json!(["a/b"])),
+        ("/mutation/addedTestForbiddenDirs", json!([""])),
     ] {
         let mut changed = value.clone();
         if pointer.ends_with("/unknown") {

@@ -45,6 +45,7 @@ pub(crate) struct Mutation {
     pub related: Vec<RelatedForm>,
     pub related_prefixes: Vec<Vec<String>>,
     pub added_test_names: Option<Vec<String>>,
+    pub added_test_forbidden_dirs: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -287,6 +288,22 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 .get("addedTestNames")
                 .map(|names| globs("mutation/addedTestNames", names))
                 .transpose()?,
+            added_test_forbidden_dirs: mutation
+                .get("addedTestForbiddenDirs")
+                .map(|dirs| {
+                    let dirs = strings(dirs);
+                    if dirs.iter().any(|dir| {
+                        dir.is_empty() || dir.contains(['/', '\\', '\0', '\r', '\n'])
+                    }) {
+                        return Err(error(
+                            "/mutation/addedTestForbiddenDirs must list folder names without slashes."
+                                .into(),
+                        ));
+                    }
+                    Ok(dirs)
+                })
+                .transpose()?
+                .unwrap_or_default(),
         },
         test: TestSpec {
             command: None,

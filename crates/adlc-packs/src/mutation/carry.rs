@@ -106,10 +106,12 @@ fn safe_additions<'a>(
     for path in added {
         let mut parts = path.split('/');
         let name = parts.next_back().expect("a path has a name");
-        if parts.any(|component| component == "__mocks__") {
+        let pack = test_pack(packs, path);
+        let forbidden = pack.map_or(&[][..], |pack| &pack.mutation.added_test_forbidden_dirs[..]);
+        if parts.any(|component| forbidden.iter().any(|dir| dir == component)) {
             return false;
         }
-        if test_pack(packs, path)
+        if pack
             .and_then(|pack| pack.mutation.added_test_names.as_ref())
             .is_some_and(|patterns| !adlc_paths::glob::any_match(patterns, name))
         {
