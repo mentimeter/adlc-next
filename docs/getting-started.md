@@ -74,6 +74,17 @@ set `signing.emailDomain` to your signing identity's lowercase domain; GitHub no
 
 Commit `.adlc/config.json` **before starting a run**. It is a trust-root file; changing it during a run adds checks.
 
+In a TypeScript monorepo, define `typecheck:affected` in the root `package.json` to check only affected
+packages. The TypeScript pack prefers it to the repo-wide check when its text matches the run's base commit.
+For a pnpm monorepo, you can also set the command explicitly in `.adlc/config.json`:
+
+```json
+{"staticChecks":{"typescript/typecheck":"pnpm run typecheck:affected"}}
+```
+
+Add `staticChecks` alongside your other settings. An explicit override wins over the auto-preference.
+The script is only as safe as the files it reads.
+
 ## 4. Ask for a small change
 
 In OpenCode, or in OpenChamber connected to that server, type:

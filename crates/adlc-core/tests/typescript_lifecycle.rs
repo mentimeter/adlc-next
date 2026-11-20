@@ -4,6 +4,14 @@ use std::path::Path;
 use support::model::{Call, Model, assert_refusal};
 
 fn at_test_first(source_error: bool, pretty: bool) -> Option<(Model, String)> {
+    at_test_first_with_script(source_error, pretty, false)
+}
+
+fn at_test_first_with_script(
+    source_error: bool,
+    pretty: bool,
+    scoped: bool,
+) -> Option<(Model, String)> {
     if !adlc_conformance::mutator::needs_node("typescript lifecycle") {
         return None;
     }
@@ -39,7 +47,18 @@ fn at_test_first(source_error: bool, pretty: bool) -> Option<(Model, String)> {
         if source_error && file == "src/shipping.ts" {
             contents.push_str("\nconst bad: number = 'x';\n");
         }
+        if scoped && file == "package.json" {
+            let mut package: Value = serde_json::from_str(&contents).unwrap();
+            package["scripts"] = json!({"typecheck:affected":"node scoped.mjs"});
+            contents = package.to_string();
+        }
         calls.push(Call::write(file, contents));
+    }
+    if scoped {
+        calls.push(Call::write(
+            "scoped.mjs",
+            "console.log('synthetic scoped check ran');\n",
+        ));
     }
     model.replay(calls);
     for args in [
@@ -121,6 +140,70 @@ fn at_test_first(source_error: bool, pretty: bool) -> Option<(Model, String)> {
 
 const RED_TEST: &str = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { shippingFee } from '../src/shipping.ts';\ntest('freight at 30', () => assert.equal(shippingFee(30, false), 9900));\n";
 const TYPE_ERROR: &str = "\nconst bad: number = 'x';\n";
+
+#[test]
+fn scoped_script_absence_shows_the_pack_command() {
+    let Some((mut model, _)) = at_test_first(false, false) else {
+        return;
+    };
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+    let packet = model.one(Call::send("next"));
+    assert_eq!(
+        packet["staticChecks"][0],
+        json!({"check":"typescript/typecheck","command":"node node_modules/typescript/bin/tsc --noEmit","source":"pack"}),
+        "{packet}"
+    );
+}
+
+#[test]
+fn scoped_script_is_in_three_step_packets() {
+    let Some((mut model, run)) = at_test_first_with_script(false, false, true) else {
+        return;
+    };
+    let empty = model.one(Call::send("next"));
+    assert_eq!(empty["staticChecks"], json!([]), "{empty}");
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+    let expected = json!([
+        {"check":"typescript/typecheck","command":"npm run typecheck:affected","source":"script"},
+        {"check":"typescript/security-lint","command":"adlc-lint lint.json","source":"pack"}
+    ]);
+    let first = model.one(Call::send("next"));
+    assert_eq!(first["step"], "test-first");
+    assert_eq!(first["staticChecks"], expected, "{first}");
+    let package = std::fs::read_to_string(model.repo.join("package.json")).unwrap();
+    model.replay(vec![Call::write(
+        "package.json",
+        package.replace("node scoped.mjs", "node changed.mjs"),
+    )]);
+    let fallback = model.one(Call::send("next"));
+    assert_eq!(fallback["staticChecks"][0]["source"], "pack", "{fallback}");
+    assert!(
+        fallback["staticCheckNotes"][0]
+            .as_str()
+            .is_some_and(|note| note.contains("must exist unchanged from the run base")),
+        "{fallback}"
+    );
+    model.replay(vec![Call::write("package.json", package)]);
+    let build = model.one(Call::send("done"));
+    assert_eq!(build["step"], "build", "{build}");
+    assert_eq!(build["staticChecks"], expected, "{build}");
+    let source = std::fs::read_to_string(model.repo.join("src/shipping.ts")).unwrap();
+    model.replay(vec![Call::write(
+        "src/shipping.ts",
+        source.replace("weightKg > 30", "weightKg >= 30"),
+    )]);
+    let checks = model.one(Call::send("done"));
+    assert_eq!(checks["step"], "static-checks", "{checks}");
+    assert_eq!(checks["staticChecks"], expected, "{checks}");
+    let done = model.one(Call::send("done"));
+    assert_eq!(done["step"], "mutation", "{done}");
+    assert!(done.get("staticChecks").is_none(), "{done}");
+    let state = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    assert_eq!(
+        adlc_packs::steps::replaced_checks(&state).unwrap(),
+        [json!({"check":"typescript/typecheck","command":"npm run typecheck:affected"})]
+    );
+}
 
 fn missing_export_test() -> String {
     RED_TEST.replace("shippingFee", "freightFee")

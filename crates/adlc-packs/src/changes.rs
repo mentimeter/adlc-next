@@ -197,6 +197,17 @@ pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
     Ok(ChangeSnapshot::read(top, base)?.paths)
 }
 
+pub(crate) fn regular_file_at(top: &Path, base: &str, path: &str) -> Option<Vec<u8>> {
+    let entry = success(git(top, &["ls-tree", base, "--", path]).ok()?).ok()?;
+    let entry = std::str::from_utf8(&entry).ok()?;
+    let (mode, rest) = entry.split_once(" blob ")?;
+    let (oid, _) = rest.split_once('\t')?;
+    if !matches!(mode, "100644" | "100755") {
+        return None;
+    }
+    success(git(top, &["cat-file", "blob", oid]).ok()?).ok()
+}
+
 fn signal_snapshot(top: &Path, base: &str) -> Result<adlc_signals::DiffSnapshot, PackError> {
     adlc_signals::read_diff_snapshot(top, base).map_err(|e| {
         if let Some(file) = e

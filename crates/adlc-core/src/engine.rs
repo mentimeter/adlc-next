@@ -2062,6 +2062,22 @@ impl Engine {
             "questions": questions,
             "waitingFor": st.waiting_for,
         });
+        if matches!(
+            step.as_str(),
+            Some("test-first" | "build" | "static-checks")
+        ) {
+            let (checks, notes) = adlc_packs::steps::static_check_packet(&repo.top, &state_dir)
+                .unwrap_or_else(|error| {
+                    (
+                        Vec::new(),
+                        vec![format!("Cannot list static checks. {error}")],
+                    )
+                });
+            packet["staticChecks"] = json!(checks);
+            if !notes.is_empty() {
+                packet["staticCheckNotes"] = json!(notes);
+            }
+        }
         if st.eval {
             packet["eval"] = json!(true);
             packet["notice"] = json!(crate::eval::notice(st));

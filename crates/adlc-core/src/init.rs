@@ -124,15 +124,7 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
                     !test.trim().is_empty() && !test.contains("no test specified")
                 }) {
                     // The package manager runs the script; do not copy its shell text.
-                    let manager = [
-                        ("pnpm-lock.yaml", "pnpm"),
-                        ("yarn.lock", "yarn"),
-                        ("bun.lock", "bun"),
-                        ("bun.lockb", "bun"),
-                    ]
-                    .into_iter()
-                    .find(|(lock, _)| top.join(lock).is_file())
-                    .map_or("npm", |(_, manager)| manager);
+                    let manager = adlc_packs::static_commands::package_manager(top);
                     found.tests.push(format!("{manager} test"));
                 }
             }

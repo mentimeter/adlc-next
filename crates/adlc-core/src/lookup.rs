@@ -8,6 +8,7 @@ use crate::git::Repo;
 use crate::refusal::Refusal;
 use crate::state;
 use crate::steps::StepTable;
+use adlc_packs::static_commands::{Resolver, Source};
 use adlc_paths::config;
 use adlc_paths::decide::{Decision, Listed, ListedWord, RunLookup, StepContext};
 use std::{
@@ -152,20 +153,21 @@ fn read_listed_commands(top: &Path, dir: &Path) -> Option<Vec<Listed>> {
     let packs = adlc_packs::manifest::builtin().ok()?;
     let overrides = adlc_packs::config::static_checks_from(text, packs).ok()?;
     let tests = adlc_packs::config::test_commands_from(text).ok()?;
+    let base = adlc_packs::changes::base(dir).ok()?;
+    let resolver = Resolver::new(top, &base, &overrides);
     let checks = packs.iter().flat_map(|pack| {
         pack.static_checks.iter().filter_map(|check| {
-            overrides
-                .get(&format!("{}/{}", pack.id, check.id))
-                .or_else(|| check.lint.is_none().then_some(&check.command))
+            let resolved = resolver.resolve(&format!("{}/{}", pack.id, check.id), check);
+            (check.lint.is_none() || resolved.source != Source::Pack).then_some(resolved.command)
         })
     });
     Some(
         tests
             .iter()
-            .map(|command| (command, false))
+            .map(|command| (command.as_str().into(), false))
             .chain(checks.map(|command| (command, true)))
             .filter_map(|(command, expand_files)| {
-                let words = adlc_ticket::program::words(command).ok()?;
+                let words = adlc_ticket::program::words(&command).ok()?;
                 let assignments = words.iter().take_while(|word| word.assignment_ok).count();
                 let words = words
                     .into_iter()

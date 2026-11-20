@@ -6,6 +6,7 @@ pub mod command;
 pub mod config;
 pub mod freeze;
 pub mod manifest;
+pub mod static_commands;
 pub mod steps;
 pub mod trace;
 

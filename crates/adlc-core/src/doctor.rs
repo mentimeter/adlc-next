@@ -73,6 +73,32 @@ fn pack_tools(
     Ok(lines)
 }
 
+fn static_check_lines(top: &Path) -> Result<Vec<String>, adlc_packs::PackError> {
+    use adlc_packs::static_commands::{Resolver, Source};
+    let detected = crate::init::detected_pack_ids(top, Path::is_file);
+    if detected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let packs = adlc_packs::manifest::builtin()?;
+    let overrides = adlc_packs::config::static_checks(top, packs)?;
+    let resolver = Resolver::new(top, "HEAD", &overrides);
+    let mut lines = Vec::new();
+    for pack in packs.iter().filter(|pack| detected.contains(&pack.id)) {
+        for check in &pack.static_checks {
+            let key = format!("{}/{}", pack.id, check.id);
+            let resolved = resolver.resolve(&key, check);
+            let origin = match resolved.source {
+                Source::Config => ".adlc/config.json staticChecks".into(),
+                Source::Script(name) => format!("package.json script {name}"),
+                Source::Pack => "pack default".into(),
+            };
+            let command = resolved.command.replace('\r', "\\r").replace('\n', "\\n");
+            lines.push(format!("static-check {key}: {command} ({origin})"));
+        }
+    }
+    Ok(lines)
+}
+
 pub fn prerequisite_checks(
     env: impl Fn(&str) -> Option<String>,
     command: impl Fn(&str, &[&str]) -> Option<String>,
@@ -565,6 +591,14 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
                 }
             }
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
+        }
+        match static_check_lines(&repo.top) {
+            Ok(lines) => {
+                for line in lines {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            Err(error) => writeln!(out, "static-check: warning: {error}")?,
         }
     }
     model_checks(out)?;

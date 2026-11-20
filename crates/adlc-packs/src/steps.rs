@@ -5,6 +5,7 @@ use crate::{
     config,
     freeze::{self, Record},
     manifest, setup,
+    static_commands::{Resolver, Source},
 };
 use adlc_ticket::{program::Lookup, spec, ticket};
 use std::{
@@ -86,7 +87,7 @@ pub fn replaced_checks(run_dir: &Path) -> Result<Vec<serde_json::Value>, PackErr
     Ok(entries)
 }
 
-/// Rebuild statement evidence from the frozen config, never the diagnostic record.
+/// Rebuild statement evidence from the frozen config, base and tree, never the diagnostic record.
 pub fn statement_replaced_checks(
     top: &Path,
     run_dir: &Path,
@@ -94,8 +95,9 @@ pub fn statement_replaced_checks(
     let frozen = Record::load(run_dir)?;
     frozen.verify(top, run_dir)?;
     verify_config_freeze(top, run_dir)?;
-    let files = changes::changed_files(top, &changes::base(run_dir)?)?;
-    let plan = static_check_plan(top, &files)?;
+    let base = changes::base(run_dir)?;
+    let files = changes::changed_files(top, &base)?;
+    let plan = static_check_plan(top, &base, &files)?;
     frozen.verify(top, run_dir)?;
     Ok(plan.replaced)
 }
@@ -335,6 +337,8 @@ fn test_file_checks(
     frozen: &freeze::Frozen,
 ) -> Result<(), PackError> {
     let overrides = config::static_checks(ctx.top, packs)?;
+    let base = changes::base(ctx.run_dir)?;
+    let resolver = Resolver::new(ctx.top, &base, &overrides);
     let files_by_pack = packs
         .iter()
         .map(|pack| {
@@ -356,9 +360,13 @@ fn test_file_checks(
             {
                 let key = format!("{}/{}", pack.id, check.id);
                 let id = format!("{}-{}", pack.id, check.id);
-                let replacement = overrides.get(&key);
-                let command = replacement.unwrap_or(&check.command);
-                if let Some(file) = check.lint.as_ref().filter(|_| replacement.is_none()) {
+                let resolved = resolver.resolve(&key, check);
+                let command = resolved.command.as_ref();
+                if let Some(file) = check
+                    .lint
+                    .as_ref()
+                    .filter(|_| resolved.source == Source::Pack)
+                {
                     let report = guard_test_file_check(ctx, frozen, format, || {
                         limits(ctx, "test-first", &id)?;
                         let mut changed =
@@ -995,25 +1003,70 @@ struct StaticCheckPlan {
     lint_checks: Vec<String>,
 }
 
-fn static_check_plan(top: &Path, files: &[String]) -> Result<StaticCheckPlan, PackError> {
+fn owned_files<'a>(
+    top: &'a Path,
+    pack: &'a manifest::Pack,
+    files: &'a [String],
+) -> impl Iterator<Item = &'a String> {
+    files
+        .iter()
+        .filter(move |file| pack.owns(file) && top.join(file).is_file())
+}
+
+pub fn static_check_packet(
+    top: &Path,
+    run_dir: &Path,
+) -> Result<(Vec<serde_json::Value>, Vec<String>), PackError> {
+    let base = changes::base(run_dir)?;
+    let files = changes::changed_files(top, &base)?;
+    let packs = manifest::builtin()?;
+    let overrides = config::static_checks(top, packs)?;
+    let resolver = Resolver::new(top, &base, &overrides);
+    let mut entries = Vec::new();
+    let mut notes = Vec::new();
+    for pack in packs {
+        if owned_files(top, pack, &files).next().is_none() {
+            continue;
+        }
+        for check in &pack.static_checks {
+            let key = format!("{}/{}", pack.id, check.id);
+            let resolved = resolver.resolve(&key, check);
+            entries.push(serde_json::json!({
+                "check": key,
+                "command": resolved.command,
+                "source": resolved.source.name(),
+            }));
+            if let Some(name) = resolved.skipped_script {
+                notes.push(format!(
+                    "`{key}` uses the pack default: root package.json script `{name}` must exist unchanged from the run base."
+                ));
+            }
+        }
+    }
+    Ok((entries, notes))
+}
+
+fn static_check_plan(
+    top: &Path,
+    base: &str,
+    files: &[String],
+) -> Result<StaticCheckPlan, PackError> {
     let mut checks = Vec::new();
     let mut replaced = Vec::new();
     let mut lint = Vec::new();
     let mut lint_checks = Vec::new();
     let packs = manifest::builtin()?;
     let overrides = config::static_checks(top, packs)?;
+    let resolver = Resolver::new(top, base, &overrides);
     for pack in packs {
-        let owned: Vec<_> = files
-            .iter()
-            .filter(|file| top.join(file).is_file() && pack.owns(file))
-            .cloned()
-            .collect();
+        let owned: Vec<_> = owned_files(top, pack, files).cloned().collect();
         if !owned.is_empty() {
             for check in &pack.static_checks {
                 let key = format!("{}/{}", pack.id, check.id);
-                let replacement = overrides.get(&key);
-                if let Some(command) = replacement {
-                    replaced.push(serde_json::json!({"check":key,"command":command}));
+                let resolved = resolver.resolve(&key, check);
+                let shipped = resolved.source == Source::Pack;
+                if !shipped {
+                    replaced.push(serde_json::json!({"check":key,"command":resolved.command}));
                 } else if let Some(file) = &check.lint {
                     lint.push(crate::lint::document(pack, file)?);
                     lint_checks.push(key);
@@ -1022,10 +1075,10 @@ fn static_check_plan(top: &Path, files: &[String]) -> Result<StaticCheckPlan, Pa
                 checks.push(CheckCommand {
                     id: format!("{}-{}", pack.id, check.id),
                     label: format!("Static check `{key}`"),
-                    command: replacement.unwrap_or(&check.command).clone(),
+                    command: resolved.command.into_owned(),
                     source: CheckSource::Static {
                         pack,
-                        shipped: replacement.is_none(),
+                        shipped,
                         files: owned.clone(),
                     },
                 });
@@ -1067,15 +1120,16 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     // Keep validating the cache format, but never let its contents skip checks.
     changes::load_built(ctx.run_dir)?;
+    let base = changes::base(ctx.run_dir)?;
     let (built, mut changed) = if built_snapshot_moved(ctx)? {
         let (built, changed) = build_checked(ctx)?;
         changes::save_built(ctx.run_dir, &built)?;
         (built, changed)
     } else {
-        let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+        let changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
         (changed.snapshot()?, changed)
     };
-    let plan = static_check_plan(ctx.top, &changed.paths)?;
+    let plan = static_check_plan(ctx.top, &base, &changed.paths)?;
     let report = crate::lint::run(ctx.top, &mut changed, plan.lint)?;
     let mut result = run_checks(ctx, "static-checks", plan.checks);
     std::fs::write(ctx.run_dir.join("lint.json"), report.to_json().to_string()).map_err(|e| {

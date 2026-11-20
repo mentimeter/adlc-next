@@ -22,7 +22,12 @@ struct Fixture {
 
 impl Fixture {
     fn new(step: &'static str, config: Value) -> Self {
+        Self::with_base(step, config, |_| {})
+    }
+
+    fn with_base(step: &'static str, config: Value, prepare: impl FnOnce(&Repo)) -> Self {
         let repo = Repo::default();
+        prepare(&repo);
         let engine = Engine::new(
             repo.top.clone(),
             StepTable::new(
@@ -136,6 +141,28 @@ fn with_test(step: &'static str, command: &str) -> Fixture {
 #[test]
 fn review_allows_configured_test_command() {
     with_test("review", TEST).assert_shell(TEST, "allow");
+}
+
+#[test]
+fn review_lists_only_the_unchanged_scoped_script() {
+    let fixture = Fixture::with_base("review", json!({}), |repo| {
+        repo.write(
+            "package.json",
+            r#"{"scripts":{"typecheck:affected":"node check.mjs"}}"#,
+        );
+        repo.write("bun.lock", "");
+        git(&repo.top, &["add", "package.json", "bun.lock"]);
+        git(
+            &repo.top,
+            &["-c", "commit.gpgsign=false", "commit", "-qm", "Add check"],
+        );
+    });
+    fixture.assert_shell("bun run typecheck:affected", "allow");
+    fixture.repo.write(
+        "package.json",
+        r#"{"scripts":{"typecheck:affected":"node other.mjs"}}"#,
+    );
+    fixture.assert_unknown("bun run typecheck:affected");
 }
 
 #[test]

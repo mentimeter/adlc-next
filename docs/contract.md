@@ -526,13 +526,15 @@ instead. It does not record base-proof evidence.
 An allowed test skip freezes without running either proof or recording proof evidence.
 
 Before freezing, `test-first` runs each `"kind": "format"` static check of a pack whose `testFiles` match a changed test
-file. It uses the repository replacement when set. `{files}` expands to that pack's changed test files that still exist.
+file. It selects each command by the pack's static check resolution rule (§11.1).
+`{files}` expands to that pack's changed test files that still exist.
 If a check fails and its output names a changed test file, the step is refused and nothing is frozen. The next action
 names the command and asks the builder to format the tests, commit and call done.
 
 After format checks, `test-first` runs non-format static checks with `testFirst` from the same packs. It runs commands
-as configured, including repository replacements, without adding file arguments unless the command uses `{files}`.
-TypeScript's `tsc` runs on the whole project using its `tsconfig`; diagnostic lines are filtered by their source file.
+using the same resolution rule, without adding file arguments unless the command uses `{files}`.
+The default TypeScript command runs `tsc` on the whole project using its `tsconfig`.
+The core filters diagnostic lines by their source file.
 Line-based errors on changed test files are refused unless the diagnostic after its file and location starts
 with an `allow` prefix. The TypeScript pack allows TS2305, TS2307, TS2459, TS2460, TS2614 and TS2724 only when
 the reported module specifier starts with `./` or `../`. TS2306 reports a resolved path, not the import specifier, so
@@ -678,6 +680,9 @@ answers. Discovery failures never fail doctor. Outside a repository, doctor uses
   or `pack-tools <id>: missing: <what>. Fix: <fix>` before the signing-key limit note. It looks for `setup.tools`
   under the root and resolves the programs of `syntaxCheck` and shipped command-based static checks. It never runs
   a pack command. Missing tools do not fail doctor.
+- **Proposed (#460).** For the same detected packs, doctor prints `static-check <pack>/<id>: <command>` followed by
+  `(package.json script <name>)`, `(.adlc/config.json staticChecks)` or `(pack default)`. It uses the resolution rule
+  in §11.1 with `HEAD` in place of the run base. It reads the script definition but never runs it.
 - **Proposed (#424).** Doctor pins its absolute PATH entry if it selects the running executable, preserving any
   symlink. Otherwise it pins the canonical executable path. It writes `binary.json` beside the installed OpenCode
   plugin and prints `plugin-binary: <path> (pinned)`. The plugin uses `ADLC_NEXT_BIN` first, then the pin, then
@@ -1151,6 +1156,11 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   The agent shows each recommendation and reason and submits each answer with
   `answer`. A reply that is not an answer keeps the question open (**decided**).
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`.
+- **Proposed (#460).** `test-first`, `build` and `static-checks` packets include `staticChecks`, a list of
+  `{check, command, source}` with `source` equal to `config`, `script` or `pack`. Like the final static check step,
+  the list covers built-in packs that own at least one changed file that still exists. It can be empty before any
+  matching files change. In-process lint is shown as `adlc-lint <file>`. `staticCheckNotes`, when present,
+  explains a script fallback or says why the list is unavailable.
 - When the session that asks is the run's builder, the packet for `test-first`, `build` (when joined, or when the builder
   was named at `build` or later), `static-checks` and `mutation` has `dispatch: null` and an instruction that starts
   `Continue as the builder in this session`. At any other step, with open questions, or while the run waits for a
@@ -1843,17 +1853,18 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   Config-file options, inherited environment values, and encoded separators such as `CARGO_ENCODED_RUSTFLAGS`'s
   0x1F remain known gaps (**decided**, issues #58 and #89).
 - **Proposed (#423).** In `review` and `second-opinion`, a shell call may also run a listed command. The list includes
-  `test.command`, every `test.scopes` command, and the static check commands of every built-in pack, after the
-  repository's `staticChecks` overrides. A lint check is listed only if `staticChecks` overrides it. The call must be
-  one simple command whose words, after quote removal, equal the listed command's words, including any leading
-  `NAME=value` words. It must have no chaining, pipes, redirects, substitutions or `cd`, and its working directory
-  must resolve to the repository root. In a static check, `{files}` matches one or more words, each a relative path
+  `test.command`, every `test.scopes` command, and the static check commands of every built-in pack, selected by
+  the same base and working-tree rule as the static check step (§11.1). A lint check is listed only if `staticChecks`
+  overrides it. The call must be one simple command whose words, after quote removal, equal the listed command's
+  words, including any leading `NAME=value` words. It must have no chaining, pipes, redirects, substitutions or
+  `cd`, and its working directory must resolve to the repository root. In a static check, `{files}` matches one
+  or more words, each a relative path
   to an existing file inside the worktree. It must not start with `-`, `@` or `+`, have a `..` segment, or be under
   `.git`.
   The file must not be frozen, writable by the step, or harness-owned. A hard link to a frozen file is a known gap:
   `{files}` can still match the link. A listed command then gets the known-runner path checks. The list uses only
   readable config that matches the run's frozen record. With no frozen config, nothing is listed. A command that
-  does not split is not listed. A listed command is only as safe as the config that lists it.
+  does not split is not listed. A listed command is only as safe as the config, scripts and other files it reads.
   The verifier runs it through the harness shell, not through the core's isolated run.
 - A redirect on `cd` is checked from the folder the shell was in before the change, because the shell opens the
   redirect first (**decided**, issue #52).
@@ -2171,9 +2182,9 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   scope means no entry or notice; statements for runs without scopes stay unchanged. Static-checks records the scope
   for its final checked tree, including when it reruns build after the tree changes.
 - A `static-checks` statement has one evidence entry named `replaced:<pack>/<check-id>` for each check that ran with a
-  repository replacement command. Its digest pins scrubbed raw JSON evidence with `check` (`pack/check-id`) and
+  repository override or package script. Its digest pins scrubbed raw JSON evidence with `check` (`pack/check-id`) and
   `command` strings. The entry name contains no command. The core also gives a notice naming each replaced check.
-  The core rebuilds this list from the verified frozen config and the packs that own changed files that still exist,
+  The core rebuilds this list from the verified frozen config, the run base and the working tree,
   using the same selection rule as the static-check step. The run-folder diagnostic record is not evidence input.
   Replacements do not change the result or produce a gate warning.
 - **Proposed (#324).** `base-proof` has `base-proof` evidence (`adlc.base-proof/1`): `base`, `head`, `command`,
@@ -2493,7 +2504,10 @@ The manifest:
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": "junit" },
-  "staticChecks": [{ "id": "security-lint", "lint": "lint.json", "testFirst": {} }],
+  "staticChecks": [
+    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"] },
+    { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
+  ],
   "syntaxCheck": "…",
   "grammars": [
     { "files": ["**/*.tsx"], "wasm": "tsx.wasm" },
@@ -2522,12 +2536,22 @@ The manifest:
 - A static check names exactly one of `command` and `lint`. A command check may set `"kind": "format"`; a lint check cannot.
   A `lint` check runs inside the core with the pack's embedded rule data and grammars. It can be replaced like any check;
   its command label is `adlc-lint <file>`.
+- **Proposed (#460).** A command check may set `scripts`, a list of root `package.json` script names in preference
+  order. Names use ASCII letters, digits, `.`, `_`, `:` or `-` and cannot start with `-`. First use a
+  `.adlc/config.json` `staticChecks` override if set. Otherwise, use the first named script whose text is identical
+  at the run's base and in the working tree. Run it as `<manager> run <name>` from the root. The first root lockfile
+  in this order picks the manager: `pnpm-lock.yaml` (pnpm), `yarn.lock` (yarn), `bun.lock` or `bun.lockb` (bun);
+  otherwise use npm. With no eligible script, use the shipped command. The packet explains when a script was skipped
+  because it was added, removed or edited. Only the TypeScript pack's typecheck has a script preference; security
+  lint stays in process unless explicitly overridden. Comparing script text does not pin the files it reads or
+  the hooks the package manager may run.
 - **Proposed (#404).** A pack may supply `setup: {tools, missing, fix}`. `tools` lists repository-relative tool file
   paths, `missing` lists literal error strings, and `fix` tells the reader how to install the tools. Before running a
   shipped static check or mutation `syntaxCheck`, a missing tool used as a command word refuses as `setup`. Repository
-  replacements are not preflighted. A failing test command, Appendix check, static check or `syntaxCheck` also refuses as
-  `setup` if one output line contains both a `missing` string and a `tools` path from the same built-in pack, with either
-  slash. A program that cannot start or is not found refuses as `setup` for the test command, `syntaxCheck` and static
+  overrides and package scripts are not preflighted. A failing test command, Appendix check, static check or
+  `syntaxCheck` also refuses as `setup` if one output line contains both a `missing` string and a `tools` path
+  from the same built-in pack, with either slash. A program that cannot start or is not found refuses as `setup`
+  for the test command, `syntaxCheck` and static
   checks, except that missing static check programs still pass through at `test-first`. A missing Appendix program
   counts as a failed try.
 - `"testFirst": {}` opts a static check into `test-first`. Command checks may set `testFirst.allow` to a list of
@@ -2539,11 +2563,11 @@ The manifest:
   argument expands to that pack's changed files that still exist, one argument per path. Without it, the command runs
   once for the project. Repository `.adlc/config.json`
   `staticChecks` maps `pack/check-id` to replacement commands; unknown keys are refused. This config freezes after `test-first` or `base-proof` (**Proposed #324**).
-  Each check that runs with a replacement is named in the `static-checks` statement (§9.2), even if the replacement
-  equals the shipped command. Overrides for packs with no changed files are not recorded. Static checks delete the
+  Each check that runs with an override or script is named in the `static-checks` statement (§9.2), even if the command
+  equals the shipped command. Choices for packs with no changed files are not recorded. Static checks delete the
   old `static-checks.json` diagnostic record in the run folder before checking, and write a new list of `{check, command}`
   entries only after all checks and frozen-file and snapshot checks pass. No replacements produces an empty list.
-  Statements rebuild the list from the verified frozen config and changed-file ownership, not this diagnostic file;
+  Statements rebuild the list from the verified frozen config, run base and working tree, not this diagnostic file;
   planting or overwriting it cannot hide a replacement.
   The tool records replacements but does not judge them: a no-op command can still pass. This rule does not cover
   replacements for `test.command` or mutation commands.

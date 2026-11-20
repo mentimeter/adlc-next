@@ -241,6 +241,150 @@ fn typescript_static_checks_refuse_type_errors_and_accept_valid_code() {
 }
 
 #[test]
+fn scoped_script_runs_at_test_first_and_static_checks_and_is_rebuilt_as_evidence() {
+    if !support::needs_node("scoped_script_runs_at_test_first_and_static_checks", false) {
+        return;
+    }
+    let s = Scenario::new(
+        "scoped",
+        true,
+        "node --test test/failing.test.ts",
+        json!({}),
+    );
+    write_scoped_script(&s, "node scoped.mjs");
+    record_script_base(&s);
+    let test = s.top.join("test/failing.test.ts");
+    let text = std::fs::read_to_string(&test).unwrap();
+    std::fs::write(&test, text.replace("shippingFee(1,", "shippingFee(29,")).unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_scoped_marker(&s, "test-first");
+    let source = std::fs::read_to_string(s.top.join("src/shipping.ts")).unwrap();
+    std::fs::write(
+        s.top.join("src/shipping.ts"),
+        source.replace(
+            "  const base",
+            "  if (weightKg === 29) return 7;\n  const base",
+        ),
+    )
+    .unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
+    assert_scoped_marker(&s, "static-checks");
+    let expected = [json!({"check":"typescript/typecheck","command":"npm run typecheck:affected"})];
+    assert_eq!(steps::replaced_checks(&s.state).unwrap(), expected);
+    std::fs::write(s.state.join("static-checks.json"), "[]").unwrap();
+    assert_eq!(
+        steps::statement_replaced_checks(&s.top, &s.state).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn scoped_script_falls_back_when_absent_added_or_edited() {
+    if !support::needs_node("scoped_script_falls_back_when_absent_added_or_edited", true) {
+        return;
+    }
+    for case in ["absent", "added", "edited"] {
+        let s = Scenario::new(case, false, "node --version", json!({}));
+        if case == "edited" {
+            write_scoped_script(&s, "node scoped.mjs");
+            record_script_base(&s);
+        }
+        if case != "absent" {
+            write_scoped_script(&s, "node scoped.mjs changed");
+        }
+        s.tools();
+        s.change_source("\nexport const count: number = 'wrong';\n");
+        s.built();
+        refusal(steps::static_checks(&s.ctx()), "typescript/typecheck");
+        let log = static_typecheck_log(&s);
+        assert!(log.contains("TS2322"), "{case}: {log}");
+        s.change_source("\nexport const count: number = 1;\n");
+        assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass, "{case}");
+        assert!(
+            steps::replaced_checks(&s.state).unwrap().is_empty(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn scoped_script_loses_to_config_override() {
+    if !support::needs_node("scoped_script_loses_to_config_override", false) {
+        return;
+    }
+    let s = Scenario::new(
+        "scoped-override",
+        false,
+        "node --version",
+        json!({"typescript/typecheck":"node --version"}),
+    );
+    write_scoped_script(&s, "node scoped.mjs failing");
+    record_script_base(&s);
+    s.change_source("\n// Changed source.\n");
+    s.built();
+    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
+    assert_eq!(
+        steps::replaced_checks(&s.state).unwrap(),
+        [json!({"check":"typescript/typecheck","command":"node --version"})]
+    );
+}
+
+#[test]
+fn scoped_script_keeps_setup_output_scan() {
+    if !support::needs_node("scoped_script_keeps_setup_output_scan", false) {
+        return;
+    }
+    let s = Scenario::new("scoped-setup", false, "node --version", json!({}));
+    write_scoped_script(&s, "node scoped.mjs");
+    std::fs::write(
+        s.top.join("scoped.mjs"),
+        "console.error(\"Cannot find module '/scratch/node_modules/typescript/bin/tsc'\"); process.exit(1);",
+    )
+    .unwrap();
+    record_script_base(&s);
+    s.change_source("\n// Changed source.\n");
+    s.built();
+    setup_refusal(steps::static_checks(&s.ctx()), "reported a missing tool");
+    let log = static_typecheck_log(&s);
+    assert!(log.contains("Cannot find module"), "{log}");
+}
+
+fn static_typecheck_log(s: &Scenario) -> String {
+    std::fs::read_to_string(
+        s.state
+            .join("output/static-checks/typescript-typecheck.log"),
+    )
+    .unwrap()
+}
+
+fn write_scoped_script(s: &Scenario, command: &str) {
+    let file = s.top.join("package.json");
+    let mut package: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    package["scripts"] = json!({"typecheck:affected":command});
+    std::fs::write(file, package.to_string()).unwrap();
+    std::fs::write(
+        s.top.join("scoped.mjs"),
+        "console.log('synthetic scoped check ran'); if (process.argv[2]) process.exit(1);",
+    )
+    .unwrap();
+}
+
+fn record_script_base(s: &Scenario) {
+    support::commit(&s.top);
+    adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
+}
+
+fn assert_scoped_marker(s: &Scenario, step: &str) {
+    let path = s
+        .state
+        .join(format!("output/{step}/typescript-typecheck.log"));
+    let log = std::fs::read_to_string(path).unwrap();
+    assert!(log.contains("synthetic scoped check ran"), "{log}");
+}
+
+#[test]
 fn typescript_security_lint_refuses_eval_and_function_constructor() {
     if !support::needs_node(
         "typescript_security_lint_refuses_eval_and_function_constructor",

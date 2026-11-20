@@ -17,7 +17,7 @@ node node_modules/typescript/bin/tsc --noEmit
 
 Install TypeScript and `@types/node` as development dependencies in your repository and commit the lock file and a
 `tsconfig.json`. The fixture pins TypeScript 5.9.3 and `@types/node` 24.19.2; its old lint dependency remains until #187.
-The type check covers the project, so it can check relationships across files. The syntax command adds `--noCheck`.
+The default type check covers the project, so it can check relationships across files. The syntax command adds `--noCheck`.
 
 If doctor reports `pack-tools typescript: missing` or a step refuses with `setup`, install the repository's
 development dependencies from its root (for example, `npm ci`). Missing tools do not spend a try. Tell the owner
@@ -31,10 +31,17 @@ Blanket disable comments are refused. To suppress a specific rule, use a reasone
 the [lint guide](../../crates/adlc-lint/README.md#ignores). Every ignore goes to review. This is not a security audit;
 the guide names the rules' syntactic limits.
 
-Commands never run through a shell; `{files}` expands after splitting the command, with one argument per path,
+The core starts commands without a shell; the package manager can use a shell to run a script.
+`{files}` expands after splitting the command, with one argument per path,
 including paths with spaces. Commands without `{files}` run once for the whole project.
 
 ## Repository settings
+
+In a monorepo, define a root `package.json` script named `typecheck:affected` to check affected packages. The pack
+prefers it at `test-first` and `static-checks` when its text matches the run's base commit. Otherwise it uses
+the default type check. The manager comes from the root lockfile, so a `pnpm-lock.yaml` selects
+`pnpm run typecheck:affected`. The step packet and doctor show the choice. Doctor compares against `HEAD`.
+Checking the script's text does not pin the files it reads. Security lint does not pick up a package script.
 
 Set your test command and, if needed, replace either static check in `.adlc/config.json`:
 
@@ -42,13 +49,12 @@ Set your test command and, if needed, replace either static check in `.adlc/conf
 {
   "test": { "command": "node --test test/passing.test.ts test/strong.test.ts" },
   "staticChecks": {
-    "typescript/typecheck": "node node_modules/typescript/bin/tsc --noEmit",
-    "typescript/security-lint": "node scripts/security-lint.mjs {files}"
+    "typescript/typecheck": "pnpm run typecheck:affected"
   }
 }
 ```
 
-Use your own lint script for repository-specific rules or a different tool. Unknown override keys are refused.
+An explicit override takes precedence over a package script preference. Unknown override keys are refused.
 The settings are frozen after `test-first`; choose the commands before that step.
 
 ## Mutation data

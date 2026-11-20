@@ -28,6 +28,10 @@
         "properties": {
           "id": { "type": "string", "minLength": 1 },
           "command": { "type": "string", "minLength": 1 },
+          "scripts": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_.:][-A-Za-z0-9_.:]*$" }
+          },
           "kind": { "enum": ["format"] },
           "lint": { "type": "string", "minLength": 1 },
           "testFirst": {
@@ -38,7 +42,8 @@
               "refuse": { "type": "array", "items": { "type": "string", "minLength": 1 } }
             }
           }
-        }
+        },
+        "not": { "required": ["lint", "scripts"] }
       }
     },
     "syntaxCheck": { "type": "string", "minLength": 1 },

@@ -13,6 +13,7 @@ pub struct TestSpec {
 pub struct StaticCheck {
     pub id: String,
     pub command: String,
+    pub scripts: Vec<String>,
     pub lint: Option<String>,
     pub format: bool,
     pub test_first: Option<TestFirstCheck>,
@@ -183,6 +184,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             command: command
                 .map(String::from)
                 .unwrap_or_else(|| format!("adlc-lint {}", lint.unwrap())),
+            scripts: check.get("scripts").map(strings).unwrap_or_default(),
             lint: lint.map(String::from),
             format,
             test_first: test_first.map(|opt| TestFirstCheck {
