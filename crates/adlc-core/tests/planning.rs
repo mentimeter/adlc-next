@@ -1206,7 +1206,7 @@ fn removal_plan_needs_a_check_that_runs_retained_behavior() {
     let retained = removal.replace(
         "The old output is gone.",
         "The old output is gone.\nEmpty input still works.",
-    ) + "Check 2: `cargo test empty_input`\n";
+    ) + "Check 2: `git grep -q retained HEAD -- src/output.txt`\n";
     write(&mut model, &run, "spec.md", &retained);
     assert_packet(&model.one(Call::send("done")), "questions", [2, 7]);
 }
