@@ -443,13 +443,16 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         None
     };
     let ids = waiting_reviewers(state);
+    if ids.iter().any(|id| id == "tests") {
+        packet.add_test_neighbors(ctx.top, ctx.base)?;
+    }
     if state.round > 1 {
         packet.add_earlier(
             ctx.top,
             ctx.base,
             ctx.run,
             &state.frozen,
-            run::system_bytes(ctx.config, &ids)?,
+            run::system_bytes(ctx.config, &ids, packet.has_new_tests())?,
         )?;
     }
     // Oversized packets are a preparation error, not a reviewer to retry.

@@ -23,7 +23,17 @@ pub fn prompt(spec: &ReviewerSpec) -> &'static str {
         .1
 }
 pub fn instructions(spec: &ReviewerSpec) -> String {
-    let mut text = prompt(spec).to_string();
+    instructions_for(spec, false)
+}
+pub(crate) fn instructions_for(spec: &ReviewerSpec, new_tests: bool) -> String {
+    let mut text = if spec.id == "tests" && !new_tests {
+        prompt(spec)
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("- Judge each new test "))
+            .collect()
+    } else {
+        prompt(spec).to_string()
+    };
     if let Some(pack) = &spec.rule_pack {
         text.push('\n');
         text.push_str(

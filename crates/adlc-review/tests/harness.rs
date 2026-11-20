@@ -27,6 +27,58 @@ fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
 }
 
 #[test]
+fn only_tests_reviewer_gets_sorted_base_test_neighbors() {
+    for changed in ["tests/new.rs", "tests/existing_00.rs", "other/tests/new.rs"] {
+        let mut repo = Repo::default();
+        for n in (0..22).rev() {
+            repo.write(&format!("tests/existing_{n:02}.rs"), "neighbor contents\n");
+        }
+        repo.write("tests/early/existing.rs", "nested contents\n");
+        repo.write("tests/README.md", "not a test\n");
+        support::git(&repo.top, &["add", "--", "tests"]);
+        support::git(
+            &repo.top,
+            &["commit", "--no-gpg-sign", "-qm", "Add base tests"],
+        );
+        repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        repo.write(changed, "updated test\n");
+        support::git(&repo.top, &["add", "--", changed]);
+        support::git(
+            &repo.top,
+            &["commit", "--no-gpg-sign", "-qm", "Update tests"],
+        );
+        let config = ModelsConfig::builtin();
+        let ctx = context(&repo, &config);
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        for (id, action) in [("correctness", Action::Continue), ("tests", Action::Pass)] {
+            let packet =
+                std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+            let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+            let data: serde_json::Value = serde_json::from_str(data).unwrap();
+            if id == "tests" && changed == "tests/new.rs" {
+                let expected: Vec<_> = (0..20)
+                    .map(|n| format!("tests/existing_{n:02}.rs"))
+                    .collect();
+                assert_eq!(data["testNeighbors"], json!({"tests/new.rs":expected}));
+                assert!(!packet.contains("neighbor contents"));
+            } else {
+                assert!(data.get("testNeighbors").is_none(), "{data}");
+            }
+            let new_test = id == "tests" && changed.ends_with("/new.rs");
+            assert_eq!(instructions.contains("behavior the change keeps"), new_test);
+            assert_eq!(instructions.contains("naming convention"), new_test);
+            answer(&repo, 1, id, json!({"findings":[]}));
+            assert_eq!(step::advance(&ctx).unwrap(), action);
+        }
+    }
+    let spec = adlc_review::reviewers::all()
+        .iter()
+        .find(|spec| spec.id == "tests")
+        .unwrap();
+    assert!(adlc_review::reviewers::prompt(spec).contains("naming convention"));
+}
+
+#[test]
 fn keyless_review_dispatches_each_reviewer_and_passes() {
     let repo = Repo::default();
     repo.write("src/a.rs", "changed\n");

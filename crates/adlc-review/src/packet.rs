@@ -38,6 +38,12 @@ pub struct Packet {
     pub files: Vec<File>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<Earlier>,
+    #[serde(
+        default,
+        rename = "testNeighbors",
+        skip_serializing_if = "no_test_neighbors"
+    )]
+    test_neighbors: BTreeMap<String, Vec<String>>,
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
@@ -45,6 +51,10 @@ pub struct Packet {
     pub review_findings: Vec<crate::findings::Finding>,
     #[serde(default, skip_serializing_if = "Lint::is_empty")]
     pub lint: Lint,
+}
+
+fn no_test_neighbors(neighbors: &BTreeMap<String, Vec<String>>) -> bool {
+    neighbors.values().all(Vec::is_empty)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -153,6 +163,53 @@ fn diff_text(top: &Path, from: &str, to: &str, path: &str) -> Result<String> {
     )
 }
 impl Packet {
+    pub(crate) fn has_new_tests(&self) -> bool {
+        !self.test_neighbors.is_empty()
+    }
+
+    pub(crate) fn add_test_neighbors(&mut self, top: &Path, base: &str) -> Result<()> {
+        let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+        let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
+        let added: Vec<_> = snapshot::added_at_head(top, base)?
+            .into_iter()
+            .filter(|path| is_test(path))
+            .collect();
+        if added.is_empty() {
+            return Ok(());
+        }
+        fn folder(path: &str) -> &str {
+            path.rsplit_once('/').map_or("", |(dir, _)| dir)
+        }
+        let mut by_folder: BTreeMap<_, Vec<&str>> = added
+            .iter()
+            .map(|path| (folder(path), Vec::new()))
+            .collect();
+        let names = snapshot::text(top, &["ls-tree", "-r", "--name-only", "-z", base])?;
+        for path in names.split_terminator('\0') {
+            if let Some(neighbors) = by_folder.get_mut(folder(path))
+                && is_test(path)
+            {
+                neighbors.push(path);
+            }
+        }
+        for neighbors in by_folder.values_mut() {
+            neighbors.sort_unstable();
+            neighbors.truncate(20);
+            for name in neighbors.iter() {
+                check_path(name)?;
+            }
+        }
+        for path in &added {
+            check_path(path)?;
+            let neighbors = by_folder[folder(path)]
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect();
+            self.test_neighbors.insert(path.clone(), neighbors);
+        }
+        Ok(())
+    }
+
     pub fn add_earlier(
         &mut self,
         top: &Path,
@@ -307,6 +364,7 @@ impl Packet {
             documents_from: documents_from.into(),
             files,
             earlier: vec![],
+            test_neighbors: BTreeMap::new(),
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides,
@@ -315,10 +373,18 @@ impl Packet {
         })
     }
     pub fn render(&self) -> Result<String> {
+        self.render_for("tests")
+    }
+    pub(crate) fn render_for(&self, reviewer: &str) -> Result<String> {
         // Value uses sorted object keys (serde_json's default BTreeMap).
-        let data = serde_json::to_value(self).map_err(|_| {
+        let mut data = serde_json::to_value(self).map_err(|_| {
             "Cannot encode review packet. Restore the run documents and retry done.".to_string()
         })?;
+        if reviewer != "tests"
+            && let Some(fields) = data.as_object_mut()
+        {
+            fields.remove("testNeighbors");
+        }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {
             return Err("Review packet exceeds 512 KiB. Split the change into smaller runs; ask the owner to stop this run and start a new one.".into());
