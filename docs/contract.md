@@ -2416,13 +2416,16 @@ the core then offers `questionPrompt` (§7.2). The certificate lists
 what was missing, and a policy can require capabilities where the gate enforces (**decided**).
 
 **Session titles (#520).** Replies to `start`, `next`, `done`, `answer`, `status` and `turn-ended` can carry
-`sessionTitle` only for the session that started the run, even after another session adopts it. `why` never carries
-it. Older state without a root session does not get title updates. The adapter changes the title only when the
-value differs from the last title it wrote. It remembers that title in memory and plugin storage. The first write
-replaces the harness title. Before later writes, the adapter reads the current title. It overwrites the first
-difference seen within 30 seconds of its first write once, to account for the harness auto-title. Any other
-difference means a person renamed the session, and the adapter stops writing to it. Title updates run in the
-background; failures do not delay or change replies. The adapter does not rename child sessions or worktree tasks.
+`sessionTitle` only for the root session. `start` sets it. When `next` resumes the run from a different
+session whose recorded parent chain does not reach any run member, that session becomes the root. A child
+inside the run never becomes the root. `why` never carries a title. Old runs without a root and real runs
+with unreadable personal settings do not get title updates. The adapter remembers the last title in memory
+and, when available, plugin storage. It replaces any existing title on its first write and skips unchanged
+titles thereafter. It repairs at most one difference during the first 30 seconds, including a one-time check
+at the end of that window, to account for the harness auto-title. Any later difference means a person
+renamed the session, so the adapter stops writing to it. Title updates run in the background; failures do not
+delay or change replies. The adapter does not rename child sessions. Worktree task names are not covered:
+the plugin API has no way to set them.
 
 **Proposed (#469).** `notifications` means the adapter shows a reply's `notification` with the harness's own
 notifications; the OpenCode plugin API has none, so the OpenCode adapter reports `false` and the core notifies.
@@ -3360,7 +3363,8 @@ their sort key. A state change invalidates a saved position even within the same
 - `state.json` stores `sessions`: holders and their known ancestors recorded at start or adoption. Older state without
   it counts `session` alone. At lookup, recorded ancestors of every member count too. Parent walks stop at 32 links or
   a repeated session. `tool-before` does not save run state.
-- `state.json` stores `root_session`, the session that started the run. Adoption does not change it. The
+- `state.json` stores `root_session`, the title owner set at start or moved on `next` from outside the run's
+  session tree. Adopting a child does not change it. The
   `session-adopted` event records `from`, `to`, `role` and `step`; role and step describe the open dispatch
   before the adopting call and are `null` when unknown.
 

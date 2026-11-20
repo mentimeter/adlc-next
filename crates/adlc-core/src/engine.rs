@@ -262,6 +262,16 @@ impl Engine {
         if let Some(harness) = harness {
             st.harness = Some(harness);
         }
+        // Check before including the new holder and its ancestors in the run.
+        if op == "next"
+            && st
+                .root_session
+                .as_deref()
+                .is_some_and(|root| root != session)
+            && !st.has_recorded_ancestor(&repo.common_dir, &session)
+        {
+            st.root_session = Some(session.clone());
+        }
         let mut adopted =
             (matches!(op, "next" | "done" | "answer") && st.session != session).then(|| {
                 let step = self.open_step(&st, &repo).map(|s| s.id);
@@ -833,7 +843,10 @@ impl Engine {
         let settings = if self.eval.is_some() {
             Settings::default()
         } else {
-            Settings::load().unwrap_or_default()
+            Settings::load().unwrap_or_else(|_| Settings {
+                session_title_rule: String::new(),
+                ..Settings::default()
+            })
         };
         let (run, dir) = new_run_dir(&repo.common_dir).map_err(&report_repair)?;
         let mut result: Result<_, Refusal> = (|| {
@@ -2601,22 +2614,19 @@ pub(crate) struct Adoption {
 
 impl Adoption {
     fn new(dir: &Path, from: &str, to: &str, step: Option<&'static str>) -> Self {
-        // Use the packet the holder was given, before an adopting verb can
-        // advance the step or select a different reviewer.
+        // Use the latest dispatch for the open step. A builder's own packet
+        // omits it even while the builder is still doing the dispatched job.
         let role = step.and_then(|step| {
             let log = std::fs::read_to_string(dir.join("log.jsonl")).ok()?;
-            let packet = log
-                .lines()
+            log.lines()
                 .rev()
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .find(|entry| {
-                    entry["request"]["session"] == from
-                        && entry["reply"]["step"] == step
-                        && entry["reply"].get("dispatch").is_some()
-                })?;
-            packet["reply"]["dispatch"]["role"]
-                .as_str()
-                .map(str::to_owned)
+                .filter(|entry| entry["reply"]["step"] == step)
+                .find_map(|entry| {
+                    entry["reply"]["dispatch"]["role"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
         });
         Self {
             from: from.to_owned(),

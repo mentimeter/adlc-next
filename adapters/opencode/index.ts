@@ -63,13 +63,13 @@ import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterfa
     p.on("close", () => { clearTimeout(t); try { resolve(JSON.parse(out)); } catch { resolve(null); } }); }); await ctx.tool.hook("execute.after",
     async e => { finish(e); const { result } = e; if (e.tool !== "question" || e.status !== "completed" || !result) return; const r = await chat({
     session: e.sessionID, input: e.input, answers: result.output?.answers }); if (r?.text) result.content = [{ type: "text", text: r.text }]; });
-  const titles = new Map(), writes = new Map(), applyTitle = (sessionID, title) => { if (typeof title !== "string") return;
-    const key = `session-title:${sessionID}`; writes.set(sessionID, (writes.get(sessionID) ?? Promise.resolve()).then(async () => {
-    const last = titles.get(sessionID) ?? await ctx.storage.get(key); if (last?.locked || last?.title === title) return;
-    const { title: current } = await ctx.session.get({ sessionID }), changed = last && current !== last.title;
-    const locked = changed && Date.now() >= last.grace; if (!locked) await ctx.session.update({ sessionID, title });
-    const saved = locked ? { ...last, locked } : { title, grace: changed ? 0 : last?.grace ?? Date.now() + 30000 };
-    titles.set(sessionID, saved); await ctx.storage.set(key, saved); }).catch(() => {})); };
+  const titles = new Map(), writes = new Map(), applyTitle = (sessionID, title, check = false) => { if (abort.signal.aborted || (!check && typeof title !==
+    "string")) return; const key = `session-title:${sessionID}`; writes.set(sessionID, (writes.get(sessionID) ?? Promise.resolve()).then(async () => { const
+    last = titles.get(sessionID) ?? await ctx.storage?.get(key); if (last?.locked || (check ? !last?.grace : last?.title === title)) return; if (check) title =
+    last.title; const { title: current } = await ctx.session.get({ sessionID }), changed = last && current !== last.title; const locked = !check && changed &&
+    Date.now() >= last.grace; if (!locked && (!check || changed)) await ctx.session.update({ sessionID, title }); const saved = locked ? { ...last, locked } : {
+    title, grace: check || changed ? 0 : last?.grace ?? Date.now() + 30000 }; titles.set(sessionID, saved); if (!last) setTimeout(() => applyTitle(sessionID,
+    null, true), 30000).unref(); await ctx.storage?.set(key, saved); }).catch(() => {})); };
   const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true,
     questions: true, notifications: false, commandExpansion: true, approvalPrompt: true }; await ctx.tool.transform(editor => editor.add({
     name: "adlc_next", options: { codemode: false }, description: "Follow the core's step packet. Relay questions and refusals word for word.",

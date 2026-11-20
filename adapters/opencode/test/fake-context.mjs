@@ -46,6 +46,7 @@ export function fakeContext(directory, options = {}) {
       } };
     } },
   };
+  if (options.noStorage) delete ctx.storage;
   let serial = 0;
   async function call(action, outer) {
     const sessionID = action.session ?? outer?.sessionID ?? "s-1", tool = action.tool ?? "adlc_next";

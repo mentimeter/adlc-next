@@ -4,9 +4,7 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::model::{
-    Call, Model, assert_packet, assert_refusal, assert_untitled_packet, note_path,
-};
+use support::model::{Call, Model, assert_packet, assert_refusal, note_path};
 
 #[path = "support/run_documents.rs"]
 mod run_documents_fixture;
@@ -697,6 +695,18 @@ fn session_title_stays_with_root_after_child_adopts_and_old_runs_stay_untitled()
     assert_eq!(adoption["role"], "builder", "{adoption}");
     assert_eq!(adoption["step"], step, "{adoption}");
 
+    let builder = call(&mut model, "next", "child");
+    assert!(builder["dispatch"].is_null(), "{builder}");
+    let returned = call(&mut model, "next", "s-1");
+    assert_eq!(returned["sessionTitle"], format!("Export rows · {step}"));
+    let log = model.log(run);
+    let hand_back = log
+        .iter()
+        .find(|entry| entry["event"] == "session-adopted" && entry["from"] == "child")
+        .unwrap();
+    assert_eq!(hand_back["role"], "builder", "{hand_back}");
+    assert_eq!(hand_back["step"], step, "{hand_back}");
+
     let path = model
         .repo
         .join(format!(".git/adlc-next/runs/{run}/state.json"));
@@ -708,6 +718,52 @@ fn session_title_stays_with_root_after_child_adopts_and_old_runs_stay_untitled()
     std::fs::write(path, state.to_string()).unwrap();
     for op in ["next", "status", "turn-ended"] {
         let reply = call(&mut model, op, "s-1");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply.get("sessionTitle").is_none(), "{reply}");
+    }
+}
+
+#[test]
+fn session_title_moves_only_when_the_next_call_is_outside_the_run_tree() {
+    let mut model = Model::new("session-title-resume-tree");
+    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert_eq!(start["sessionTitle"], "Export rows · stub-one");
+    for (session, parent) in [
+        ("child", "s-1"),
+        ("grandchild", "child"),
+        ("replacement", "outside"),
+    ] {
+        let checked = model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":parent,"tool":"read","args":{}}),
+        ));
+        assert_eq!(checked["decision"], "allow", "{checked}");
+    }
+    let next = model.one(Call::send_with("next", json!({"session":"grandchild"})));
+    support::model::assert_untitled_packet(&next, "stub-one", [1, 3]);
+    let next = model.one(Call::send_with("next", json!({"session":"replacement"})));
+    assert_eq!(next["sessionTitle"], "Export rows · stub-one", "{next}");
+    let old = model.one(Call::send_with("status", json!({"session":"s-1"})));
+    assert!(old.get("sessionTitle").is_none(), "{old}");
+}
+
+#[test]
+fn session_title_is_omitted_for_unreadable_personal_settings() {
+    let mut model = Model::new("session-title-broken-settings").with_personal_settings();
+    let file = ".git/personal/settings.json";
+    let write = |text: &str| Call::write(file, text);
+    let broken = r#"{"session":{"titleRule":""},"notify":{"waiting":"broken"}}"#;
+    model.replay(vec![write(broken)]);
+    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    support::model::assert_untitled_packet(&start, "stub-one", [1, 3]);
+    model.replay(vec![write("{}")]);
+    assert_eq!(
+        model.one(Call::send("status"))["sessionTitle"],
+        "Export rows · stub-one"
+    );
+    model.replay(vec![write(broken)]);
+    for op in ["next", "status", "turn-ended"] {
+        let reply = model.one(Call::send(op));
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(reply.get("sessionTitle").is_none(), "{reply}");
     }
@@ -1139,11 +1195,13 @@ fn kill_mid_step_resumes_with_new_session() {
         },
     ]);
     let resumed = model.one(Call::send("next"));
-    assert_untitled_packet(&resumed, "stub-two", [2, 3]);
+    assert_packet(&resumed, "stub-two", [2, 3]);
+    assert_eq!(resumed["sessionTitle"], "Keep line breaks · stub-two");
     assert_eq!(resumed["run"], run.as_str());
     let status = model.one(Call::send("status"));
     assert_eq!(status["session"], "s-2", "{status}");
     assert_eq!(status["step"], "stub-two", "{status}");
+    assert_eq!(status["sessionTitle"], resumed["sessionTitle"]);
 
     let log = model.log(&run);
     let exchanges: Vec<&Value> = log.iter().filter(|e| e.get("request").is_some()).collect();

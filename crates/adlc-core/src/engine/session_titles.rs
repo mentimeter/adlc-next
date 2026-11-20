@@ -15,11 +15,13 @@ impl Engine {
         }
         // A finished run still uses the person's title rule.
         let settings = if st.eval {
-            Settings::default()
+            Ok(Settings::default())
         } else {
-            Settings::load().unwrap_or_default()
+            Settings::load()
         };
-        self.add_session_title_with_settings(reply, st, repo, session, &settings);
+        if let Ok(settings) = settings {
+            self.add_session_title_with_settings(reply, st, repo, session, &settings);
+        }
     }
 
     pub(super) fn add_session_title_with_settings(

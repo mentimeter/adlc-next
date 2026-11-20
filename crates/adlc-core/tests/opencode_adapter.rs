@@ -613,6 +613,64 @@ fn opencode_session_titles_overwrite_the_auto_title_only_once() {
 }
 
 #[test]
+fn opencode_session_titles_repair_auto_title_before_a_late_step_change() {
+    let Some(replies) = fake_scaled_with(
+        "session-titles",
+        1.0,
+        json!({"manualClock":true}),
+        &[
+            json!({"args":{"action":"start"}}),
+            json!({"kind":"advance-clock","ms":10000}),
+            json!({"kind":"set-title","title":"Auto title"}),
+            json!({"kind":"advance-clock","ms":20000}),
+            json!({"kind":"current-title"}),
+            json!({"kind":"advance-clock","ms":10000}),
+            json!({"args":{"action":"next"}}),
+            json!({"kind":"current-title"}),
+            json!({"kind":"set-title","title":"My title"}),
+            json!({"args":{"action":"done"}}),
+            json!({"kind":"current-title"}),
+        ],
+    ) else {
+        return;
+    };
+    assert!(replies[3].is_number(), "{replies:?}");
+    assert_eq!(replies[4], "#123 · plan", "{replies:?}");
+    assert_eq!(replies[7], "#123 · build", "{replies:?}");
+    assert_eq!(replies[10], "My title", "{replies:?}");
+}
+
+#[test]
+fn opencode_session_titles_work_without_storage() {
+    let Some(replies) = fake_scaled_with(
+        "session-titles",
+        1.0,
+        json!({"noStorage":true,"manualClock":true}),
+        &[
+            json!({"args":{"action":"start"}}),
+            json!({"args":{"action":"next"}}),
+            json!({"args":{"action":"status"}}),
+            json!({"kind":"advance-clock","ms":30000}),
+            json!({"kind":"set-title","title":"My title"}),
+            json!({"args":{"action":"done"}}),
+            json!({"kind":"current-title"}),
+            json!({"kind":"session-updates"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(replies[6], "My title", "{replies:?}");
+    assert_eq!(
+        replies[7],
+        json!([
+            {"sessionID":"s-1","title":"#123 · plan"},
+            {"sessionID":"s-1","title":"#123 · build"},
+        ]),
+        "{replies:?}"
+    );
+}
+
+#[test]
 fn opencode_session_titles_do_not_wait_for_a_failing_update() {
     let Some(replies) = fake_scaled_with(
         "session-titles",

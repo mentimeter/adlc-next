@@ -134,7 +134,7 @@ pub struct RunState {
     pub request: String,
     pub branch: Option<String>,
     pub session: String,
-    /// The session that started the run, unchanged when another session adopts it.
+    /// The title owner: set at start, or moved when next resumes from outside the run tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_session: Option<String>,
     /// The direct child that adopted the run during a builder step.
@@ -222,6 +222,16 @@ impl RunState {
     /// Keeps a holder and its known ancestors guarded after the next adoption.
     pub fn include_session(&mut self, common_dir: &Path, session: &str) {
         self.sessions.extend(session_chain(common_dir, session));
+    }
+
+    pub(crate) fn has_recorded_ancestor(&self, common_dir: &Path, session: &str) -> bool {
+        parent_of(common_dir, session).is_some_and(|parent| {
+            session_chain(common_dir, &parent).iter().any(|ancestor| {
+                ancestor == &self.session
+                    || self.root_session.as_ref() == Some(ancestor)
+                    || self.sessions.contains(ancestor)
+            })
+        })
     }
 
     fn includes_session(&self, common_dir: &Path, session: &str) -> bool {
