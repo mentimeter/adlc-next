@@ -15,6 +15,7 @@ pub mod ids;
 pub mod init;
 pub mod lookup;
 mod models;
+mod named_issue;
 pub mod planning;
 mod publication;
 pub mod pull_request_step;

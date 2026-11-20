@@ -827,6 +827,8 @@ pub(crate) struct Judge {
     window: Option<JudgeWindow>,
 }
 
+pub(crate) const START_JUDGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+
 struct JudgeWindow {
     budget: std::time::Duration,
     deadline: std::time::Instant,
@@ -965,7 +967,8 @@ fn derive_run_steps(
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
 ) -> Result<RunSteps, Refusal> {
-    let mut derived = adlc_signals::steps::derive(signals, &available(table, mode)?);
+    let available = available(table, mode)?;
+    let mut derived = adlc_signals::steps::derive(signals, &available);
     if mode.is_some()
         && !derived.steps.iter().any(|step| step == "plan-approval")
         && let Some(plan) = derived.steps.iter().position(|step| step == "plan")
@@ -1027,6 +1030,12 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
                 .unwrap()
                 .clone(),
         );
+    }
+    if st.existing_work.is_none()
+        && let Some(issue) = &st.named_issue
+    {
+        ticket["request"]["source"] = json!({"kind": "issue", "ref": issue.reference});
+        ticket["links"]["issue"] = json!(issue.url);
     }
     // Keep schema first so the inline shape is easy to find. Escape string
     // whitespace so signal reasons keep their values without spending brief words.
@@ -1096,7 +1105,13 @@ pub(crate) fn start(
     } else {
         None
     };
-    let request = adlc_signals::request_rules(&st.request, &rules);
+    let mut request = adlc_signals::request_rules(&st.request, &rules);
+    if st.named_issue.as_ref().is_some_and(|issue| issue.read) {
+        // The text-only judge lacks context that the agent will read from issue.md.
+        request
+            .undecided
+            .retain(|u| u.id != SignalId::UnclearRequest);
+    }
     let judge_request = !request.undecided.is_empty();
     let judge_diff = branch
         .as_ref()
@@ -1105,7 +1120,7 @@ pub(crate) fn start(
         Judge::configured(models).map(|judge| {
             // Two judgments can share one model window. Cap stronger settings at three
             // minutes so start cannot block queued tool hooks for a full frontier call.
-            let budget = judge.budget().min(std::time::Duration::from_secs(180));
+            let budget = judge.budget().min(START_JUDGE_LIMIT);
             let judge = judge.with_budget(budget, judge_request && judge_diff);
             announce(ReplyBudget::Work(
                 budget + std::time::Duration::from_secs(10),
@@ -1425,6 +1440,11 @@ pub(crate) fn after_with_eval(
         verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         let expected = adlc_packs::freeze::sealed_ticket_digest(&dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+        if st.existing_work.is_none()
+            && let Some(issue) = &st.named_issue
+        {
+            baseline["namedIssue"] = json!({"ref": issue.reference, "url": issue.url});
+        }
         let fields = run_fields(&run, st, Some(&baseline));
         let steps: Vec<String> =
             serde_json::from_value(fields["steps"].clone()).map_err(failure)?;

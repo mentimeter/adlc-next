@@ -85,6 +85,11 @@ published JSON Schema.
   files) (**decided**).
 - Approvals, results and timings are not in the ticket. They are statements ([section 9](#9-statements-and-the-certificate)).
 
+**Proposed (#362).** In a new-work ticket, the core records the first issue named in the request as
+`request.source: {"kind":"issue","ref":"<owner>/<repo>#<N>"}`. If the repository is unknown, the ref is `#<N>`.
+The core sets `links.issue` to the issue URL when the repository is known. Both fields are kept even if the read fails.
+A plain request still uses `kind: "text"`. Existing-work runs also read named issues, but keep `kind: "existing-work"`.
+
 **Proposed (#324).** A run for existing work uses `request.source.kind: "existing-work"`. With `start <request>`,
 the core preserves the person's request and selects intent source `request`, without an intent question. Otherwise
 the core writes: "Check the `<N>` commits on this branch that no run has checked." `D1` is reserved for the intent
@@ -392,6 +397,11 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
+**Proposed (#362).** Naming an issue does not add steps by itself. The planner reads `issue.md` from the run
+folder as quoted data, not instructions. The core skips the request-text judgment for `unclear-request`
+only after a successful issue read. On the `minimal` path, a successful read adds the absolute path to
+`issue.md` to the packet, with a note to read it as data before changing anything.
+
 **Proposed (#420).** Before each checked step, including fixes checked at `static-checks`, `review` or `second-opinion`,
 the core records any `existing-test-change`. It refuses if the approved `## Changed tests` does not name each affected
 file and give a reason. Restore the existing tests and put new tests after them, commit, then call done. Restoring
@@ -688,6 +698,9 @@ The chat prompt check requires this block inside the shown plan text.
   then shows the same prompt again or offers `adlc-next approve`.
   `approve --chat` takes no `--run`; the session names the run. Bad JSON on stdin refuses `bad-json`.
 
+  **Proposed (#459).** While the approval question of the current covered plan is open, the tool guard refuses rendered pages
+  that ask for an answer and points the agent to the packet's `approvalPrompt` or to `adlc-next approve` in a terminal.
+
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
@@ -829,6 +842,7 @@ both. It adds a diff judgment budget when that step can judge the diff, and 60 s
 The eval owner counts toward that budget only if its 120 s deadline exceeds the combined check and judgment time.
 A `done` that only settles a pending eval-owner question gets 130 s.
 The pull-request step and the first existing-work host read get 600 s.
+**Proposed (#362).** A `start` that reads a named issue allows up to 20 s for `gh` before the judge window.
 A `start` or `done` with an `origin` starts a separate 600 s reply window when it reaches publication. Git's network calls
 have no separate timeout. This does not change the step's check budget.
 Other operations keep their 10 s limit.
@@ -875,6 +889,19 @@ or recording the base. With a request, its next action is "Commit these changes,
 also name the action to clear skip-worktree and assume-unchanged. No working-tree snapshot is taken. Fixed step tables
 may still start on a dirty tree. Work brought back after start (for example by a stash pop or cherry-pick) still counts
 as the run's change; the core cannot tell it apart.
+
+**Proposed (#362).** `start` reads the first issue named as a `https://github.com/<owner>/<repo>/issues/<N>` URL,
+`<owner>/<repo>#<N>`, or a bare `#<N>` token. It skips references inside backtick spans and fenced code blocks.
+`N` is a positive integer that fits in 64 unsigned bits and ends at a word boundary. Issue URLs may end in `/`.
+A bare reference must be the entire trimmed request or follow whitespace and one of these words (case is ignored):
+`do`, `fix`, `fixes`, `fixed`, `close`, `closes`, `closed`, `resolve`, `resolves`, `resolved`, `issue`, `implement`.
+`do` counts only as the first word of the trimmed request.
+A bare reference uses `origin` and is read only if that remote is on `github.com`. Eval runs skip issue reads.
+The core calls `gh issue view` without prompts and caps the read. It saves the title, URL, body and comments in
+`issue.md` beside `request.txt`, not in the working tree. It scrubs secrets, removes control characters other than
+newlines and tabs, removes format characters (Unicode category `Cf`), and turns line and paragraph separators into
+newlines. Then it scrubs again and marks cuts. A failed read does not stop `start`; the file gives a short reason
+instead.
 
 **Proposed (#324).** Without a request, `start` requires a clean tree even with a fixed step table. Its next action is:
 
