@@ -6,6 +6,7 @@ use crate::{
 };
 use std::{
     collections::BTreeMap,
+    ops::ControlFlow,
     time::{Duration, Instant},
 };
 use tree_sitter::{Node, Query, QueryCursor, QueryCursorOptions, StreamingIterator, Tree};
@@ -132,7 +133,11 @@ fn matches<'a>(
     let mut cancelled = false;
     let mut progress = |_: &tree_sitter::QueryCursorState| {
         cancelled = start.elapsed() >= budget;
-        cancelled
+        if cancelled {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
     };
     let mut found = cursor.matches_with_options(
         query,
